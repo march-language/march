@@ -1,0 +1,2844 @@
+-- MarchFormat: the source formatter (`march fmt`, `forge format`), a port of
+-- lib/format/format.ml.
+--
+-- A parsed module is printed back as consistently styled text: two spaces of
+-- indentation, a soft limit of 80 columns, one blank line between
+-- declarations (a run of imports, or of capability lines, stays tight), each
+-- match arm on its own line.
+--
+-- The tree has no comments, so they are read from the source text and put
+-- back at declaration boundaries.  A declaration with a comment inside it is
+-- copied from the source as written, re-indented.  The round-trip check
+-- (`verify`) refuses output that parses to a different tree or loses a
+-- comment.
+--
+-- Where the OCaml module differs in shape:
+--   * It writes into a buffer held in a mutable context.  Here every emitter
+--     takes the lines written so far, newest first, and returns them with
+--     its own added.  An entry is one line without its newline (a block
+--     comment or a multi-line literal is one entry with newlines inside).
+--   * The indentation is a parameter, not a field of the context.
+--   * The source lines and the per-line facts are a value (`FmtSrc`) passed
+--     to every function, where OCaml keeps them in two global references.
+--   * `stmt_span` and `decl_end_line` walk a value's memory in OCaml.  Here
+--     the first is a match and the second is generated (ast_spans.march).
+--   * Two trees are compared up to spans by their text in ast_shape.march.
+--   * A formatter that raises is "refused" in OCaml's `forge format`.  A
+--     March panic ends the program.
+--
+-- selfhost/test/test_selfhost.ml holds this equal to the OCaml module: both
+-- format every corpus file and the test compares the text.
+mod MarchFormat do
+  import MarchParse
+
+  -- ── small helpers ─────────────────────────────────────────────────────
+
+  pfn blen(s : String) : Int do string_byte_length(s) end
+
+  pfn from(s : String, i : Int) : String do string_slice(s, i, blen(s) - i) end
+
+  pfn has_byte_from(s : String, b : Int, i : Int) : Bool do
+    let c = string_byte_at(s, i)
+    if c < 0 do false else if c == b do true else has_byte_from(s, b, i + 1) end end
+  end
+
+  pfn has_byte(s : String, b : Int) : Bool do has_byte_from(s, b, 0) end
+
+  pfn index_byte(s : String, b : Int, i : Int) : Int do
+    let c = string_byte_at(s, i)
+    if c < 0 do -1 else if c == b do i else index_byte(s, b, i + 1) end end
+  end
+
+  pfn last_byte(s : String) : Int do string_byte_at(s, blen(s) - 1) end
+
+  pfn is_empty(xs : List(a)) : Bool do
+    match xs do
+      Nil -> true
+      _ -> false
+    end
+  end
+
+  pfn count(xs : List(a), n : Int) : Int do
+    match xs do
+      Nil -> n
+      Cons(_, rest) -> count(rest, n + 1)
+    end
+  end
+
+  pfn all(xs : List(a), f : a -> Bool) : Bool do
+    match xs do
+      Nil -> true
+      Cons(x, rest) -> if f(x) do all(rest, f) else false end
+    end
+  end
+
+  pfn any(xs : List(a), f : a -> Bool) : Bool do
+    match xs do
+      Nil -> false
+      Cons(x, rest) -> if f(x) do true else any(rest, f) end
+    end
+  end
+
+  pfn max(a : Int, b : Int) : Int do if a > b do a else b end end
+  pfn min(a : Int, b : Int) : Int do if a < b do a else b end end
+
+  -- OCaml's `max_int`: a line number past every line.
+  pfn no_line() : Int do 4611686018427387903 end
+
+  -- ── comments and per-line facts ───────────────────────────────────────
+
+  -- `com_text` is the raw text, `--` or `{-` `-}` included.
+  type FmtComment = { com_line : Int, com_end_line : Int, com_text : String }
+
+  -- The source being formatted.  `chunks` holds its lines, 128 to a chunk.
+  -- `flags` has one byte per line, index 0 unused and one spare at the end
+  -- (`nflags` bytes, as OCaml's arrays): '0' plus 1 if the line begins inside
+  -- a string literal or a block comment, 2 if some of it is code, 4 if some
+  -- of it is a comment.
+  type FmtSrc = { chunks : List(List(String)), nlines : Int, flags : String, nflags : Int }
+
+  pfn flag(sx : FmtSrc, l : Int) : Int do
+    if l < 0 || l >= sx.nflags do 0 else string_byte_at(sx.flags, l) - 48 end
+  end
+
+  pfn lit_start(sx : FmtSrc, l : Int) : Bool do flag(sx, l) % 2 == 1 end
+  pfn has_code(sx : FmtSrc, l : Int) : Bool do (flag(sx, l) / 2) % 2 == 1 end
+
+  -- Line `l` is empty or blank, outside any literal or comment.
+  pfn src_blank(sx : FmtSrc, l : Int) : Bool do
+    l >= 1 && l < sx.nflags && flag(sx, l) == 0
+  end
+
+  pfn blank_from(sx : FmtSrc, l : Int, b : Int) : Bool do
+    if l >= b do false else if src_blank(sx, l) do true else blank_from(sx, l + 1, b) end end
+  end
+
+  -- Some line strictly between `a` and `b` is blank.
+  pfn blank_between(sx : FmtSrc, a : Int, b : Int) : Bool do blank_from(sx, a + 1, b) end
+
+  pfn nth_or(xs : List(a), i : Int, d : a) : a do
+    match xs do
+      Nil -> d
+      Cons(x, rest) -> if i <= 0 do x else nth_or(rest, i - 1, d) end
+    end
+  end
+
+  -- Source line `l` (1-based); "" outside the file.
+  pfn line_at(sx : FmtSrc, l : Int) : String do
+    if l < 1 || l > sx.nlines do ""
+    else nth_or(nth_or(sx.chunks, (l - 1) / 128, Nil), (l - 1) % 128, "") end
+  end
+
+  pfn chunk(xs : List(String), k : Int, cur : List(String), acc : List(List(String))) : List(List(String)) do
+    match xs do
+      Nil -> List.reverse(Cons(List.reverse(cur), acc))
+      Cons(x, rest) ->
+        if k == 128 do chunk(rest, 1, Cons(x, Nil), Cons(List.reverse(cur), acc))
+        else chunk(rest, k + 1, Cons(x, cur), acc) end
+    end
+  end
+
+  pfn is_at(s : String, n : Int, i : Int, c : Int) : Bool do i < n && string_byte_at(s, i) == c end
+
+  pfn quotes_at(s : String, n : Int, i : Int) : Bool do
+    is_at(s, n, i, 34) && is_at(s, n, i + 1, 34) && is_at(s, n, i + 2, 34)
+  end
+
+  -- The pieces of `s` between the bare carriage returns that the lexer counts
+  -- as line breaks, in reverse.  `mode` is 0 in code, 1 in a plain string, 2
+  -- in a triple-quoted string, 3 in a line comment, 4 in a block comment
+  -- (`nest` deep).  `depth` and `triple` are the lexer's `interp_depth` and
+  -- `interp_triple`: the braces open since the last `${`, and which kind of
+  -- string to resume when they close.  `begun` is where the current piece began.
+  pfn pieces(s : String, n : Int, i : Int, mode : Int, nest : Int, depth : Int, triple : Bool,
+             begun : Int, acc : List(String)) : List(String) do
+    if i >= n do Cons(string_slice(s, begun, n - begun), acc)
+    else
+      let c = string_byte_at(s, i)
+      if c == 13 && mode != 1 do
+        let after = if mode == 3 do 0 else mode end
+        if is_at(s, n, i + 1, 10) do pieces(s, n, i + 1, after, nest, depth, triple, begun, acc)
+        else pieces(s, n, i + 1, after, nest, depth, triple, i + 1, Cons(string_slice(s, begun, i - begun), acc)) end
+      else if mode == 0 do
+        if quotes_at(s, n, i) do pieces(s, n, i + 3, 2, 0, depth, triple, begun, acc)
+        else if c == 34 do pieces(s, n, i + 1, 1, 0, depth, triple, begun, acc)
+        else if c == 45 && is_at(s, n, i + 1, 45) do pieces(s, n, i + 2, 3, 0, depth, triple, begun, acc)
+        else if c == 123 && is_at(s, n, i + 1, 45) do pieces(s, n, i + 2, 4, 1, depth, triple, begun, acc)
+        else if c == 123 && depth > 0 do pieces(s, n, i + 1, 0, 0, depth + 1, triple, begun, acc)
+        else if c == 125 && depth == 1 do
+          pieces(s, n, i + 1, if triple do 2 else 1 end, 0, 0, triple, begun, acc)
+        else if c == 125 && depth > 0 do pieces(s, n, i + 1, 0, 0, depth - 1, triple, begun, acc)
+        else pieces(s, n, i + 1, 0, 0, depth, triple, begun, acc) end end end end end end end
+      else if mode == 1 do
+        if c == 34 do pieces(s, n, i + 1, 0, 0, depth, triple, begun, acc)
+        else if c == 92 do pieces(s, n, i + 2, 1, 0, depth, triple, begun, acc)
+        else if c == 36 && is_at(s, n, i + 1, 123) do pieces(s, n, i + 2, 0, 0, 1, false, begun, acc)
+        else pieces(s, n, i + 1, 1, 0, depth, triple, begun, acc) end end end
+      else if mode == 2 do
+        if quotes_at(s, n, i) do pieces(s, n, i + 3, 0, 0, depth, triple, begun, acc)
+        else if c == 92 && is_at(s, n, i + 1, 36) do pieces(s, n, i + 2, 2, 0, depth, triple, begun, acc)
+        else if c == 36 && is_at(s, n, i + 1, 123) do pieces(s, n, i + 2, 0, 0, 1, true, begun, acc)
+        else pieces(s, n, i + 1, 2, 0, depth, triple, begun, acc) end end end
+      else if mode == 3 do
+        pieces(s, n, i + 1, if c == 10 do 0 else 3 end, 0, depth, triple, begun, acc)
+      else
+        if c == 123 && is_at(s, n, i + 1, 45) do pieces(s, n, i + 2, 4, nest + 1, depth, triple, begun, acc)
+        else if c == 45 && is_at(s, n, i + 1, 125) do
+          pieces(s, n, i + 2, if nest == 1 do 0 else 4 end, nest - 1, depth, triple, begun, acc)
+        else pieces(s, n, i + 1, 4, nest, depth, triple, begun, acc) end end
+      end end end end end
+    end
+  end
+
+  -- `src` with every bare carriage return that the lexer counts as a line
+  -- break written as a newline, so that splitting on newlines gives the
+  -- lexer's lines.  In a plain string it is a character, and stays; a CR LF
+  -- pair is one break already.  The result parses to the same tree.
+  pfn normalize_breaks(src : String) : String do
+    if !has_byte(src, 13) do src
+    else string_join(List.reverse(pieces(src, blen(src), 0, 0, 0, 0, false, 0, Nil)), "\n") end
+  end
+
+  pfn eol(s : String, n : Int, j : Int) : Int do
+    if j >= n do n else if string_byte_at(s, j) == 10 do j else eol(s, n, j + 1) end end
+  end
+
+  pfn digit(mask : Int) : String do byte_to_char(48 + mask) end
+
+  -- One pass over the source: its comments in order, the flag byte of each
+  -- line, and the number of lines.  `mode` is 0 in code, 1 in a string, 2 in
+  -- a triple-quoted string, 4 in a block comment (`depth` deep, begun at
+  -- byte `start` on line `sline`).  `cur` is the flags of line `line`.
+  pfn scan(s : String, n : Int, i : Int, mode : Int, depth : Int, start : Int, sline : Int,
+           line : Int, cur : Int, fl : List(String), coms : List(FmtComment)) : (List(FmtComment), String, Int) do
+    if i >= n do
+      let done = if mode == 4 do
+        Cons({ com_line: sline, com_end_line: line, com_text: string_slice(s, start, n - start) }, coms)
+      else coms end
+      (List.reverse(done), string_join(List.reverse(Cons(digit(cur), fl)), ""), line)
+    else
+      let c = string_byte_at(s, i)
+      if mode == 0 do
+        if c == 34 do
+          if i + 2 < n && string_byte_at(s, i + 1) == 34 && string_byte_at(s, i + 2) == 34 do
+            scan(s, n, i + 3, 2, 0, 0, 0, line, int_or(cur, 2), fl, coms)
+          else scan(s, n, i + 1, 1, 0, 0, 0, line, int_or(cur, 2), fl, coms) end
+        else if c == 45 && i + 1 < n && string_byte_at(s, i + 1) == 45 do
+          let j = eol(s, n, i + 2)
+          let com = { com_line: line, com_end_line: line, com_text: string_slice(s, i, j - i) }
+          scan(s, n, j, 0, 0, 0, 0, line, int_or(cur, 4), fl, Cons(com, coms))
+        else if c == 123 && i + 1 < n && string_byte_at(s, i + 1) == 45 do
+          scan(s, n, i + 2, 4, 1, i, line, line, int_or(cur, 4), fl, coms)
+        else if c == 10 do scan(s, n, i + 1, 0, 0, 0, 0, line + 1, 0, Cons(digit(cur), fl), coms)
+        else if c == 32 || c == 9 || c == 13 do scan(s, n, i + 1, 0, 0, 0, 0, line, cur, fl, coms)
+        else scan(s, n, i + 1, 0, 0, 0, 0, line, int_or(cur, 2), fl, coms) end end end end end
+      else if mode == 1 do
+        if c == 34 do scan(s, n, i + 1, 0, 0, 0, 0, line, cur, fl, coms)
+        else if c == 92 && i + 1 < n do
+          if string_byte_at(s, i + 1) == 10 do scan(s, n, i + 2, 1, 0, 0, 0, line + 1, 3, Cons(digit(cur), fl), coms)
+          else scan(s, n, i + 2, 1, 0, 0, 0, line, cur, fl, coms) end
+        else if c == 10 do scan(s, n, i + 1, 1, 0, 0, 0, line + 1, 3, Cons(digit(cur), fl), coms)
+        else scan(s, n, i + 1, 1, 0, 0, 0, line, cur, fl, coms) end end end
+      else if mode == 2 do
+        if i + 2 < n && c == 34 && string_byte_at(s, i + 1) == 34 && string_byte_at(s, i + 2) == 34 do
+          scan(s, n, i + 3, 0, 0, 0, 0, line, cur, fl, coms)
+        else if c == 10 do scan(s, n, i + 1, 2, 0, 0, 0, line + 1, 3, Cons(digit(cur), fl), coms)
+        else scan(s, n, i + 1, 2, 0, 0, 0, line, cur, fl, coms) end end
+      else
+        if i + 1 < n && c == 123 && string_byte_at(s, i + 1) == 45 do
+          scan(s, n, i + 2, 4, depth + 1, start, sline, line, cur, fl, coms)
+        else if i + 1 < n && c == 45 && string_byte_at(s, i + 1) == 125 do
+          if depth == 1 do
+            let com = { com_line: sline, com_end_line: line, com_text: string_slice(s, start, i + 2 - start) }
+            scan(s, n, i + 2, 0, 0, 0, 0, line, cur, fl, Cons(com, coms))
+          else scan(s, n, i + 2, 4, depth - 1, start, sline, line, cur, fl, coms) end
+        else if c == 10 do scan(s, n, i + 1, 4, depth, start, sline, line + 1, 5, Cons(digit(cur), fl), coms)
+        else scan(s, n, i + 1, 4, depth, start, sline, line, cur, fl, coms) end end end
+      end end end
+    end
+  end
+
+  pfn scan_source(src : String) : (List(FmtComment), String, Int) do
+    scan(src, blen(src), 0, 0, 0, 0, 0, 1, 0, Nil, Nil)
+  end
+
+  doc "The comments of a source text, in order."
+  fn comments(src : String) : List(FmtComment) do
+    match scan_source(normalize_breaks(src)) do
+      (coms, _, _) -> coms
+    end
+  end
+
+  -- ── output ────────────────────────────────────────────────────────────
+
+  pfn pad(ind : Int) : String do string_repeat(" ", ind * 2) end
+
+  pfn line(out : List(String), ind : Int, s : String) : List(String) do Cons(pad(ind) ++ s, out) end
+
+  pfn nl(out : List(String)) : List(String) do Cons("", out) end
+
+  -- The output so far ends with an empty line (or is empty).
+  pfn ends_blank(out : List(String)) : Bool do
+    match out do
+      Nil -> true
+      Cons(x, Cons(_, _)) -> x == ""
+      _ -> false
+    end
+  end
+
+  pfn text_of(out : List(String)) : String do
+    match out do
+      Nil -> ""
+      _ -> string_join(List.reverse(out), "\n") ++ "\n"
+    end
+  end
+
+  -- What a block emitter wrote when started at indentation `ind`, less the
+  -- first line's indentation and the final newline.
+  pfn sub_text(ind : Int, out : List(String)) : String do
+    let s = text_of(out)
+    let pre = 2 * ind
+    let s1 = if blen(s) >= pre do from(s, pre) else s end
+    let n = blen(s1)
+    if n > 0 && string_byte_at(s1, n - 1) == 10 do string_slice(s1, 0, n - 1) else s1 end
+  end
+
+  pfn emit_comment(sx : FmtSrc, ind : Int, out : List(String), c : FmtComment, next_line : Int) : List(String) do
+    let out1 = if src_blank(sx, c.com_line - 1) && !ends_blank(out) do nl(out) else out end
+    let out2 = line(out1, ind, c.com_text)
+    if c.com_end_line + 1 < next_line && src_blank(sx, c.com_end_line + 1) do nl(out2) else out2 end
+  end
+
+  -- Write every comment that begins above `node_line`.
+  pfn flush_before(sx : FmtSrc, ind : Int, out : List(String), coms : List(FmtComment), node_line : Int) : (List(String), List(FmtComment)) do
+    match coms do
+      Nil -> (out, coms)
+      Cons(c, rest) ->
+        if c.com_line >= node_line do (out, coms)
+        else
+          let next_line = match rest do
+            Cons(c2, _) -> if c2.com_line < node_line do c2.com_line else node_line end
+            Nil -> node_line
+          end
+          flush_before(sx, ind, emit_comment(sx, ind, out, c, next_line), rest, node_line)
+        end
+    end
+  end
+
+  -- ── literals ──────────────────────────────────────────────────────────
+
+  @[no_warn_recursion]
+  pfn big_pow(base : Int, n : Int) do
+    if n == 0 do BigInt.one()
+    else
+      let half = big_pow(base, n / 2)
+      let sq = BigInt.mul(half, half)
+      if n % 2 == 0 do sq else BigInt.mul(sq, BigInt.from_int(base)) end
+    end
+  end
+
+  -- `a` is positive.  (m, e) with a == m * 2^e and 2^52 <= m < 2^53.
+  pfn mantissa(a : Float, e : Int) : (Int, Int) do
+    if a >= 9007199254740992.0 do mantissa(a / 2.0, e + 1)
+    else if a < 4503599627370496.0 do mantissa(a * 2.0, e - 1)
+    else (float_to_int(a), e) end end
+  end
+
+  pfn all_zeros(s : String, i : Int) : Bool do
+    let b = string_byte_at(s, i)
+    if b < 0 do true else if b == 48 do all_zeros(s, i + 1) else false end end
+  end
+
+  pfn increment(digits : String, i : Int) : String do
+    if i < 0 do "1" ++ digits
+    else
+      let d = string_byte_at(digits, i)
+      let pre = string_slice(digits, 0, i)
+      let post = from(digits, i + 1)
+      if d == 57 do increment(pre ++ "0" ++ post, i - 1) else pre ++ byte_to_char(d + 1) ++ post end
+    end
+  end
+
+  -- The first `p` digits of `digits`, rounded half to even on the rest, and
+  -- 1 if the rounding carried into one digit more, else 0.
+  pfn round_to(digits : String, p : Int) : (String, Int) do
+    let n = blen(digits)
+    if n <= p do (digits, 0)
+    else
+      let kept = string_slice(digits, 0, p)
+      let next = string_byte_at(digits, p)
+      let last_odd = string_byte_at(digits, p - 1) % 2 == 1
+      let up = next > 53 || (next == 53 && (!all_zeros(digits, p + 1) || last_odd))
+      if !up do (kept, 0)
+      else
+        let bumped = increment(kept, p - 1)
+        if blen(bumped) == p + 1 do (string_slice(bumped, 0, p), 1) else (bumped, 0) end
+      end
+    end
+  end
+
+  pfn strip_zeros(s : String) : String do
+    let n = blen(s)
+    if n > 1 && string_byte_at(s, n - 1) == 48 do strip_zeros(string_slice(s, 0, n - 1)) else s end
+  end
+
+  -- Digits `d` whose first one stands for 10^x, as a plain decimal with a
+  -- point: what `%g` prints once its exponent form is expanded and `.0` is
+  -- added to a whole number.
+  pfn plain_decimal(d : String, x : Int) : String do
+    let n = blen(d)
+    if x < 0 do "0." ++ string_repeat("0", 0 - x - 1) ++ d
+    else if n <= x + 1 do d ++ string_repeat("0", x + 1 - n) ++ ".0"
+    else string_slice(d, 0, x + 1) ++ "." ++ from(d, x + 1) end end
+  end
+
+  -- The shortest of the 1 to 17 digit forms that reads back as `a`.
+  pfn shortest(a : Float, digits : String, x : Int, p : Int) : String do
+    match round_to(digits, p) do
+      (d, carry) ->
+        let s = plain_decimal(strip_zeros(d), x + carry)
+        if p >= 17 do s
+        else
+          match string_to_float(s) do
+            Some(back) -> if back == a do s else shortest(a, digits, x, p + 1) end
+            None -> shortest(a, digits, x, p + 1)
+          end
+        end
+    end
+  end
+
+  pfn fmt_float(f : Float) : String do
+    if f == 0.0 do "0.0"
+    else
+      let a = float_abs(f)
+      match mantissa(a, 0) do
+        (m, e) ->
+          let exact = if e >= 0 do BigInt.mul(BigInt.from_int(m), big_pow(2, e))
+                      else BigInt.mul(BigInt.from_int(m), big_pow(5, 0 - e)) end
+          let digits = BigInt.to_string(exact)
+          let x = blen(digits) - 1 + (if e >= 0 do 0 else e end)
+          (if f < 0.0 do "-" else "" end) ++ shortest(a, digits, x, 1)
+      end
+    end
+  end
+
+  pfn hex1(n : Int) : String do
+    if n < 10 do byte_to_char(48 + n) else byte_to_char(87 + n) end
+  end
+
+  pfn escape_go(s : String, n : Int, i : Int, acc : List(String)) : String do
+    if i >= n do string_join(List.reverse(acc), "")
+    else
+      let c = string_byte_at(s, i)
+      let piece =
+        if c == 92 do "\\\\"
+        else if c == 34 do "\\\""
+        else if c == 10 do "\\n"
+        else if c == 9 do "\\t"
+        else if c == 13 do "\\r"
+        else if c == 8 do "\\b"
+        else if c == 12 do "\\f"
+        else if c == 0 do "\\0"
+        else if c == 36 && i + 1 < n && string_byte_at(s, i + 1) == 123 do "\\\$"
+        else if c < 32 || c == 127 do "\\x" ++ hex1(c / 16) ++ hex1(c % 16)
+        else string_slice(s, i, 1) end end end end end end end end end end
+      escape_go(s, n, i + 1, Cons(piece, acc))
+    end
+  end
+
+  -- A string's content with the lexer's own escapes.
+  pfn escape_string(s : String) : String do escape_go(s, blen(s), 0, Nil) end
+
+  doc "A string as an ordinary double-quoted March literal."
+  fn quote_string(s : String) : String do "\"" ++ escape_string(s) ++ "\"" end
+
+  pfn triple_quote() : String do "\"\"\"" end
+
+  -- Content that a triple-quoted string can spell.
+  pfn triple_safe(s : String) : Bool do
+    !string_contains(s, triple_quote()) && !string_contains(s, "\\\$") && !has_byte(s, 13)
+      && !(blen(s) > 0 && last_byte(s) == 34)
+  end
+
+  -- A triple-quoted string has one escape: `\$` before `{`.
+  pfn escape_triple(s : String) : String do string_replace_all(s, "\${", "\\\${") end
+
+  pfn fmt_lit(l : AstLiteral) : String do
+    match l do
+      AstLitInt(n) -> int_to_string(n)
+      AstLitFloat(f) -> fmt_float(f)
+      AstLitString(s) ->
+        if has_byte(s, 10) && blen(s) > 10 && triple_safe(s) do triple_quote() ++ escape_triple(s) ++ triple_quote()
+        else quote_string(s) end
+      AstLitBool(b) -> if b do "true" else "false" end
+      AstLitAtom(s) -> ":" ++ s
+    end
+  end
+
+  -- ── capability text ───────────────────────────────────────────────────
+
+  pfn dotted(path : List(AstName)) : String do string_join(List.map(path, fn n -> n.txt), ".") end
+
+  pfn key_ok_from(k : String, i : Int) : Bool do
+    let c = string_byte_at(k, i)
+    if c < 0 do true else if (c >= 97 && c <= 122) || c == 95 do key_ok_from(k, i + 1) else false end end
+  end
+
+  -- A scope option's key is lower-case letters and `_`.
+  pfn key_ok(o : String) : Bool do
+    let i = index_byte(o, 61, 0)
+    let k = if i < 0 do o else string_slice(o, 0, i) end
+    k != "" && key_ok_from(k, 0)
+  end
+
+  pfn show_opt(o : String) : String do
+    let i = index_byte(o, 61, 0)
+    if i < 0 do o
+    else
+      let k = string_slice(o, 0, i)
+      let val = from(o, i + 1)
+      if k == "name" do quote_string(val)
+      else if k == "methods" do k ++ "(" ++ string_join(string_split(val, ","), ", ") ++ ")"
+      else k ++ "(" ++ quote_string(val) ++ ")" end end
+    end
+  end
+
+  -- One `needs` entry as written (`Cap_request.scoped_text`).
+  pfn scoped_text(path : List(AstName), scope : Option(String)) : String do
+    let p = dotted(path)
+    match scope do
+      None -> p
+      Some(sc) ->
+        match string_split(sc, ";") do
+          Cons(s, Cons(o, more)) ->
+            if all(Cons(o, more), fn x -> key_ok(x)) do
+              let os = string_join(List.map(Cons(o, more), fn x -> show_opt(x)), ", ")
+              if s == "" do p ++ "(" ++ os ++ ")" else p ++ "(" ++ quote_string(s) ++ ", " ++ os ++ ")" end
+            else p ++ "(" ++ quote_string(sc) ++ ")" end
+          _ -> p ++ "(" ++ quote_string(sc) ++ ")"
+        end
+    end
+  end
+
+  pfn needs_elem(e : AstNeedsElem) : String do
+    match e do
+      NeedsVar(n) -> n.txt
+      NeedsScope(path, scope) -> scoped_text(path, scope)
+    end
+  end
+
+  -- A capability set inside a type.
+  pfn show_set(es : List(AstNeedsElem)) : String do
+    match es do
+      Cons(e, Nil) -> needs_elem(e)
+      _ -> "(" ++ string_join(List.map(es, fn e -> needs_elem(e)), ", ") ++ ")"
+    end
+  end
+
+  -- ── types ─────────────────────────────────────────────────────────────
+
+  pfn binder_of(d : AstTy) : String do
+    match d do
+      TyRefine(_, Some(n), _) -> "S" ++ n.txt
+      _ -> "N"
+    end
+  end
+
+  pfn arg_of(a : AstExpr) : String do
+    match a do
+      EVar(n) -> "S" ++ n.txt
+      _ -> "N"
+    end
+  end
+
+  pfn same_strings(xs : List(String), ys : List(String)) : Bool do
+    match xs do
+      Nil -> is_empty(ys)
+      Cons(x, xr) ->
+        match ys do
+          Cons(y, yr) -> if x == y do same_strings(xr, yr) else false end
+          Nil -> false
+        end
+    end
+  end
+
+  -- The abstract-refinement definer `D1 -> ... -> Dn -> Bool[p]` as the
+  -- parser rewrites it: its domains, `p`, and the capability set on its
+  -- innermost arrow.  `seen` is whether that set has been passed.
+  pfn definer_go(seen : Bool, set : Option(List(AstNeedsElem)), doms : List(AstTy), t : AstTy) : Option((List(AstTy), String, Option(List(AstNeedsElem)))) do
+    match t do
+      TyNeeds(TyArrow(a, b), es) ->
+        if !seen && !is_empty(doms) do definer_go(true, Some(es), doms, TyArrow(a, b)) else None end
+      TyArrow(dom, cod) ->
+        if !seen do definer_go(seen, set, Cons(dom, doms), cod)
+        else
+          match cod do
+            TyRefine(_, _, _) -> definer_go(seen, set, Cons(dom, doms), cod)
+            _ -> None
+          end
+        end
+      TyRefine(TyCon(bn, Nil), m, EApp(EVar(eqn), Cons(EVar(un), Cons(EApp(EVar(p), args, _), Nil)), _)) ->
+        if bn.txt != "Bool" || eqn.txt != "==" || un.txt != "_" do None
+        else
+          let ds = List.reverse(doms)
+          let marked = match m do
+            Some(n) -> n.txt == "_"
+            None -> false
+          end
+          if !is_empty(ds) && marked && same_strings(List.map(ds, fn d -> binder_of(d)), List.map(args, fn a -> arg_of(a))) do
+            Some((ds, p.txt, set))
+          else None end
+        end
+      _ -> None
+    end
+  end
+
+  pfn definer_chain(t : AstTy) : Option((List(AstTy), String, Option(List(AstNeedsElem)))) do
+    match t do
+      TyArrow(_, _) -> definer_go(false, None, Nil, t)
+      _ -> None
+    end
+  end
+
+  pfn right_needs(t : AstTy) : Bool do
+    match t do
+      TyNeeds(_, _) -> true
+      TyArrow(_, b) -> right_needs(b)
+      _ -> false
+    end
+  end
+
+  pfn fmt_lin(l : AstLinearity) : String do
+    match l do
+      LinUnrestricted -> ""
+      LinLinear -> "linear "
+      LinAffine -> "affine "
+      LinGhost -> "ghost "
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn dom_text(sx : FmtSrc, d : AstTy) : String do
+    match d do
+      TyRefine(inner, Some(n), ELit(AstLitBool(true), _)) ->
+        if blen(n.txt) >= 2 && string_slice(n.txt, 0, 2) == "\$x" do fmt_ty_atom(sx, inner)
+        else "(" ++ fmt_ty(sx, d) ++ ")" end
+      _ -> "(" ++ fmt_ty(sx, d) ++ ")"
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_field(sx : FmtSrc, fld : (AstName, AstTy)) : String do
+    match fld do
+      (n, t) -> n.txt ++ " : " ++ fmt_ty(sx, t)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fmt_arrow(sx : FmtSrc, t : AstTy, a : AstTy, b : AstTy) : String do
+    match definer_chain(t) do
+      Some((doms, p, set)) ->
+        let tail_text = match set do
+          Some(es) -> " needs " ++ show_set(es)
+          None -> ""
+        end
+        string_join(List.map(doms, fn d -> dom_text(sx, d)), " -> ") ++ " -> Bool[" ++ p ++ "]" ++ tail_text
+      None -> fmt_ty_atom(sx, a) ++ " -> " ++ fmt_ty(sx, b)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fmt_refine(sx : FmtSrc, base : AstTy, binder : Option(AstName), pred : AstExpr) : String do
+    match binder do
+      None -> "{ " ++ fmt_ty(sx, base) ++ " | " ++ render(sx, 0, 0, pred) ++ " }"
+      Some(n) ->
+        let short = if n.txt != "_" do "" else
+          match pred do
+            EApp(EVar(p), Cons(EVar(u), Nil), _) -> if u.txt == "_" do p.txt else "" end
+            _ -> ""
+          end
+        end
+        if short != "" do fmt_ty_atom(sx, base) ++ "[" ++ short ++ "]"
+        else "{ " ++ n.txt ++ " : " ++ fmt_ty(sx, base) ++ " | " ++ render(sx, 0, 0, pred) ++ " }" end
+    end
+  end
+
+  doc "A type as source text."
+  @[no_warn_recursion]
+  fn fmt_ty(sx : FmtSrc, t : AstTy) : String do
+    match t do
+      TyCon(n, Nil) -> n.txt
+      TyCon(n, args) -> n.txt ++ "(" ++ fmt_tys(sx, args) ++ ")"
+      TyVar(n) -> n.txt
+      TyArrow(a, b) -> fmt_arrow(sx, t, a, b)
+      TyTuple(ts) -> "(" ++ fmt_tys(sx, ts) ++ ")"
+      TyRecord(flds) -> "{ " ++ string_join(List.map(flds, fn fld -> ty_field(sx, fld)), ", ") ++ " }"
+      TyLinear(LinLinear, inner) -> "linear " ++ fmt_ty(sx, inner)
+      TyLinear(LinAffine, inner) -> "affine " ++ fmt_ty(sx, inner)
+      TyLinear(_, inner) -> fmt_ty(sx, inner)
+      TyScoped(inner) -> "scoped " ++ fmt_ty_atom(sx, inner)
+      TyNeeds(TyArrow(a, b), es) -> fmt_ty(sx, TyArrow(a, b)) ++ " needs " ++ show_set(es)
+      TyNeeds(inner, es) -> "(" ++ fmt_ty(sx, inner) ++ " needs " ++ show_set(es) ++ ")"
+      TyNat(n) -> int_to_string(n)
+      TyNatOp(NatAdd, a, b) -> fmt_ty(sx, a) ++ " + " ++ fmt_ty(sx, b)
+      TyNatOp(NatMul, a, b) -> fmt_ty(sx, a) ++ " * " ++ fmt_ty(sx, b)
+      TyChan(r, p) -> "Chan(" ++ r.txt ++ ", " ++ p.txt ++ ")"
+      TyRefine(base, binder, pred) -> fmt_refine(sx, base, binder, pred)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fmt_ty_atom(sx : FmtSrc, t : AstTy) : String do
+    match t do
+      TyArrow(_, _) -> "(" ++ fmt_ty(sx, t) ++ ")"
+      TyNeeds(TyArrow(a, b), es) -> "(" ++ fmt_ty(sx, TyArrow(a, b)) ++ " needs " ++ show_set(es) ++ ")"
+      _ -> fmt_ty(sx, t)
+    end
+  end
+
+  -- A type argument or tuple element: a capability set there goes in
+  -- parentheses.
+  @[no_warn_recursion]
+  pfn fmt_ty_arg(sx : FmtSrc, t : AstTy) : String do
+    match t do
+      TyNeeds(_, _) -> fmt_ty_atom(sx, t)
+      _ -> fmt_ty(sx, t)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fmt_tys(sx : FmtSrc, ts : List(AstTy)) : String do
+    string_join(List.map(ts, fn t -> fmt_ty_arg(sx, t)), ", ")
+  end
+
+  -- ── patterns ──────────────────────────────────────────────────────────
+
+  pfn span_eq(a : AstSpan, b : AstSpan) : Bool do
+    a.file == b.file && a.start_line == b.start_line && a.start_col == b.start_col
+      && a.end_line == b.end_line && a.end_col == b.end_col
+  end
+
+  -- The parser builds `[a, b]` as `Cons(a, Cons(b, Nil))` whose names all
+  -- carry the span of the whole `[...]`, so the span starts at a `[`.
+  pfn written_as_bracket(sx : FmtSrc, sp : AstSpan) : Bool do
+    sp.start_line >= 1 && sp.start_line <= sx.nlines && sp.start_col >= 0
+      && string_byte_at(line_at(sx, sp.start_line), sp.start_col) == 91
+  end
+
+  pfn list_pat_go(sp : AstSpan, acc : List(AstPattern), p : AstPattern) : Option(List(AstPattern)) do
+    match p do
+      PatCon(n, Nil) -> if n.txt == "Nil" && span_eq(n.span, sp) do Some(List.reverse(acc)) else None end
+      PatCon(n, Cons(hd, Cons(tl, Nil))) ->
+        if n.txt == "Cons" && span_eq(n.span, sp) do list_pat_go(sp, Cons(hd, acc), tl) else None end
+      _ -> None
+    end
+  end
+
+  -- The elements of a pattern written as a list literal.
+  pfn list_pat_elems(sx : FmtSrc, p : AstPattern) : Option(List(AstPattern)) do
+    match p do
+      PatCon(n, _) ->
+        if (n.txt == "Nil" || n.txt == "Cons") && written_as_bracket(sx, n.span) do list_pat_go(n.span, Nil, p)
+        else None end
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pat_field(sx : FmtSrc, fld : (AstName, AstPattern)) : String do
+    match fld do
+      (n, p) ->
+        let ps = fmt_pat(sx, p)
+        if ps == n.txt do n.txt else n.txt ++ ": " ++ ps end
+    end
+  end
+
+  doc "A pattern as source text."
+  @[no_warn_recursion]
+  fn fmt_pat(sx : FmtSrc, p : AstPattern) : String do
+    match list_pat_elems(sx, p) do
+      Some(elems) -> "[" ++ fmt_pats(sx, elems) ++ "]"
+      None ->
+        match p do
+          PatWild(_) -> "_"
+          PatVar(n) -> n.txt
+          PatCon(n, Nil) -> n.txt
+          PatCon(n, args) -> n.txt ++ "(" ++ fmt_pats(sx, args) ++ ")"
+          PatAtom(name, Nil, _) -> ":" ++ name
+          PatAtom(name, args, _) -> ":" ++ name ++ "(" ++ fmt_pats(sx, args) ++ ")"
+          PatTuple(ps, _) -> "(" ++ fmt_pats(sx, ps) ++ ")"
+          PatLit(l, _) -> fmt_lit(l)
+          PatRecord(flds, _) -> "{ " ++ string_join(List.map(flds, fn fld -> pat_field(sx, fld)), ", ") ++ " }"
+          PatAs(PatAs(a, b, c), n, _) -> "(" ++ fmt_pat(sx, PatAs(a, b, c)) ++ ") as " ++ n.txt
+          PatAs(inner, n, _) -> fmt_pat(sx, inner) ++ " as " ++ n.txt
+          PatOr(ps, _) -> string_join(List.map(ps, fn q -> fmt_pat(sx, q)), " | ")
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fmt_pats(sx : FmtSrc, ps : List(AstPattern)) : String do
+    string_join(List.map(ps, fn p -> fmt_pat(sx, p)), ", ")
+  end
+
+  -- A `let` binds a simple pattern; any other was written in parentheses.
+  pfn fmt_let_pat(sx : FmtSrc, p : AstPattern) : String do
+    match p do
+      PatWild(_) -> fmt_pat(sx, p)
+      PatVar(_) -> fmt_pat(sx, p)
+      PatLit(_, _) -> fmt_pat(sx, p)
+      PatRecord(_, _) -> fmt_pat(sx, p)
+      PatTuple(_, _) -> fmt_pat(sx, p)
+      _ ->
+        match list_pat_elems(sx, p) do
+          Some(_) -> fmt_pat(sx, p)
+          None -> "(" ++ fmt_pat(sx, p) ++ ")"
+        end
+    end
+  end
+
+  pfn fmt_param(sx : FmtSrc, p : AstParam) : String do
+    match p.param_ty do
+      None -> fmt_lin(p.param_lin) ++ p.param_name.txt
+      Some(t) -> fmt_lin(p.param_lin) ++ p.param_name.txt ++ " : " ++ fmt_ty(sx, t)
+    end
+  end
+
+  pfn fmt_params(sx : FmtSrc, ps : List(AstParam)) : String do
+    string_join(List.map(ps, fn p -> fmt_param(sx, p)), ", ")
+  end
+
+  -- A lambda's parameter list: `x`, `(a, b)`, `()`.
+  pfn fmt_lam_params(sx : FmtSrc, ps : List(AstParam)) : String do
+    match ps do
+      Nil -> "()"
+      Cons(p, Nil) ->
+        match p.param_ty do
+          None -> p.param_name.txt
+          Some(_) -> "(" ++ fmt_params(sx, ps) ++ ")"
+        end
+      _ -> "(" ++ fmt_params(sx, ps) ++ ")"
+    end
+  end
+
+  -- ── binding levels ────────────────────────────────────────────────────
+  --
+  -- The parser drops parentheses, so the printer puts back every pair the
+  -- grammar needs.  Levels, loosest first: 0 a full expression (if, match,
+  -- fn, assert), 10 a pipe, 20 `||`, 30 `&&`, 40 a comparison, 50 additive,
+  -- 60 multiplicative, 70 unary, 80 an application, 90 an atom.
+
+  -- The level of a binary operator, or -1.
+  pfn infix_level(op : String) : Int do
+    match op do
+      "||" -> 20
+      "&&" -> 30
+      "==" -> 40
+      "!=" -> 40
+      "<" -> 40
+      ">" -> 40
+      "<=" -> 40
+      ">=" -> 40
+      "+" -> 50
+      "-" -> 50
+      "++" -> 50
+      "+." -> 50
+      "-." -> 50
+      "*" -> 60
+      "/" -> 60
+      "%" -> 60
+      "*." -> 60
+      "/." -> 60
+      _ -> -1
+    end
+  end
+
+  type FmtQuant = { q_forall : Bool, q_binder : AstName, q_range : Bool, q_lo : AstExpr, q_hi : AstExpr, q_body : AstExpr }
+
+  -- A bounded `forall` / `exists`, which the tree holds as a call of a
+  -- private name.  For a quantifier over a set, `q_lo` is the set.
+  pfn bounded_view(e : AstExpr) : Option(FmtQuant) do
+    match e do
+      EApp(EVar(f), Cons(lo, Cons(hi, Cons(ELam(Cons(p, Nil), body, _), Nil))), _) ->
+        if f.txt == "\$bounded_forall_range" || f.txt == "\$bounded_exists_range" do
+          Some({ q_forall: f.txt == "\$bounded_forall_range", q_binder: p.param_name, q_range: true, q_lo: lo, q_hi: hi, q_body: body })
+        else None end
+      EApp(EVar(f), Cons(set, Cons(ELam(Cons(p, Nil), body, _), Nil)), _) ->
+        if f.txt == "\$bounded_forall_set" || f.txt == "\$bounded_exists_set" do
+          Some({ q_forall: f.txt == "\$bounded_forall_set", q_binder: p.param_name, q_range: false, q_lo: set, q_hi: set, q_body: body })
+        else None end
+      _ -> None
+    end
+  end
+
+  pfn is_bounded(e : AstExpr) : Bool do
+    match bounded_view(e) do
+      Some(_) -> true
+      None -> false
+    end
+  end
+
+  pfn list_go(e : AstExpr, acc : List(AstExpr)) : Option(List(AstExpr)) do
+    match e do
+      ECon(n, Nil, _) -> if n.txt == "Nil" do Some(List.reverse(acc)) else None end
+      ECon(n, Cons(hd, Cons(tl, Nil)), _) -> if n.txt == "Cons" do list_go(tl, Cons(hd, acc)) else None end
+      _ -> None
+    end
+  end
+
+  -- The elements of `Cons(a, Cons(b, Nil))`, which prints as `[a, b]`.
+  pfn as_list(e : AstExpr) : Option(List(AstExpr)) do
+    match e do
+      ECon(n, Cons(_, Cons(_, Nil)), _) -> if n.txt == "Cons" do list_go(e, Nil) else None end
+      _ -> None
+    end
+  end
+
+  pfn flatten_concat(e : AstExpr, acc : List(AstExpr)) : List(AstExpr) do
+    match e do
+      EApp(EVar(f), Cons(lhs, Cons(rhs, Nil)), _) ->
+        if f.txt == "++" do flatten_concat(lhs, Cons(rhs, acc)) else Cons(e, acc) end
+      _ -> Cons(e, acc)
+    end
+  end
+
+  pfn interp_pairs(segs : List(AstExpr), acc : List((AstExpr, String))) : Option(List((AstExpr, String))) do
+    match segs do
+      Nil -> Some(List.reverse(acc))
+      Cons(EApp(EVar(f), Cons(x, Nil), _), rest) ->
+        if f.txt != "\$to_string" do None
+        else
+          match rest do
+            Cons(ELit(AstLitString(s), _), more) -> interp_pairs(more, Cons((x, s), acc))
+            _ -> interp_pairs(rest, Cons((x, ""), acc))
+          end
+        end
+      _ -> None
+    end
+  end
+
+  -- String interpolation as the parser leaves it: a `++` chain of a string,
+  -- then `$to_string(e)` and string pairs.  The prefix and the pairs.
+  pfn collect_interp(e : AstExpr) : Option((String, List((AstExpr, String)))) do
+    match flatten_concat(e, Nil) do
+      Cons(ELit(AstLitString(prefix), _), rest) ->
+        match interp_pairs(rest, Nil) do
+          Some(parts) -> Some((prefix, parts))
+          None -> None
+        end
+      _ -> None
+    end
+  end
+
+  -- `collect_interp` of a `++` application only.
+  pfn as_interp(e : AstExpr) : Option((String, List((AstExpr, String)))) do
+    match e do
+      EApp(EVar(f), Cons(_, Cons(_, Nil)), _) -> if f.txt == "++" do collect_interp(e) else None end
+      _ -> None
+    end
+  end
+
+  pfn is_some(o : Option(a)) : Bool do
+    match o do
+      Some(_) -> true
+      None -> false
+    end
+  end
+
+  -- A statement form: it means something only as a line of a block.
+  pfn is_stmt_form(e : AstExpr) : Bool do
+    match e do
+      ELet(_, _) -> true
+      ELetFn(_, _, _, _, _) -> true
+      ELetQ(_, _, _, _) -> true
+      ELetStar(_, _, _, _) -> true
+      EBlock(Cons(_, Cons(_, _)), _) -> true
+      _ -> false
+    end
+  end
+
+  pfn starts_lower(t : String) : Bool do
+    let c = if blen(t) > 0 do string_byte_at(t, 0) else 0 end
+    (c >= 97 && c <= 122) || c == 95
+  end
+
+  pfn starts_upper(t : String) : Bool do
+    let c = if blen(t) > 0 do string_byte_at(t, 0) else 0 end
+    c >= 65 && c <= 90
+  end
+
+  pfn plain_lam(p : AstParam, body : AstExpr) : Option((AstPattern, AstExpr)) do
+    match (p.param_ty, p.param_lin) do
+      (None, LinUnrestricted) -> Some((PatVar(p.param_name), body))
+      _ -> None
+    end
+  end
+
+  -- The pattern and body of a lambda the parser built for a list
+  -- comprehension: a plain name is the parameter, any other pattern is one
+  -- `match` on the parameter `__celem`.
+  pfn comp_lambda(e : AstExpr) : Option((AstPattern, AstExpr)) do
+    match e do
+      ELam(Cons(p, Nil), body, _) ->
+        if p.param_name.txt != "__celem" do plain_lam(p, body)
+        else
+          match body do
+            EMatch(EVar(v), Cons(b, Nil), _) ->
+              if v.txt == "__celem" && !is_some(b.branch_guard) do Some((b.branch_pat, b.branch_body))
+              else plain_lam(p, body) end
+            _ -> plain_lam(p, body)
+          end
+        end
+      _ -> None
+    end
+  end
+
+  type FmtComp = { c_body : AstExpr, c_pat : AstPattern, c_src : AstExpr, c_pred : Option(AstExpr) }
+
+  -- A list comprehension.  The parser stores `[e for p in xs, c]` as calls
+  -- of the SINGLE names `List.map` and `List.filter`.  A written
+  -- `List.map(...)` is a field access on `List`, so a name with a dot in it
+  -- marks the comprehension; printed as the call it read back as a
+  -- different program.
+  pfn comprehension(e : AstExpr) : Option(FmtComp) do
+    match e do
+      EApp(EVar(f), Cons(src, Cons(lam, Nil)), _) ->
+        if f.txt != "List.map" do None
+        else
+          match comp_lambda(lam) do
+            None -> None
+            Some((pat, body)) ->
+              match src do
+                EApp(EVar(g), Cons(inner, Cons(flam, Nil)), _) ->
+                  if g.txt != "List.filter" do Some({ c_body: body, c_pat: pat, c_src: src, c_pred: None })
+                  else
+                    match comp_lambda(flam) do
+                      Some((_, pred)) -> Some({ c_body: body, c_pat: pat, c_src: inner, c_pred: Some(pred) })
+                      None -> None
+                    end
+                  end
+                _ -> Some({ c_body: body, c_pat: pat, c_src: src, c_pred: None })
+              end
+          end
+        end
+      _ -> None
+    end
+  end
+
+  -- `spawn(Worker, a, b)` is stored as `ESpawn(ECon(Worker, [a, b], _))`: the
+  -- actor's `init` arguments ride as the constructor's.  A written
+  -- `spawn(Worker(a, b))` is the same tree, so both print in the comma form;
+  -- it is the only one that can spell a lower-case name (`spawn(worker, a)`).
+  pfn spawn_with_args(e : AstExpr) : Option((AstName, List(AstExpr))) do
+    match e do
+      ECon(_, Nil, _) -> None
+      ECon(n, xs, _) -> Some((n, xs))
+      _ -> None
+    end
+  end
+
+  pfn app_level(e : AstExpr, f : AstExpr, xs : List(AstExpr)) : Int do
+    let op = match f do
+      EVar(n) -> n.txt
+      _ -> ""
+    end
+    match xs do
+      Cons(_, Cons(_, Nil)) ->
+        if is_some(as_interp(e)) do 90 else if infix_level(op) >= 0 do infix_level(op) else 80 end end
+      Cons(_, Nil) -> if op == "negate" || op == "not" do 70 else 80 end
+      _ -> 80
+    end
+  end
+
+  -- The binding level of `e` as the renderer prints it.
+  pfn level_of(e : AstExpr) : Int do
+    if is_bounded(e) do 0
+    else
+      match e do
+        EIf(_, _, _, _) -> 0
+        ERestrict(_, _, _) -> 0
+        EMock(_, _, _, _) -> 0
+        EMatch(_, _, _) -> 0
+        ECond(_, _) -> 0
+        ELam(_, _, _) -> 0
+        EAssert(_, _) -> 0
+        EProof(_, _) -> 0
+        EPipe(_, _, _) -> 10
+        EBlock(Cons(x, Nil), _) -> level_of(x)
+        EApp(f, xs, _) -> if is_some(comprehension(e)) do 90 else app_level(e, f, xs) end
+        ECon(_, Nil, _) -> 90
+        ECon(_, _, _) -> if is_some(as_list(e)) do 90 else 80 end
+        _ -> 90
+      end
+    end
+  end
+
+  type FmtHead = HeadFn(AstExpr) | HeadCon(AstName)
+
+  -- A call the renderer prints as `head(args)`: not an operator, an
+  -- interpolation or a list literal, which are the same nodes.
+  pfn plain_call(e : AstExpr) : Option((FmtHead, List(AstExpr))) do
+    if is_bounded(e) || is_some(comprehension(e)) do None
+    else
+      match e do
+        EApp(_, Nil, _) -> None
+        EApp(f, xs, _) -> if app_level(e, f, xs) == 80 do Some((HeadFn(f), xs)) else None end
+        ECon(_, Nil, _) -> None
+        ECon(n, xs, _) -> if is_some(as_list(e)) do None else Some((HeadCon(n), xs)) end
+        _ -> None
+      end
+    end
+  end
+
+  pfn opt_list(o : Option(a)) : List(a) do
+    match o do
+      Some(x) -> Cons(x, Nil)
+      None -> Nil
+    end
+  end
+
+  pfn seconds(xs : List((a, b))) : List(b) do
+    List.map(xs, fn p -> match p do
+      (_, y) -> y
+    end)
+  end
+
+  -- The direct subexpressions of `e`.
+  pfn children(e : AstExpr) : List(AstExpr) do
+    match e do
+      ELit(_, _) -> Nil
+      EVar(_) -> Nil
+      EHole(_, _) -> Nil
+      EResultRef(_) -> Nil
+      EDbg(None, _) -> Nil
+      EDbg(Some(x), _) -> Cons(x, Nil)
+      EApp(f, xs, _) -> Cons(f, xs)
+      ECon(_, xs, _) -> xs
+      ETuple(xs, _) -> xs
+      EAtom(_, xs, _) -> xs
+      EBlock(xs, _) -> xs
+      ELam(_, b, _) -> Cons(b, Nil)
+      ELetFn(_, _, _, b, _) -> Cons(b, Nil)
+      ELet(b, _) -> Cons(b.bind_expr, Nil)
+      EMatch(s, arms, _) -> Cons(s, List.flat_map(arms, fn a -> List.append(opt_list(a.branch_guard), Cons(a.branch_body, Nil))))
+      ERecord(fs, _) -> seconds(fs)
+      ERecordUpdate(b, fs, _) -> Cons(b, seconds(fs))
+      EField(x, _, _) -> Cons(x, Nil)
+      EAnnot(x, _, _) -> Cons(x, Nil)
+      ESpawn(x, _) -> Cons(x, Nil)
+      EAssert(x, _) -> Cons(x, Nil)
+      ESigil(_, x, _) -> Cons(x, Nil)
+      ERefineMsg(x, _, _) -> Cons(x, Nil)
+      EProof(p, _) -> MarchAst.proof_children(p)
+      EIf(c, t, f, _) -> Cons(c, Cons(t, Cons(f, Nil)))
+      ERestrict(es, b, _) -> List.append(es, Cons(b, Nil))
+      EMock(es, h, b, _) -> List.append(es, Cons(h, Cons(b, Nil)))
+      ECond(arms, _) -> List.flat_map(arms, fn a -> match a do
+        (c, b) -> Cons(c, Cons(b, Nil))
+      end)
+      EPipe(a, b, _) -> Cons(a, Cons(b, Nil))
+      ESend(a, b, _) -> Cons(a, Cons(b, Nil))
+      ELetQ(_, r, c, _) -> Cons(r, Cons(c, Nil))
+      ELetStar(_, r, c, _) -> Cons(r, Cons(c, Nil))
+    end
+  end
+
+  -- `e` holds, somewhere inside, a construct that only prints across lines.
+  @[no_warn_recursion]
+  pfn needs_break(e : AstExpr) : Bool do
+    match e do
+      EMatch(_, _, _) -> true
+      ECond(_, _) -> true
+      ELet(_, _) -> true
+      ELetFn(_, _, _, _, _) -> true
+      ELetQ(_, _, _, _) -> true
+      ELetStar(_, _, _, _) -> true
+      EProof(_, _) -> true
+      EBlock(Cons(_, Cons(_, _)), _) -> true
+      _ -> any(children(e), fn c -> needs_break(c))
+    end
+  end
+
+  pfn sigil_is_multiline(content : AstExpr) : Bool do
+    match content do
+      ELit(AstLitString(s), _) -> has_byte(s, 10)
+      _ ->
+        match collect_interp(content) do
+          Some((prefix, parts)) -> has_byte(prefix, 10) || any(seconds(parts), fn s -> has_byte(s, 10))
+          None -> false
+        end
+    end
+  end
+
+  pfn last_of(xs : List(a)) : Option(a) do
+    match xs do
+      Nil -> None
+      Cons(x, Nil) -> Some(x)
+      Cons(_, rest) -> last_of(rest)
+    end
+  end
+
+  -- `e` is printed on several lines.
+  @[no_warn_recursion]
+  pfn is_multiline(e : AstExpr) : Bool do
+    if needs_break(e) do true
+    else
+      match e do
+        ESigil(_, content, _) -> sigil_is_multiline(content)
+        ELam(_, body, _) -> is_multiline(body)
+        _ ->
+          match plain_call(e) do
+            Some((_, xs)) -> trailing_multiline(xs)
+            None -> false
+          end
+      end
+    end
+  end
+
+  -- The last argument, through any chain of calls in last position, is a
+  -- lambda whose body needs several lines.
+  @[no_warn_recursion]
+  pfn trailing_multiline(xs : List(AstExpr)) : Bool do
+    match last_of(xs) do
+      None -> false
+      Some(ELam(_, body, _)) -> is_multiline(body)
+      Some(other) ->
+        match plain_call(other) do
+          Some((_, inner)) -> trailing_multiline(inner)
+          None -> false
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn lets_then_last(es : List(AstExpr)) : Bool do
+    match es do
+      Cons(x, Nil) -> lets_only_body(x)
+      Cons(ELet(_, _), rest) -> lets_then_last(rest)
+      _ -> false
+    end
+  end
+
+  -- A lambda body of `let` bindings before a final expression: the only
+  -- shape `fn x ->` may continue with on the following lines.
+  @[no_warn_recursion]
+  pfn lets_only_body(e : AstExpr) : Bool do
+    match e do
+      EBlock(Nil, _) -> false
+      EBlock(Cons(x, Nil), _) -> true
+      EBlock(es, _) -> lets_then_last(es)
+      ELetQ(_, _, c, _) -> lets_only_body(c)
+      ELetStar(_, _, c, _) -> lets_only_body(c)
+      ELet(_, _) -> false
+      ELetFn(_, _, _, _, _) -> false
+      _ -> true
+    end
+  end
+
+  -- The span of a block statement; none for the two nodes without one.
+  pfn stmt_span(e : AstExpr) : Option(AstSpan) do
+    match e do
+      ELit(_, s) -> Some(s)
+      EVar(_) -> None
+      EApp(_, _, s) -> Some(s)
+      ECon(_, _, s) -> Some(s)
+      ELam(_, _, s) -> Some(s)
+      EBlock(_, s) -> Some(s)
+      ELet(_, s) -> Some(s)
+      EMatch(_, _, s) -> Some(s)
+      ETuple(_, s) -> Some(s)
+      ERecord(_, s) -> Some(s)
+      ERecordUpdate(_, _, s) -> Some(s)
+      EField(_, _, s) -> Some(s)
+      EIf(_, _, _, s) -> Some(s)
+      ERestrict(_, _, s) -> Some(s)
+      EMock(_, _, _, s) -> Some(s)
+      ECond(_, s) -> Some(s)
+      EPipe(_, _, s) -> Some(s)
+      EAnnot(_, _, s) -> Some(s)
+      EHole(_, s) -> Some(s)
+      EAtom(_, _, s) -> Some(s)
+      ESend(_, _, s) -> Some(s)
+      ESpawn(_, s) -> Some(s)
+      EResultRef(_) -> None
+      EDbg(_, s) -> Some(s)
+      ELetFn(_, _, _, _, s) -> Some(s)
+      ELetQ(_, _, _, s) -> Some(s)
+      ELetStar(_, _, _, s) -> Some(s)
+      EAssert(_, s) -> Some(s)
+      ESigil(_, _, s) -> Some(s)
+      EProof(_, s) -> Some(s)
+      ERefineMsg(_, _, s) -> Some(s)
+    end
+  end
+
+  -- ── expressions on one line ───────────────────────────────────────────
+  --
+  -- `render(sx, ind, lvl, e)` is `e` as text for a position that needs
+  -- binding level `lvl`, in parentheses when `e` binds looser.  The text
+  -- starts on a line indented `ind` levels.  A construct that must span
+  -- lines is written by the block emitters at that indentation (`sub_text`),
+  -- so its later lines carry their full indentation and the text can be
+  -- dropped into any line.
+
+  @[no_warn_recursion]
+  pfn render(sx : FmtSrc, ind : Int, lvl : Int, e : AstExpr) : String do
+    let s = render_raw(sx, ind, e)
+    if level_of(e) < lvl do "(" ++ s ++ ")" else s end
+  end
+
+  @[no_warn_recursion]
+  pfn render_args(sx : FmtSrc, ind : Int, lvl : Int, xs : List(AstExpr)) : String do
+    string_join(List.map(xs, fn x -> render(sx, ind, lvl, x)), ", ")
+  end
+
+  -- A statement form as a `do ... end` block.
+  @[no_warn_recursion]
+  pfn do_block(sx : FmtSrc, ind : Int, e : AstExpr) : String do
+    sub_text(ind, line(emit_body(sx, ind + 1, line(Nil, ind, "do"), e), ind, "end"))
+  end
+
+  -- A callee.  A bare constructor keeps its parentheses, or `(Foo)(x)`
+  -- would come back as the constructor application `Foo(x)`.
+  @[no_warn_recursion]
+  pfn callee(sx : FmtSrc, ind : Int, f : AstExpr) : String do
+    match f do
+      ECon(n, Nil, _) -> "(" ++ n.txt ++ ")"
+      _ -> render(sx, ind, 90, f)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn call_head(sx : FmtSrc, ind : Int, h : FmtHead) : String do
+    match h do
+      HeadFn(f) -> callee(sx, ind, f)
+      HeadCon(n) -> n.txt
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn interp_part(sx : FmtSrc, ind : Int, triple : Bool, part : (AstExpr, String)) : String do
+    match part do
+      (x, seg) -> "\${" ++ render(sx, ind, 0, x) ++ "}" ++ (if triple do escape_triple(seg) else escape_string(seg) end)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn render_interp(sx : FmtSrc, ind : Int, prefix : String, parts : List((AstExpr, String))) : String do
+    let segs = Cons(prefix, seconds(parts))
+    let last = match last_of(segs) do
+      Some(s) -> s
+      None -> ""
+    end
+    let triple = any(segs, fn s -> has_byte(s, 10))
+      && all(segs, fn s -> !(string_contains(s, triple_quote()) || string_contains(s, "\\\$")))
+      && !(blen(last) > 0 && last_byte(last) == 34)
+    let quote = if triple do triple_quote() else "\"" end
+    quote ++ (if triple do escape_triple(prefix) else escape_string(prefix) end)
+      ++ string_join(List.map(parts, fn p -> interp_part(sx, ind, triple, p)), "") ++ quote
+  end
+
+  @[no_warn_recursion]
+  pfn render_app(sx : FmtSrc, ind : Int, e : AstExpr, f : AstExpr, xs : List(AstExpr)) : String do
+    let op = match f do
+      EVar(n) -> n.txt
+      _ -> ""
+    end
+    let call = fn ->
+      match comprehension(e) do
+        None -> callee(sx, ind, f) ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")"
+        Some(c) ->
+          let top = "[" ++ render(sx, ind, 0, c.c_body) ++ " for " ++ fmt_pat(sx, c.c_pat) ++ " in "
+            ++ render(sx, ind, 0, c.c_src)
+          match c.c_pred do
+            None -> top ++ "]"
+            Some(pred) -> top ++ ", " ++ render(sx, ind, 0, pred) ++ "]"
+          end
+      end
+    match as_interp(e) do
+      Some((prefix, parts)) -> render_interp(sx, ind, prefix, parts)
+      None ->
+        match xs do
+          Cons(a, Cons(b, Nil)) ->
+            let p = infix_level(op)
+            if p < 0 do call()
+            else
+              -- A comparison does not associate: `(a == b) == c` keeps its
+              -- parentheses.
+              let lp = if p == 40 do p + 1 else p end
+              render(sx, ind, lp, a) ++ " " ++ op ++ " " ++ render(sx, ind, p + 1, b)
+            end
+          Cons(x, Nil) ->
+            if op == "negate" do
+              -- `-(-x)` must not print as `--x`, a comment.
+              let s = render(sx, ind, 70, x)
+              if string_byte_at(s, 0) == 45 do "-(" ++ s ++ ")" else "-" ++ s end
+            else if op == "not" do "!" ++ render(sx, ind, 70, x)
+            else call() end end
+          _ -> call()
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn record_field(sx : FmtSrc, ind : Int, fld : (AstName, AstExpr)) : String do
+    match fld do
+      (n, x) -> n.txt ++ ": " ++ render(sx, ind, 0, x)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn record_fields(sx : FmtSrc, ind : Int, flds : List((AstName, AstExpr))) : String do
+    string_join(List.map(flds, fn fld -> record_field(sx, ind, fld)), ", ")
+  end
+
+  @[no_warn_recursion]
+  pfn render_raw(sx : FmtSrc, ind : Int, e : AstExpr) : String do
+    match bounded_view(e) do
+      Some(q) ->
+        let domain = if q.q_range do render(sx, ind, 50, q.q_lo) ++ ".." ++ render(sx, ind, 50, q.q_hi)
+                     else render(sx, ind, 0, q.q_lo) end
+        (if q.q_forall do "forall " else "exists " end) ++ q.q_binder.txt ++ " in " ++ domain ++ ", "
+          ++ render(sx, ind, 0, q.q_body)
+      None ->
+        match e do
+          ELit(l, _) -> fmt_lit(l)
+          EVar(n) -> n.txt
+          ECon(n, xs, _) ->
+            match as_list(e) do
+              Some(es) -> "[" ++ render_args(sx, ind, 0, es) ++ "]"
+              None ->
+                match xs do
+                  Nil -> if n.txt == "Nil" do "[]" else n.txt end
+                  _ -> n.txt ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")"
+                end
+            end
+          EApp(f, xs, _) -> render_app(sx, ind, e, f, xs)
+          ELam(params, body, _) ->
+            if is_stmt_form(body) do "fn " ++ fmt_lam_params(sx, params) ++ " -> " ++ do_block(sx, ind, body)
+            else "fn " ++ fmt_lam_params(sx, params) ++ " -> " ++ render(sx, ind, 0, body) end
+          EBlock(Nil, _) -> ""
+          EBlock(Cons(x, Nil), _) -> render_raw(sx, ind, x)
+          EBlock(_, _) -> do_block(sx, ind, e)
+          ELet(_, _) -> do_block(sx, ind, e)
+          ELetFn(_, _, _, _, _) -> do_block(sx, ind, e)
+          ELetQ(_, _, _, _) -> do_block(sx, ind, e)
+          ELetStar(_, _, _, _) -> do_block(sx, ind, e)
+          EMatch(subj, arms, _) -> sub_text(ind, emit_match(sx, ind, Nil, subj, arms))
+          ECond(arms, _) -> sub_text(ind, emit_cond(sx, ind, Nil, arms))
+          ETuple(xs, _) -> "(" ++ render_args(sx, ind, 0, xs) ++ ")"
+          ERecord(flds, _) -> "{ " ++ record_fields(sx, ind, flds) ++ " }"
+          ERecordUpdate(b, flds, _) -> "{ " ++ render(sx, ind, 10, b) ++ " with " ++ record_fields(sx, ind, flds) ++ " }"
+          EField(x, n, _) -> render(sx, ind, 90, x) ++ "." ++ n.txt
+          EIf(c, t, f, _) ->
+            if needs_break(c) || needs_break(t) || needs_break(f) do sub_text(ind, emit_if_lines(sx, ind, Nil, c, t, f))
+            else "if " ++ render(sx, ind, 10, c) ++ " do " ++ render(sx, ind, 0, t) ++ " else " ++ render(sx, ind, 0, f) ++ " end" end
+          ERestrict(es, b, _) ->
+            if needs_break(b) || any(es, fn x -> needs_break(x)) do sub_text(ind, emit_restrict_lines(sx, ind, Nil, es, b))
+            else "restrict " ++ render_args(sx, ind, 10, es) ++ " do " ++ render(sx, ind, 0, b) ++ " end" end
+          EMock(es, h, b, _) ->
+            if needs_break(b) || needs_break(h) || any(es, fn x -> needs_break(x)) do
+              sub_text(ind, emit_mock_lines(sx, ind, Nil, es, h, b))
+            else
+              "mock " ++ render_args(sx, ind, 10, es) ++ " with " ++ render(sx, ind, 10, h) ++ " do "
+                ++ render(sx, ind, 0, b) ++ " end"
+            end
+          EPipe(a, b, _) -> render(sx, ind, 10, a) ++ " |> " ++ render(sx, ind, 20, b)
+          EAnnot(x, t, _) -> "(" ++ render(sx, ind, 10, x) ++ " : " ++ fmt_ty(sx, t) ++ ")"
+          EHole(None, _) -> "?"
+          EHole(Some(n), _) -> "?" ++ n.txt
+          EAtom(name, Nil, _) -> ":" ++ name
+          EAtom(name, xs, _) -> ":" ++ name ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")"
+          ESend(target, msg, _) -> "send(" ++ render(sx, ind, 0, target) ++ ", " ++ render(sx, ind, 0, msg) ++ ")"
+          ESpawn(a, _) ->
+            match spawn_with_args(a) do
+              Some((n, xs)) -> "spawn(" ++ n.txt ++ ", " ++ render_args(sx, ind, 0, xs) ++ ")"
+              None -> "spawn(" ++ render(sx, ind, 0, a) ++ ")"
+            end
+          EResultRef(None) -> "v"
+          EResultRef(Some(n)) -> "v(" ++ int_to_string(n) ++ ")"
+          EDbg(None, _) -> "dbg()"
+          EDbg(Some(x), _) -> "dbg(" ++ render(sx, ind, 0, x) ++ ")"
+          EAssert(x, _) -> "assert " ++ render(sx, ind, 0, x)
+          EProof(_, _) -> sub_text(ind, emit_stmt(sx, ind, Nil, e))
+          ESigil(name, content, _) -> "~" ++ name ++ render(sx, ind, 90, content)
+          ERefineMsg(inner, msg, _) -> render(sx, ind, 0, inner) ++ " else " ++ fmt_lit(AstLitString(msg))
+        end
+    end
+  end
+
+  doc "An expression with nothing around it: a full expression at indentation 0."
+  fn expr_inline(sx : FmtSrc, e : AstExpr) : String do render(sx, 0, 0, e) end
+
+  -- `e` breaks across lines at this indentation.
+  @[no_warn_recursion]
+  pfn should_break(sx : FmtSrc, ind : Int, e : AstExpr) : Bool do
+    is_multiline(e) || blen(render(sx, ind, 0, e)) + ind * 2 > 80
+  end
+
+  -- ── statements ────────────────────────────────────────────────────────
+
+  @[no_warn_recursion]
+  pfn ty_suffix(sx : FmtSrc, t : Option(AstTy)) : String do
+    match t do
+      None -> ""
+      Some(ty) -> " : " ++ fmt_ty(sx, ty)
+    end
+  end
+
+  -- `e` is a call whose last argument ends in a lambda that needs lines.
+  pfn trailing_call(e : AstExpr) : Option((FmtHead, List(AstExpr))) do
+    match plain_call(e) do
+      Some((h, xs)) -> if trailing_multiline(xs) do Some((h, xs)) else None end
+      None -> None
+    end
+  end
+
+  pfn is_cons2(e : AstExpr) : Bool do
+    match e do
+      ECon(n, Cons(_, Cons(_, Nil)), _) -> n.txt == "Cons"
+      _ -> false
+    end
+  end
+
+  pfn is_record(e : AstExpr) : Bool do
+    match e do
+      ERecord(Cons(_, _), _) -> true
+      _ -> false
+    end
+  end
+
+  -- `e` as one or more statements at this indentation.
+  @[no_warn_recursion]
+  pfn emit_stmt(sx : FmtSrc, ind : Int, out : List(String), e : AstExpr) : List(String) do
+    match e do
+      EBlock(Nil, _) -> out
+      EBlock(Cons(x, Nil), _) -> emit_stmt(sx, ind, out, x)
+      -- A block inside a block keeps its own scope.
+      EBlock(_, _) -> line(emit_body(sx, ind + 1, line(out, ind, "do"), e), ind, "end")
+      ELet(b, _) ->
+        -- `linear let x`, not `let linear x`, which does not parse.
+        let lhs = fmt_lin(b.bind_lin) ++ "let " ++ fmt_let_pat(sx, b.bind_pat) ++ ty_suffix(sx, b.bind_ty)
+        if is_stmt_form(b.bind_expr) do
+          line(emit_body(sx, ind + 1, line(out, ind, lhs ++ " = do"), b.bind_expr), ind, "end")
+        else if should_break(sx, ind + 1, b.bind_expr) do
+          emit_stmt(sx, ind + 1, line(out, ind, lhs ++ " ="), b.bind_expr)
+        else line(out, ind, lhs ++ " = " ++ render(sx, ind, 0, b.bind_expr)) end end
+      EMatch(subj, arms, _) -> emit_match(sx, ind, out, subj, arms)
+      ECond(arms, _) -> emit_cond(sx, ind, out, arms)
+      EIf(c, t, f, _) -> emit_if(sx, ind, out, c, t, f)
+      ERestrict(es, b, _) -> emit_restrict(sx, ind, out, es, b)
+      EMock(es, h, b, _) -> emit_mock_lines(sx, ind, out, es, h, b)
+      EPipe(_, _, _) -> emit_pipe_chain(sx, ind, out, e)
+      ELetFn(name, ps, ret, body, _) ->
+        let top = "fn " ++ name.txt ++ "(" ++ fmt_params(sx, ps) ++ ")" ++ ty_suffix(sx, ret) ++ " do"
+        line(emit_body(sx, ind + 1, line(out, ind, top), body), ind, "end")
+      ELetQ(p, r, cont, _) -> emit_body(sx, ind, emit_bind_line(sx, ind, out, "let? " ++ fmt_let_pat(sx, p), r), cont)
+      ELetStar(p, r, cont, _) -> emit_body(sx, ind, emit_bind_line(sx, ind, out, "let* " ++ fmt_let_pat(sx, p), r), cont)
+      ESigil(name, content, _) ->
+        if sigil_is_multiline(content) do emit_sigil_multiline(sx, ind, out, name, content)
+        else emit_wide(sx, ind, out, "", e) end
+      ELam(params, body, _) ->
+        if !is_multiline(body) do emit_wide(sx, ind, out, "", e)
+        else if lets_only_body(body) do
+          emit_body(sx, ind + 1, line(out, ind, "fn " ++ fmt_lam_params(sx, params) ++ " ->"), body)
+        else line(out, ind, render(sx, ind, 0, e)) end end
+      EProof(p, _) -> emit_proof(sx, ind, out, p)
+      _ ->
+        match trailing_call(e) do
+          Some((h, xs)) -> emit_call_multiline(sx, ind, out, "", call_head(sx, ind, h), xs)
+          None ->
+            -- A list or record literal too wide for the line breaks one
+            -- element (field) per line.
+            if (is_some(as_list(e)) || is_record(e)) && should_break(sx, ind, e) do
+              emit_literal_multiline(sx, ind, out, "", e)
+            else emit_wide(sx, ind, out, "", e) end
+        end
+    end
+  end
+
+  pfn concat_spine(e : AstExpr, acc : List(AstExpr)) : (AstExpr, List(AstExpr)) do
+    match e do
+      EApp(EVar(f), Cons(l, Cons(r, Nil)), _) ->
+        if f.txt == "++" do concat_spine(l, Cons(r, acc)) else (e, acc) end
+      _ -> (e, acc)
+    end
+  end
+
+  pfn is_concat(e : AstExpr) : Bool do
+    match e do
+      EApp(EVar(f), Cons(_, Cons(_, Nil)), _) -> f.txt == "++"
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn spine_lines(sx : FmtSrc, ind : Int, out : List(String), suffix : String, segs : List(AstExpr)) : List(String) do
+    match segs do
+      Nil -> out
+      Cons(seg, Nil) -> line(out, ind, render(sx, ind, 60, seg) ++ suffix)
+      Cons(seg, rest) -> spine_lines(sx, ind, line(out, ind, render(sx, ind, 60, seg) ++ " ++"), suffix, rest)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn wide_args(sx : FmtSrc, ind : Int, out : List(String), xs : List(AstExpr)) : List(String) do
+    match xs do
+      Nil -> out
+      Cons(a, Nil) -> emit_wide(sx, ind, out, "", a)
+      Cons(a, rest) -> wide_args(sx, ind, emit_wide(sx, ind, out, ",", a), rest)
+    end
+  end
+
+  -- `e` then `suffix` on a line, broken when it does not fit in 80 columns:
+  -- a call one argument per line, a `++` chain one operand per line, a list
+  -- or record literal one element per line.
+  @[no_warn_recursion]
+  pfn emit_wide(sx : FmtSrc, ind : Int, out : List(String), suffix : String, e : AstExpr) : List(String) do
+    let s = render(sx, ind, 0, e)
+    if is_multiline(e) || blen(s) + blen(suffix) + ind * 2 <= 80 do line(out, ind, s ++ suffix)
+    else if is_some(as_list(e)) || is_record(e) do emit_literal_multiline(sx, ind, out, suffix, e)
+    else if is_concat(e) && !is_some(collect_interp(e)) do
+      -- `++` associates to the left: the chain is its left spine.
+      match concat_spine(e, Nil) do
+        (first, rest) -> spine_lines(sx, ind, line(out, ind, render(sx, ind, 50, first) ++ " ++"), suffix, rest)
+      end
+    else
+      match plain_call(e) do
+        Some((h, xs)) ->
+          if trailing_multiline(xs) do line(out, ind, s ++ suffix)
+          else line(wide_args(sx, ind + 1, line(out, ind, call_head(sx, ind, h) ++ "("), xs), ind, ")" ++ suffix) end
+        None -> line(out, ind, s ++ suffix)
+      end
+    end end end
+  end
+
+  -- `kw = r` for a `let?` / `let*`, breaking after `=` when `r` does not fit.
+  @[no_warn_recursion]
+  pfn emit_bind_line(sx : FmtSrc, ind : Int, out : List(String), kw : String, r : AstExpr) : List(String) do
+    if should_break(sx, ind + 1, r) do emit_stmt(sx, ind + 1, line(out, ind, kw ++ " ="), r)
+    else line(out, ind, kw ++ " = " ++ render(sx, ind, 0, r)) end
+  end
+
+  @[no_warn_recursion]
+  pfn emit_stmts(sx : FmtSrc, ind : Int, out : List(String), es : List(AstExpr)) : List(String) do
+    match es do
+      Nil -> out
+      Cons(e, rest) -> emit_stmts(sx, ind, emit_stmt(sx, ind, out, e), rest)
+    end
+  end
+
+  pfn is_call(e : AstExpr) : Bool do
+    match e do
+      EApp(_, _, _) -> true
+      ECon(_, _, _) -> true
+      EVar(_) -> true
+      _ -> false
+    end
+  end
+
+  -- A calc term that is a comparison or a Boolean connective gets
+  -- parentheses: steps are read at the additive level.
+  @[no_warn_recursion]
+  pfn calc_operand(sx : FmtSrc, ind : Int, e : AstExpr) : String do
+    let op = match e do
+      EApp(EVar(f), Cons(_, Cons(_, Nil)), _) -> f.txt
+      _ -> ""
+    end
+    let lv = infix_level(op)
+    if lv == 20 || lv == 30 || lv == 40 do "(" ++ render(sx, ind, 0, e) ++ ")" else render(sx, ind, 0, e) end
+  end
+
+  @[no_warn_recursion]
+  pfn with_hint(sx : FmtSrc, ind : Int, out : List(String), prefix : String, hs : List(AstExpr)) : List(String) do
+    match hs do
+      Nil -> line(out, ind, prefix)
+      Cons(h, Nil) ->
+        if is_call(h) && !is_multiline(h) do line(out, ind, prefix ++ " by " ++ render(sx, ind, 0, h))
+        else line(emit_stmts(sx, ind + 1, line(out, ind, prefix ++ " by do"), hs), ind, "end") end
+      _ -> line(emit_stmts(sx, ind + 1, line(out, ind, prefix ++ " by do"), hs), ind, "end")
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn calc_steps(sx : FmtSrc, ind : Int, out : List(String), steps : List(AstCalcStep)) : List(String) do
+    match steps do
+      Nil -> out
+      Cons(s, rest) ->
+        calc_steps(sx, ind, with_hint(sx, ind, out, s.cs_op ++ " " ++ calc_operand(sx, ind, s.cs_rhs), s.cs_hint), rest)
+    end
+  end
+
+  -- A proof statement, one construct per line so it parses again.
+  @[no_warn_recursion]
+  pfn emit_proof(sx : FmtSrc, ind : Int, out : List(String), p : AstProof) : List(String) do
+    match p do
+      PAssertBy(e, hs) -> with_hint(sx, ind, out, "assert " ++ render(sx, ind, 0, e), hs)
+      PExistsBy(e, witness) ->
+        line(out, ind, "assert " ++ render(sx, ind, 0, e) ++ " by witness = " ++ render(sx, ind, 0, witness))
+      PReveal(f) -> line(out, ind, "reveal " ++ render(sx, ind, 0, f))
+      PWithFuel(f, n, body) ->
+        let top = "with fuel(" ++ render(sx, ind, 0, f) ++ ", " ++ int_to_string(n) ++ ") do"
+        line(emit_stmts(sx, ind + 1, line(out, ind, top), body), ind, "end")
+      PCalc(e0, steps) ->
+        let out1 = line(line(out, ind, "calc do"), ind + 1, calc_operand(sx, ind + 1, e0))
+        line(calc_steps(sx, ind + 1, out1, steps), ind, "end")
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn literal_elem(sx : FmtSrc, ind : Int, out : List(String), sfx : String, el : AstExpr) : List(String) do
+    if (is_some(as_list(el)) || is_record(el)) && should_break(sx, ind, el) do emit_literal_multiline(sx, ind, out, sfx, el)
+    else emit_wide(sx, ind, out, sfx, el) end
+  end
+
+  @[no_warn_recursion]
+  pfn literal_elems(sx : FmtSrc, ind : Int, out : List(String), elems : List(AstExpr)) : List(String) do
+    match elems do
+      Nil -> out
+      Cons(el, Nil) -> literal_elem(sx, ind, out, "", el)
+      Cons(el, rest) -> literal_elems(sx, ind, literal_elem(sx, ind, out, ",", el), rest)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn inner_fields(sx : FmtSrc, ind : Int, out : List(String), flds : List((AstName, AstExpr))) : List(String) do
+    match flds do
+      Nil -> out
+      Cons((n, x), rest) ->
+        let sfx = if is_empty(rest) do "" else "," end
+        inner_fields(sx, ind, line(out, ind, n.txt ++ ": " ++ render(sx, ind, 0, x) ++ sfx), rest)
+    end
+  end
+
+  -- The fields of a broken record literal, at indentation `ind`.
+  @[no_warn_recursion]
+  pfn literal_fields(sx : FmtSrc, ind : Int, out : List(String), flds : List((AstName, AstExpr))) : List(String) do
+    match flds do
+      Nil -> out
+      Cons((n, x), rest) ->
+        let sfx = if is_empty(rest) do "" else "," end
+        let top = n.txt ++ ": "
+        let s = render(sx, ind, 0, x)
+        -- The width counts the field name and the trailing comma.
+        let nested = (is_cons2(x) || is_record(x)) && !is_multiline(x)
+          && blen(top) + blen(s) + blen(sfx) + ind * 2 > 80
+        let out1 = if !nested do line(out, ind, top ++ s ++ sfx)
+          else
+            match x do
+              ERecord(inner, _) -> line(inner_fields(sx, ind + 1, line(out, ind, top ++ "{"), inner), ind, "}" ++ sfx)
+              _ ->
+                let elems = match list_go(x, Nil) do
+                  Some(es) -> es
+                  None -> Nil
+                end
+                line(literal_elems(sx, ind + 1, line(out, ind, top ++ "["), elems), ind, "]" ++ sfx)
+            end
+          end
+        literal_fields(sx, ind, out1, rest)
+    end
+  end
+
+  -- A list or record literal across lines, `suffix` after its closing
+  -- bracket.  An element that fits stays on one line.
+  @[no_warn_recursion]
+  pfn emit_literal_multiline(sx : FmtSrc, ind : Int, out : List(String), suffix : String, e : AstExpr) : List(String) do
+    match e do
+      ERecord(flds, _) -> line(literal_fields(sx, ind + 1, line(out, ind, "{"), flds), ind, "}" ++ suffix)
+      _ ->
+        let elems = match list_go(e, Nil) do
+          Some(es) -> es
+          None -> Nil
+        end
+        line(literal_elems(sx, ind + 1, line(out, ind, "["), elems), ind, "]" ++ suffix)
+    end
+  end
+
+  pfn split_last(xs : List(a), acc : List(a)) : Option((List(a), a)) do
+    match xs do
+      Nil -> None
+      Cons(x, Nil) -> Some((List.reverse(acc), x))
+      Cons(x, rest) -> split_last(rest, Cons(x, acc))
+    end
+  end
+
+  -- The head line of a call that ends in a lambda needing lines, through any
+  -- chain of calls in last position: the text, the lambda's body, and how
+  -- many parentheses to close.
+  @[no_warn_recursion]
+  pfn call_walk(sx : FmtSrc, ind : Int, sofar : String, callee_text : String, xs : List(AstExpr)) : (String, AstExpr, Int) do
+    match split_last(xs, Nil) do
+      None -> panic("format: a call with no arguments has no trailing lambda")
+      Some((firsts, last)) ->
+        let sep = if is_empty(firsts) do "" else ", " end
+        let short = render_args(sx, ind, 0, firsts)
+        -- Leading arguments too wide for the head line break as they would
+        -- on a line of their own.
+        let args_s = if blen(sofar) + blen(callee_text) + blen(short) + 2 * ind <= 80 do short
+          else string_join(List.map(firsts, fn a -> wide_text(sx, ind, 0, 0, a)), ", ") end
+        match last do
+          ELam(params, body, _) ->
+            (sofar ++ callee_text ++ "(" ++ args_s ++ sep ++ "fn " ++ fmt_lam_params(sx, params) ++ " ->", body, 1)
+          _ ->
+            match plain_call(last) do
+              Some((h, nested)) ->
+                match call_walk(sx, ind, sofar ++ callee_text ++ "(" ++ args_s ++ sep, call_head(sx, ind, h), nested) do
+                  (text, body, depth) -> (text, body, depth + 1)
+                end
+              None -> panic("format: a call with no trailing lambda")
+            end
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn emit_call_multiline(sx : FmtSrc, ind : Int, out : List(String), prefix : String, callee_text : String, xs : List(AstExpr)) : List(String) do
+    match call_walk(sx, ind, prefix, callee_text, xs) do
+      (text, body, depth) -> line(emit_body(sx, ind + 1, line(out, ind, text), body), ind, string_repeat(")", depth))
+    end
+  end
+
+  -- `e` for a place on the current line that needs level `lvl`, `extra`
+  -- columns of the line being taken: `render` when it fits, else the
+  -- `emit_wide` layout.
+  @[no_warn_recursion]
+  pfn wide_text(sx : FmtSrc, ind : Int, extra : Int, lvl : Int, e : AstExpr) : String do
+    let s = render(sx, ind, lvl, e)
+    if is_multiline(e) || level_of(e) < lvl || blen(s) + extra + 2 * ind <= 80 do s
+    else sub_text(ind, emit_wide(sx, ind, Nil, "", e)) end
+  end
+
+  @[no_warn_recursion]
+  pfn body_go(sx : FmtSrc, ind : Int, out : List(String), prev : Option(AstSpan), es : List(AstExpr)) : List(String) do
+    match es do
+      Nil -> out
+      Cons(e, rest) ->
+        let sp = stmt_span(e)
+        -- A blank line between two statements in the source stays.
+        let gap = match prev do
+          Some(p) ->
+            match sp do
+              Some(s) -> blank_between(sx, p.end_line, s.start_line)
+              None -> false
+            end
+          None -> false
+        end
+        body_go(sx, ind, emit_stmt(sx, ind, if gap do nl(out) else out end, e), sp, rest)
+    end
+  end
+
+  -- The body of a function or a match arm: a block's statements, or one.
+  @[no_warn_recursion]
+  pfn emit_body(sx : FmtSrc, ind : Int, out : List(String), body : AstExpr) : List(String) do
+    match body do
+      EBlock(es, _) -> body_go(sx, ind, out, None, es)
+      _ -> emit_stmt(sx, ind, out, body)
+    end
+  end
+
+  -- One arm: `pattern -> body`, or `pattern -> do ... end` when the body
+  -- does not fit on the line.
+  @[no_warn_recursion]
+  pfn emit_arm(sx : FmtSrc, ind : Int, out : List(String), top : String, body : AstExpr) : List(String) do
+    if should_break(sx, ind + 1, body) do line(emit_body(sx, ind + 1, line(out, ind, top ++ " -> do"), body), ind, "end")
+    else line(out, ind, top ++ " -> " ++ render(sx, ind, 0, body)) end
+  end
+
+  @[no_warn_recursion]
+  pfn match_arms(sx : FmtSrc, ind : Int, out : List(String), arms : List(AstBranch)) : List(String) do
+    match arms do
+      Nil -> out
+      Cons(arm, rest) ->
+        let guard = match arm.branch_guard do
+          None -> ""
+          Some(g) -> " when " ++ render(sx, ind, 10, g)
+        end
+        match_arms(sx, ind, emit_arm(sx, ind, out, fmt_pat(sx, arm.branch_pat) ++ guard, arm.branch_body), rest)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn emit_match(sx : FmtSrc, ind : Int, out : List(String), subj : AstExpr, arms : List(AstBranch)) : List(String) do
+    line(match_arms(sx, ind, line(out, ind, "match " ++ wide_text(sx, ind, 9, 10, subj) ++ " do"), arms), ind, "end")
+  end
+
+  @[no_warn_recursion]
+  pfn cond_arms(sx : FmtSrc, ind : Int, out : List(String), arms : List((AstExpr, AstExpr))) : List(String) do
+    match arms do
+      Nil -> out
+      Cons((c, body), rest) -> cond_arms(sx, ind, emit_arm(sx, ind, out, render(sx, ind, 10, c), body), rest)
+    end
+  end
+
+  -- The `match do cond -> body ... end` form, with no subject.
+  @[no_warn_recursion]
+  pfn emit_cond(sx : FmtSrc, ind : Int, out : List(String), arms : List((AstExpr, AstExpr))) : List(String) do
+    line(cond_arms(sx, ind, line(out, ind, "match do"), arms), ind, "end")
+  end
+
+  @[no_warn_recursion]
+  pfn emit_if(sx : FmtSrc, ind : Int, out : List(String), c : AstExpr, t : AstExpr, f : AstExpr) : List(String) do
+    if is_multiline(c) || is_multiline(t) || is_multiline(f) do emit_if_lines(sx, ind, out, c, t, f)
+    else
+      let cs = render(sx, ind, 10, c)
+      let ts = render(sx, ind, 0, t)
+      let es = render(sx, ind, 0, f)
+      if ind * 2 + 3 + blen(cs) + 4 + blen(ts) + 6 + blen(es) + 4 <= 80 do
+        line(out, ind, "if " ++ cs ++ " do " ++ ts ++ " else " ++ es ++ " end")
+      else emit_if_lines(sx, ind, out, c, t, f) end
+    end
+  end
+
+  -- A branch of several statements is wrapped in `do ... end`.
+  @[no_warn_recursion]
+  pfn emit_if_branch(sx : FmtSrc, ind : Int, out : List(String), e : AstExpr) : List(String) do
+    match e do
+      EBlock(Cons(_, Cons(_, _)), _) -> line(emit_body(sx, ind + 2, line(out, ind + 1, "do"), e), ind + 1, "end")
+      _ -> emit_stmt(sx, ind + 1, out, e)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn emit_if_lines(sx : FmtSrc, ind : Int, out : List(String), c : AstExpr, t : AstExpr, f : AstExpr) : List(String) do
+    let out1 = emit_if_branch(sx, ind, line(out, ind, "if " ++ render(sx, ind, 10, c) ++ " do"), t)
+    line(emit_if_branch(sx, ind, line(out1, ind, "else"), f), ind, "end")
+  end
+
+  @[no_warn_recursion]
+  pfn emit_restrict_lines(sx : FmtSrc, ind : Int, out : List(String), es : List(AstExpr), body : AstExpr) : List(String) do
+    line(emit_body(sx, ind + 1, line(out, ind, "restrict " ++ render_args(sx, ind, 10, es) ++ " do"), body), ind, "end")
+  end
+
+  @[no_warn_recursion]
+  pfn emit_restrict(sx : FmtSrc, ind : Int, out : List(String), es : List(AstExpr), body : AstExpr) : List(String) do
+    if any(es, fn x -> is_multiline(x)) || is_multiline(body) do emit_restrict_lines(sx, ind, out, es, body)
+    else
+      let ess = render_args(sx, ind, 10, es)
+      let bs = render(sx, ind, 0, body)
+      if ind * 2 + 9 + blen(ess) + 4 + blen(bs) + 4 <= 80 do line(out, ind, "restrict " ++ ess ++ " do " ++ bs ++ " end")
+      else emit_restrict_lines(sx, ind, out, es, body) end
+    end
+  end
+
+  -- A mock is always written on lines: its handler is usually a record.
+  @[no_warn_recursion]
+  pfn emit_mock_lines(sx : FmtSrc, ind : Int, out : List(String), es : List(AstExpr), h : AstExpr, body : AstExpr) : List(String) do
+    let top = "mock " ++ render_args(sx, ind, 10, es) ++ " with " ++ render(sx, ind, 10, h) ++ " do"
+    line(emit_body(sx, ind + 1, line(out, ind, top), body), ind, "end")
+  end
+
+  -- A sigil's content is printed exactly as written.  Content that a
+  -- triple-quoted string cannot spell falls back to an escaped string.
+  @[no_warn_recursion]
+  pfn emit_sigil_multiline(sx : FmtSrc, ind : Int, out : List(String), name : String, content : AstExpr) : List(String) do
+    let segs = match content do
+      ELit(AstLitString(s), _) -> Some((s, Nil))
+      _ -> collect_interp(content)
+    end
+    let plain = fn -> line(out, ind, "~" ++ name ++ render(sx, ind, 90, content))
+    match segs do
+      None -> plain()
+      Some((prefix, parts)) ->
+        let texts = Cons(prefix, seconds(parts))
+        let last = match last_of(texts) do
+          Some(s) -> s
+          None -> ""
+        end
+        let spellable = all(texts, fn s -> !(string_contains(s, triple_quote()) || string_contains(s, "\\\$") || has_byte(s, 13)))
+          && !(blen(last) > 0 && last_byte(last) == 34)
+        if !spellable do plain()
+        else
+          line(out, ind, "~" ++ name ++ triple_quote() ++ escape_triple(prefix)
+            ++ string_join(List.map(parts, fn p -> interp_part(sx, ind, true, p)), "") ++ triple_quote())
+        end
+    end
+  end
+
+  pfn pipe_collect(e : AstExpr, acc : List(AstExpr)) : (AstExpr, List(AstExpr)) do
+    match e do
+      EPipe(lhs, rhs, _) -> pipe_collect(lhs, Cons(rhs, acc))
+      _ -> (e, acc)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pipe_stages(sx : FmtSrc, ind : Int, out : List(String), stages : List(AstExpr)) : List(String) do
+    match stages do
+      Nil -> out
+      Cons(stage, rest) ->
+        let out1 = match trailing_call(stage) do
+          Some((h, xs)) -> emit_call_multiline(sx, ind, out, "|> ", call_head(sx, ind, h), xs)
+          None -> line(out, ind, "|> " ++ render(sx, ind, 20, stage))
+        end
+        pipe_stages(sx, ind, out1, rest)
+    end
+  end
+
+  -- A pipe chain: on one line when it fits, else one stage per line.
+  @[no_warn_recursion]
+  pfn emit_pipe_chain(sx : FmtSrc, ind : Int, out : List(String), e : AstExpr) : List(String) do
+    match pipe_collect(e, Nil) do
+      (first, stages) ->
+        let multi = is_multiline(first) || any(stages, fn s -> is_multiline(s))
+        let inline = fn -> render(sx, ind, 10, first)
+          ++ string_join(List.map(stages, fn s -> " |> " ++ render(sx, ind, 20, s)), "")
+        if !multi && ind * 2 + blen(inline()) <= 80 do line(out, ind, inline())
+        else
+          let out1 = match trailing_call(first) do
+            Some((h, xs)) -> emit_call_multiline(sx, ind, out, "", call_head(sx, ind, h), xs)
+            None -> line(out, ind, render(sx, ind, 10, first))
+          end
+          pipe_stages(sx, ind + 1, out1, stages)
+        end
+    end
+  end
+
+  -- ── declarations ──────────────────────────────────────────────────────
+
+  pfn fmt_fn_param(sx : FmtSrc, p : AstFnParam) : String do
+    match p do
+      FPPat(pat) -> fmt_pat(sx, pat)
+      FPNamed(param) -> fmt_param(sx, param)
+      -- The default value is part of the program.
+      FPDefault(param, dflt) -> fmt_param(sx, param) ++ " \\\\ " ++ render(sx, 0, 10, dflt)
+    end
+  end
+
+  -- The span of a declaration.
+  pfn get_span(d : AstDecl) : AstSpan do
+    match d do
+      DFn(_, s) -> s
+      DLet(_, _, s) -> s
+      DType(_, _, _, _, s) -> s
+      DActor(_, _, _, s) -> s
+      DProtocol(_, _, s) -> s
+      DMod(_, _, _, s) -> s
+      DSig(_, _, s) -> s
+      DInterface(_, s) -> s
+      DImpl(_, s) -> s
+      DExtern(_, s) -> s
+      DUse(_, s) -> s
+      DAlias(_, s) -> s
+      DNeeds(_, s) -> s
+      DProofCap(_, _, s) -> s
+      DOpts(_, s) -> s
+      DAlwaysLinearType(_, _, _, _, _, s) -> s
+      DTransitions(_, _, s) -> s
+      DApp(_, s) -> s
+      DDeriving(_, _, s) -> s
+      DSatisfy(_, _, s) -> s
+      DTest(_, s) -> s
+      DDescribe(_, _, s) -> s
+      DSetup(_, s) -> s
+      DSetupAll(_, s) -> s
+    end
+  end
+
+  -- A run of imports (1) or of capability lines (2) stays tight; every other
+  -- declaration (0) keeps a blank line around it.
+  pfn compact_group(d : AstDecl) : Int do
+    match d do
+      DUse(_, _) -> 1
+      DAlias(_, _) -> 1
+      DNeeds(_, _) -> 2
+      DProofCap(_, _, _) -> 2
+      DOpts(_, _) -> 2
+      _ -> 0
+    end
+  end
+
+  pfn same_compact_run(a : AstDecl, b : AstDecl) : Bool do
+    compact_group(a) != 0 && compact_group(a) == compact_group(b)
+  end
+
+  pfn name_list(ns : List(AstName)) : String do string_join(List.map(ns, fn n -> n.txt), ", ") end
+
+  -- An interface method's `needs` bound, after its type.
+  pfn fmt_needs(bound : Option((List(List(AstName)), AstSpan))) : String do
+    match bound do
+      None -> ""
+      Some((Nil, _)) -> " needs ()"
+      Some((paths, _)) -> " needs " ++ string_join(List.map(paths, fn p -> dotted(p)), ", ")
+    end
+  end
+
+  pfn scoped_entry(c : (List(AstName), Option(String))) : String do
+    match c do
+      (path, scope) -> scoped_text(path, scope)
+    end
+  end
+
+  -- A function's `needs` bound, whose entries may carry a scope.
+  pfn fmt_fn_needs(bound : Option((List((List(AstName), Option(String))), AstSpan))) : String do
+    match bound do
+      None -> ""
+      Some((Nil, _)) -> " needs ()"
+      Some((caps, _)) -> " needs " ++ string_join(List.map(caps, fn c -> scoped_entry(c)), ", ")
+    end
+  end
+
+  -- The capture variables of a clause: attributes `needs_var:<name>`.
+  pfn needs_var(a : String) : Option(String) do
+    if blen(a) > 10 && string_slice(a, 0, 10) == "needs_var:" do Some(from(a, 10)) else None end
+  end
+
+  pfn needs_vars(attrs : List(String)) : List(String) do
+    List.flat_map(attrs, fn a -> opt_list(needs_var(a)))
+  end
+
+  -- The first line in `a..b` that holds code, or `b + 1`.
+  pfn first_code_line(sx : FmtSrc, a : Int, b : Int) : Int do
+    if a > b do b + 1 else if a >= 1 && has_code(sx, a) do a else first_code_line(sx, a + 1, b) end end
+  end
+
+  pfn lead(s : String, i : Int) : Int do
+    let c = string_byte_at(s, i)
+    if c == 32 || c == 9 do lead(s, i + 1) else i end
+  end
+
+  pfn blank_text(s : String, i : Int) : Bool do
+    let c = string_byte_at(s, i)
+    if c < 0 do true
+    else if c == 32 || c == 9 || c == 10 || c == 13 || c == 12 do blank_text(s, i + 1) else false end end
+  end
+
+  pfn verbatim_go(sx : FmtSrc, out : List(String), delta : Int, l : Int, b : Int) : List(String) do
+    if l > b do out
+    else
+      let s = line_at(sx, l)
+      let entry =
+        if lit_start(sx, l) do s
+        else if blank_text(s, 0) do ""
+        else if delta >= 0 do string_repeat(" ", delta) ++ s
+        else from(s, min(0 - delta, lead(s, 0))) end end end
+      verbatim_go(sx, Cons(entry, out), delta, l + 1, b)
+    end
+  end
+
+  -- Source lines `a..b` as written, moved to this indentation.  A line that
+  -- begins inside a string literal or a block comment is copied untouched.
+  pfn emit_verbatim(sx : FmtSrc, ind : Int, out : List(String), a : Int, b : Int) : List(String) do
+    verbatim_go(sx, out, ind * 2 - lead(line_at(sx, a), 0), a, b)
+  end
+
+  pfn drop_through(coms : List(FmtComment), last : Int) : List(FmtComment) do
+    match coms do
+      Cons(c, rest) -> if c.com_line <= last do drop_through(rest, last) else coms end
+      Nil -> coms
+    end
+  end
+
+  pfn all_private(vs : List(AstVariant)) : Bool do
+    all(vs, fn x -> match x.var_vis do
+      Private -> true
+      Public -> false
+    end)
+  end
+
+  pfn find_sort(values : List((AstName, AstTy)), txt : String) : Option(AstTy) do
+    match values do
+      Nil -> None
+      Cons((n, sort), rest) -> if n.txt == txt do Some(sort) else find_sort(rest, txt) end
+    end
+  end
+
+  -- A type's parameters.  A value parameter of a refinement alias carries
+  -- its sort.
+  pfn type_params(sx : FmtSrc, params : List(AstName), tdef : AstTypeDef) : String do
+    match tdef do
+      TDAlias(_, Cons(v1, more)) ->
+        "(" ++ string_join(List.map(params, fn n -> match find_sort(Cons(v1, more), n.txt) do
+          Some(sort) -> n.txt ++ " : " ++ fmt_ty(sx, sort)
+          None -> n.txt
+        end), ", ") ++ ")"
+      _ ->
+        match params do
+          Nil -> ""
+          _ -> "(" ++ name_list(params) ++ ")"
+        end
+    end
+  end
+
+  pfn variant_text(sx : FmtSrc, x : AstVariant) : String do
+    -- An atom variant (`:ok`) is stored without its colon, and is the only
+    -- variant whose name starts lower-case.
+    let name = if starts_lower(x.var_name.txt) do ":" ++ x.var_name.txt else x.var_name.txt end
+    match x.var_args do
+      Nil -> name
+      tys -> name ++ "(" ++ string_join(List.map(tys, fn t -> fmt_ty(sx, t)), ", ") ++ ")"
+    end
+  end
+
+  pfn field_text(sx : FmtSrc, f : AstField) : String do
+    fmt_lin(f.fld_lin) ++ f.fld_name.txt ++ " : " ++ fmt_ty(sx, f.fld_ty)
+  end
+
+  pfn bar_lines(out : List(String), ind : Int, first : Bool, xs : List(String)) : List(String) do
+    match xs do
+      Nil -> out
+      Cons(x, rest) -> bar_lines(line(out, ind, if first do x else "| " ++ x end), ind, false, rest)
+    end
+  end
+
+  pfn comma_lines(out : List(String), ind : Int, xs : List(String)) : List(String) do
+    match xs do
+      Nil -> out
+      Cons(x, Nil) -> line(out, ind, x)
+      Cons(x, rest) -> comma_lines(line(out, ind, x ++ ","), ind, rest)
+    end
+  end
+
+  pfn lines(out : List(String), ind : Int, xs : List(String)) : List(String) do
+    match xs do
+      Nil -> out
+      Cons(x, rest) -> lines(line(out, ind, x), ind, rest)
+    end
+  end
+
+  -- `type` and its `always_linear` twin.  `wide` is whether a long variant or
+  -- record breaks across lines (the `always_linear` form never does).
+  pfn emit_type(sx : FmtSrc, ind : Int, out : List(String), tkw : String, wide : Bool, name : AstName,
+                params : List(AstName), tdef : AstTypeDef) : List(String) do
+    let top = tkw ++ " " ++ name.txt ++ type_params(sx, params, tdef)
+    match tdef do
+      TDAlias(ty, _) -> line(out, ind, top ++ " = " ++ fmt_ty(sx, ty))
+      TDVariant(variants) ->
+        let texts = List.map(variants, fn x -> variant_text(sx, x))
+        let full = top ++ " = " ++ string_join(texts, " | ")
+        if !wide || blen(full) <= 80 do line(out, ind, full)
+        else bar_lines(line(out, ind, top ++ " ="), ind + 1, true, texts) end
+      TDRecord(fields) ->
+        let texts = List.map(fields, fn f -> field_text(sx, f))
+        let inline = if is_empty(texts) do top ++ " = {}" else top ++ " = { " ++ string_join(texts, ", ") ++ " }" end
+        if !wide || blen(inline) <= 80 do line(out, ind, inline)
+        else line(comma_lines(line(out, ind, top ++ " = {"), ind + 1, texts), ind, "}") end
+    end
+  end
+
+  pfn constraint_text(sx : FmtSrc, c : (AstName, List(AstTy))) : String do
+    match c do
+      (n, Nil) -> n.txt
+      (n, tys) -> n.txt ++ "(" ++ fmt_tys(sx, tys) ++ ")"
+    end
+  end
+
+  pfn constraints(sx : FmtSrc, cs : List((AstName, List(AstTy)))) : String do
+    string_join(List.map(cs, fn c -> constraint_text(sx, c)), ", ")
+  end
+
+  pfn assoc(xs : List((String, b)), key : String) : Option(b) do
+    match xs do
+      Nil -> None
+      Cons((k, x), rest) -> if k == key do Some(x) else assoc(rest, key) end
+    end
+  end
+
+  -- One `@[...]` line.  A payload of expressions is kept apart from the
+  -- name; a one-identifier payload is stored `name:value`.
+  pfn attr_text(sx : FmtSrc, ind : Int, payload : Option(List(AstExpr)), a : String) : String do
+    match payload do
+      Some(xs) -> "@[" ++ a ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")]"
+      None ->
+        let i = index_byte(a, 58, 0)
+        if i < 0 do "@[" ++ a ++ "]" else "@[" ++ string_slice(a, 0, i) ++ "(" ++ from(a, i + 1) ++ ")]" end
+    end
+  end
+
+  -- The `@[...]` lines.  `waiting` holds the payloads in attribute order, one
+  -- entry per attribute that has one, so a name may appear twice, or once
+  -- with a payload and once bare.  Each entry is used once, by the first
+  -- attribute of its name still waiting.
+  pfn attr_lines(sx : FmtSrc, ind : Int, shown : List(String), waiting : List((String, List(AstExpr))),
+                 acc : List(String)) : List(String) do
+    match shown do
+      Nil -> List.reverse(acc)
+      Cons(a, rest) ->
+        match waiting do
+          Cons((n, xs), later) ->
+            if n == a do attr_lines(sx, ind, rest, later, Cons(attr_text(sx, ind, Some(xs), a), acc))
+            else attr_lines(sx, ind, rest, waiting, Cons(attr_text(sx, ind, None, a), acc)) end
+          Nil -> attr_lines(sx, ind, rest, waiting, Cons(attr_text(sx, ind, None, a), acc))
+        end
+    end
+  end
+
+  pfn fn_clauses(sx : FmtSrc, ind : Int, out : List(String), f : AstFnDef, kw : String, ret : String,
+                 attrs : List(String), cs : List(AstFnClause)) : List(String) do
+    match cs do
+      Nil -> out
+      Cons(c, rest) ->
+        let ps = string_join(List.map(c.fc_params, fn p -> fmt_fn_param(sx, p)), ", ")
+        let guard = match c.fc_guard do
+          None -> ""
+          Some(g) -> " when " ++ render(sx, ind, 10, g)
+        end
+        -- `fn f[a : Eq, b : Ord](...)`: the type-variable bounds, on every
+        -- clause like the return type; the parser keeps the first clause's.
+        let bounds = match f.fn_bounds do
+          Nil -> ""
+          bs -> "[" ++ string_join(List.map(bs, fn b -> match b do
+            (n, t) -> n.txt ++ " : " ++ fmt_ty(sx, t)
+          end), ", ") ++ "]"
+        end
+        let top = kw ++ " " ++ f.fn_name.txt ++ bounds ++ "(" ++ ps ++ ")" ++ ret ++ guard ++ " do"
+        let out1 = line(emit_body(sx, ind + 1, line(lines(out, ind, attrs), ind, top), c.fc_body), ind, "end")
+        -- A multi-clause function prints one declaration per clause.
+        fn_clauses(sx, ind, if is_empty(rest) do out1 else nl(out1) end, f, kw, ret, attrs, rest)
+    end
+  end
+
+  pfn emit_fn(sx : FmtSrc, ind : Int, out : List(String), f : AstFnDef) : List(String) do
+    let vis_kw = match f.fn_vis do
+      Public -> "fn"
+      Private -> "pfn"
+    end
+    -- `ghost fn` is written as a keyword, stored as the attribute "ghost".
+    let kw = if any(f.fn_attrs, fn a -> a == "ghost") do "ghost " ++ vis_kw else vis_kw end
+    -- A set on the result type, or on an arrow it returns, needs
+    -- parentheses: a bare trailing `needs` is the clause.
+    let ret0 = match f.fn_ret_ty do
+      None -> ""
+      Some(TyNeeds(a, es)) -> " : " ++ fmt_ty_atom(sx, TyNeeds(a, es))
+      Some(t) -> if right_needs(t) do " : (" ++ fmt_ty(sx, t) ++ ")" else " : " ++ fmt_ty(sx, t) end
+    end
+    let bound = fmt_fn_needs(f.fn_needs)
+    let vars = needs_vars(f.fn_attrs)
+    let ret =
+      if is_empty(vars) do ret0 ++ bound
+      else if bound == "" do ret0 ++ " needs " ++ string_join(vars, ", ")
+      else ret0 ++ bound ++ ", " ++ string_join(vars, ", ") end end
+    let out1 = match f.fn_doc do
+      None -> out
+      Some(d) -> line(out, ind, "doc " ++ triple_quote() ++ escape_triple(d) ++ triple_quote())
+    end
+    let shown = List.filter(f.fn_attrs, fn a -> a != "ghost" && !is_some(needs_var(a)))
+    let attrs = attr_lines(sx, ind, shown, f.fn_attr_args, Nil)
+    fn_clauses(sx, ind, out1, f, kw, ret, attrs, f.fn_clauses)
+  end
+
+  pfn proto_msg(sx : FmtSrc, s : AstName, r : AstName, t : AstTy, label : Option(AstName)) : String do
+    let prefix = match label do
+      Some(l) -> l.txt ++ ": "
+      None -> ""
+    end
+    prefix ++ s.txt ++ " -> " ++ r.txt ++ " : " ++ fmt_ty(sx, t)
+  end
+
+  @[no_warn_recursion]
+  pfn proto_steps(sx : FmtSrc, ind : Int, out : List(String), steps : List(AstProtocolStep)) : List(String) do
+    match steps do
+      Nil -> out
+      Cons(s, rest) -> proto_steps(sx, ind, proto_step(sx, ind, out, s), rest)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn proto_choices(sx : FmtSrc, ind : Int, out : List(String), choices : List((AstName, List(AstProtocolStep)))) : List(String) do
+    match choices do
+      Nil -> out
+      Cons((label, steps), rest) ->
+        proto_choices(sx, ind, proto_steps(sx, ind + 1, line(out, ind, label.txt ++ " ->"), steps), rest)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn proto_step(sx : FmtSrc, ind : Int, out : List(String), s : AstProtocolStep) : List(String) do
+    match s do
+      ProtoMsg(a, b, t, label) -> line(out, ind, proto_msg(sx, a, b, t, label))
+      ProtoLoop(steps, atomic) ->
+        line(proto_steps(sx, ind + 1, line(out, ind, if atomic do "loop atomic do" else "loop do" end), steps), ind, "end")
+      ProtoStop(_) -> line(out, ind, "stop")
+      ProtoMayCrash(roles, _) -> line(out, ind, "may crash " ++ name_list(roles))
+      ProtoRoleNeeds(who, caps, _) -> line(out, ind, "role " ++ who.txt ++ " needs " ++ name_list(caps))
+      ProtoCrashOr(inner, crash, _) ->
+        let out1 = match inner do
+          ProtoMsg(a, b, t, label) -> line(out, ind, proto_msg(sx, a, b, t, label) ++ " or crash do")
+          _ -> line(proto_step(sx, ind, out, inner), ind, "or crash do")
+        end
+        line(proto_steps(sx, ind + 1, out1, crash), ind, "end")
+      -- The block's own `end`: without it the enclosing loop's `end` closed
+      -- the choice.
+      ProtoChoice(who, choices) ->
+        line(proto_choices(sx, ind + 1, line(out, ind, "choose by " ++ who.txt ++ ":"), choices), ind, "end")
+    end
+  end
+
+  pfn iface_methods(sx : FmtSrc, ind : Int, out : List(String), ms : List(AstMethodDecl)) : List(String) do
+    match ms do
+      Nil -> out
+      Cons(m, rest) ->
+        let top = "fn " ++ m.md_name.txt ++ " : " ++ fmt_ty(sx, m.md_ty) ++ fmt_needs(m.md_needs)
+        let out1 = match m.md_default do
+          None -> line(out, ind, top)
+          Some(dflt) -> line(emit_body(sx, ind + 1, line(out, ind, top ++ " do"), dflt), ind, "end")
+        end
+        iface_methods(sx, ind, out1, rest)
+    end
+  end
+
+  -- Laws: `@[lemma] fn name(params) : {Unit | P}`, no body.
+  pfn iface_laws(sx : FmtSrc, ind : Int, out : List(String), laws : List(AstFnDef)) : List(String) do
+    match laws do
+      Nil -> out
+      Cons(law, rest) ->
+        let ps = match law.fn_clauses do
+          Cons(c, _) -> string_join(List.map(c.fc_params, fn p -> fmt_fn_param(sx, p)), ", ")
+          Nil -> ""
+        end
+        let out1 = lines(out, ind, List.map(law.fn_attrs, fn a -> "@[" ++ a ++ "]"))
+        iface_laws(sx, ind, line(out1, ind, "fn " ++ law.fn_name.txt ++ "(" ++ ps ++ ")" ++ ty_suffix(sx, law.fn_ret_ty)), rest)
+    end
+  end
+
+  pfn impl_methods(sx : FmtSrc, ind : Int, out : List(String), ms : List((AstName, AstFnDef))) : List(String) do
+    match ms do
+      Nil -> out
+      Cons((_, f), Nil) -> emit_fn(sx, ind, out, f)
+      Cons((_, f), rest) -> impl_methods(sx, ind, nl(emit_fn(sx, ind, out, f)), rest)
+    end
+  end
+
+  pfn extern_params(sx : FmtSrc, ps : List((AstName, AstTy)), consumed : List(Bool), acc : List(String)) : String do
+    match ps do
+      Nil -> string_join(List.reverse(acc), ", ")
+      Cons((n, t), rest) ->
+        let mark = match consumed do
+          Cons(true, _) -> "consume "
+          _ -> ""
+        end
+        let more = match consumed do
+          Cons(_, cr) -> cr
+          Nil -> Nil
+        end
+        extern_params(sx, rest, more, Cons(mark ++ n.txt ++ " : " ++ fmt_ty(sx, t), acc))
+    end
+  end
+
+  pfn extern_fns(sx : FmtSrc, ind : Int, out : List(String), fs : List(AstExternFn)) : List(String) do
+    match fs do
+      Nil -> out
+      Cons(ef, rest) ->
+        let sym = match ef.ef_symbol do
+          Some(s) -> " = " ++ quote_string(s)
+          None -> ""
+        end
+        -- `blocking` / `raises` change how the binding is called.
+        let mods = (if ef.ef_blocking do "blocking " else "" end) ++ (if ef.ef_raises do "raises " else "" end)
+        let text = mods ++ "fn " ++ ef.ef_name.txt ++ "(" ++ extern_params(sx, ef.ef_params, ef.ef_param_consumed, Nil)
+          ++ ") : " ++ fmt_ty(sx, ef.ef_ret_ty) ++ sym
+        extern_fns(sx, ind, line(out, ind, text), rest)
+    end
+  end
+
+  pfn supervise_fields(sx : FmtSrc, ind : Int, out : List(String), fs : List(AstSuperviseField)) : List(String) do
+    match fs do
+      Nil -> out
+      Cons(f, rest) ->
+        let init_text = match f.sf_init_args do
+          Nil -> ""
+          es -> "(" ++ render_args(sx, ind, 0, es) ++ ")"
+        end
+        let restart_text = match f.sf_restart do
+          RestartPermanent -> ""
+          RestartTransient -> " restart transient"
+          RestartTemporary -> " restart temporary"
+        end
+        let shutdown_text = match f.sf_shutdown do
+          ShutdownMs(n) -> if n == 5000 do "" else " shutdown " ++ int_to_string(n) end
+          ShutdownInfinity -> " shutdown infinity"
+          ShutdownBrutal -> " shutdown brutal"
+        end
+        supervise_fields(sx, ind, line(out, ind, fmt_ty(sx, f.sf_ty) ++ " " ++ f.sf_name.txt ++ init_text ++ restart_text ++ shutdown_text), rest)
+    end
+  end
+
+  pfn emit_supervise(sx : FmtSrc, ind : Int, out : List(String), sc : AstSuperviseConfig) : List(String) do
+    let strat = match sc.sc_strategy do
+      StratOneForOne -> "one_for_one"
+      StratOneForAll -> "one_for_all"
+      StratRestForOne -> "rest_for_one"
+    end
+    let out1 = line(line(nl(out), ind, "supervise do"), ind + 1, "strategy " ++ strat)
+    let out2 = line(out1, ind + 1, "max_restarts " ++ int_to_string(sc.sc_max_restarts) ++ " within " ++ int_to_string(sc.sc_window_secs))
+    let bo = sc.sc_backoff
+    let out3 = if bo.bo_base_ms == 25 && bo.bo_cap_ms == 5000 && bo.bo_jitter_pct == 25 do out2
+      else
+        line(out2, ind + 1, "backoff base " ++ int_to_string(bo.bo_base_ms) ++ " cap " ++ int_to_string(bo.bo_cap_ms)
+          ++ " jitter " ++ int_to_string(bo.bo_jitter_pct) ++ "%")
+      end
+    line(supervise_fields(sx, ind + 1, out3, sc.sc_fields), ind, "end")
+  end
+
+  pfn actor_handlers(sx : FmtSrc, ind : Int, out : List(String), hs : List(AstActorHandler)) : List(String) do
+    match hs do
+      Nil -> out
+      Cons(h, rest) ->
+        let ens = match h.ah_ensures do
+          Some(e) -> " ensures " ++ render(sx, ind, 0, e)
+          None -> ""
+        end
+        let top = "on " ++ h.ah_msg.txt ++ "(" ++ fmt_params(sx, h.ah_params) ++ ")" ++ ens ++ " do"
+        actor_handlers(sx, ind, line(emit_body(sx, ind + 1, line(nl(out), ind, top), h.ah_body), ind, "end"), rest)
+    end
+  end
+
+  -- Every field of an actor in its surface syntax, in the order the grammar
+  -- takes it.  The visibility is not printed: every actor is public.
+  pfn emit_actor(sx : FmtSrc, ind : Int, out : List(String), name : AstName, a : AstActorDef) : List(String) do
+    let out1 = match a.actor_invariant do
+      Some(inv) -> line(out, ind, "@invariant(" ++ render(sx, ind, 0, inv) ++ ")")
+      None -> out
+    end
+    let out2 = if a.actor_compat != "full" do line(out1, ind, "@compat(" ++ a.actor_compat ++ ")") else out1 end
+    let out3 = if a.actor_remote do line(out2, ind, "@[remote]") else out2 end
+    let out4 = if a.actor_internal do line(out3, ind, "@[stdlib_internal]") else out3 end
+    let fields = List.map(a.actor_state, fn f -> field_text(sx, f))
+    -- `state { ... }` is required by the grammar, even when empty.
+    let state_line = if is_empty(fields) do "state {}" else "state { " ++ string_join(fields, ", ") ++ " }" end
+    let init_line = match a.actor_init_params do
+      Nil -> "init do"
+      ps -> "init(" ++ fmt_params(sx, ps) ++ ") do"
+    end
+    let out5 = line(nl(line(line(out4, ind, "actor " ++ name.txt ++ " do"), ind + 1, state_line)), ind + 1, init_line)
+    let out6 = line(emit_body(sx, ind + 2, out5, a.actor_init), ind + 1, "end")
+    let out7 = match a.actor_mailbox do
+      Some((limit, policy)) ->
+        let p = if policy == 1 do "drop_new" else if policy == 2 do "drop_old"
+                else if policy == 3 do "block_sender" else panic("format: mailbox policy " ++ int_to_string(policy)) end end end
+        line(out6, ind + 1, "mailbox " ++ int_to_string(limit) ++ " " ++ p)
+      None -> out6
+    end
+    let out8 = match a.actor_migrate do
+      Some((old, body)) -> line(out7, ind + 1, "migrate " ++ old.txt ++ " -> " ++ render(sx, ind + 1, 0, body))
+      None -> out7
+    end
+    let out9 = match a.actor_supervise do
+      Some(sc) -> emit_supervise(sx, ind + 1, out8, sc)
+      None -> out8
+    end
+    let out10 = actor_handlers(sx, ind + 1, out9, a.actor_handlers)
+    let out11 = match a.actor_on_stop do
+      Some(h) -> line(emit_body(sx, ind + 2, line(nl(out10), ind + 1, "on_stop do"), h.ah_body), ind + 1, "end")
+      None -> out10
+    end
+    line(out11, ind, "end")
+  end
+
+  pfn sig_type(t : (AstName, List(AstName))) : String do
+    -- A sig's type parameters are written bare: `type T a b`.
+    match t do
+      (n, ps) -> "type " ++ n.txt ++ string_join(List.map(ps, fn q -> " " ++ q.txt), "")
+    end
+  end
+
+  pfn sig_fn(sx : FmtSrc, f : (AstName, AstTy)) : String do
+    match f do
+      (n, ty) -> "fn " ++ n.txt ++ " : " ++ fmt_ty(sx, ty)
+    end
+  end
+
+  pfn hook(sx : FmtSrc, ind : Int, out : List(String), kw : String, body : Option(AstExpr)) : List(String) do
+    match body do
+      None -> out
+      Some(e) -> nl(line(emit_body(sx, ind + 1, line(out, ind, kw ++ " do"), e), ind, "end"))
+    end
+  end
+
+  pfn block_decl(sx : FmtSrc, ind : Int, out : List(String), top : String, body : AstExpr) : List(String) do
+    line(emit_body(sx, ind + 1, line(out, ind, top), body), ind, "end")
+  end
+
+  -- A declaration that holds no declarations of its own.
+  pfn emit_leaf(sx : FmtSrc, ind : Int, out : List(String), d : AstDecl) : List(String) do
+    match d do
+      DFn(f, _) -> emit_fn(sx, ind, out, f)
+      DLet(_, b, _) ->
+        let lhs = "let " ++ fmt_lin(b.bind_lin) ++ fmt_let_pat(sx, b.bind_pat) ++ ty_suffix(sx, b.bind_ty)
+        if should_break(sx, ind + 1, b.bind_expr) do emit_stmt(sx, ind + 1, line(out, ind, lhs ++ " ="), b.bind_expr)
+        else line(out, ind, lhs ++ " = " ++ render(sx, ind, 0, b.bind_expr)) end
+      DAlwaysLinearType(lin, _, name, params, tdef, _) ->
+        -- Always public; the private form is `always_linear opaque type`.
+        let kw = match lin do
+          LinAffine -> "always_affine"
+          _ -> "always_linear"
+        end
+        let tkw = match tdef do
+          TDVariant(Cons(v1, more)) -> if all_private(Cons(v1, more)) do kw ++ " opaque type" else kw ++ " type" end
+          _ -> kw ++ " type"
+        end
+        emit_type(sx, ind, out, tkw, false, name, params, tdef)
+      -- `resource Name` parses to a variant type with no constructors.
+      DType(Public, name, Nil, TDVariant(Nil), _) -> line(out, ind, "resource " ++ name.txt)
+      DType(vis, name, params, tdef, _) ->
+        -- `opaque type` is the only spelling of a public type whose
+        -- variants are private.
+        let tkw = match vis do
+          Private -> "ptype"
+          Public ->
+            match tdef do
+              TDVariant(Cons(v1, more)) -> if all_private(Cons(v1, more)) do "opaque type" else "type" end
+              _ -> "type"
+            end
+        end
+        emit_type(sx, ind, out, tkw, true, name, params, tdef)
+      DInterface(iface, _) ->
+        -- An interface's superclasses follow `requires`.
+        let supers = match iface.iface_superclasses do
+          Nil -> ""
+          cs -> " requires " ++ constraints(sx, cs)
+        end
+        let top = "interface " ++ iface.iface_name.txt ++ "(" ++ iface.iface_param.txt ++ ")" ++ supers ++ " do"
+        line(iface_laws(sx, ind + 1, iface_methods(sx, ind + 1, line(out, ind, top), iface.iface_methods), iface.iface_laws), ind, "end")
+      DImpl(impl_def, _) ->
+        let cs = match impl_def.impl_constraints do
+          Nil -> ""
+          some -> " when " ++ constraints(sx, some)
+        end
+        let top = "impl " ++ impl_def.impl_iface.txt ++ "(" ++ fmt_ty(sx, impl_def.impl_ty) ++ ")" ++ cs ++ " do"
+        line(impl_methods(sx, ind + 1, line(out, ind, top), impl_def.impl_methods), ind, "end")
+      DExtern(ext, _) ->
+        let top = "extern " ++ quote_string(ext.ext_lib_name) ++ " : " ++ fmt_ty(sx, ext.ext_cap_ty) ++ " do"
+        line(extern_fns(sx, ind + 1, line(out, ind, top), ext.ext_fns), ind, "end")
+      DUse(u, _) ->
+        let path = dotted(u.use_path)
+        match u.use_sel do
+          UseAll -> line(out, ind, "import " ++ path)
+          -- `only: [...]` takes lower-case names; a type or constructor
+          -- name can only be written in the brace form.
+          UseNames(ns) ->
+            if any(ns, fn n -> starts_upper(n.txt)) do line(out, ind, "import " ++ path ++ ".{" ++ name_list(ns) ++ "}")
+            else line(out, ind, "import " ++ path ++ ", only: [" ++ name_list(ns) ++ "]") end
+          -- `use A` brings in the module name only.
+          UseSingle -> line(out, ind, "use " ++ path)
+          UseExcept(ns) -> line(out, ind, "import " ++ path ++ ", except: [" ++ name_list(ns) ++ "]")
+        end
+      DAlias(a, _) -> line(out, ind, "alias " ++ dotted(a.alias_path) ++ ", as: " ++ a.alias_name.txt)
+      -- The scope must round-trip: dropping it would widen a capability.
+      DNeeds(caps, _) -> line(out, ind, "needs " ++ string_join(List.map(caps, fn c -> scoped_entry(c)), ", "))
+      DProofCap(name, None, _) -> line(out, ind, "proof cap " ++ name.txt)
+      DProofCap(name, Some(dict), _) -> line(out, ind, "proof cap " ++ name.txt ++ " with " ++ dict.txt)
+      -- The only surface spelling is `cap no_panic` and friends.
+      DOpts(opts, _) -> lines(out, ind, List.map(opts, fn o -> "cap " ++ o))
+      DProtocol(name, proto, _) ->
+        let out1 = lines(out, ind, List.map(proto.proto_attrs, fn a -> "@[" ++ a ++ "]"))
+        line(proto_steps(sx, ind + 1, line(out1, ind, "protocol " ++ name.txt ++ " do"), proto.proto_steps), ind, "end")
+      DActor(_, name, a, _) -> emit_actor(sx, ind, out, name, a)
+      DSig(name, sig_def, _) ->
+        let out1 = lines(line(out, ind, "sig " ++ name.txt ++ " do"), ind + 1, List.map(sig_def.sig_types, fn t -> sig_type(t)))
+        line(lines(out1, ind + 1, List.map(sig_def.sig_fns, fn f -> sig_fn(sx, f))), ind, "end")
+      DApp(app_def, _) ->
+        -- The grammar reads the hooks before the body.
+        let out1 = hook(sx, ind + 1, line(out, ind, "app " ++ app_def.app_name.txt ++ " do"), "on_start", app_def.app_on_start)
+        let out2 = hook(sx, ind + 1, out1, "on_stop", app_def.app_on_stop)
+        line(emit_body(sx, ind + 1, out2, app_def.app_body), ind, "end")
+      DDeriving(type_name, ifaces, _) -> line(out, ind, "derive " ++ name_list(ifaces) ++ " for " ++ type_name.txt)
+      DSatisfy(ifaces, types, _) -> line(out, ind, "satisfy " ++ name_list(ifaces) ++ " for " ++ name_list(types))
+      DTest(tdef, _) -> block_decl(sx, ind, out, "test " ++ quote_string(tdef.test_name) ++ " do", tdef.test_body)
+      DSetup(body, _) -> block_decl(sx, ind, out, "setup do", body)
+      DSetupAll(body, _) -> block_decl(sx, ind, out, "setup_all do", body)
+      DTransitions(handle_ty, arms, _) ->
+        let texts = List.map(arms, fn a -> a.tr_resource.txt ++ ": " ++ a.tr_from.txt ++ " -> " ++ a.tr_to.txt ++ " via " ++ a.tr_via.txt)
+        line(lines(line(out, ind, "transitions " ++ handle_ty.txt ++ " do"), ind + 1, texts), ind, "end")
+      DMod(_, _, _, _) -> out
+      DDescribe(_, _, _) -> out
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn describe_decls(sx : FmtSrc, ind : Int, out : List(String), coms : List(FmtComment), ds : List(AstDecl)) : (List(String), List(FmtComment)) do
+    match ds do
+      Nil -> (out, coms)
+      Cons(d, rest) ->
+        match emit_decl(sx, ind, out, coms, d) do
+          (out1, coms1) -> describe_decls(sx, ind, out1, coms1, rest)
+        end
+    end
+  end
+
+  -- One declaration.  Only a module writes comments (those between its
+  -- declarations), so only it moves on in `coms`.
+  @[no_warn_recursion]
+  pfn emit_decl(sx : FmtSrc, ind : Int, out : List(String), coms : List(FmtComment), d : AstDecl) : (List(String), List(FmtComment)) do
+    match d do
+      DMod(name, _, decls, sp) ->
+        match emit_decls(sx, ind + 1, nl(line(out, ind, "mod " ++ name.txt ++ " do")), coms, sp.start_line, decls) do
+          (out1, coms1) ->
+            -- Comments after the last declaration, before the module's `end`.
+            match flush_before(sx, ind + 1, out1, coms1, sp.end_line) do
+              (out2, coms2) -> (line(if ends_blank(out2) do out2 else nl(out2) end, ind, "end"), coms2)
+            end
+        end
+      DDescribe(name, decls, _) ->
+        match describe_decls(sx, ind + 1, line(out, ind, "describe " ++ quote_string(name) ++ " do"), coms, decls) do
+          (out1, coms1) -> (line(out1, ind, "end"), coms1)
+        end
+      _ -> (emit_leaf(sx, ind, out, d), coms)
+    end
+  end
+
+  -- Declarations with a blank line between them and the comments above each
+  -- one.  `prev_end` is the last line of whatever comes before.
+  --
+  -- A comment inside a declaration has nowhere to go in the printed form, so
+  -- that declaration is copied from the source as written.  A nested module
+  -- is printed declaration by declaration, so only its own comments decide.
+  @[no_warn_recursion]
+  pfn emit_decls(sx : FmtSrc, ind : Int, out : List(String), coms : List(FmtComment), prev_end : Int, ds : List(AstDecl)) : (List(String), List(FmtComment)) do
+    match ds do
+      Nil -> (out, coms)
+      Cons(d, rest) ->
+        let span = get_span(d)
+        let last = max(span.end_line, MarchAstSpans.e_decl(d))
+        -- The first line: a doc string or attribute, which the span does
+        -- not cover.
+        let first = min(span.start_line, first_code_line(sx, prev_end + 1, span.start_line))
+        match flush_before(sx, ind, out, coms, first) do
+          (out1, coms1) ->
+            let interior = match coms1 do
+              Cons(c, _) -> c.com_line <= last
+              Nil -> false
+            end
+            let next_shares = match rest do
+              Cons(nx, _) ->
+                let ns = get_span(nx)
+                ns.start_line <= last
+              Nil -> false
+            end
+            let is_mod = match d do
+              DMod(_, _, _, _) -> true
+              _ -> false
+            end
+            let copied = !is_mod && interior && !(prev_end >= first || next_shares) && sx.nlines >= last
+            let done = if copied do (emit_verbatim(sx, ind, out1, first, last), drop_through(coms1, last))
+                       else emit_decl(sx, ind, out1, coms1, d) end
+            match done do
+              (out2, coms2) ->
+                let gap = match rest do
+                  Cons(nx, _) -> !same_compact_run(d, nx)
+                  Nil -> false
+                end
+                emit_decls(sx, ind, if gap do nl(out2) else out2 end, coms2, last, rest)
+            end
+        end
+    end
+  end
+
+  -- ── entry points ──────────────────────────────────────────────────────
+
+  pfn last_code_line(sx : FmtSrc, l : Int) : Int do
+    if l < 1 || has_code(sx, l) do l else last_code_line(sx, l - 1) end
+  end
+
+  doc "A source with no text: what `expr_inline` and `fmt_ty` take outside a module."
+  fn no_source() : FmtSrc do
+    { chunks: Nil, nlines: 0, flags: "", nflags: 0 }
+  end
+
+  doc "Format a parsed module.  `raw` is its source text, for the comments."
+  fn format_module(raw : String, m : AstModule) : String do
+    let src = normalize_breaks(raw)
+    match scan_source(src) do
+      (coms, flags, nlines) ->
+        let sx = { chunks: chunk(string_split(src, "\n"), 0, Nil, Nil), nlines: nlines, flags: "0" ++ flags ++ "0", nflags: nlines + 2 }
+        let mod_line = m.mod_name.span.start_line
+        -- The module's closing `end`: the last line holding code.
+        let end_line = if src == "" do no_line() else last_code_line(sx, nlines + 1) end
+        -- Comments above `mod` (a file header) stay above it.
+        match flush_before(sx, 0, Nil, coms, mod_line) do
+          (out1, coms1) ->
+            let wrote = count(coms1, 0) < count(coms, 0)
+            let out2 = if wrote && src_blank(sx, mod_line - 1) && !ends_blank(out1) do nl(out1) else out1 end
+            match emit_decls(sx, 1, nl(line(out2, 0, "mod " ++ m.mod_name.txt ++ " do")), coms1, mod_line, m.mod_decls) do
+              (out3, coms3) ->
+                match flush_before(sx, 1, out3, coms3, end_line) do
+                  (out4, coms4) ->
+                    let out5 = line(if ends_blank(out4) do out4 else nl(out4) end, 0, "end")
+                    -- Comments after the module (a file trailer).
+                    if is_empty(coms4) do text_of(out5)
+                    else
+                      match flush_before(sx, 0, if src_blank(sx, end_line + 1) do nl(out5) else out5 end, coms4, no_line()) do
+                        (out6, _) -> text_of(out6)
+                      end
+                    end
+                end
+            end
+        end
+    end
+  end
+
+  pfn trim_from(s : String, i : Int) : Int do
+    let c = string_byte_at(s, i)
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 12 do trim_from(s, i + 1) else i end
+  end
+
+  pfn trim_to(s : String, j : Int) : Int do
+    if j <= 0 do 0
+    else
+      let c = string_byte_at(s, j - 1)
+      if c == 32 || c == 9 || c == 10 || c == 13 || c == 12 do trim_to(s, j - 1) else j end
+    end
+  end
+
+  -- OCaml's `String.trim`.
+  pfn trim(s : String) : String do
+    let a = trim_from(s, 0)
+    let b = trim_to(s, blen(s))
+    if b <= a do "" else string_slice(s, a, b - a) end
+  end
+
+  pfn comment_texts(src : String) : List(String) do
+    List.map(comments(src), fn c -> trim(c.com_text))
+  end
+
+  -- The first comment of `before` that `after` does not have in its place.
+  pfn first_lost(before : List(String), after : List(String)) : Option(String) do
+    match before do
+      Nil -> None
+      Cons(x, xs) ->
+        match after do
+          Cons(y, ys) -> if x == y do first_lost(xs, ys) else Some(x) end
+          Nil -> Some(x)
+        end
+    end
+  end
+
+  doc "Whether `formatted`, the formatter's output for the module `m` of `src`, parses back to the same tree with every comment in place: `None`, or why not as a sentence for the user."
+  fn verify(file : String, src : String, m : AstModule, formatted : String) : Option(String) do
+    match MarchParse.module_(file, formatted) do
+      Err(d) ->
+        Some("the formatted output does not parse (" ++ d.message ++ " at line " ++ int_to_string(d.span.start_line) ++ ")")
+      Ok(m2) ->
+        if MarchAstShape.w_module_(m) != MarchAstShape.w_module_(m2) do Some("the formatted output parses to a different program")
+        else
+          let before = comment_texts(src)
+          let after = comment_texts(formatted)
+          if same_strings(before, after) do None
+          else
+            match first_lost(before, after) do
+              Some(c) ->
+                let shown = if blen(c) > 60 do string_slice(c, 0, 60) ++ "..." else c end
+                Some("the formatted output drops or moves a comment (" ++ shown ++ ")")
+              None -> Some("the formatted output adds a comment")
+            end
+          end
+        end
+    end
+  end
+
+  -- What formatting a source gives: the text, a source that does not parse,
+  -- or output that failed the round-trip check (a formatter bug).
+  type FmtOutcome = FmtOk(String) | FmtNoParse(ParseDiag) | FmtRefused(String)
+
+  doc "Format a source text, with the round-trip check (`Format.format_source_checked`)."
+  fn format_source(file : String, src : String) : FmtOutcome do
+    match MarchParse.module_(file, src) do
+      Err(d) -> FmtNoParse(d)
+      Ok(m) ->
+        let formatted = format_module(src, m)
+        match verify(file, src, m, formatted) do
+          None -> FmtOk(formatted)
+          Some(why) -> FmtRefused(why)
+        end
+    end
+  end
+end

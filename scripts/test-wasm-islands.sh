@@ -56,6 +56,8 @@ test/native/simd_fma_fuzz.march
 test/native/array_sort_by.march
 test/native/ring_buf_ops.march
 test/native/from_json_colliding_name.march
+test/native/record_update_in_place.march
+test/native/string_match_lengths.march
 "
 ISLANDS="test/wasm/island.march test/wasm/counter.march test/wasm/deep.march test/wasm/msg.march"
 REJECT=$(ls test/wasm/reject/*.march)

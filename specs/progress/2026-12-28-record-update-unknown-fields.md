@@ -84,8 +84,9 @@ definition was not generic. `fn h(s) do { s with n: "x" } end` is generic now, s
 a handler returning `h(state)` was no longer checked. `check_fn` therefore also
 unifies the placeholder with an instance of a scheme that carries a `CField`, and
 `close_dep_group` settles the fields its own instances ask for. The same hole for
-other generic functions is older and still open:
-`specs/todos/2026-12-28-early-use-of-a-generic-function-unchecked.md`.
+other generic functions was closed the same day, and the comparison moved out of
+`check_fn` and `close_dep_group`:
+`specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md`.
 
 ## Not covered
 

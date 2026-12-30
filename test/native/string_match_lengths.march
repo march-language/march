@@ -1,0 +1,29 @@
+-- A string `match` compiles to a switch on the length and inline compares of
+-- the bytes.  Lengths on both sides of each compare width, a duplicate arm (the
+-- first wins), non-ASCII, escapes, and a literal too long for inline compares.
+mod StringMatchLengths do
+  needs IO.Console
+  pfn k(s : String) : Int do
+    match s do
+      "" -> 0
+      "a" -> 1
+      "é" -> 2
+      "abc" -> 3
+      "abd" -> 4
+      "abcd" -> 5
+      "restrict" -> 6
+      "restricT" -> 7
+      "abcdefghijklmno" -> 8
+      "abcdefghijklmnp" -> 9
+      "0123456789012345678901234567890123456789" -> 10
+      "tab\t\"q" -> 11
+      "abc" -> 12
+      _ -> 99
+    end
+  end
+  fn main() : Unit do
+    let xs = ["", "a", "b", "é", "abc", "abd", "abe", "abcd", "restrict", "restricT", "restricS", "abcdefghijklmno", "abcdefghijklmnp", "abcdefghijklmnq", "0123456789012345678901234567890123456789", "0123456789012345678901234567890123456788", "tab\t\"q", "zz" ++ "z"]
+    println(String.join(List.map(xs, fn x -> int_to_string(k(x))), " "))
+    ()
+  end
+end
