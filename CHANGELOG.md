@@ -968,6 +968,9 @@ git log is authoritative for exact commits.
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
   patch it with `forge deploy hot`, build it with `forge build --hot-reload`.
+- **`forge build` starts in March.** The lockfile and toolchain checks, the preprocessors and the npm packages of a
+  JavaScript build run in `forge-march` now, and preprocessors run in the order of the file names on every machine.
+  Tools' tasks (`forge TOOL.TASK`), `forge doc` and `forge notebook` run there too.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
   dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
   project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.

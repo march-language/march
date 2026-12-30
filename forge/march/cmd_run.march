@@ -58,6 +58,7 @@ mod ForgeCmdRun do
   -- dependencies are the ones forge.lock names.
   pfn prefix_of(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String),
                 proj : ForgeProject.FpProject) : Result((String, String), String) do
+    let? _ = ForgeToolchainInstall.ensure_installed(march_home, cwd)
     match ForgeFfi.prepare(world, cwd, printed, ForgeBuildPaths.build_scope(false, proj), proj) do
       Err(e) -> Err(e)
       Ok((printed2, ffi)) ->

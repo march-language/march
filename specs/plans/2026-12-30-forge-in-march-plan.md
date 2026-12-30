@@ -117,8 +117,8 @@ message from both.
 | 3b | the version solver | A pure function (**done**, `specs/progress/2026-12-30-forge-version-solver-in-march.md`). |
 | 3c | `deps`, `deps update` | (**done**, `specs/progress/2026-12-30-forge-deps-in-march.md`) |
 | 3d | `add` and the capability gate of `add` and `deps` | (**done**, `specs/progress/2026-12-30-forge-add-in-march.md`) |
-| 3d2 | `toolchain install`, `use`, `list --remote`, `upgrade` | (**done**, `specs/progress/2026-12-30-forge-toolchain-install-and-archives-in-march.md`). Installing one before a build (`Toolchain.ensure_installed`) is still OCaml. `install <project>` (`cmd_install.ml`) is not a command: nothing calls that module. |
-| 3e | the archive commands | (**done**, same note). Running a tool's task and `notebook` are left. |
+| 3d2 | `toolchain install`, `use`, `list --remote`, `upgrade` | (**done**, `specs/progress/2026-12-30-forge-toolchain-install-and-archives-in-march.md`). Installing one before a build came later, with the start of `build`. `install <project>` (`cmd_install.ml`) is not a command: nothing calls that module. |
+| 3e | the archive commands | (**done**, same note). Running a tool's task, `doc` and `notebook` followed (**done**, `specs/progress/2026-12-30-forge-tasks-doc-and-notebook-in-march.md`). |
 | 3f | `login`, `logout` | Hidden password input and the macOS Keychain. |
 | 3g | `publish`, `retire`, `audit --release` | `publish` compares public APIs, see D1. |
 
@@ -142,7 +142,9 @@ program's environment. It goes to the client on stdin today. Test that.
 The FFI build step (native sources and Rust crates) moved out of
 `cmd_build.ml` early (**done**, `specs/progress/2026-12-30-forge-ffi-step-in-march.md`),
 which finished `run`, `test`, `interactive`, `bench` and `query` for projects
-with an FFI section. `build` still starts in OCaml.
+with an FFI section. `build` followed (**done**,
+`specs/progress/2026-12-30-forge-build-starts-in-march.md`): only the search for
+zig and the topology check (5b) come before the March program.
 
 ### Phase 5: capabilities, topology, release bundles (4,265 lines, 5 rounds)
 

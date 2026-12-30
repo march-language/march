@@ -74,6 +74,10 @@ mod ForgeMain do
                  | FmAudit(Bool, Bool, Bool)
                  | FmBuild(ForgeCmdBuild.FbOptions, String)
                  | FmTest(ForgeCmdTest.FtOptions, String)
+                 | FmTask(String, List(String))
+                 | FmDoc(List(String))
+                 | FmRender(String, Option(String), String)
+                 | FmServe(Int, Bool, Option(String))
                  | FmRepl(String)
                  | FmBench(Bool, String, String)
                  | FmCompile(String)
@@ -96,6 +100,9 @@ mod ForgeMain do
       Cons("--target", Cons(t, rest)) -> build_args(rest, { o with target: Some(t) }, error_file)
       Cons("--suffix", Cons(s, rest)) -> build_args(rest, { o with suffix: s }, error_file)
       Cons("--flags", Cons(f, rest)) -> build_args(rest, { o with flags: f }, error_file)
+      Cons("--after-flags", Cons(f, rest)) -> build_args(rest, { o with after: f }, error_file)
+      Cons("--protocol-flags", Cons(f, rest)) -> build_args(rest, { o with protocols: Some(f) }, error_file)
+      Cons("--frozen", rest) -> build_args(rest, { o with frozen: true }, error_file)
       Cons("--started", Cons(ms, rest)) ->
         match ForgeText.int_of_string(ms) do
           Some(n) -> build_args(rest, { o with started: n }, error_file)
@@ -202,6 +209,13 @@ mod ForgeMain do
       ForgeGate.GtRefused(true, e) -> finish_gated(files, printed, "refused", names, Err(e))
       ForgeGate.GtRefused(false, e) -> finish_gated(files, printed, "undo", names, Err(e))
     end
+  end
+
+  -- What running a tool's task needs from the environment.
+  pfn task_env() : ForgeTasks.TkEnv do
+    let env = outside()
+    { march_home: env.march_home, stdlib: env.stdlib, forge_exe: Authority.must(Process.env("FORGE_MARCH_FORGE")),
+      grant: ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT"))) }
   end
 
   -- What a check, a build or an audit needs from the environment.
@@ -434,16 +448,28 @@ mod ForgeMain do
       Cons("deps-update", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmUpdate(None, error, printed)
       Cons("fix", rest) -> fix_args(rest, { dry_run: false, contracts: false, codes: Nil, march_bin: None })
       Cons("query", rest) ->
-        let build = { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
+        let build = { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
                       pmap_threshold: None, js_int_check: None }
         ask_args(rest, build, { build: build, at: None, json: false })
       Cons("build", rest) ->
-        build_args(rest, { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
+        build_args(rest, { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
                            pmap_threshold: None, js_int_check: None }, "")
       Cons("test", rest) ->
         test_args(rest, { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
                           flags: "", files: Nil, interpreter: false, grant: "", affected: None }, "")
       Cons("interactive", rest) -> repl_args(rest)
+      Cons("task", Cons(name, Cons("--", rest))) -> FmTask(name, rest)
+      Cons("doc", Cons("--", rest)) -> FmDoc(rest)
+      Cons("notebook-render", Cons(renderer, Cons("--output", Cons(o, Cons("--", Cons(input, Nil)))))) -> FmRender(renderer, Some(o), input)
+      Cons("notebook-render", Cons(renderer, Cons("--", Cons(input, Nil)))) -> FmRender(renderer, None, input)
+      Cons("notebook-serve", Cons("--port", Cons(port, rest))) ->
+        match (ForgeText.int_of_string(port), rest) do
+          (Some(n), Nil) -> FmServe(n, false, None)
+          (Some(n), Cons("--no-open", Nil)) -> FmServe(n, true, None)
+          (Some(n), Cons("--", Cons(input, Nil))) -> FmServe(n, false, Some(input))
+          (Some(n), Cons("--no-open", Cons("--", Cons(input, Nil)))) -> FmServe(n, true, Some(input))
+          _ -> FmUsage
+        end
       Cons("bench", rest) -> bench_args(rest, false, "", "")
       Cons("compile", Cons("--", Cons(file, Nil))) -> FmCompile(file)
       Cons("run", rest) -> run_args(rest, false, None)
@@ -600,10 +626,19 @@ mod ForgeMain do
         let env = outside()
         finish_to(error_file, ForgeCmdInteractive.run(world, env.march_home, grant, cwd))
       FmBench(json, pattern, error_file) ->
-        let o = { release: true, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
+        let o = { release: true, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
                   pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None }
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
+      FmTask(name, rest) ->
+        match ForgeTasks.run(world, task_env(), cwd, name, rest) do
+          Ok(0) -> ()
+          Ok(status) -> Authority.ignore(Process.exit(status))
+          Err(m) -> finish(Err(m))
+        end
+      FmDoc(rest) -> finish(ForgeTasks.run_doc(world, task_env(), cwd, rest))
+      FmRender(renderer, output, input) -> finish(ForgeCmdNotebook.render(task_env(), cwd, renderer, input, output))
+      FmServe(port, no_open, input) -> finish(ForgeCmdNotebook.serve(world, task_env(), cwd, input, port, no_open))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolRemote -> with_home(fn h -> ForgeToolchainInstall.list_remote(h))
       FmToolInstall(v) -> with_home(fn h -> ForgeToolchainInstall.install(h, v))
@@ -654,6 +689,10 @@ mod ForgeMain do
         IO.warn("       forge-march test [OPTIONS] [--file FILE]... --error-file FILE")
         IO.warn("       forge-march interactive --error-file FILE")
         IO.warn("       forge-march bench [--json] [--filter NAME] --error-file FILE")
+        IO.warn("       forge-march task TOOL.TASK -- ARGS...")
+        IO.warn("       forge-march doc -- ARGS...")
+        IO.warn("       forge-march notebook-render RENDERER [--output FILE] -- FILE")
+        IO.warn("       forge-march notebook-serve --port PORT [--no-open] [-- FILE]")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list [--remote] | which | pin VERSION | use VERSION | uninstall VERSION | install [VERSION]")
         IO.warn("       forge-march upgrade")

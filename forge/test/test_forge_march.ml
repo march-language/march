@@ -1577,7 +1577,7 @@ let calls =
       interp_cases
   @ List.map
       (fun (target, release, dump, pin, pmap, int_check, hcr, flags) ->
-        Printf.sprintf "    flags_case({ release: %b, hot_reload: false, dump_phases: %b, target: %s, suffix: \"\", flags: %s, started: 0, pmap_threshold: %s, js_int_check: %s }, %b, %s)" release dump
+        Printf.sprintf "    flags_case({ release: %b, hot_reload: false, dump_phases: %b, target: %s, suffix: \"\", flags: %s, after: \"\", protocols: None, frozen: false, started: 0, pmap_threshold: %s, js_int_check: %s }, %b, %s)" release dump
           (march_option target) (march_string flags) (march_option pmap) (march_option int_check) pin
           (match hcr with None -> "None" | Some (a, b) -> Printf.sprintf "Some((%s, %s))" (march_string a) (march_string b)))
       flag_cases
@@ -3055,11 +3055,6 @@ let test_run_agrees () =
   ignore (sh t "chmod +x slow");
   let status, out, _, _ = fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"true" ~dir:"app" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote slow ^ " " ^ env) (forge ^ " run") in
   Alcotest.(check (pair int string)) "forge run, Ctrl-C while the program runs" (7, "stopped\n") (status, out);
-  (* forge refuses a file that is not there before it runs the program. *)
-  let status, out, err, _ = fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"true" ~dir:"app" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ env) (forge ^ " run nofile.march") in
-  Alcotest.(check string) "forge run with a missing file: the program is not run" "" out;
-  Alcotest.(check int) "forge run with a missing file: status" 1 status;
-  if not (has "file not found: nofile.march" err) then Alcotest.failf "forge run with a missing file said: %s" err;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── `forge build` ────────────────────────────────────────────────────── *)
@@ -4361,6 +4356,178 @@ let test_release_layout () =
   Alcotest.(check int) "check-forge-march.sh without the program fails" 1 (run_check ());
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── What comes before a compile ──────────────────────────────────────── *)
+
+(* `march` says what it was asked, and makes the output it was asked for.
+   `pre` makes a March file from another file.  `npm` says where it runs. *)
+let prepare_base t =
+  let script name lines = check_file ("bin/" ^ name) (String.concat "\n" ("#!/bin/sh" :: lines) ^ "\n") ^ " && chmod +x bin/" ^ name in
+  let march = march_script [ "out=; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done"; "[ -z \"$out\" ] || { printf '#!/bin/sh\\necho ran\\n' > \"$out\"; chmod +x \"$out\"; }" ] in
+  let archive = "march-1.3.0-linux-x86_64" in
+  String.concat " && "
+    [ Printf.sprintf "mkdir -p %s/dl" (Filename.quote t); install_base t; march;
+      script "pre" [ "echo \"pre $(basename \"$1\")\""; "case \"$(cat \"$1\")\" in *BAD*) echo no >&2; exit 5;; esac"; "echo \"-- from $(cat \"$1\")\" > \"$2\"; echo spans > \"$3\"" ];
+      script "npm" [ "echo \"npm $* in $(basename \"$PWD\")\""; "[ ! -f no_npm ] || { echo 'npm: made up' >&2; exit 9; }"; "mkdir -p node_modules" ];
+      Printf.sprintf "mkdir -p src/%s/bin src/%s/stdlib web/dl/v1.3.0 && cp bin/march src/%s/bin/march && tar czf web/dl/v1.3.0/%s.tar.gz -C src %s && (cd web/dl/v1.3.0 && sha256sum %s.tar.gz > checksums.txt) && rm -r src" archive archive archive archive archive archive ]
+
+(* (name, how the tree is made, the commands: $F is forge). *)
+let prepare_trees =
+  let all = String.concat " && " in
+  let app ?(rest = "") () = check_file "p/forge.toml" ("[package]\nname = \"p\"\n" ^ rest) in
+  let usual ?(rest = "") () = all [ app ~rest (); check_file "p/lib/p.march" (good "P") ] in
+  let lock ?(rest = "") ?(fresh = true) () =
+    Printf.sprintf "printf '%s[manifest_hash]\\nvalue = \"sha256:%%s\"\\n' \"$(%s)\" > p/forge.lock" rest (if fresh then "sha256sum p/forge.toml | cut -c1-64" else "echo old") in
+  let pinned = check_file "p/.march-version" "v1.3.0\n" in
+  let has tag = Printf.sprintf "mkdir -p mh/versions/%s/bin && cp bin/march mh/versions/%s/bin/march" tag tag in
+  let pre = "[preprocessors]\n\".tpl\" = \"pre\"\n\".x.y\" = \"pre\"\n" in
+  let templates = all [ app ~rest:pre (); check_file "p/lib/p.march" (good "P"); check_file "p/lib/b.tpl" "b"; check_file "p/lib/a/z.tpl" "z"; check_file "p/src/c.tpl" "c"; check_file "p/src/d d.x.y" "d"; check_file "p/src/.tpl" "none"; check_file "p/src/e.tplx" "e"; "ln -s . p/src/loop && ln -s nowhere p/src/gone.tpl" ] in
+  let times input output = Printf.sprintf "touch -d '2026-01-01 00:00:00.%s' lib/b.tpl; touch -d '2026-01-01 00:00:00.%s' .forge/generated/lib/b.march; " input output in
+  let js = "[js_deps]\npreact = \"^10.0.0\"\n\"@a/b\" = \"1.2\"\n" in
+  let requires v = Printf.sprintf "march = \"%s\"\n" v in
+  let gone = "rm -f p/lib/p.march" in
+  [ ("a lockfile that is up to date", all [ usual (); lock () ], [ "$F build --frozen"; "$F build" ]); ("a lockfile that is not", all [ usual (); lock ~fresh:false () ], [ "$F build --frozen"; "$F build"; "$F check" ]);
+    ("no lockfile", usual (), [ "$F build --frozen" ]);
+    ("a toolchain that will do", all [ usual ~rest:(requires "~> 1.2") (); has "v1.3.0"; pinned ], [ "$F build"; "$F run"; "$F run --compiled"; "$F run lib/p.march" ]); ("one that will not", all [ usual ~rest:(requires "~> 2.0") (); has "v1.3.0"; pinned ], [ "$F build"; "$F build --release" ]);
+    ("one that will not, and is not here", all [ usual ~rest:(requires "~> 2.0") (); pinned ], [ "$F build" ]); ("a requirement that is not one", all [ usual ~rest:(requires "about 1") (); has "v1.3.0"; pinned ], [ "$F build" ]);
+    ("a requirement and no toolchain", usual ~rest:(requires ">= 1.0") (), [ "$F build" ]); ("a requirement and a nightly", all [ usual ~rest:(requires ">= 9.0") (); has "nightly-20261201"; check_file "p/.march-version" "nightly-20261201\n" ], [ "$F build" ]);
+    ("a lockfile from another toolchain", all [ usual (); has "v1.3.0"; pinned; lock ~rest:"[toolchain]\\nversion = \"v1.2.0\"\\n" () ], [ "$F build"; "$F build --frozen" ]); ("a lockfile from the same one", all [ usual (); has "v1.3.0"; pinned; lock ~rest:"[toolchain]\\nversion = \"v1.3.0\"\\n" () ], [ "$F build" ]);
+    ("a toolchain that has to be installed", all [ usual (); pinned ], [ "$F build"; "$F build && $F build"; "$F run"; "$F run lib/p.march"; "$F --offline build"; "FORGE_OFFLINE=yes $F build"; "$F --offline run" ]);
+    ("one that cannot be installed", all [ usual (); check_file "p/.march-version" "v7.7.7\n" ], [ "$F build"; "$F run"; "$F run lib/none.march" ]);
+    ("an active one that is gone", all [ usual (); "ln -s versions/v1.3.0 mh/current" ], [ "$F build" ]);
+    ("preprocessors", templates, [ "$F build; echo B > lib/b.tpl; $F build"; "$F build && " ^ times "2" "1" ^ "$F build"; "$F build && " ^ times "1" "2" ^ "$F build"; "$F build && " ^ times "1" "1" ^ "$F build"; "$F build --release" ]);
+    ("preprocessors, before the tests", all [ templates; check_file "p/test/test_a.march" "mod TestA do\n  test \"t\" do assert true end\nend\n" ], [ "$F test"; "$F test test/test_a.march"; "$F test test/gone.march"; "$F test --coverage" ]);
+    ("preprocessors, and no tests", templates, [ "$F test" ]); ("a preprocessor that fails", all [ templates; "echo BAD > p/lib/b.tpl" ], [ "$F build; $F build"; "$F test" ]);
+    ("a preprocessor that is not there", all [ usual ~rest:"[preprocessors]\n\".tpl\" = \"pre2 2>/dev/null\"\n" (); check_file "p/lib/b.tpl" "b" ], [ "$F build" ]); ("only what the preprocessors make", all [ app ~rest:("type = \"lib\"\n" ^ pre) (); check_file "p/src/c.tpl" "c" ], [ "$F build" ]);
+    ("nothing to build", all [ app ~rest:pre (); "mkdir p/lib" ], [ "$F build"; "$F build --target js" ]); ("a library with nothing in it", app ~rest:"type = \"lib\"\n" (), [ "$F build" ]);
+    ("npm packages", usual ~rest:js (), [ "$F build --target js; $F build --target javascript"; "$F build"; "$F --offline build --target js"; "touch no_npm; $F build --target js" ]);
+    ("a package.json that names them", all [ usual ~rest:js (); check_file "p/package.json" "{ \"scripts\": {}, \"dependencies\": { \"@a/b\": \"1.2\", \"preact\": \"^10.0.0\" } }\n" ], [ "$F build --target js" ]); ("a package.json that names one", all [ usual ~rest:js (); check_file "p/package.json" "{ \"dependencies\": { \"@a/b\": \"1.2\" } }\n" ], [ "$F build --target js" ]);
+    ("a package.json that cannot be written", all [ usual ~rest:js (); "mkdir p/package.json" ], [ "$F build --target js" ]); ("npm packages of a library", all [ app ~rest:("type = \"lib\"\n" ^ js) (); check_file "p/lib/p.march" (good "P") ], [ "$F build --target js" ]);
+    ("protocols", all [ usual (); check_file "p/lib/q.march" "@[endpoints]\n"; check_file "p/.forge/protocols/B b.json" "{}"; check_file "p/.forge/protocols/A.json" "{}"; check_file "p/.forge/protocols/no.txt" "" ], [ "$F build"; "$F run --compiled"; "$F query fn main" ]);
+    ("protocols, for the first time", all [ app (); check_file "p/lib/p.march" "-- @[endpoints]\n" ], [ "$F build" ]); ("kept protocols, and none declared", all [ usual (); check_file "p/.forge/protocols/A.json" "{}" ], [ "$F build" ]);
+    ("a topology", all [ usual (); check_file "p/lib/p.march" "mod P do\n  fn start() do () end\nend\n"; check_file "p/topology.toml" "[pool.edge]\nstart = \"P.start\"\n" ], [ "$F build"; "$F run --compiled" ]); ("a topology that is wrong", all [ usual (); check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\ncolour = 1\n" ], [ "$F build --frozen" ]);
+    ("the entry is missing, and so is a dependency", all [ usual ~rest:"[deps]\nd = \"1.0.0\"\n" (); gone; check_file "p/lib/q.march" (good "Q") ], [ "$F --offline build" ]) ]
+
+let test_prepare_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_prepare" "" in
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let path = Printf.sprintf "F=%s TMPDIR=%s MARCH_HOME=%s PATH=%s:\"$PATH\"" forge (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "bin")) in
+  let inspect =
+    "sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g; s/forge-toolchain-[A-Za-z0-9]*/TMP/g'; find p mh tmp -path '*/.march/cas' -prune -o -print | sort; \
+     for f in p/package.json $(find p/.forge/generated -type f 2>/dev/null | tr ' ' '?' | sort); do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done" in
+  let seen = Hashtbl.create 16 in
+  let note what found = if found then Hashtbl.replace seen what (1 + Option.value ~default:0 (Hashtbl.find_opt seen what)) in
+  let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let outcome bin =
+            let status, out, err, left =
+              fresh_outcome t ~setup:(prepare_base t ^ " && " ^ tree) ~inspect ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) ("sh -c " ^ q form) in
+            (status, mask_times out, err, left) in
+          let ((status, out, err, left) as ocaml) = outcome "off" in
+          check_same_outcome (Printf.sprintf "%s, `%s`" name form) ocaml (outcome march_forge);
+          note "worked" (status = 0); note "failed" (status <> 0); note "installed" (has "Installing to" err); note "offline" (has "refusing to" err); note "preprocessed" (has "[preprocess] " out);
+          note "npm" (has "npm install --silent in p" out); note "baselines" (has "--protocol-baseline" left); note "topology" (has "--topology" left); note "drift" (has "forge.lock records" err); note "frozen" (has "--frozen forbids" err))
+        forms)
+    prepare_trees;
+  List.iter
+    (fun (what, least) ->
+      let n = Option.value ~default:0 (Hashtbl.find_opt seen what) in
+      if n < least then Alcotest.failf "%s: only %d" what n)
+    [ ("worked", 40); ("failed", 18); ("installed", 5); ("offline", 4); ("preprocessed", 10); ("npm", 5); ("baselines", 2); ("topology", 2); ("drift", 2); ("frozen", 1) ];
+  (* What only a deploy passes. *)
+  let _, _, _, left =
+    fresh_outcome t ~setup:(prepare_base t ^ " && mkdir -p p/lib && printf '[package]\\nname = \"p\"\\n' > p/forge.toml && echo '-- @[endpoints]' > p/lib/p.march") ~inspect ~dir:"p" ~env:path
+      (march_forge ^ " build --suffix -edge --flags ' --first' --protocol-flags ' --second' --after-flags ' --third' --started 0 --error-file error") in
+  if not (has "--first --second --third" left && has "/p-edge" left) || has "--emit-protocols" left then Alcotest.failf "a build for a deploy: %s" left;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
+(* ── Tasks of a tool, `forge doc` and `forge notebook` ────────────────── *)
+
+(* `march` says how it was started, and fails for a file that holds FAIL. *)
+let task_base =
+  String.concat " && "
+    [ "mkdir -p tmp h p/lib";
+      check_file "bin/march"
+        "#!/bin/sh\necho \"march $* in $(pwd)\"\nenv | grep -a '^MARCH_LIB_PATH=\\|^MARCH_STDLIB=\\|^MARCH_GRANT=\\|^FORGE_NB_' | sort\nprintf 'args<%s>\\n' \"$FORGE_TASK_ARGS\"\n\
+         case \"$(cat \"$1\")\" in *FAIL*) exit 4;; esac\n";
+      check_file "bin/open" "#!/bin/sh\necho \"open $*\" >> \"$(dirname \"$0\")/../opened\"\n"; "chmod +x bin/march bin/open"; check_file "p/forge.toml" "[package]\nname = \"p\"\n" ]
+
+let task_trees =
+  let all = String.concat " && " in
+  let task ?(file = "forge/go.march") tool name = Printf.sprintf "[archive.task.%s]\ncommand = \"%s.%s\"\nmodule = \"%s\"\n" name tool name file in
+  let tool ?(rest = "") ?(tasks = [ "go" ]) dir name =
+    all ([ check_file (dir ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\n%s%s" name (String.concat "" (List.map (fun t -> task ~file:("forge/" ^ t ^ ".march") name t) tasks)) rest); check_file (dir ^ "/lib/sub/x.march") (good "X") ]
+         @ List.map (fun t -> check_file (dir ^ "/forge/" ^ t ^ ".march") ("-- " ^ t ^ "\n")) tasks) in
+  let registry entries = check_file "h/.march/archives/registry.toml" (String.concat "" (List.map (fun (n, source) -> Printf.sprintf "[%s]\n%shash = \"\"\ninstalled_at = \"\"\n\n" n source) entries)) in
+  let git = "source = \"git\"\nurl = \"u\"\n" in
+  let installed ?rest ?tasks name = all [ tool ?rest ?tasks ("h/.march/archives/" ^ name) name; registry [ (name, git) ] ] in
+  let cached name = "h/.march/cas/deps/" ^ name in
+  let scroll = installed ~tasks:[ "serve" ] "scroll" in
+  let has ?(stdlib = true) tag = Printf.sprintf "mkdir -p mh/versions/%s/bin %s && cp bin/march mh/versions/%s/bin/march" tag (if stdlib then "mh/versions/" ^ tag ^ "/stdlib" else "") tag in
+  let pin dir tag = check_file (dir ^ "/.march-version") (tag ^ "\n") in
+  let page = "# Notes\n" in
+  let go = [ "t.go"; "t.go a 'b c' --flag"; "t.none"; "u.go" ] in
+  [ ("a tool that is installed", "p", installed "t", "", go @ [ "t.go ''"; "t. x"; "--offline t.go x" ]); ("no tool", "p", "true", "", go @ [ "doc"; "notebook --no-open"; "notebook serve --no-open x.scrollmd" ]); ("outside a project", "o", all [ installed "t"; "mkdir o" ], "", go);
+    ("a task that fails", "p", all [ installed "t"; "echo FAIL > h/.march/archives/t/forge/go.march" ], "", [ "t.go" ]); ("a task whose file is missing", "p", all [ installed "t"; "rm h/.march/archives/t/forge/go.march" ], "", [ "t.go" ]);
+    ("a grant", "p", all [ installed "t"; "mkdir march_doc && echo > march_doc/forge.toml && mkdir march_doc/forge && echo > march_doc/forge/doc.march" ], "MARCH_GRANT='IO.Console'", [ "t.go"; "doc" ]);
+    ("one installed from a path", "p", all [ tool "tools/t t" "t"; "mkdir -p 'tools/t t/config' 'tools/t t/.forge/generated'"; registry [ ("t", "source = \"path\"\npath = \"../tools/t t\"\n") ] ], "", go);
+    ("a stdlib that is named", "p", all [ installed "t"; "mkdir std" ], "MARCH_STDLIB=../std", [ "t.go" ]); ("one that is not there", "p", installed "t", "MARCH_STDLIB=../nowhere", [ "t.go" ]);
+    ("a toolchain", "p", all [ installed "t"; has "v1.0.0"; pin "p" "v1.0.0" ], "", [ "t.go" ]); ("a toolchain with no stdlib", "p", all [ installed "t"; has ~stdlib:false "v1.0.0"; pin "p" "v1.0.0" ], "", [ "t.go" ]); ("a toolchain that is not there", "p", all [ installed "t"; pin "p" "v1.0.0" ], "", [ "t.go" ]);
+    ("the project's own task", "p/lib", all [ tool "p" "p"; installed "t" ], "", [ "p.go x"; "p.none"; "t.go" ]); ("the project's own, and an installed tool of its name", "p", all [ tool "p" "p"; tool ~tasks:[ "go"; "more" ] "h/.march/archives/p" "p"; registry [ ("p", git) ] ], "", [ "p.go"; "p.more" ]);
+    ("a tool in deps/", "p", all [ tool "p/deps/t" "t"; tool ~tasks:[ "go"; "more" ] "h/.march/archives/t" "t"; registry [ ("t", git) ] ], "", [ "t.go"; "t.more" ]);
+    ("a project that cannot be read", "p", all [ installed "t"; check_file "p/forge.toml" "[package\n" ], "", [ "t.go"; "p.go" ]); ("a project with an unknown key", "p", all [ installed "t"; check_file "p/forge.toml" "[package]\nname = \"p\"\ncolour = 1\n" ], "", [ "t.go" ]);
+    ("a tool whose forge.toml is broken", "p", all [ installed "t"; check_file "h/.march/archives/t/forge.toml" "[package]\nname = \n" ], "", [ "t.go" ]); ("a list of tools that is broken", "p", all [ installed "t"; "echo '[t' > h/.march/archives/registry.toml" ], "", [ "t.go"; "doc" ]);
+    ( "a tool with dependencies", "p",
+      all [ installed ~rest:"[deps]\na = { path = \"../a\" }\nr = \"1.0.0\"\nflat = \"1.0.0\"\ngone = \"1.0.0\"\nmissing = { path = \"../missing\" }\nt = { path = \"../t\" }\n[deps.g]\ngit = \"u\"\nbranch = \"main\"\n" "t";
+            tool ~rest:"[deps]\nb = { path = \"../b\" }\nr = \"2.0.0\"\n" "h/.march/archives/a" "a"; tool ~rest:"[deps]\na = { path = \"../a\" }\n" "h/.march/archives/b" "b"; tool (cached "r/1.0.0") "r"; tool (cached "g/abc") "g"; check_file (cached "flat/1.0.0" ^ "/f.march") (good "F");
+            check_file "h/.march/archives/t/forge.lock" "[[package]]\nname = \"r\"\nversion = \"1.0.0\"\nsource = \"registry\"\n[[package]]\nname = \"g\"\nversion = \"abc\"\nsource = \"git\"\ncommit = \"abc\"\n" ], "", [ "t.go" ] );
+    ("a tool whose dependency is broken", "p", all [ installed ~rest:"[deps]\na = { path = \"../a\" }\n" "t"; check_file "h/.march/archives/a/forge.toml" "[deps\n" ], "", [ "t.go" ]);
+    ("march_doc here", "p", all [ tool ~tasks:[ "doc" ] "p/march_doc" "march_doc"; installed ~tasks:[ "doc" ] "march-doc" ], "", [ "doc"; "doc -o out --private --stdlib --try-it --site-base /x" ]); ("march_doc beside the project", "p", tool ~tasks:[ "doc" ] "march_doc" "march_doc", "", [ "doc" ]); ("march_doc in code/", "p", tool ~tasks:[ "doc" ] "h/code/march_doc" "march_doc", "", [ "doc" ]);
+    ("march-doc installed", "p", installed ~tasks:[ "doc" ] "march-doc", "", [ "doc" ]); ("both names installed", "p", all [ tool ~tasks:[ "doc" ] "h/.march/archives/march_doc" "march_doc"; tool ~tasks:[ "doc" ] "h/.march/archives/march-doc" "march-doc"; registry [ ("march_doc", git); ("march-doc", git) ] ], "", [ "doc" ]);
+    ("march-doc whose files are gone", "p", all [ tool ~tasks:[ "doc" ] "h/.march/archives/march_doc" "march_doc"; registry [ ("march_doc", git); ("march-doc", git) ] ], "", [ "doc" ]); ("march_doc that fails", "p", all [ tool ~tasks:[ "doc" ] "march_doc" "march_doc"; "echo FAIL > march_doc/forge/doc.march" ], "", [ "doc" ]);
+    ("notebooks", "p", all [ scroll; check_file "p/n/a b.c.scrollmd" page; check_file "loose/x.scrollmd" page; check_file "p/n/plain" page; check_file "p/n/.hidden" page ], "",
+      [ "notebook 'n/a b.c.scrollmd'"; "notebook n/plain"; "notebook n/.hidden -o out.html"; "notebook gone.scrollmd"; "notebook --serve --no-open 'n/a b.c.scrollmd'"; "notebook serve --no-open --port 99 new.scrollmd"; "notebook --no-open"; "notebook serve n/plain"; "notebook serve --no-open ../loose/x.scrollmd"; "notebook serve --no-open ../loose/none/x.scrollmd" ]);
+    ("notebooks with a toolchain", "p", all [ scroll; has "v1.0.0"; has ~stdlib:false "v2.0.0"; pin "p" "v1.0.0"; tool "q" "q"; pin "q" "v2.0.0"; check_file "p/a.scrollmd" page; check_file "q/a.scrollmd" page; check_file "r/a.scrollmd" page ], "", [ "notebook a.scrollmd"; "notebook serve --no-open a.scrollmd"; "notebook serve --no-open ../q/a.scrollmd"; "notebook serve --no-open ../r/a.scrollmd" ]);
+    ("a notebook in a project with dependencies and C code", "p", all [ scroll; check_file "p/forge.toml" "[package]\nname = \"p\"\n[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n"; check_file "p/shim.c" "int x;\n"; tool "d" "d"; check_file "p/a.scrollmd" page ], "MARCH_GRANT=IO.Console", [ "notebook serve --no-open a.scrollmd"; "notebook a.scrollmd" ]);
+    ("a notebook in a project whose crate does not build", "p", all [ scroll; check_file "p/forge.toml" "[package]\nname = \"p\"\n[[ffi.rust]]\ncrate = \"native\"\nlib = \"native\"\n"; check_file "p/a.scrollmd" page ], "", [ "notebook serve --no-open a.scrollmd" ]);
+    ("a notebook in a project that cannot be read", "p", all [ scroll; check_file "p/forge.toml" "[package\n"; check_file "p/a.scrollmd" page ], "", [ "notebook serve --no-open a.scrollmd" ]);
+    ("a server and a renderer that fail", "p", all [ scroll; "echo FAIL > h/.march/archives/scroll/forge/serve.march"; "sed 's/^case.*/exit 4/' bin/march > bin/m2 && mv bin/m2 bin/march && chmod +x bin/march"; check_file "p/a.scrollmd" page ], "", [ "notebook serve --no-open a.scrollmd"; "notebook a.scrollmd" ]) ]
+
+let test_tasks_agree () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_tasks" "" in
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let path = Printf.sprintf "TMPDIR=%s MARCH_HOME=%s HOME=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "h")) (q (Filename.concat c "bin")) in
+  (* A temporary file has another name each time. *)
+  let masked = Str.global_replace (Str.regexp "/c/tmp[A-Za-z0-9._/]*") "/c/TMP" in
+  let inspect = "for f in $(find . -name '*.scrollmd' -o -name '*.html' -o -name forge.toml -newer bin/open | grep -v '^./tmp' | tr ' ' '?' | sort); do echo \"== $f\"; cat \"$f\"; done; find . -path ./tmp -prune -o -print | sort; sleep 0.1; [ ! -f opened ] || cat opened; ls tmp | grep -c scrollmd" in
+  let ran = ref 0 and failed = ref 0 and served = ref 0 and opened = ref 0 and native = ref 0 in
+  let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
+  List.iter
+    (fun (name, dir, tree, vars, forms) ->
+      List.iter
+        (fun form ->
+          (* With a browser to open, the server stays up until it is opened. *)
+          let slow = if has "serve" form && not (has "--no-open" form) then " && sed -i 's/^case/sleep 1\\ncase/' bin/march" else "" in
+          let outcome bin =
+            let status, out, err, left = fresh_outcome t ~setup:(task_base ^ " && " ^ tree ^ slow) ~inspect ~dir ~env:(String.concat " " [ "FORGE_MARCH_BIN=" ^ bin; path; vars ]) (forge ^ " " ^ form) in
+            (status, masked out, masked err, masked (Str.global_replace (Str.regexp "\n[01]\n$") "\n" left)) in
+          let ((status, out, _, left) as ocaml) = outcome "off" in
+          check_same_outcome (Printf.sprintf "%s, `forge %s`" name form) ocaml (outcome march_forge);
+          if has "march " out then incr ran; if status <> 0 then incr failed; if has "FORGE_NB_PORT" out then incr served; if has "open http://localhost" left then incr opened; if has "FORGE_NB_REPL_ARGS" out then incr native)
+        forms)
+    task_trees;
+  List.iter (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
+    [ ("tasks ran", !ran, 45); ("forms failed", !failed, 20); ("notebooks were served", !served, 12); ("browser was opened", !opened, 1); ("notebook had native code", !native, 1) ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
 let () =
   Alcotest.run "forge_march"
     [ ( "port",
@@ -4390,4 +4557,6 @@ let () =
           Alcotest.test_case "forge add, and what a change may bring in, is the same from both" `Slow test_add_agrees;
           Alcotest.test_case "installing, choosing and upgrading a toolchain is the same from both" `Slow test_install_agrees;
           Alcotest.test_case "installing, updating and checking tools is the same from both" `Slow test_archives_agree;
-          Alcotest.test_case "C code and Rust crates give the compiler the same flags from both" `Slow test_ffi_agrees ] ) ]
+          Alcotest.test_case "C code and Rust crates give the compiler the same flags from both" `Slow test_ffi_agrees;
+          Alcotest.test_case "what a build needs before its compile is prepared the same from both" `Slow test_prepare_agrees;
+          Alcotest.test_case "a tool's tasks, forge doc and forge notebook run the same from both" `Slow test_tasks_agree ] ) ]

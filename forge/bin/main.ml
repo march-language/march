@@ -103,7 +103,9 @@ let () =
           Array.to_list (Array.sub argv 2 (Array.length argv - 2))
         else []
       in
+      (match March_program.run ([ "task"; cmd; "--" ] @ args) with Some status -> exit status | None -> ());
       (match Archive_store.find_task cmd with
+       | exception Toml.Parse_error m -> Printf.eprintf "error: TOML parse error, %s\n%!" m; exit 1
        | Some (task_file, lib_paths) ->
          exit (Archive_store.run_task task_file lib_paths args)
        | None ->

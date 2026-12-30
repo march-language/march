@@ -37,30 +37,6 @@ let context_of_project ?target proj =
     Ok { lib_path_env = Cmd_build.lib_path_env proj; ffi_flags;
          pin_main = proj.Project.pin_main }
 
-(** What an interpreted run needs before the March program takes over
-    (forge/march/cmd_run.march): the same checks, in the same order, as
-    [resolve_entry], and the part of the context that stays here: a toolchain
-    that is pinned and missing is installed. *)
-let prepare_interpreted ?file () =
-  match file with
-  | Some f ->
-    if not (Sys.file_exists f) then
-      Error (Printf.sprintf "file not found: %s" f)
-    else if Sys.is_directory f then
-      Error (Printf.sprintf "not a file: %s" f)
-    else
-      (match Project.load_optional () with
-       | Error _ as e -> e
-       | Ok None -> Ok ()
-       | Ok (Some _) -> Toolchain.ensure_installed ())
-  | None ->
-    match Project.load () with
-    | Error msg -> Error msg
-    | Ok proj ->
-      match Project.entry proj with
-      | Error e -> Error e
-      | Ok _ -> Toolchain.ensure_installed ()
-
 (** The March program's arguments for an interpreted run. *)
 let interpreted_handover ~dump_phases ?file ~args () =
   [ "run" ] @ (if dump_phases then [ "--dump-phases" ] else [])
@@ -211,21 +187,11 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
      | Ok output -> exec_output ~target ~args output)
   | false, _ ->
     gated @@ fun () ->
-    (* Half moved: what stays here is [prepare_interpreted]; the March
-       program does the rest. *)
-    let handed =
-      match March_program.locate () with
-      | None -> None
-      | Some _ ->
-        match prepare_interpreted ?file () with
-        | Error msg -> Some (Error msg)
-        | Ok () ->
-          match March_program.run_checked (March_program.Unchecked { quiet = false }) (interpreted_handover ~dump_phases ?file ~args ()) with
-          | None -> None
-          | Some 0 -> Some (Ok ())
-          | Some status -> exit status
-    in
-    (match handed with Some r -> r | None ->
+    (* The March program does it when there is one (forge/march/cmd_run.march). *)
+    (match March_program.run_checked (March_program.Unchecked { quiet = false }) (interpreted_handover ~dump_phases ?file ~args ()) with
+     | Some 0 -> Ok ()
+     | Some status -> exit status
+     | None ->
     match resolve_entry ?file () with
      | Error msg -> Error msg
      | Ok (entry, ctx) ->

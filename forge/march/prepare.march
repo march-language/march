@@ -1,0 +1,202 @@
+-- ForgePrepare: what a project needs before its compile can start.
+--
+-- A port of the first half of `build` in forge/lib/cmd_build.ml
+-- (`run_preprocessors`, `ensure_js_deps`, `protocol_flags` and the lockfile
+-- and toolchain checks; see forge/march/README.md).
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgePrepare do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn note(line : String) : Unit do
+    Authority.ignore(IO.warn(line))
+    ()
+  end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(suffix)
+    len(s) >= n && string_slice(s, len(s) - n, n) == suffix
+  end
+
+  pfn sh(cmd : String) : Int do ForgeRun.status("sh", ["-c", cmd]) end
+
+  -- ── The lockfile and the toolchain ────────────────────────────────────
+
+  doc """
+  May this project be built here?  With `frozen` a lockfile older than
+  forge.toml is an error.  The toolchain has to satisfy forge.toml's
+  `march`, and is installed when it is pinned and missing.  One that
+  forge.lock does not name gets a warning.
+  """
+  fn ready(march_home : Option(String), cwd : String, frozen : Bool, proj : ForgeProject.FpProject) : Result((), String) do
+    let lock = join(proj.root, "forge.lock")
+    let text = if exists(lock) do Some(read(lock)) else None end
+    if frozen && text != None && ForgeLockfile.has_drifted(text, read(join(proj.root, "forge.toml"))) do
+      Err("forge.lock is out of date with forge.toml; --frozen forbids re-resolving — run `forge deps`")
+    else
+      let resolved = match march_home do
+        Some(home) -> ForgeToolchain.resolve_version(home, cwd)
+        None -> None
+      end
+      let? _ = match (proj.march_req, resolved) do
+        (Some(req), Some(v)) -> ForgeToolchain.check_constraint(v, req)
+        (Some(req), None) ->
+          note("warning: forge.toml requires march " ++ req
+               ++ ", but no toolchain is pinned or active; cannot verify it (using `march` on PATH)")
+          Ok(())
+        (None, _) -> Ok(())
+      end
+      let? _ = ForgeToolchainInstall.ensure_installed(march_home, cwd)
+      let locked = match text do
+        Some(t) -> ForgeLockfile.toolchain(t)
+        None -> None
+      end
+      match ForgeToolchain.toolchain_drift(locked, resolved) do
+        Some(w) -> note(w)
+        None -> ()
+      end
+      Ok(())
+    end
+  end
+
+  -- ── Preprocessors ─────────────────────────────────────────────────────
+
+  pfn mtime(path : String) : Int do
+    match File.mtime(path) do
+      Ok(Ok(t)) -> t
+      _ -> 0
+    end
+  end
+
+  -- `File.mtime` counts whole seconds.  For two files of the same second,
+  -- find compares the finer times.
+  pfn is_newer(a : String, b : String) : Bool do
+    let ta = mtime(a)
+    let tb = mtime(b)
+    if ta != tb do ta > tb
+    else
+      match Process.run("find", [a, "-newer", b]) do
+        Ok(Ok(Process.ProcessResult(0, text, _))) -> text != ""
+        _ -> false
+      end
+    end
+  end
+
+  pfn preprocess_file(root : String, gen : String, ext : String, command : String, input : String) : Unit do
+    let rel = string_slice(input, len(root) + 1, len(input) - len(root) - 1)
+    let output = join(gen, string_slice(rel, 0, len(rel) - len(ext)) ++ ".march")
+    Authority.ignore(Dir.mkdir_p(ForgeProject.dirname(output)))
+    if !is_newer(input, output) do ()
+    else
+      let rc = sh(command ++ " " ++ quoted(input) ++ " " ++ quoted(output) ++ " " ++ quoted(output ++ ".spans"))
+      if rc == 0 do out("  [preprocess] " ++ rel)
+      else note("  [preprocess] error processing " ++ rel ++ " (exit " ++ int_to_string(rc) ++ ")") end
+    end
+  end
+
+  pfn preprocess_dir(proj : ForgeProject.FpProject, gen : String, dir : String) : Unit do
+    if !exists(dir) do ()
+    else
+      List.each(proj.preprocessors, fn p ->
+        match p do
+          (ext, command) ->
+            List.each(ForgeBuildPaths.files_named(dir, false, fn n -> ends_with(n, ext)), fn input ->
+              preprocess_file(proj.root, gen, ext, command, input))
+        end)
+    end
+  end
+
+  doc """
+  Run the commands of forge.toml's [preprocessors] on the files of src/ and
+  lib/ that changed since the last time.  The results go under
+  .forge/generated.
+  """
+  fn preprocess(proj : ForgeProject.FpProject) : Unit do
+    if proj.preprocessors == Nil do ()
+    else
+      let gen = join(proj.root, ".forge/generated")
+      Authority.ignore(Dir.mkdir_p(gen))
+      preprocess_dir(proj, gen, join(proj.root, "src"))
+      preprocess_dir(proj, gen, join(proj.root, "lib"))
+    end
+  end
+
+  -- ── npm packages ──────────────────────────────────────────────────────
+
+  pfn js_dep(d : (String, String)) : String do
+    match d do (name, version) -> "\"" ++ name ++ "\": \"" ++ version ++ "\"" end
+  end
+
+  pfn write_package_json(proj : ForgeProject.FpProject, path : String) : Unit do
+    let text = "{\n  \"name\": \"" ++ proj.name ++ "\",\n  \"version\": \"" ++ proj.version ++ "\",\n  \"type\": \"module\",\n  \"dependencies\": {\n    "
+      ++ string_join(List.map(proj.js_deps, fn d -> js_dep(d)), ",\n    ") ++ "\n  }\n}\n"
+    match File.write(path, text) do
+      Ok(Ok(_)) -> out("  [js_deps] wrote package.json")
+      _ -> note("  [js_deps] warning: could not write " ++ path)
+    end
+  end
+
+  doc "Install the npm packages of forge.toml's [js_deps], for a JavaScript build."
+  fn npm_packages(proj : ForgeProject.FpProject) : Result((), String) do
+    if proj.js_deps == Nil do Ok(())
+    else
+      let path = join(proj.root, "package.json")
+      let text = read(path)
+      if List.all(proj.js_deps, fn d -> string_contains(text, js_dep(d))) do () else write_package_json(proj, path) end
+      let? _ = ForgeOffline.permit("run `npm install` for [js_deps]", "Build once with network access so npm can populate node_modules/.")
+      let rc = sh("cd " ++ quoted(proj.root) ++ " && npm install --silent 2>&1")
+      out("  [js_deps] npm install...")
+      if rc == 0 do Ok(()) else Err("npm install failed (exit " ++ int_to_string(rc) ++ ")") end
+    end
+  end
+
+  -- ── Protocol baselines ────────────────────────────────────────────────
+
+  pfn declares_endpoints(file : String) : Bool do string_contains(read(file), "@[endpoints]") end
+
+  doc """
+  The compiler flags for the protocols the last build kept, for a project
+  that declares any.  With `emit` the compiler also writes the next ones.
+  """
+  fn protocol_flags(root : String, emit : Bool, sources : List(String)) : String do
+    if !List.any(sources, fn f -> declares_endpoints(f)) do ""
+    else
+      let dir = join(root, join(".forge", "protocols"))
+      let kept = if is_dir(dir) do List.filter(ForgeBuildPaths.sorted_entries(dir), fn f -> ends_with(f, ".json")) else Nil end
+      string_join(List.map(kept, fn f -> " --protocol-baseline " ++ quoted(join(dir, f))), "")
+      ++ (if emit do " --emit-protocols " ++ quoted(dir) else "" end)
+    end
+  end
+end
