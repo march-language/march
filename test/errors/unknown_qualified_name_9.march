@@ -1,0 +1,15 @@
+-- EXPECT-ERROR: Module `Shapes` does not export `x`.
+mod Main do
+  -- One letter is no misspelling of another: nothing is suggested, so
+  -- `forge fix` changes nothing.
+  needs IO.Console
+
+  mod Shapes do
+    fn w() : Int do secret() end
+    pfn secret() : Int do 1 end
+  end
+
+  fn main() needs IO.Console do
+    println(int_to_string(Shapes.x()))
+  end
+end

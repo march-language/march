@@ -368,6 +368,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A misspelled function of your own module gets the right error.** `Shapes.aera(..)` said ``Unknown module
+  `Shapes` `` when `Shapes` was a library module or nested in the file. It says ``Module `Shapes` does not export
+  `aera`. Did you mean `Shapes.area`?`` now, and `forge fix` can apply it.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
