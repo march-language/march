@@ -150,6 +150,27 @@
     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
      (run %{exe:test_audit_march.exe}))))))
 
+; test_lint_march.ml: `forge lint` in OCaml (lib/lint, forge/lib/cmd_lint.ml)
+; against the forge-march program (forge/march/lint.march), on projects it
+; writes and on the repository's own March files. It runs the real forge,
+; forge-march and march (`march lint-types`: a typecheck, no runtime tree).
+(executable
+ (name test_lint_march)
+ (modules test_lint_march)
+ (libraries march_lint alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) (source_tree %{workspace_root}/forge/march)
+       (source_tree %{workspace_root}/test/errors) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_ROOT %{workspace_root}
+     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+      (run %{exe:test_lint_march.exe})))))))
+
 ; test_audit_paths.ml: `forge audit --paths` (forge/march/paths.march over
 ; `forge facts`) against a plain graph search, on generated upgrades. It runs
 ; the real forge, forge-march and march (typecheck only: no runtime tree).

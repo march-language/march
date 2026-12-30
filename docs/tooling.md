@@ -791,10 +791,12 @@ Rules are configurable via `.march-lint.toml` at the project root:
 
 ```toml
 [rules]
-snake_case_functions = "error"
-unused_let           = "warning"
-missing_doc          = "off"
+"naming/snake-case-functions"  = "error"
+"dead-code/unused-private-fn"  = "warning"
+"style/doc-comment-public-fn"  = "off"
 ```
+
+The [coding standards](coding-standards.md#configuration) list every rule and its default.
 
 ### Watch Mode
 

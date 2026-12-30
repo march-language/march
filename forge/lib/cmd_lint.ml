@@ -1,4 +1,9 @@
-(** forge lint — run the March coding-standard rule engine *)
+(** forge lint — run the March coding-standard rule engine
+
+    The command is written in March (forge/march/lint.march, over
+    lint_rules.march).  This code runs when the forge-march program is missing,
+    or when the project's toolchain has no `march lint-types`; the two are held
+    equal by forge/test/test_lint_march.ml. *)
 
 module Lint = March_lint.Lint
 
@@ -97,7 +102,9 @@ let format_diag (d : Lint.diagnostic) =
 (* Main run function                                                   *)
 (* ------------------------------------------------------------------ *)
 
-let run ?(strict = false) ?(all = false) () =
+exception Unreadable of string
+
+let run_ocaml ~strict ~all () =
   match Project.load () with
   | Error msg -> Error msg
   | Ok proj ->
@@ -105,7 +112,9 @@ let run ?(strict = false) ?(all = false) () =
 
     (* Load config *)
     let toml_path = Filename.concat root ".march-lint.toml" in
-    let config    = load_config toml_path in
+    match load_config toml_path with
+    | exception Toml.Parse_error m -> Error ("TOML parse error, " ^ m)
+    | config ->
 
     (* Discover files *)
     let dirs  = [
@@ -118,20 +127,21 @@ let run ?(strict = false) ?(all = false) () =
       Printf.printf "forge lint: no .march files found\n%!";
       Ok ()
     end else begin
+      (* Every file is read before any is checked, as in lint.march. *)
+      let read path =
+        match In_channel.with_open_bin path In_channel.input_all with
+        | src -> (path, src)
+        | exception Sys_error _ -> raise (Unreadable path)
+      in
+      match List.map read files with
+      | exception Unreadable path -> Error ("cannot read " ^ path)
+      | sources ->
       let all_diags = ref [] in
 
-      List.iter (fun path ->
-          let src =
-            let ic = open_in path in
-            let n  = in_channel_length ic in
-            let s  = Bytes.create n in
-            really_input ic s 0 n;
-            close_in ic;
-            Bytes.to_string s
-          in
+      List.iter (fun (path, src) ->
           let diags = Lint.check_file ~config ~filename:path ~src in
           all_diags := diags @ !all_diags
-        ) files;
+        ) sources;
 
       (* Sort by file then line *)
       let sorted = List.sort (fun a b ->
@@ -181,3 +191,17 @@ let run ?(strict = false) ?(all = false) () =
       then Error "lint found errors"
       else Ok ()
     end
+
+let run ?(strict = false) ?(all = false) () =
+  let flag on name = if on then [ name ] else [] in
+  match March_program.run_with_error (("lint" :: flag strict "--strict") @ flag all "--all") with
+  | None -> run_ocaml ~strict ~all ()
+  | Some (0, _) -> Ok ()
+  | Some (3, "") ->
+    (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
+     | Some v when v <> "" && v <> "0" ->
+       prerr_endline "forge: the toolchain cannot answer forge-march; running the OCaml lint"
+     | _ -> ());
+    run_ocaml ~strict ~all ()
+  | Some (_, text) when text <> "" -> Error text
+  | Some (n, _) -> Error (Printf.sprintf "%s ended with status %d" March_program.program_name n)

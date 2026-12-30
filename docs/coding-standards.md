@@ -709,4 +709,3 @@ Each rule can be set to `"error"`, `"warning"`, `"hint"`, or `"off"`.
 | *(none)* | Exit 0 if no errors; exit 1 if any `error`-severity violations |
 | `--strict` | Treat `warning` as `error`; exit 1 on any warning or error |
 | `--all` | Also report `hint`-severity findings |
-| `--json` | Emit machine-readable JSON (for CI/editor integration) |

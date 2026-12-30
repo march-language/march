@@ -7738,6 +7738,22 @@ let () =
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
   end;
+  (* `march lint-types LIST`: the types the lint rules need, for the forge
+     written in March (lib/lint/lint.ml, [types_text]).  LIST is a file with
+     one path per line: a large project's files do not fit on a command line. *)
+  if Array.length argv >= 2 && argv.(1) = "lint-types" then begin
+    match Array.to_list (Array.sub argv 2 (Array.length argv - 2)) with
+    | [ list ] ->
+      let files =
+        In_channel.with_open_bin list In_channel.input_all
+        |> String.split_on_char '\n' |> List.filter (fun f -> f <> "")
+      in
+      print_string (March_lint.Lint.types_text files);
+      exit 0
+    | _ ->
+      prerr_endline "usage: march lint-types LIST";
+      exit 2
+  end;
   (* `march facts <files...>`: what the typechecker knows about the program,
      one fact per line (lib/typecheck/typecheck_facts.ml).  Loaded as
      `march caps` loads, so sibling and dependency imports resolve. *)

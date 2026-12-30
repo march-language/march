@@ -10225,6 +10225,53 @@ end|} in
 
 (** pfn called from an actor's init expression — must NOT be flagged
     (requires actor_init to be a reachability root). *)
+(* Calls the desugarer used to hide or rename: the rule reads the source tree. *)
+let test_lint_pfn_other_uses () =
+  let src = {|mod T do
+    pfn in_guard(n : Int) : Bool do n > 0 end
+    pfn in_default() : Int do 4 end
+    pfn by_path(n : Int) : Int do n end
+    fn f(n : Int, d : Int \\ in_default()) : Int do
+      match n do
+        x when in_guard(x) -> T.by_path(x)
+        _ -> d
+      end
+    end
+    mod Inner do
+      pfn helper(x : Int) : Int do x end
+      fn api(x : Int) : Int do helper(x) end
+    end
+  end|} in
+  Alcotest.(check bool) "no unused-private-fn" false
+    (has_lint_rule "dead-code/unused-private-fn" (lint_check src))
+
+let test_lint_prefer_pipe () =
+  let flagged body =
+    has_lint_rule "style/prefer-pipe"
+      (lint_check (Printf.sprintf "mod T do\n  fn g(x) do %s end\nend\n" body))
+  in
+  Alcotest.(check bool) "nested calls" true (flagged "f(f(f(x)))");
+  Alcotest.(check bool) "a pipeline" false (flagged "x |> f |> f |> f |> f");
+  Alcotest.(check bool) "a ++ chain" false (flagged {|"a" ++ x ++ "b" ++ x ++ "c"|});
+  Alcotest.(check bool) "nested calls in a ++ chain" true (flagged {|"a" ++ f(f(f(x)))|})
+
+let test_lint_rules_that_never_fired () =
+  let diags = lint_check {|mod T do
+    actor A do
+      state { n : Int }
+      init { n: 0 }
+      on Go() do
+        spawn(A)
+        state
+      end
+    end
+    fn f(a : Bool, b : Bool) : Bool do !(a && b) end
+    fn g(a : Bool, b : Bool) : Bool do !a || !b end
+  end|} in
+  Alcotest.(check bool) "spawn in a handler" true (has_lint_rule "actors/no-spawn-in-handler" diags);
+  Alcotest.(check int) "both De Morgan forms" 2
+    (List.length (List.filter (fun (d : March_lint.Lint.diagnostic) -> d.rule = "style/de-morgan") diags))
+
 let test_lint_pfn_actor_init () =
   let src = {|mod Test do
 pfn initial_count(): Int do
@@ -16073,6 +16120,11 @@ let stdlib_suites =
         Alcotest.test_case "truly unused pfn IS flagged"           `Quick test_lint_pfn_truly_unused;
         Alcotest.test_case "pfn actor_init not flagged"            `Quick test_lint_pfn_actor_init;
         Alcotest.test_case "pfn impl method body not flagged"      `Quick test_lint_pfn_impl_method;
+      ]);
+      ("lint/source tree", [
+        Alcotest.test_case "pfn used in a guard, a default, a nested module" `Quick test_lint_pfn_other_uses;
+        Alcotest.test_case "prefer-pipe: calls, not pipes or ++ chains" `Quick test_lint_prefer_pipe;
+        Alcotest.test_case "de-morgan and no-spawn-in-handler fire" `Quick test_lint_rules_that_never_fired;
       ]);
       ("lint/safety/no-panic-in-lib", [
         Alcotest.test_case "panic in *_test.march not flagged"     `Quick test_lint_no_panic_test_suffix_exempt;

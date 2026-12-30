@@ -1,0 +1,276 @@
+-- ForgeCmdLint: `forge lint [--strict] [--all]`.
+--
+-- A port of forge/lib/cmd_lint.ml (see forge/march/README.md).  The rules are
+-- in lint_rules.march and the parser is selfhost/parse.march.  Only the types
+-- of statements come from the compiler, in one run of `march lint-types`.
+--
+-- forge/test/test_lint_march.ml compares both forges.
+mod ForgeCmdLint do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- What `run` did: it linted, or the toolchain has no `march lint-types`
+  -- (or cannot be run) and nothing was printed.
+  type FlOutcome = FlDone | FlOld
+
+  pfn level_named(s : String) : Option(FlLevel) do
+    match s do
+      "error" -> Some(ForgeLintRules.FlError)
+      "warning" -> Some(ForgeLintRules.FlWarning)
+      "hint" -> Some(ForgeLintRules.FlHint)
+      "off" -> Some(ForgeLintRules.FlOff)
+      _ -> None
+    end
+  end
+
+  pfn unknown(value : String, rule : String) : String do
+    "forge lint: unknown severity " ++ ForgeText.quoted(value) ++ " for rule " ++ ForgeText.quoted(rule) ++ " in .march-lint.toml"
+  end
+
+  -- The levels with the `[rules]` of a configuration in front of them, and
+  -- what to say about values that are not levels.
+  pfn apply_rules(pairs : List((String, FtValue)), levels : List((String, FlLevel)), said : List(String))
+      : (List((String, FlLevel)), List(String)) do
+    match pairs do
+      Nil -> (levels, List.reverse(said))
+      Cons((rule, FtStr(v)), rest) ->
+        match level_named(v) do
+          Some(l) -> apply_rules(rest, Cons((rule, l), levels), said)
+          None -> apply_rules(rest, levels, Cons(unknown(v, rule), said))
+        end
+      Cons((rule, FtBool(b)), rest) -> apply_rules(rest, levels, Cons(unknown(bool_to_string(b), rule), said))
+      Cons(_, rest) -> apply_rules(rest, levels, said)
+    end
+  end
+
+  pfn config(root : String) : Result((List((String, FlLevel)), List(String)), String) do
+    let defaults = ForgeLintRules.default_levels()
+    match File.read(ForgeProject.concat(root, ".march-lint.toml")) do
+      Ok(Ok(text)) ->
+        match ForgeToml.parse(text) do
+          Err((line, m)) -> Err("TOML parse error, line " ++ int_to_string(line) ++ ": " ++ m)
+          Ok(doc_) -> Ok(apply_rules(ForgeToml.section(doc_, "rules"), defaults, Nil))
+        end
+      _ -> Ok((defaults, Nil))
+    end
+  end
+
+  -- ── The files ─────────────────────────────────────────────────────────
+
+  pfn yes(r : Result(Bool, CapError)) : Bool do
+    match r do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- Every `.march` file under `dir`, last first.  A directory already on its
+  -- own path (a link back up) is not entered again, and a link to nothing is
+  -- not a file.
+  @[no_warn_recursion]
+  pfn walk(ancestors : List(String), dir : String, acc : List(String)) : List(String) do
+    let id = match File.real_path(dir) do
+      Ok(Ok(p)) -> p
+      _ -> dir
+    end
+    if List.any(ancestors, fn a -> a == id) do acc
+    else
+      match Dir.list(dir) do
+        Ok(Ok(names)) -> walk_each(Cons(id, ancestors), dir, List.filter(names, fn n -> n != "." && n != ".."), acc)
+        _ -> acc
+      end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn walk_each(ancestors : List(String), dir : String, names : List(String), acc : List(String)) : List(String) do
+    match names do
+      Nil -> acc
+      Cons(name, rest) ->
+        let path = ForgeProject.concat(dir, name)
+        let acc1 =
+          if yes(Dir.exists(path)) do walk(ancestors, path, acc)
+          else if string_ends_with(name, ".march") && yes(File.exists(path)) do Cons(path, acc)
+          else acc end end
+        walk_each(ancestors, dir, rest, acc1)
+    end
+  end
+
+  pfn march_files(root : String) : List(String) do
+    let found = walk(Nil, ForgeProject.concat(root, "test"), walk(Nil, ForgeProject.concat(root, "lib"), Nil))
+    List.sort_by(found, fn (a, b) -> ForgeText.order(a, b) <= 0)
+  end
+
+  pfn read_all(files : List(String), acc : List((String, String))) : Result(List((String, String)), String) do
+    match files do
+      Nil -> Ok(List.reverse(acc))
+      Cons(f, rest) ->
+        match File.read(f) do
+          Ok(Ok(src)) -> read_all(rest, Cons((f, src), acc))
+          _ -> Err("cannot read " ++ f)
+        end
+    end
+  end
+
+  -- ── The types ─────────────────────────────────────────────────────────
+
+  -- The lines after `file N`, as one map for each file, in order.
+  pfn read_types(lines : List(String), cur : Map(String, String), started : Bool, acc : List(Map(String, String)))
+      : List(Map(String, String)) do
+    match lines do
+      Nil -> List.reverse(if started do Cons(cur, acc) else acc end)
+      Cons(line, rest) ->
+        match ForgeText.split_on(line, 9) do
+          Cons("file", _) -> read_types(rest, Map.empty(), true, if started do Cons(cur, acc) else acc end)
+          Cons(kind, Cons(l, Cons(c, Cons(el, Cons(ec, Nil))))) ->
+            read_types(rest, Map.insert(cur, ForgeLintRules.span_key(l, c, el, ec), kind, Map.str_cmp), started, acc)
+          _ -> read_types(rest, cur, started, acc)
+        end
+    end
+  end
+
+  -- What `march lint-types` says about each file, or None when that compiler
+  -- cannot say.  The files are named in a file: a large project's do not fit
+  -- on a command line.
+  pfn types_of(env : ForgeCheck.FxEnv, prefix : String, files : List(String)) : Option(List(Map(String, String))) do
+    let list = ForgeProject.concat(env.tmp, "forge_lint" ++ ForgeCheck.pid() ++ ".list")
+    match File.write(list, string_join(files, "\n") ++ "\n") do
+      Ok(Ok(_)) ->
+        let ran = Process.run("sh", ["-c", prefix ++ "march lint-types " ++ ForgeText.shell_quoted(list)])
+        Authority.ignore(File.delete(list))
+        match ran do
+          Ok(Ok(r)) ->
+            match (Process.exit_code(r), ForgeText.split_on(Process.stdout(r), 10)) do
+              (0, Cons("lint-types 1", lines)) ->
+                let maps = read_types(lines, Map.empty(), false, Nil)
+                if List.length(maps) == List.length(files) do Some(maps) else None end
+              _ -> None
+            end
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn needs_types(levels : List((String, FlLevel))) : Bool do
+    List.any(["safety/discard-result", "dead-code/unreachable-after-diverge"], fn rule ->
+      match ForgeLintRules.level_of(levels, rule) do
+        FlOff -> false
+        _ -> true
+      end)
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────
+
+  pfn check_file(levels : List((String, FlLevel)), path : String, src : String, types : Map(String, String)) : List(FlFinding) do
+    match MarchParse.module_(path, src) do
+      Ok(m) -> ForgeLintRules.check({ path: path, levels: levels, types: types }, m)
+      Err(d) ->
+        let message = if d.code == "syntax_error" && d.message == "I got stuck here:" do "parse error" else d.message end
+        [{ file: path, line: 1, col: 0, rule: "parse/error", level: ForgeLintRules.FlError, message: message }]
+    end
+  end
+
+  pfn check_all(levels : List((String, FlLevel)), files : List((String, String)), types : List(Map(String, String)),
+                acc : List(List(FlFinding))) : List(FlFinding) do
+    match (files, types) do
+      (Cons((path, src), rest), Cons(t, more)) -> check_all(levels, rest, more, Cons(check_file(levels, path, src, t), acc))
+      _ -> List.concat(List.reverse(acc))
+    end
+  end
+
+  pfn label(l : FlLevel) : String do
+    match l do
+      FlError -> "error"
+      FlWarning -> "warning"
+      FlHint -> "hint"
+      FlOff -> "off"
+    end
+  end
+
+  pfn strictly(d : FlFinding) : FlFinding do
+    match d.level do
+      FlWarning -> { d with level: ForgeLintRules.FlError }
+      _ -> d
+    end
+  end
+
+  pfn count(ds : List(FlFinding), name : String) : Int do
+    List.length(List.filter(ds, fn d -> label(d.level) == name))
+  end
+
+  pfn counted(n : Int, what : String) : List(String) do
+    if n > 0 do [int_to_string(n) ++ " " ++ what] else Nil end
+  end
+
+  pfn report(strict : Bool, all : Bool, findings : List(FlFinding)) : Result((), String) do
+    let judged = if strict do List.map(findings, fn d -> strictly(d)) else findings end
+    let visible = if all do judged else List.filter(judged, fn d -> label(d.level) != "hint") end
+    let _ = IO.write(string_join(List.map(visible, fn d ->
+      d.file ++ ":" ++ int_to_string(d.line) ++ ":" ++ int_to_string(d.col) ++ ": " ++ label(d.level) ++ " [" ++ d.rule ++ "] "
+        ++ d.message ++ "\n"), ""))
+    let errors = count(visible, "error")
+    let parts = List.concat([counted(errors, "error(s)"), counted(count(visible, "warning"), "warning(s)"),
+                             counted(count(visible, "hint"), "hint(s)")])
+    if List.is_empty(parts) do println("no issues found")
+    else println("\n" ++ string_join(parts, ", ")) end
+    if errors > 0 do Err("lint found errors") else Ok(()) end
+  end
+
+  -- `Ok(None)` when the compiler cannot give the types.
+  pfn typed(env : ForgeCheck.FxEnv, cwd : String, levels : List((String, FlLevel)), files : List(String))
+      : Option(List(Map(String, String))) do
+    if !needs_types(levels) do Some(List.map(files, fn _ -> Map.empty()))
+    else
+      let toolchain = match env.march_home do
+        None -> Ok("")
+        Some(home) -> ForgeBuildPaths.path_prefix(home, cwd)
+      end
+      match toolchain do
+        Ok(prefix) -> types_of(env, prefix, files)
+        Err(_) -> None
+      end
+    end
+  end
+
+  doc """
+  `forge lint`: check every `.march` file of the project's lib/ and test/
+  against the coding standard.  `strict` makes warnings errors, `all` shows
+  hints.  `FlOld`, with nothing printed, when the compiler cannot give the
+  types two of the rules need.
+  """
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, strict : Bool, all : Bool) : Result(FlOutcome, String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        match loaded do
+          Err(e) ->
+            let _ = ForgeWarn.fresh(world, Nil, path, ws)
+            Err(e)
+          Ok(proj) ->
+            match config(proj.root) do
+              Err(e) ->
+                let _ = ForgeWarn.fresh(world, Nil, path, ws)
+                Err(e)
+              Ok((levels, said)) ->
+                let files = march_files(proj.root)
+                let? sources = read_all(files, Nil)
+                match typed(env, cwd, levels, files) do
+                  None -> Ok(FlOld)
+                  Some(types) ->
+                    let _ = ForgeWarn.fresh(world, Nil, path, ws)
+                    List.each(said, fn m -> Authority.ignore(IO.warn(m)))
+                    if List.is_empty(files) do
+                      println("forge lint: no .march files found")
+                      Ok(FlDone)
+                    else
+                      let? _ = report(strict, all, check_all(levels, sources, types, Nil))
+                      Ok(FlDone)
+                    end
+                end
+            end
+        end
+    end
+  end
+end

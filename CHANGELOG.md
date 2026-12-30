@@ -371,6 +371,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Process.run` returns all of a child's output.** A compiled program got at most 64 KiB of stdout and
+  16 KiB of stderr, and could wait forever for a child that wrote more.
+- **`forge lint` reports fewer wrong findings.** It no longer calls a private function unused when it is used
+  from a nested module, a match guard, a default argument or by its qualified name, no longer reports functions
+  the compiler generates, and no longer asks for a pipe where there is one, or in a long `++` chain. The rules
+  `style/de-morgan` and `actors/no-spawn-in-handler` never reported anything; they do now.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
@@ -958,6 +964,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
+  OCaml linter still runs when that program is missing.
 - **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
   whole record every time. `@[no_alloc]` now accepts such an update.
 - **A `match` on string literals is faster.** Compiled code switches on the length and compares the

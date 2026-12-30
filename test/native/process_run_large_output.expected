@@ -1,0 +1,5 @@
+nothing: code=3 out=0 ends false err=0 ends false
+exactly 64 KiB: code=0 out=65536 ends true err=0 ends false
+1 MB of stdout: code=4 out=1000007 ends true err=0 ends false
+300 KB of stderr first: code=0 out=300007 ends true err=300007 ends true
+a shell that waits for its child: code=0 out=200007 ends true err=0 ends false

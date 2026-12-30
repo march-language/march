@@ -23,6 +23,7 @@
 --   forge-march licenses [--json] [--strict]
 --   forge-march clean [--cas] [--all]
 --   forge-march format [--check | --stdin-file FILE]
+--   forge-march lint [--strict] [--all] --error-file FILE
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
@@ -40,7 +41,8 @@
 -- It exits 0 on success, 1 with `error: ...` on stderr when the command
 -- fails, and 2 when it does not understand the arguments.  `audit` exits 1
 -- too when the audit fails, and 3, with nothing printed, when the toolchain's
--- `march` cannot answer it: forge then runs its OCaml audit.
+-- `march` cannot answer it: forge then runs its OCaml audit.  `lint` exits 3
+-- in the same case.
 mod ForgeMain do
   needs IO.Console
   needs IO.Clock
@@ -53,6 +55,8 @@ mod ForgeMain do
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
                  | FmFormat(Bool) | FmFormatStdin(String)
+                 -- FmLint(strict, all, where to write the error)
+                 | FmLint(Bool, Bool, String)
                  -- FmCheck(the dependencies are checked, where to say what was printed before handing back)
                  | FmCheck(Bool, Option(String))
                  | FmAudit(Bool, Bool, Bool)
@@ -191,6 +195,15 @@ mod ForgeMain do
       Cons("--gate", rest) -> paths_args(rest, record, true, picked)
       Cons("--only", Cons(p, rest)) -> paths_args(rest, record, gate, Cons(p, picked))
       Cons(file, Nil) -> if string_starts_with(file, "-") do FmUsage else FmAuditPaths(record, gate, picked, file) end
+      _ -> FmUsage
+    end
+  end
+
+  pfn lint_args(args : List(String), strict : Bool, all : Bool) : FmCommand do
+    match args do
+      Cons("--strict", rest) -> lint_args(rest, true, all)
+      Cons("--all", rest) -> lint_args(rest, strict, true)
+      Cons("--error-file", Cons(f, Nil)) -> FmLint(strict, all, f)
       _ -> FmUsage
     end
   end
@@ -338,6 +351,7 @@ mod ForgeMain do
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
       Cons("licenses", rest) -> licenses_args(rest, false, false)
       Cons("clean", rest) -> clean_args(rest, false, false)
+      Cons("lint", rest) -> lint_args(rest, false, false)
       Cons("format", Nil) -> FmFormat(false)
       Cons("format", Cons("--check", Nil)) -> FmFormat(true)
       Cons("format", Cons("--stdin-file", Cons(file, Nil))) -> FmFormatStdin(file)
@@ -404,6 +418,12 @@ mod ForgeMain do
       FmInit -> finish(ForgeCmdInit.run(cwd))
       FmFormat(check) -> finish(ForgeCmdFormat.run(world, cwd, check))
       FmFormatStdin(file) -> finish(ForgeCmdFormat.run_stdin(file))
+      FmLint(strict, all, file) ->
+        match ForgeCmdLint.run(world, outside(), cwd, strict, all) do
+          Ok(ForgeCmdLint.FlDone) -> ()
+          Ok(ForgeCmdLint.FlOld) -> Authority.ignore(Process.exit(3))
+          Err(m) -> finish_to(file, Err(m))
+        end
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
       FmAudit(record, inferred, allow) ->
         match ForgeAudit.run(world, outside(), cwd, record, inferred, allow) do
@@ -473,6 +493,7 @@ mod ForgeMain do
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
         IO.warn("       forge-march format [--check | --stdin-file FILE]")
+        IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march check [--deps-checked | --hand-back FILE]")
         IO.warn("       forge-march run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...    (after forge's preparation)")
         IO.warn("       forge-march compile -- FILE")

@@ -318,7 +318,11 @@ classify() {
       # selfhost/format.march is held equal to it; forge format has both.
       add SUITES compiler lsp; add DUNE @selfhost/runtest @forge/test/runtest
       reason "$f" "compiler, lsp, selfhost and forge tests" ;;
-    lib/lint/*|lib/refactor/*)
+    lib/lint/*)
+      # forge/march/lint_rules.march is held equal to it (test_lint_march.ml).
+      add SUITES compiler stdlib lsp; add DUNE @forge/test/runtest
+      reason "$f" "compiler, stdlib, lsp, forge tests" ;;
+    lib/refactor/*)
       add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.

@@ -1,0 +1,31 @@
+-- Process.run captures all of a child's output, however long, on both
+-- streams.  The compiled runtime read at most 64 KiB of stdout and 16 KiB of
+-- stderr, stdout to its end first: a child that wrote more was killed by the
+-- closed pipe or waited for this process for good.
+-- specs/progress/2026-12-30-process-run-large-output.md
+mod ProcessRunLargeOutput do
+  needs IO.Console
+  needs IO.Process
+
+  pfn report(label : String, script : String) : () do
+    match Authority.must(Process.run("sh", ["-c", script])) do
+      Ok(r) ->
+        let out = Process.stdout(r)
+        let err = Process.stderr(r)
+        Authority.ignore(println(label ++ ": code=" ++ int_to_string(Process.exit_code(r))
+          ++ " out=" ++ int_to_string(string_byte_length(out)) ++ " ends " ++ to_string(string_ends_with(out, "end-out"))
+          ++ " err=" ++ int_to_string(string_byte_length(err)) ++ " ends " ++ to_string(string_ends_with(err, "end-err"))))
+        ()
+      Err(e) -> Authority.ignore(println(label ++ ": Err " ++ e))
+    end
+  end
+
+  fn main() needs IO.Console, IO.Process do
+    let zeros = fn n -> "head -c " ++ int_to_string(n) ++ " /dev/zero | tr '\\0' x"
+    report("nothing", "exit 3")
+    report("exactly 64 KiB", zeros(65529) ++ "; printf end-out")
+    report("1 MB of stdout", zeros(1000000) ++ "; printf end-out; exit 4")
+    report("300 KB of stderr first", "{ " ++ zeros(300000) ++ "; printf end-err; } >&2; " ++ zeros(300000) ++ "; printf end-out")
+    report("a shell that waits for its child", "sh -c \"" ++ zeros(200000) ++ "\"; printf end-out")
+  end
+end

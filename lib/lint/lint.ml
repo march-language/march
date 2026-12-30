@@ -1,7 +1,18 @@
 (** March lint — static analysis rule engine.
 
     Implements all coding-standard rules from docs/coding-standards.md.
-    No LSP protocol dependency; both [forge lint] and [march-lsp] consume this. *)
+
+    The rules read the tree the parser gives, not the desugared one: a finding
+    is about what the programmer wrote.  (Desugaring adds functions nobody
+    wrote, turns a pipeline into the nested calls [style/prefer-pipe] warns
+    about, and renames a call inside a nested module, so that
+    [dead-code/unused-private-fn] no longer saw it.)  Two rules also need
+    types: [types_of] typechecks the desugared program, and a statement's type
+    is looked up by its span.
+
+    [forge lint] in March (forge/march/lint.march, lint_rules.march) is a port
+    of this module, held equal by forge/test/test_lint_march.ml.  It asks
+    [march lint-types] ([types_text] below) for the types. *)
 
 module Ast = March_ast.Ast
 module Tc  = March_typecheck.Typecheck
@@ -125,8 +136,16 @@ let is_never_ty  ty = ty_root ty = Some "Never"
 
 (* ---- AST structure helpers ---- *)
 
-(** Nesting depth of EApp chains (used for prefer-pipe). *)
+(** The operands of a [++] chain, left to right; [[e]] for anything else. *)
+let rec concat_operands = function
+  | Ast.EApp (Ast.EVar { txt = "++"; _ }, [ l; r ], _) -> concat_operands l @ concat_operands r
+  | e -> [ e ]
+
+(** Nesting depth of EApp chains (used for prefer-pipe).  A [++] chain counts
+    as one call however long it is: a pipeline would not make it shorter. *)
 let rec app_depth = function
+  | Ast.EApp (Ast.EVar { txt = "++"; _ }, [ _; _ ], _) as e ->
+    1 + List.fold_left (fun m a -> max m (app_depth a)) 0 (concat_operands e)
   | Ast.EApp (fn, args, _) ->
     let fn_d   = app_depth fn in
     let arg_d  = List.fold_left (fun m a -> max m (app_depth a)) 0 args in
@@ -149,10 +168,17 @@ let arm_body_is_complex body =
   walk body;
   !branches || !lets > 3
 
+(** [Some "A.B"] when the expression is a module path. *)
+let rec module_path = function
+  | Ast.ECon (n, [], _) -> Some n.Ast.txt
+  | Ast.EField (e, n, _) -> Option.map (fun p -> p ^ "." ^ n.Ast.txt) (module_path e)
+  | _ -> None
+
 (** Collect every name referenced inside an expression — both direct calls
     [f(x)] and bare references [map(f, xs)] / [x |> f].  A bare [EVar] is
     indistinguishable from a value reference here; that's fine, since we
-    only consult these names against a known set of private function names. *)
+    only consult these names against a known set of private function names.
+    [A.B.f] is collected as "A.B.f". *)
 let collect_call_names expr =
   let acc = ref [] in
   let rec walk = function
@@ -164,7 +190,7 @@ let collect_call_names expr =
     | Ast.ELet (b, _)        -> walk b.Ast.bind_expr
     | Ast.EMatch (s, arms, _) ->
       walk s;
-      List.iter (fun a -> walk a.Ast.branch_body) arms
+      List.iter (fun a -> Option.iter walk a.Ast.branch_guard; walk a.Ast.branch_body) arms
     | Ast.EIf (c, t, e, _)   -> walk c; walk t; walk e
     | Ast.ERestrict (es, b, _) -> List.iter walk es; walk b
     | Ast.EMock (es, h, b, _) -> List.iter walk (es @ [ h ]); walk b
@@ -175,11 +201,14 @@ let collect_call_names expr =
     | Ast.ERecord (fs, _)    -> List.iter (fun (_, e) -> walk e) fs
     | Ast.ERecordUpdate (b, fs, _) ->
       walk b; List.iter (fun (_, e) -> walk e) fs
-    | Ast.EField (e, _, _)   -> walk e
+    | Ast.EField (e, n, _)   ->
+      (match module_path e with
+       | Some path -> acc := (path ^ "." ^ n.Ast.txt) :: !acc
+       | None -> walk e)
     | Ast.EAnnot (e, _, _)   -> walk e
     | Ast.EAtom (_, args, _) -> List.iter walk args
     | Ast.ESend (a, b, _)    -> walk a; walk b
-    | Ast.ESpawn (e, _)      -> walk e
+    | Ast.ESpawn (e, _)      -> acc := "spawn" :: !acc; walk e
     | Ast.EDbg (Some e, _)   -> walk e
     | Ast.ELetFn (_, _, _, body, _) -> walk body
     | Ast.ELetQ (_, r, c, _) | Ast.ELetStar (_, r, c, _) -> walk r; walk c
@@ -191,6 +220,20 @@ let collect_call_names expr =
   in
   walk expr;
   !acc
+
+(** Every expression a clause evaluates: default arguments, guard, body. *)
+let clause_exprs (cl : Ast.fn_clause) =
+  List.filter_map (function Ast.FPDefault (_, e) -> Some e | _ -> None) cl.Ast.fc_params
+  @ Option.to_list cl.Ast.fc_guard
+  @ [ cl.Ast.fc_body ]
+
+(** The function a collected name could be: the last part of a qualified one. *)
+let unqualified name =
+  if name <> "" && name.[0] >= 'A' && name.[0] <= 'Z' then
+    match String.rindex_opt name '.' with
+    | Some i -> String.sub name (i + 1) (String.length name - i - 1)
+    | None -> name
+  else name
 
 (** Count else-if nesting depth (0 = plain if/else, 1+ = has else-if chains). *)
 let rec elseif_depth = function
@@ -349,10 +392,10 @@ let check_style ~config ~file ~acc ~type_map:_ decls =
               "comparing to a boolean literal; use the expression directly (or negate with !)"
           | None -> ())
        | _ -> ());
-      (* de-morgan: !(a && b)  !(a || b) *)
+      (* de-morgan: !(a && b)  !(a || b); the parser reads `!e` as `not(e)` *)
       (match fn, args with
        | Ast.EVar neg, [Ast.EApp (Ast.EVar op, [_; _], _)]
-         when neg.Ast.txt = "!" && (op.Ast.txt = "&&" || op.Ast.txt = "||") ->
+         when neg.Ast.txt = "not" && (op.Ast.txt = "&&" || op.Ast.txt = "||") ->
          let dual = if op.Ast.txt = "&&" then "||" else "&&" in
          (match effective_severity config r_dm with
           | Some sev ->
@@ -362,7 +405,7 @@ let check_style ~config ~file ~acc ~type_map:_ decls =
           | None -> ())
        | Ast.EVar op,
          [Ast.EApp (Ast.EVar neg1, [_], _); Ast.EApp (Ast.EVar neg2, [_], _)]
-         when neg1.Ast.txt = "!" && neg2.Ast.txt = "!" &&
+         when neg1.Ast.txt = "not" && neg2.Ast.txt = "not" &&
               (op.Ast.txt = "&&" || op.Ast.txt = "||") ->
          let dual = if op.Ast.txt = "&&" then "||" else "&&" in
          (match effective_severity config r_dm with
@@ -372,7 +415,10 @@ let check_style ~config ~file ~acc ~type_map:_ decls =
                  op.Ast.txt dual)
           | None -> ())
        | _ -> ());
-      walk_expr fn; List.iter walk_expr args
+      (* The links of a [++] chain are one call: walk its operands. *)
+      (match concat_operands e with
+       | [ _ ] -> walk_expr fn; List.iter walk_expr args
+       | operands -> List.iter walk_expr operands)
 
     (* block: walk each sub-expression *)
     | Ast.EBlock (xs, _)     -> List.iter walk_expr xs
@@ -544,8 +590,7 @@ let check_dead_code ~config ~file ~acc ~type_map decls =
       if fn.Ast.fn_vis = Ast.Private then
         Hashtbl.replace private_fns fn.Ast.fn_name.Ast.txt fn.Ast.fn_name.Ast.span
       else
-        List.iter (fun (cl : Ast.fn_clause) -> add_root cl.Ast.fc_body)
-          fn.Ast.fn_clauses;
+        List.iter (fun cl -> List.iter add_root (clause_exprs cl)) fn.Ast.fn_clauses;
       List.iter (fun (cl : Ast.fn_clause) -> walk_expr cl.Ast.fc_body) fn.Ast.fn_clauses
     | Ast.DTest (td, _)            -> add_root td.Ast.test_body
     | Ast.DSetup (e, _)            -> add_root e
@@ -562,8 +607,7 @@ let check_dead_code ~config ~file ~acc ~type_map decls =
       Option.iter add_root adef.Ast.app_on_stop
     | Ast.DImpl (idef, _)          ->
       List.iter (fun (_, fn_def) ->
-          List.iter (fun (cl : Ast.fn_clause) -> add_root cl.Ast.fc_body)
-            fn_def.Ast.fn_clauses
+          List.iter (fun cl -> List.iter add_root (clause_exprs cl)) fn_def.Ast.fn_clauses
         ) idef.Ast.impl_methods
     | Ast.DMod (_, _, inner, _)    -> List.iter collect_decl inner
     | _ -> ()
@@ -575,10 +619,8 @@ let check_dead_code ~config ~file ~acc ~type_map decls =
     let reachable = Hashtbl.create 16 in
     let worklist  = Queue.create () in
     (* Seed with names referenced from any reachability root *)
-    List.iter (fun body ->
-        List.iter (fun name -> Queue.push name worklist)
-          (collect_call_names body)
-      ) !roots;
+    let push e = List.iter (fun name -> Queue.push (unqualified name) worklist) (collect_call_names e) in
+    List.iter push !roots;
     while not (Queue.is_empty worklist) do
       let name = Queue.pop worklist in
       if not (Hashtbl.mem reachable name) then begin
@@ -588,10 +630,7 @@ let check_dead_code ~config ~file ~acc ~type_map decls =
           (* Re-walk decls to find the body — simple linear scan is fine for lint *)
           let rec find_body = function
             | Ast.DFn (fn, _) when fn.Ast.fn_name.Ast.txt = name ->
-              List.iter (fun (cl : Ast.fn_clause) ->
-                  List.iter (fun n -> Queue.push n worklist)
-                    (collect_call_names cl.Ast.fc_body)
-                ) fn.Ast.fn_clauses
+              List.iter (fun cl -> List.iter push (clause_exprs cl)) fn.Ast.fn_clauses
             | Ast.DMod (_, _, inner, _)   -> List.iter find_body inner
             | Ast.DDescribe (_, inner, _) -> List.iter find_body inner
             | _ -> ()
@@ -701,20 +740,44 @@ let rec check_actors ~config ~file ~acc decls =
     ) decls
 
 (* ------------------------------------------------------------------ *)
-(* Parse + typecheck a source file                                     *)
+(* Parsing and typechecking a source file                              *)
 (* ------------------------------------------------------------------ *)
 
-let parse_and_check ~filename ~src =
-  match
-    Result.map_error
-      (fun diags -> (List.hd diags : Err.diagnostic).message)
-      (March_parser.Parse.module_ ~filename ~stuck:"parse error" src)
-  with
-  | Result.Error msg -> Result.Error msg
-  | Result.Ok raw_ast ->
-    let desugared = March_desugar.Desugar.desugar_module raw_ast in
-    let (_errs, type_map) = Tc.check_module desugared in
-    Result.Ok (desugared, type_map)
+let parse ~filename ~src =
+  Result.map_error
+    (fun diags -> (List.hd diags : Err.diagnostic).message)
+    (March_parser.Parse.module_ ~filename ~stuck:"parse error" src)
+
+(** The type of each expression of a parsed file, by span.  The file is
+    checked alone, so a call into another module has no known type. *)
+let types_of (raw : Ast.module_) =
+  let desugared = March_desugar.Desugar.desugar_module ~errors:(Err.create ()) raw in
+  snd (Tc.check_module desugared)
+
+(** What [march lint-types LIST] prints: for each file in order, [file N]
+    (from 0), then one line for each expression whose type is [Result] or
+    [Never], with its span: [result L C EL EC], [never L C EL EC].  Fields are
+    separated by tabs.  A file that does not parse has only its [file] line. *)
+let types_text (files : string list) : string =
+  let b = Buffer.create 4096 in
+  Buffer.add_string b "lint-types 1\n";
+  List.iteri
+    (fun i filename ->
+      Printf.bprintf b "file\t%d\n" i;
+      let src = In_channel.with_open_bin filename In_channel.input_all in
+      match parse ~filename ~src with
+      | Result.Error _ -> ()
+      | Result.Ok raw ->
+        let line (sp : Ast.span) ty acc =
+          let kind = if is_result_ty ty then "result" else if is_never_ty ty then "never" else "" in
+          if kind = "" || sp.Ast.file <> filename then acc
+          else (sp.Ast.start_line, sp.Ast.start_col, sp.Ast.end_line, sp.Ast.end_col, kind) :: acc
+        in
+        List.iter
+          (fun (l, c, el, ec, kind) -> Printf.bprintf b "%s\t%d\t%d\t%d\t%d\n" kind l c el ec)
+          (List.sort_uniq compare (Hashtbl.fold line (types_of raw) [])))
+    files;
+  Buffer.contents b
 
 (* ------------------------------------------------------------------ *)
 (* Top-level entry point                                               *)
@@ -723,15 +786,16 @@ let parse_and_check ~filename ~src =
 (** Check a single source file and return diagnostics.
     Parse errors are returned as a single diagnostic with rule "parse/error". *)
 let check_file ~config ~filename ~src : diagnostic list =
-  match parse_and_check ~filename ~src with
+  match parse ~filename ~src with
   | Result.Error msg ->
     [ { file = filename; line = 1; col = 0;
         end_line = 1; end_col = 0;
         rule = "parse/error"; severity = Error;
         message = msg } ]
-  | Result.Ok (desugared, type_map) ->
+  | Result.Ok raw ->
     let acc = ref [] in
-    let decls = desugared.Ast.mod_decls in
+    let type_map = types_of raw in
+    let decls = raw.Ast.mod_decls in
     check_naming    ~config ~file:filename ~acc decls;
     check_style     ~config ~file:filename ~acc ~type_map decls;
     check_safety    ~config ~file:filename ~acc ~type_map decls;

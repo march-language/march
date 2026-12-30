@@ -59,6 +59,8 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
 | `cmd_init.march` | `forge/lib/cmd_init.ml` | `ForgeCmdInit`: `forge init` |
 | `cmd_format.march` | `forge/lib/cmd_format.ml` | `ForgeCmdFormat`: `forge format`. The formatter and the parser under it are `selfhost/format.march` and `selfhost/parse.march` |
+| `lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: the configuration, the files, the report |
+| `lint_rules.march` | `lib/lint/lint.ml` | `ForgeLintRules`: the rules, over the tree `selfhost/parse.march` gives |
 | `scaffold.march` | `forge/lib/scaffold.ml` | `ForgeScaffold`: `forge new`: the files of a new project |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
@@ -95,6 +97,7 @@ forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
 forge-march format [--check | --stdin-file FILE]
+forge-march lint [--strict] [--all] --error-file FILE
 forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 forge-march toolchain list
 forge-march toolchain which
@@ -522,8 +525,20 @@ before it prepares anything. `forge/test/test_affected.ml` tests it.
 `forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE`.
 It times a program with `System.monotonic_ns`; OCaml reads the wall clock.
 
-`forge lint` has not moved. It runs its rules over the compiler's syntax tree
-(`specs/todos/2026-12-27-forge-lint-in-march.md`).
+## `forge lint`: the compiler answers one question
+
+The rules run on the tree of the parser written in March. Two of them need
+types: `safety/discard-result` and `dead-code/unreachable-after-diverge`. For
+these the program writes the files' names into a file and runs
+`march lint-types LIST`, which prints the span of every expression of type
+`Result` or `Never`. With both rules off it does not run the compiler.
+
+As with `forge audit`, a pinned toolchain may not have the command. The
+program then exits with status 3 before it prints anything, and forge runs
+the OCaml code; `FORGE_MARCH_TRACE=1` says so.
+
+`forge/test/test_lint_march.ml` holds the two equal. A change to a rule is a
+change to `lib/lint/lint.ml` and to `lint_rules.march`.
 
 ## What forge does around the program
 
