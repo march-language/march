@@ -100,8 +100,6 @@ mod Map do
     int_and(hash(k), 1073741823)
   end
 
-  -- ── Low-level bit helpers (duplicated from Hamt for self-containedness) ───
-
   -- ── Dense-list helpers ─────────────────────────────────────────────────────
 
   pfn list_nth_safe(lst, n) do

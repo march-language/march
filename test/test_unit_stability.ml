@@ -299,12 +299,12 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    program's unit, as every `$own` copy is, so that constant renumbers with
    the edit.  No function was added to the unit.
 
-   Lowered on 2026-12-30 (90 to 84, 85 to 79; hot reload 29 to 23, 60 to 54)
+   Lowered on 2026-12-30 (90 to 84, 85 to 79; hot reload 29 to 23, 60 to 58, 62 to 60)
    when `Map`, `Set` and `HashMap` began to call `Hamt`'s bitmap and list
    helpers instead of private copies: fewer functions in the program's
    unit. *)
 let provenance_dev_pins = [ "body", 1, 84; "string", 1, 79; "fn", 1, 4 ]
-let provenance_hot_reload_pins = [ "body", 1, 23; "string", 1, 54; "fn", 1, 62 ]
+let provenance_hot_reload_pins = [ "body", 1, 23; "string", 1, 58; "fn", 1, 60 ]
 
 let tests =
   [ Alcotest.test_case "provenance, dev build: only the program's unit changes" `Slow

@@ -504,6 +504,32 @@ mod SortedSet do
     : {Unit | tree_to_list(AvlNode(l, k, r, h), acc) == tree_to_list(l, Cons(k, tree_to_list(r, acc))) &&
               tree_to_list(make_node(l, k, r), acc) == tree_to_list(l, Cons(k, tree_to_list(r, acc)))} do () end
 
+  -- What each operation returns, as an equation on trees. These are lemmas and
+  -- not `assert`s inside the proofs below: an `assert` is ordinary code, where
+  -- `==` would need an `Eq` on the tree type, and one that compares shapes
+  -- would call two trees with the same elements different.
+  @[lemma]
+  pfn rotate_right_node(ll : AvlTree(a), lk : a, lr : AvlTree(a), lh : Int, k : a, r : AvlTree(a), h : Int)
+    : {Unit | rotate_right(AvlNode(AvlNode(ll, lk, lr, lh), k, r, h)) == make_node(ll, lk, make_node(lr, k, r))} do () end
+
+  @[lemma]
+  pfn rotate_left_node(l : AvlTree(a), k : a, rl : AvlTree(a), rk : a, rr : AvlTree(a), rh : Int, h : Int)
+    : {Unit | rotate_left(AvlNode(l, k, AvlNode(rl, rk, rr, rh), h)) == make_node(make_node(l, k, rl), rk, rr)} do () end
+
+  @[lemma]
+  pfn balance_single(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | (if height(l) - height(r) > 1 && bf(l) >= 0
+               do balance(AvlNode(l, k, r, h)) == rotate_right(AvlNode(l, k, r, h)) else true end) &&
+              (if height(l) - height(r) < 0 - 1 && bf(r) <= 0
+               do balance(AvlNode(l, k, r, h)) == rotate_left(AvlNode(l, k, r, h)) else true end) &&
+              (if height(l) - height(r) <= 1 && height(r) - height(l) <= 1
+               do balance(AvlNode(l, k, r, h)) == make_node(l, k, r) else true end)} do () end
+
+  @[lemma]
+  pfn delete_min_node(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | tree_delete_min(AvlNode(l, k, r, h))
+              == (if l == AvlLeaf do r else balance(make_node(tree_delete_min(l), k, r)) end)} do () end
+
   @[lemma]
   pfn rotate_right_keeps_list(t : AvlTree(a), acc : List(a))
     : {Unit | tree_to_list(rotate_right(t), acc) == tree_to_list(t, acc)} do
@@ -513,7 +539,7 @@ mod SortedSet do
       match l do
       AvlLeaf -> ()
       AvlNode(ll, lk, lr, lh) ->
-        assert rotate_right(t) == make_node(ll, lk, make_node(lr, k, r))
+        rotate_right_node(ll, lk, lr, lh, k, r, h)
         list_of_node(ll, lk, make_node(lr, k, r), 0, acc)
         list_of_node(lr, k, r, 0, acc)
         list_of_node(l, k, r, h, acc)
@@ -531,7 +557,7 @@ mod SortedSet do
       match r do
       AvlLeaf -> ()
       AvlNode(rl, rk, rr, rh) ->
-        assert rotate_left(t) == make_node(make_node(l, k, rl), rk, rr)
+        rotate_left_node(l, k, rl, rk, rr, rh, h)
         list_of_node(make_node(l, k, rl), rk, rr, 0, acc)
         list_of_node(l, k, rl, 0, Cons(rk, tree_to_list(rr, acc)))
         list_of_node(l, k, r, h, acc)
@@ -549,7 +575,7 @@ mod SortedSet do
       list_of_node(l, k, r, h, acc)
       if height(l) - height(r) > 1 do
         if 0 > bf(l) do
-          assert balance(t) == rotate_right(make_node(rotate_left(l), k, r))
+          balance_double_branch(l, k, r, h)
           rotate_right_keeps_list(make_node(rotate_left(l), k, r), acc)
           list_of_node(rotate_left(l), k, r, 0, acc)
           rotate_left_keeps_list(l, Cons(k, tree_to_list(r, acc)))
@@ -557,7 +583,7 @@ mod SortedSet do
       else
         if height(l) - height(r) < -1 do
           if 0 < bf(r) do
-            assert balance(t) == rotate_left(make_node(l, k, rotate_right(r)))
+            balance_double_branch(l, k, r, h)
             rotate_left_keeps_list(make_node(l, k, rotate_right(r)), acc)
             list_of_node(l, k, rotate_right(r), 0, acc)
             rotate_right_keeps_list(r, acc)
@@ -630,7 +656,7 @@ mod SortedSet do
       node_height(rll, rlk, rlr, rlh)
       node_height(AvlNode(rll, rlk, rlr, rlh), rk, rr, rh)
       balance_double_branch(l, k, AvlNode(AvlNode(rll, rlk, rlr, rlh), rk, rr, rh), h)
-      assert rotate_right(AvlNode(AvlNode(rll, rlk, rlr, rlh), rk, rr, rh)) == make_node(rll, rlk, make_node(rlr, rk, rr))
+      rotate_right_node(rll, rlk, rlr, rlh, rk, rr, rh)
       rotate_nodes(l, k, rll, rlk, make_node(rlr, rk, rr))
     else () end
   end
@@ -645,7 +671,7 @@ mod SortedSet do
       node_height(lrl, lrk, lrr, lrh)
       node_height(ll, lk, AvlNode(lrl, lrk, lrr, lrh), lh)
       balance_double_branch(AvlNode(ll, lk, AvlNode(lrl, lrk, lrr, lrh), lh), k, r, h)
-      assert rotate_left(AvlNode(ll, lk, AvlNode(lrl, lrk, lrr, lrh), lh)) == make_node(make_node(ll, lk, lrl), lrk, lrr)
+      rotate_left_node(ll, lk, lrl, lrk, lrr, lrh, lh)
       rotate_nodes(make_node(ll, lk, lrl), lrk, lrr, k, r)
     else () end
   end
@@ -670,7 +696,8 @@ mod SortedSet do
             double_node_avl(l, k, rll, rlk, rlr, rk, rr, height(l))
           end
         else
-          assert balance(AvlNode(l, k, r, h)) == make_node(make_node(l, k, rl), rk, rr)
+          balance_single(l, k, r, h)
+          rotate_left_node(l, k, rl, rk, rr, rh, h)
           make_node_avl(l, k, rl)
           make_node_avl(make_node(l, k, rl), rk, rr)
         end
@@ -696,7 +723,8 @@ mod SortedSet do
             double_node_avl(ll, lk, lrl, lrk, lrr, k, r, height(r))
           end
         else
-          assert balance(AvlNode(l, k, r, h)) == make_node(ll, lk, make_node(lr, k, r))
+          balance_single(l, k, r, h)
+          rotate_right_node(ll, lk, lr, lh, k, r, h)
           make_node_avl(lr, k, r)
           make_node_avl(ll, lk, make_node(lr, k, r))
         end
@@ -712,7 +740,7 @@ mod SortedSet do
     else if height(r) - height(l) == 2 do balance_right_heavy(l, k, r, h)
     else
       if height(l) - height(r) <= 1 && height(r) - height(l) <= 1 do
-        assert balance(AvlNode(l, k, r, h)) == make_node(l, k, r)
+        balance_single(l, k, r, h)
         make_node_avl(l, k, r)
       else () end
     end end
@@ -750,11 +778,11 @@ mod SortedSet do
         match l do
         AvlLeaf ->
           avl_height_positive(r)
-          assert tree_delete_min(t) == r
+          delete_min_node(l, k, r, h)
           assert height(l) == 0
         AvlNode(_, _, _, _) ->
           delete_min_avl(l)
-          assert tree_delete_min(t) == balance(make_node(tree_delete_min(l), k, r))
+          delete_min_node(l, k, r, h)
           balance_step(tree_delete_min(l), k, r, height(l), height(r))
           assert rebalanced(tree_delete_min(t), height(tree_delete_min(l)), height(r))
         end
@@ -773,7 +801,7 @@ mod SortedSet do
       AvlLeaf -> list_of_node(l, k, r, h, acc)
       AvlNode(_, _, _, _) ->
         assert tree_min(t) == tree_min(l)
-        assert tree_delete_min(t) == balance(make_node(tree_delete_min(l), k, r))
+        delete_min_node(l, k, r, h)
         delete_min_list(l, smallest, Cons(k, tree_to_list(r, acc)))
         list_of_node(l, k, r, h, acc)
         balance_keeps_list(make_node(tree_delete_min(l), k, r), acc)

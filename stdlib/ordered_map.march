@@ -620,6 +620,32 @@ mod OrderedMap do
     : {Unit | tree_to_list(Node(l, k, v, r, h), acc) == tree_to_list(l, Cons((k, v), tree_to_list(r, acc))) &&
               tree_to_list(make_node(l, k, v, r), acc) == tree_to_list(l, Cons((k, v), tree_to_list(r, acc)))} do () end
 
+  -- What each operation returns, as an equation on trees. These are lemmas and
+  -- not `assert`s inside the proofs below: an `assert` is ordinary code, where
+  -- `==` would need an `Eq` on the tree type, and one that compares shapes
+  -- would call two trees with the same elements different.
+  @[lemma]
+  pfn rotate_right_node(ll : Tree(k, v), lk : k, lv : v, lr : Tree(k, v), lh : Int, k : k, v : v, r : Tree(k, v), h : Int)
+    : {Unit | rotate_right(Node(Node(ll, lk, lv, lr, lh), k, v, r, h)) == make_node(ll, lk, lv, make_node(lr, k, v, r))} do () end
+
+  @[lemma]
+  pfn rotate_left_node(l : Tree(k, v), k : k, v : v, rl : Tree(k, v), rk : k, rv : v, rr : Tree(k, v), rh : Int, h : Int)
+    : {Unit | rotate_left(Node(l, k, v, Node(rl, rk, rv, rr, rh), h)) == make_node(make_node(l, k, v, rl), rk, rv, rr)} do () end
+
+  @[lemma]
+  pfn balance_single(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int)
+    : {Unit | (if height(l) - height(r) > 1 && balance_factor(l) >= 0
+               do balance(Node(l, k, v, r, h)) == rotate_right(Node(l, k, v, r, h)) else true end) &&
+              (if height(l) - height(r) < 0 - 1 && balance_factor(r) <= 0
+               do balance(Node(l, k, v, r, h)) == rotate_left(Node(l, k, v, r, h)) else true end) &&
+              (if height(l) - height(r) <= 1 && height(r) - height(l) <= 1
+               do balance(Node(l, k, v, r, h)) == make_node(l, k, v, r) else true end)} do () end
+
+  @[lemma]
+  pfn delete_min_node(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int)
+    : {Unit | tree_delete_min(Node(l, k, v, r, h))
+              == (if l == Leaf do r else balance(make_node(tree_delete_min(l), k, v, r)) end)} do () end
+
   @[lemma]
   pfn rotate_right_keeps_list(t : Tree(k, v), acc : List((k, v)))
     : {Unit | tree_to_list(rotate_right(t), acc) == tree_to_list(t, acc)} do
@@ -629,7 +655,7 @@ mod OrderedMap do
       match l do
       Leaf -> ()
       Node(ll, lk, lv, lr, lh) ->
-        assert rotate_right(t) == make_node(ll, lk, lv, make_node(lr, k, v, r))
+        rotate_right_node(ll, lk, lv, lr, lh, k, v, r, h)
         list_of_node(ll, lk, lv, make_node(lr, k, v, r), 0, acc)
         list_of_node(lr, k, v, r, 0, acc)
         list_of_node(l, k, v, r, h, acc)
@@ -647,7 +673,7 @@ mod OrderedMap do
       match r do
       Leaf -> ()
       Node(rl, rk, rv, rr, rh) ->
-        assert rotate_left(t) == make_node(make_node(l, k, v, rl), rk, rv, rr)
+        rotate_left_node(l, k, v, rl, rk, rv, rr, rh, h)
         list_of_node(make_node(l, k, v, rl), rk, rv, rr, 0, acc)
         list_of_node(l, k, v, rl, 0, Cons((rk, rv), tree_to_list(rr, acc)))
         list_of_node(l, k, v, r, h, acc)
@@ -665,7 +691,7 @@ mod OrderedMap do
       list_of_node(l, k, v, r, h, acc)
       if height(l) - height(r) > 1 do
         if 0 > balance_factor(l) do
-          assert balance(t) == rotate_right(make_node(rotate_left(l), k, v, r))
+          balance_double_branch(l, k, v, r, h)
           rotate_right_keeps_list(make_node(rotate_left(l), k, v, r), acc)
           list_of_node(rotate_left(l), k, v, r, 0, acc)
           rotate_left_keeps_list(l, Cons((k, v), tree_to_list(r, acc)))
@@ -673,7 +699,7 @@ mod OrderedMap do
       else
         if height(l) - height(r) < -1 do
           if 0 < balance_factor(r) do
-            assert balance(t) == rotate_left(make_node(l, k, v, rotate_right(r)))
+            balance_double_branch(l, k, v, r, h)
             rotate_left_keeps_list(make_node(l, k, v, rotate_right(r)), acc)
             list_of_node(l, k, v, rotate_right(r), 0, acc)
             rotate_right_keeps_list(r, acc)
@@ -746,7 +772,7 @@ mod OrderedMap do
       node_height(rll, rlk, rlv, rlr, rlh)
       node_height(Node(rll, rlk, rlv, rlr, rlh), rk, rv, rr, rh)
       balance_double_branch(l, k, v, Node(Node(rll, rlk, rlv, rlr, rlh), rk, rv, rr, rh), h)
-      assert rotate_right(Node(Node(rll, rlk, rlv, rlr, rlh), rk, rv, rr, rh)) == make_node(rll, rlk, rlv, make_node(rlr, rk, rv, rr))
+      rotate_right_node(rll, rlk, rlv, rlr, rlh, rk, rv, rr, rh)
       rotate_nodes(l, k, v, rll, rlk, rlv, make_node(rlr, rk, rv, rr))
     else () end
   end
@@ -761,7 +787,7 @@ mod OrderedMap do
       node_height(lrl, lrk, lrv, lrr, lrh)
       node_height(ll, lk, lv, Node(lrl, lrk, lrv, lrr, lrh), lh)
       balance_double_branch(Node(ll, lk, lv, Node(lrl, lrk, lrv, lrr, lrh), lh), k, v, r, h)
-      assert rotate_left(Node(ll, lk, lv, Node(lrl, lrk, lrv, lrr, lrh), lh)) == make_node(make_node(ll, lk, lv, lrl), lrk, lrv, lrr)
+      rotate_left_node(ll, lk, lv, lrl, lrk, lrv, lrr, lrh, lh)
       rotate_nodes(make_node(ll, lk, lv, lrl), lrk, lrv, lrr, k, v, r)
     else () end
   end
@@ -786,7 +812,8 @@ mod OrderedMap do
             double_node_avl(l, k, v, rll, rlk, rlv, rlr, rk, rv, rr, height(l))
           end
         else
-          assert balance(Node(l, k, v, r, h)) == make_node(make_node(l, k, v, rl), rk, rv, rr)
+          balance_single(l, k, v, r, h)
+          rotate_left_node(l, k, v, rl, rk, rv, rr, rh, h)
           make_node_avl(l, k, v, rl)
           make_node_avl(make_node(l, k, v, rl), rk, rv, rr)
         end
@@ -812,7 +839,8 @@ mod OrderedMap do
             double_node_avl(ll, lk, lv, lrl, lrk, lrv, lrr, k, v, r, height(r))
           end
         else
-          assert balance(Node(l, k, v, r, h)) == make_node(ll, lk, lv, make_node(lr, k, v, r))
+          balance_single(l, k, v, r, h)
+          rotate_right_node(ll, lk, lv, lr, lh, k, v, r, h)
           make_node_avl(lr, k, v, r)
           make_node_avl(ll, lk, lv, make_node(lr, k, v, r))
         end
@@ -828,7 +856,7 @@ mod OrderedMap do
     else if height(r) - height(l) == 2 do balance_right_heavy(l, k, v, r, h)
     else
       if height(l) - height(r) <= 1 && height(r) - height(l) <= 1 do
-        assert balance(Node(l, k, v, r, h)) == make_node(l, k, v, r)
+        balance_single(l, k, v, r, h)
         make_node_avl(l, k, v, r)
       else () end
     end end
@@ -866,11 +894,11 @@ mod OrderedMap do
         match l do
         Leaf ->
           avl_height_positive(r)
-          assert tree_delete_min(t) == r
+          delete_min_node(l, k, v, r, h)
           assert height(l) == 0
         Node(_, _, _, _, _) ->
           delete_min_avl(l)
-          assert tree_delete_min(t) == balance(make_node(tree_delete_min(l), k, v, r))
+          delete_min_node(l, k, v, r, h)
           balance_step(tree_delete_min(l), k, v, r, height(l), height(r))
           assert rebalanced(tree_delete_min(t), height(tree_delete_min(l)), height(r))
         end
@@ -889,7 +917,7 @@ mod OrderedMap do
       Leaf -> list_of_node(l, k, v, r, h, acc)
       Node(_, _, _, _, _) ->
         assert tree_min(t) == tree_min(l)
-        assert tree_delete_min(t) == balance(make_node(tree_delete_min(l), k, v, r))
+        delete_min_node(l, k, v, r, h)
         delete_min_list(l, smallest, value, Cons((k, v), tree_to_list(r, acc)))
         list_of_node(l, k, v, r, h, acc)
         balance_keeps_list(make_node(tree_delete_min(l), k, v, r), acc)

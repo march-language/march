@@ -1,6 +1,6 @@
 # Laws for the replay window, BigInt products, and the AVL trees; one copy of the trie helpers
 
-**Done:** 2026-12-30. 80 new lemmas, all in `stdlib/lemmas.verified`.
+**Done:** 2026-12-30. 88 new lemmas, all in `stdlib/lemmas.verified`.
 
 ## `NetFrame.window_accept`: each frame number is accepted once
 
@@ -48,6 +48,11 @@ No running code changed.
 - `delete_min_avl`, `delete_min_list`: removing the smallest element, by induction over the tree.
 - `balance_keeps_list` (and one per rotation): the elements and their order do not change.
 - `avl_height_is_depth`, `tree_size_is_length`.
+
+The proofs state what each operation returns as lemmas (`rotate_right_node`, `rotate_left_node`,
+`balance_single`, `delete_min_node`), not as `assert`s. An `assert t == u` in a lemma's body is
+typechecked as ordinary code and needs an `Eq` on the tree type; `--check` hides that error for a
+stdlib file. Use `march --check --stdlib-source stdlib/<file>` to see it.
 
 `OrderedMap`'s laws are `SortedSet`'s with a value beside each key.
 

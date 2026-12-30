@@ -928,7 +928,7 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
--- **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
+- **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).
  **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
