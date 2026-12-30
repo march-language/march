@@ -652,7 +652,7 @@ let classified : (string * cls) list = [
   "registry_fn_scheme", Skip "a hook";
   "early", Skip "one table per check: [finish_early] has resolved every name bound to an entry";
   "early_shape_of", Skip "a hook";
-  "program_private_ctors", Key;
+  "program_private_ctors", Key; "program_members", Key;
   (* typecheck_exhaustive.ml, typecheck_modcaps.ml *)
   "send_roots_for_tests", Skip "test knob with no writer";
   "proof_based_panic_surface", Key;

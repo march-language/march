@@ -238,6 +238,8 @@ march> Example.demo_qualified()
 43 : Int
 ```
 
+The modules the file uses are loaded with it, also when they call each other or call back into the file.
+
 ### `:reload`: Reload the Last File
 
 After editing a file, reload it without retyping the path:
