@@ -60,6 +60,10 @@ static struct {
   app *cl, *sv;         /* the connections under test */
   app *(*on_accept)(mq_conn_t *c);
   int hold_accept;      /* the server's host is slow to accept */
+  mq_endpoint_t *beside; /* another shard on the server's address: once the client
+                          * has moved, the kernel gives it the client's packets */
+  int first_bytes;      /* of the client's short packets' connection IDs: how many differ */
+  uint8_t first_seen[256];
 } net;
 
 static SSL_CTX *sctx, *cctx;
@@ -99,6 +103,7 @@ static void put(const uint8_t *b, size_t n, int to, const mq_path_t *path, uint6
 static void transmit(int from, const mq_path_t *sent, const uint8_t *b, size_t n) {
   net.sent[from]++;
   net.bytes[from] += n;
+  if (from == CLIENT && !(b[0] & 0x80) && !net.first_seen[b[1]]) { net.first_seen[b[1]] = 1; net.first_bytes++; }
   memcpy(net.last[from], b, n); net.last_n[from] = n;
   if (net.cut & (1 << from) || chance(net.loss)) return;
   mq_path_t p = path_from(!from);
@@ -124,6 +129,16 @@ static void blank_new_ids(uint8_t *f, size_t n) {
   for (size_t i = 0; i + LEN <= n; i++)
     if (f[i] == 0x18 && f[i + 1] < 64 && f[i + 2] == 0 && f[i + 3] == ID) { memset(f + i, 0, LEN); i += LEN - 1; }
 }
+/* The spare IDs the server gives its client, taken from its NEW_CONNECTION_ID frames. */
+static int sender;
+static struct { int on, n; uint8_t id[32][16]; } spare;
+static void note_new_ids(const uint8_t *f, size_t n) {
+  for (size_t i = 0; i + 36 <= n; i++)
+    if (f[i] == 0x18 && f[i + 1] < 64 && f[i + 2] == 0 && f[i + 3] == 16) {
+      if (spare.n < 32) memcpy(spare.id[spare.n++], f + i + 4, 16);
+      i += 35;
+    }
+}
 int mq_test_encrypt(uint8_t *dest, const ngtcp2_crypto_aead *aead, const ngtcp2_crypto_aead_ctx *ctx,
                     const uint8_t *plain, size_t n, const uint8_t *nonce, size_t noncelen,
                     const uint8_t *aad, size_t aadlen);
@@ -131,6 +146,7 @@ int mq_test_encrypt(uint8_t *dest, const ngtcp2_crypto_aead *aead, const ngtcp2_
                     const uint8_t *plain, size_t n, const uint8_t *nonce, size_t noncelen,
                     const uint8_t *aad, size_t aadlen) {
   uint8_t mine[1500];
+  if (spare.on && sender == SERVER && !(aad[0] & 0x80)) note_new_ids(plain, n);
   if (forge && n >= 1000 && n <= sizeof mine && (forge_long || !(aad[0] & 0x80))) {
     memset(mine, 0, n); /* PADDING */
     forge(mine, n);
@@ -234,6 +250,7 @@ static void flush_conn(int side, mq_conn_t *c) {
   uint8_t b[MQ_MAX_DATAGRAM], ecn;
   mq_path_t p;
   size_t n;
+  sender = side;
   while ((n = mq_conn_send(c, &p, &ecn, b, net.now)) > 0) transmit(side, &p, b, n);
 }
 
@@ -258,6 +275,7 @@ static void settle(void) {
 }
 
 static int tick_held(void);
+static mq_conn_t *passed_conn; /* that a packet passed on by net.beside belonged to */
 /* One arrival or deadline.  0: nothing is left to happen before [end]. */
 static int step(uint64_t end) {
   int best = -1, who = -1;
@@ -282,7 +300,9 @@ static int step(uint64_t end) {
   if (net.ep[k.to]) {
     uint8_t *exact = malloc(k.n ? k.n : 1); /* so ASAN sees an overread */
     memcpy(exact, k.data, k.n);
-    c = mq_feed(net.ep[k.to], &k.path, 0, exact, k.n, net.now);
+    mq_endpoint_t *at = net.beside && k.to == SERVER && port_of(&k.path.remote) != CLIENT_PORT ? net.beside : net.ep[k.to];
+    c = mq_feed(at, &k.path, 0, exact, k.n, net.now);
+    if (at != net.ep[k.to]) { MUST(!c); c = passed_conn; passed_conn = NULL; }
     free(exact);
     MUST(!tick_held());
     net.fed[k.to] = c;
@@ -944,6 +964,125 @@ static int case_migration(uint64_t seed) {
   CHECK(port_of(&p.remote) == 2000);
   return teardown();
 }
+/* Two of four shards.  The client's packets come to the wrong one from its first
+ * change of address on. */
+static int passed_on;
+static void pass_on(void *ud, unsigned owner, const mq_path_t *path, uint8_t ecn, const uint8_t *p, size_t n) {
+  (void)ud;
+  MUST(owner == 2 && !tick_held());
+  passed_on++;
+  if (!net.ep[SERVER]) return;
+  passed_conn = mq_feed(net.ep[SERVER], path, ecn, p, n, net.now);
+}
+static void never_on(void *ud, unsigned owner, const mq_path_t *path, uint8_t ecn, const uint8_t *p, size_t n) {
+  (void)ud; (void)owner; (void)path; (void)ecn; (void)p; (void)n;
+  MUST(!"the owner passed its own packet on");
+}
+static int case_shards(uint64_t seed) {
+  CFG(cfg);
+  cfg.shards = 4; cfg.shard = 2;
+  cfg.elsewhere = never_on;
+  passed_on = 0;
+  spare.on = 1; spare.n = 0;
+  setup(seed, &cfg, NULL);
+  mq_config_t other = cfg;
+  other.shard = 1;
+  other.elsewhere = pass_on;
+  other.server_ctx = sctx;
+  hooks(&other);
+  MUST((net.beside = mq_endpoint_new(&other)));
+  CHECK(open_pair() == 0);
+  RUN_UNTIL(0, 500);
+  spare.on = 0;
+  /* A phone takes one of the spare IDs when it changes networks: they all lead
+   * to the owner too. */
+  CHECK(spare.n == 7);                     /* and the one in use: all that our client takes */
+  uint8_t b[60] = {0x40};
+  mq_path_t p = path_from(SERVER);
+  for (int i = 0; i < spare.n; i++) {
+    memcpy(b + 1, spare.id[i], 16);
+    int was = passed_on;
+    mq_feed(net.beside, &p, 0, b, sizeof b, net.now);
+    CHECK(passed_on == was + 1);
+  }
+  passed_conn = NULL;
+  for (int move = 0; move < 6; move++) {
+    CHECK(client_stream(0, ECHO_BYTES) != NULL);
+    RUN_UNTIL(the_client.s[move].rx > 0 || the_client.closed, 60000);
+    net.nat_port = 2000 + move;
+    RUN_UNTIL(the_client.s[move].fin_rx || the_client.closed, 60000);
+    CHECK(the_client.s[move].fin_rx && the_client.s[move].rx == ECHO_BYTES && !the_client.closed);
+  }
+  mq_endpoint_stats_t st;
+  mq_endpoint_stats(net.beside, &st);
+  CHECK(passed_on > 6 + spare.n && st.elsewhere == (uint64_t)passed_on && st.conns == 0 && st.stateless_resets == 0);
+  CHECK(stats(SERVER).elsewhere == 0);
+
+  /* The owner starts anew: it is the one to say that it forgot. */
+  mq_endpoint_free(net.ep[SERVER]);
+  the_server.c = NULL;
+  cfg.server_ctx = sctx;
+  hooks(&cfg);
+  MUST((net.ep[SERVER] = mq_endpoint_new(&cfg)));
+  CHECK(client_stream(0, 100) != NULL);
+  RUN_UNTIL(the_client.closed, 60000);
+  CHECK(the_client.why == MQ_CLOSED_RESET && stats(SERVER).stateless_resets > 0);
+  mq_endpoint_stats(net.beside, &st);
+  CHECK(st.stateless_resets == 0);
+  int rc = teardown();
+  mq_endpoint_free(net.beside);
+  net.beside = NULL;
+  return rc;
+}
+/* IDs that are nobody's.  Some name a shard by chance, never one that is not there. */
+static int guesses[256];
+static void guessed(void *ud, unsigned owner, const mq_path_t *path, uint8_t ecn, const uint8_t *p, size_t n) {
+  (void)ud; (void)path; (void)ecn; (void)p; (void)n;
+  MUST(owner < 256);
+  guesses[owner]++;
+}
+static int case_shard_guess(uint64_t seed) {
+  CFG(cfg);
+  cfg.shards = 4; cfg.shard = 1;
+  cfg.elsewhere = guessed;
+  memset(guesses, 0, sizeof guesses);
+  setup(seed, &cfg, NULL);
+  mq_path_t p = path_from(SERVER);
+  uint8_t b[60];
+  for (int i = 0; i < 20000; i++) {
+    for (size_t k = 0; k < sizeof b; k++) b[k] = (uint8_t)rnd();
+    b[0] = (uint8_t)(0x40 | (b[0] & 0x3f));
+    CHECK(mq_feed(net.ep[SERVER], &p, 0, b, sizeof b, net.now) == NULL);
+    settle();
+    net.nq = 0;
+  }
+  int all = 0;
+  for (int i = 0; i < 256; i++) all += guesses[i];
+  CHECK(guesses[0] && guesses[2] && guesses[3] && all == guesses[0] + guesses[2] + guesses[3]);
+  CHECK(all < 600);
+  return teardown();
+}
+/* What the IDs of one shard show to others: nothing in common. */
+static int case_shard_hidden(uint64_t seed) {
+  CFG(cfg);
+  cfg.shards = 4; cfg.shard = 3;
+  cfg.elsewhere = never_on;
+  setup(seed, &cfg, NULL);
+  int seen = 0;
+  for (int i = 0; i < 12; i++) {
+    CHECK(open_pair() == 0);
+    RUN_UNTIL(0, 200);
+    seen += net.first_bytes;
+    net.first_bytes = 0;
+    mq_conn_free(the_client.c, net.now);
+    RUN_UNTIL(the_server.closed, 60000);
+    mq_conn_free(the_server.c, net.now);
+    memset(&the_client, 0, sizeof the_client);
+    memset(&the_server, 0, sizeof the_server);
+  }
+  CHECK(seen >= 9);
+  return teardown();
+}
 static int case_path_flood(uint64_t seed) {
   setup(seed, NULL, NULL);
   CHECK(open_pair() == 0);
@@ -1338,6 +1477,9 @@ static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases
   {"forged_reset", case_forged_reset, 2},
   {"reset_flood", case_reset_flood, 2},
   {"migration", case_migration, 3},
+  {"shards", case_shards, 3},
+  {"shard_guess", case_shard_guess, 1},
+  {"shard_hidden", case_shard_hidden, 1},
   {"path_flood", case_path_flood, 2},
   {"buffer_cap", case_buffer_cap, 2},
   {"fragments", case_fragments, 1},

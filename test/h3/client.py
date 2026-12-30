@@ -245,6 +245,36 @@ async def swap(port, ca, new, key, into):
         check("... and one whose handler was running", r == (200, b"held"), r)
 
 
+async def roam(port, ca):
+    """Clients whose address changes while they download.  The server has several
+    threads, and the kernel picks one by the address."""
+    want = b"0123456789abcdef" * 262144
+    moves = 0
+
+    async def one():
+        nonlocal moves
+        async with open_(port, ca) as c:
+            for _ in range(4):
+                answer = c.start("/big")[1]
+                small = []
+                for _ in range(2):
+                    await asyncio.sleep(0.05)
+                    old = c._transport
+                    await asyncio.get_running_loop().create_datagram_endpoint(lambda: c, local_addr=(old.get_extra_info("sockname")[0], 0))
+                    old.close()
+                    c._quic.change_connection_id()      # as a phone does on a new network
+                    moves += not answer.done()
+                    small.append(c.start("/echo", b"%d" % moves)[1])
+                    c.transmit()
+                r = await asyncio.wait_for(answer, 30)
+                if r != (200, want) or [(await asyncio.wait_for(f, 30))[0] for f in small] != [200, 200]:
+                    return (r[0], len(r[1]))
+            return c.ended.done()
+
+    r = await asyncio.gather(*(one() for _ in range(4)))
+    check("clients that move while they download", r == [False] * 4 and moves >= 16, (r, moves))
+
+
 async def cert(port, ca):
     async with open_(port, ca) as c:
         r = await c.get("/meta")
@@ -311,5 +341,5 @@ async def hold(port, ca, n, secs):
     os._exit(0)
 
 
-asyncio.run({"run": run, "same": same, "swap": swap, "cert": cert, "stop": stop, "deaf": deaf, "hold": hold}[sys.argv[1]](*sys.argv[2:]))
+asyncio.run({"run": run, "same": same, "swap": swap, "cert": cert, "roam": roam, "stop": stop, "deaf": deaf, "hold": hold}[sys.argv[1]](*sys.argv[2:]))
 print("done", flush=True)

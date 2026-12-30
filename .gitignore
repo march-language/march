@@ -81,6 +81,7 @@ __pycache__/
 !/bench/grant_enter_dep/
 !/bench/actors/*.march
 !/bench/interp/
+!/bench/http3/
 !/bench/interp/*.march
 !/bench/interp/*.py
 # Raw benchmark output, committed on purpose: published numbers should be
