@@ -78,8 +78,8 @@ capability baseline, `forge audit --paths` then shows which calls reach somethin
 forge add my_lib --force
 ```
 
-Required if `my_lib` is already in `forge.toml`. It leaves the old line in place and the old line wins
-(`specs/todos/2026-12-30-forge-add-force-duplicates.md`), so to change an entry edit `forge.toml` and run `forge deps`.
+Required if `my_lib` is already in `forge.toml`. It changes the entry in
+place and keeps its `grant`.
 
 ## After adding
 

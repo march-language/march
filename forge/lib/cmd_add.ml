@@ -18,18 +18,17 @@
 (*  Serialize a dep to an inline TOML table                           *)
 (* ------------------------------------------------------------------ *)
 
-let dep_to_inline_toml (dep : Project.dep) =
+(** [dep]'s keys, each as [key = "value"]. *)
+let dep_keys (dep : Project.dep) =
+  let key k v = Printf.sprintf "%s = \"%s\"" k v in
   match dep with
-  | RegistryDep { version } ->
-    Printf.sprintf "{ registry = \"forge\", version = \"%s\" }" version
-  | GitTagDep { url; tag } ->
-    Printf.sprintf "{ git = \"%s\", tag = \"%s\" }" url tag
-  | GitBranchDep { url; branch } ->
-    Printf.sprintf "{ git = \"%s\", branch = \"%s\" }" url branch
-  | GitRevDep { url; rev } ->
-    Printf.sprintf "{ git = \"%s\", rev = \"%s\" }" url rev
-  | PathDep path ->
-    Printf.sprintf "{ path = \"%s\" }" path
+  | RegistryDep { version } -> [ key "registry" "forge"; key "version" version ]
+  | GitTagDep { url; tag } -> [ key "git" url; key "tag" tag ]
+  | GitBranchDep { url; branch } -> [ key "git" url; key "branch" branch ]
+  | GitRevDep { url; rev } -> [ key "git" url; key "rev" rev ]
+  | PathDep path -> [ key "path" path ]
+
+let dep_to_inline_toml dep = "{ " ^ String.concat ", " (dep_keys dep) ^ " }"
 
 (* ------------------------------------------------------------------ *)
 (*  Find or create a [deps] / [dev-deps] section and append the entry *)
@@ -70,18 +69,85 @@ let insert_dep_line text ~section ~name ~dep =
   String.concat "\n" (scan [] false lines)
 
 (* ------------------------------------------------------------------ *)
-(*  The requirement for a registry package                             *)
+(*  Replace the entry a dependency already has (--force)               *)
 (* ------------------------------------------------------------------ *)
 
-(** What to ask for when [latest] is the newest release: it and the later
-    releases that should not break the project (`~> 1.4`; below 1.0 only the
-    same minor, `~> 0.4`).  A pre-release is written in full, because an
-    ordinary requirement does not select one. *)
-let requirement_for latest =
-  match Resolver_version.parse latest with
-  | Error _ as e -> e
-  | Ok v when v.Resolver_version.pre <> [] -> Ok ("~> " ^ Resolver_version.to_string v)
-  | Ok v -> Ok (Printf.sprintf "~> %d.%d" v.Resolver_version.major v.Resolver_version.minor)
+(** Write [dep] over [name]'s entry in [section], inline or a
+    [[section.name]] table; [None] when it has none.  The entry's grant is
+    kept: it limits what the dependency may do, and losing it would lift the
+    limit without a word.  A further entry for the same name is taken out,
+    since only the first counts. *)
+let replace_dep text ~section ~name ~dep =
+  let doc = Toml.parse text in
+  let lines = Array.of_list (String.split_on_char '\n' text) in
+  (* The lines (from 0) of the key that starts on [line] (from 1): an array
+     in its value may go on for several, as [Toml.parse_located] reads it. *)
+  let span line =
+    let body i = Toml.strip_comment lines.(i) in
+    let first = line - 1 in
+    let after_eq =
+      let l = body first in
+      match String.index_opt l '=' with
+      | Some i -> String.sub l (i + 1) (String.length l - i - 1)
+      | None -> "" in
+    let rec go last value =
+      if Toml.opens_unclosed value && last + 1 < Array.length lines
+      then go (last + 1) (value ^ " " ^ body (last + 1))
+      else last in
+    (first, go first after_eq) in
+  let inline =
+    Toml.get_all_sections_at doc section
+    |> List.concat_map (fun ls ->
+        List.filter_map (fun (k, v, l) -> if k = name then Some (`Inline (v, l)) else None)
+          ls.Toml.sec_pairs) in
+  let tables =
+    List.map (fun ls -> `Table ls) (Toml.get_all_sections_at doc (section ^ "." ^ name)) in
+  match inline @ tables with
+  | [] -> None
+  | first :: others ->
+    let gone = Array.make (Array.length lines) false in
+    let drop (a, b) = for i = a to b do gone.(i) <- true done in
+    (* Line number -> the lines that take its place. *)
+    let put = Hashtbl.create 1 in
+    (match first with
+     | `Inline (v, l) ->
+       let a, b = span l in
+       drop (a, b);
+       let grant =
+         match v with
+         | Toml.InlineTable t when List.mem_assoc "grant" t ->
+           [ Printf.sprintf "grant = [%s]"
+               (String.concat ", " (List.map Cmd_audit.toml_string (Toml.get_string_list t "grant"))) ]
+         | _ -> [] in
+       let key = String.sub lines.(a) 0 (String.index lines.(a) '=') in
+       let comment =
+         match Toml.comment_start lines.(b) with
+         | Some i -> "  " ^ String.sub lines.(b) i (String.length lines.(b) - i)
+         | None -> "" in
+       Hashtbl.replace put a
+         [ Printf.sprintf "%s= { %s }%s" key (String.concat ", " (dep_keys dep @ grant)) comment ]
+     | `Table ls ->
+       List.iter (fun (k, _, l) -> if List.mem k Project.dep_table_keys then drop (span l))
+         ls.Toml.sec_pairs;
+       let header = ls.Toml.sec_line - 1 in
+       Hashtbl.replace put header (lines.(header) :: dep_keys dep));
+    List.iter (function
+        | `Inline (_, l) -> drop (span l)
+        | `Table ls ->
+          let last = List.fold_left (fun m (_, _, l) -> max m (snd (span l)))
+              (ls.Toml.sec_line - 1) ls.Toml.sec_pairs in
+          drop (ls.Toml.sec_line - 1, last))
+      others;
+    Array.to_list lines
+    |> List.mapi (fun i l ->
+        match Hashtbl.find_opt put i with
+        | Some ls -> ls
+        | None -> if gone.(i) then [] else [ l ])
+    |> List.concat |> String.concat "\n" |> Option.some
+
+(* ------------------------------------------------------------------ *)
+(*  The requirement for a registry package                             *)
+(* ------------------------------------------------------------------ *)
 
 let ask_registry name =
   let ( let* ) = Result.bind in
@@ -89,9 +155,9 @@ let ask_registry name =
   Result.map_error (fun e -> Printf.sprintf "cannot add `%s`: %s" name e)
     (let* binary = Registry_query.compile_client ~quiet:true () in
      let* versions = Registry_query.available_versions ~binary ~registry name in
-     match Cmd_outdated.pick_latest versions with
+     match Registry_query.pick_latest versions with
      | None -> Error (Printf.sprintf "%s has no release of it that can be installed" registry)
-     | Some latest -> requirement_for latest)
+     | Some latest -> Registry_query.requirement_for latest)
 
 (* ------------------------------------------------------------------ *)
 (*  Main command                                                       *)
@@ -184,9 +250,13 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
           | Some l -> write lock_path l
           | None -> (try Sys.remove lock_path with Sys_error _ -> ())
         in
-        let text' = insert_dep_line text ~section ~name ~dep in
-        write toml_path text';
-        Printf.printf "added %s to [%s]: %s\n%!" name section (dep_to_inline_toml dep);
+        (match replace_dep text ~section ~name ~dep with
+         | Some text' ->
+           write toml_path text';
+           Printf.printf "changed %s in [%s]: %s\n%!" name section (dep_to_inline_toml dep)
+         | None ->
+           write toml_path (insert_dep_line text ~section ~name ~dep);
+           Printf.printf "added %s to [%s]: %s\n%!" name section (dep_to_inline_toml dep));
         (* Run deps to install *)
         Printf.printf "resolving dependencies...\n%!";
         match Cmd_deps.run () with

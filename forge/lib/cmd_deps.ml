@@ -239,6 +239,17 @@ let resolve_registry_deps ~reg_deps ~override_deps =
                | Ok rds ->
                  (match VC.parse constr with
                   | Ok c -> Ok ((name, c) :: rds)
+                  (* What an entry with no `version` is read as. *)
+                  | Error _ when constr = "*" ->
+                    let hint =
+                      match Result.map RQ.pick_latest (RQ.available_versions ~binary ~registry:base name) with
+                      | Ok (Some latest) ->
+                        (match RQ.requirement_for latest with
+                         | Ok w -> Printf.sprintf "; version = \"%s\" would take the newest release" w
+                         | Error _ -> "")
+                      | _ -> ""
+                    in
+                    Error (Printf.sprintf "%s: the dependency does not say which version it needs%s" name hint)
                   | Error e ->
                     Error (Printf.sprintf "%s: invalid version constraint %S: %s"
                              name constr e))

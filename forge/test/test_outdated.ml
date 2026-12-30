@@ -519,6 +519,54 @@ let test_add_registry () =
   refused "solid" [ "already exists" ];
   ignore (ok (run case "deps"))
 
+(* `forge add --force` changes the entry that is there, however it is written,
+   and leaves everything else in the file as it was. *)
+let test_add_force () =
+  let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
+  let case = installed [ ("depot", "0.9.1") ] ~before:regs ~after:regs in
+  List.iter (fun name ->
+      mk (case ^ "/" ^ name) "forge.toml" (manifest "tool" "0.3.0" []);
+      mk (case ^ "/" ^ name) "lib/tool.march" "mod Tool do\n  fn v() : Int do 1 end\nend\n") [ "one"; "two" ];
+  let head = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\ntype = \"app\"\n\n" in
+  let forced what args before after =
+    mk (case ^ "/shop") "forge.toml" (head ^ before);
+    let text = ok (run case ("add " ^ args ^ " --force")) in
+    expect text [ "changed "; "\ndone.\n" ];
+    Alcotest.(check string) what (head ^ after) (read (case ^ "/shop/forge.toml")) in
+  forced "from the registry" "depot"
+    "[deps]\ndepot = { registry = \"forge\", version = \"0.9.1\" }\n"
+    "[deps]\ndepot = { registry = \"forge\", version = \"~> 0.10\" }\n";
+  if List.assoc "depot" (locked case) <> "0.10.0" then Alcotest.fail "depot should now be at 0.10.0";
+  forced "the short form" "depot" "[deps]\ndepot = \"0.9.1\"\n"
+    "[deps]\ndepot = { registry = \"forge\", version = \"~> 0.10\" }\n";
+  forced "a grant, a comment and the lines around it" "tool --path ../two"
+    "[deps]\n# ours\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }  # local\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n"
+    "[deps]\n# ours\ntool = { path = \"../two\", grant = [\"IO.FileRead(\\\"/srv, a\\\")\", \"IO.Clock\"] }  # local\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n";
+  forced "a table" "tool --path ../two"
+    "[deps]\ndepot = \"0.9.1\"\n\n[deps.tool]\n# why\nregistry = \"forge\"\nversion = \"0.1.0\"\ngrant = [\n  \"IO.Clock\", # time\n]\n\n[test-deps]\n"
+    "[deps]\ndepot = \"0.9.1\"\n\n[deps.tool]\npath = \"../two\"\n# why\ngrant = [\n  \"IO.Clock\", # time\n]\n\n[test-deps]\n";
+  forced "an entry that is there twice" "tool --path ../two"
+    "[deps]\ntool = { path = \"../one\" }\ndepot = \"0.9.1\"\ntool = { path = \"../two\" }\n"
+    "[deps]\ntool = { path = \"../two\" }\ndepot = \"0.9.1\"\n";
+  expect (read (case ^ "/shop/forge.lock")) [ "path:../two" ];
+  (* With nothing to change it adds. *)
+  mk (case ^ "/shop") "forge.toml" (head ^ "[deps]\ndepot = \"0.9.1\"\n");
+  expect (ok (run case "add tool --path ../one --force")) [ "added tool to [deps]" ];
+  (* A failed one is undone. *)
+  let before = read (case ^ "/shop/forge.toml") in
+  let rc, _ = run case "add tool --path ../missing --force" in
+  if rc = 0 || read (case ^ "/shop/forge.toml") <> before then Alcotest.fail "a failed --force should change nothing"
+
+let test_no_version () =
+  let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
+  let case = installed [ ("depot", "0.9.1") ] ~before:regs ~after:regs in
+  mk (case ^ "/shop") "forge.toml"
+    "[package]\nname = \"shop\"\nversion = \"0.1.0\"\ntype = \"app\"\n\n[deps]\ndepot = { registry = \"forge\" }\n";
+  let rc, text = run case "deps" in
+  if rc = 0 then Alcotest.failf "forge deps should fail:\n%s" text;
+  expect text [ "depot: the dependency does not say which version it needs; version = \"~> 0.10\" would take the newest release" ];
+  reject text [ "\"*\"" ]
+
 let () =
   let quick n f = Alcotest.test_case n `Quick f in
   Alcotest.run "forge outdated"
@@ -527,5 +575,6 @@ let () =
                   quick "nothing to say" test_quiet; quick "a package that is not installed" test_not_installed;
                   quick "the warning of forge deps" test_deps_warning;
                   quick "the warning of forge add" test_add_warning;
-                  quick "forge add from the registry" test_add_registry ]) ];
+                  quick "forge add from the registry" test_add_registry;
+                  quick "forge add --force" test_add_force; quick "no version" test_no_version ]) ];
   ()

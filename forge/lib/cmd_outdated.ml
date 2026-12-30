@@ -29,26 +29,8 @@ type status =
   | Not_versioned                 (* git/path dep — no semver to compare *)
   | Fetch_failed of string        (* registry unreachable / parse error *)
 
-let is_pre vs = match RV.parse vs with Ok v -> v.RV.pre <> [] | Error _ -> false
-
-(** Newest non-retired, parseable version in [versions], by semver order.  A
-    pre-release only when [pre] is set or there is nothing else: no ordinary
-    requirement selects one ({!Resolver_constraint.satisfies}).
-    Pure — the core comparison logic, unit-tested independently of the network. *)
-let pick_latest ?(pre = false) (versions : RQ.reg_version list) : string option =
-  let live = List.filter (fun (v : RQ.reg_version) -> not v.RQ.rv_retired) versions in
-  let stable = List.filter (fun (v : RQ.reg_version) -> not (is_pre v.RQ.rv_version)) live in
-  let comparable v = Result.is_ok (RV.parse v.RQ.rv_version) in
-  (if pre || not (List.exists comparable stable) then live else stable)
-  |> List.filter_map (fun (v : RQ.reg_version) ->
-       match RV.parse v.RQ.rv_version with Ok _ -> Some v.RQ.rv_version | Error _ -> None)
-  |> List.fold_left (fun acc vs ->
-       match acc with
-       | None -> Some vs
-       | Some best ->
-         (match RV.parse best, RV.parse vs with
-          | Ok b, Ok c -> if RV.compare c b > 0 then Some vs else acc
-          | _ -> acc)) None
+let is_pre = RQ.is_pre
+let pick_latest = RQ.pick_latest
 
 (** Compare the locked [current] version against the registry [versions]. Pure. *)
 let classify_registry ~current (versions : RQ.reg_version list) : status =

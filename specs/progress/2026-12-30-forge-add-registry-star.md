@@ -19,5 +19,5 @@ exited 0 and left a `forge.toml` that `forge deps` refused.
 **Tests.** `forge/test/test_outdated.ml`, "forge add from the registry". Also run by hand against
 forgepm.org with `conduit` and `depot`.
 
-**Found on the way, still open.** `specs/todos/2026-12-30-forge-add-force-duplicates.md` and
-`specs/todos/2026-12-30-registry-dep-without-version.md`.
+**Found on the way, fixed in the same change.** `2026-12-30-forge-add-force-duplicates.md` and
+`2026-12-30-registry-dep-without-version.md`.

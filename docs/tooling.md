@@ -1382,6 +1382,7 @@ unless `--accept-caps` is given.
 
 From the registry, `forge add` writes a requirement such as `~> 1.4` (1.4 and later, below 2.0) or,
 below 1.0, `~> 0.9` (only 0.9.x). An add that fails exits 1 and leaves both files as they were.
+`--force` changes the entry in place and keeps its `grant`.
 
 Or edit `forge.toml` directly:
 
