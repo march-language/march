@@ -40,8 +40,13 @@ let context_of_project ?target proj =
 (** What an interpreted run needs before the March program takes over
     (forge/march/cmd_run.march): the same checks, in the same order, as
     [resolve_entry], and the part of the context that stays here.  [Ok] is
-    the FFI flags; the program works out the entry and the library path. *)
+    who checks the dependencies, and the FFI flags; the program works out the entry and the library path. *)
 let prepare_interpreted ?file () =
+  let prepare_context proj =
+    match Toolchain.ensure_installed () with
+    | Error e -> Error e
+    | Ok () -> Cmd_build.before_handover proj
+  in
   match file with
   | Some f ->
     if not (Sys.file_exists f) then
@@ -51,7 +56,7 @@ let prepare_interpreted ?file () =
     else
       (match Project.load_optional () with
        | Error _ as e -> e
-       | Ok None -> Ok ""
+       | Ok None -> Ok (March_program.Checked, "")
        | Ok (Some proj) -> prepare_context proj)
   | None ->
     match Project.load () with
@@ -221,11 +226,12 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
       | Some _ ->
         match prepare_interpreted ?file () with
         | Error msg -> Some (Error msg)
-        | Ok ffi_flags ->
-          match March_program.run (interpreted_handover ~dump_phases ~ffi_flags ?file ~args ()) with
+        | Ok (deps, ffi_flags) ->
+          match March_program.run_checked deps (interpreted_handover ~dump_phases ~ffi_flags ?file ~args ()) with
           | None -> None
-          | Some 0 -> Some (Ok ())
-          | Some status -> exit status
+          | Some (Error e) -> Some (Error e)
+          | Some (Ok 0) -> Some (Ok ())
+          | Some (Ok status) -> exit status
     in
     (match handed with Some r -> r | None ->
     match resolve_entry ?file () with
