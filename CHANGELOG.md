@@ -379,10 +379,6 @@ git log is authoritative for exact commits.
 - **`forge watch test` reruns when a test file changes.** It watched every source file except the tests.
 - **`forge run --compiled` in a library says that there is no program to run.** It tried to run the text
   `checked 1 file(s) in ...` as a command.
-- **forge no longer shows `GITHUB_TOKEN`.** With the variable set, `forge toolchain install`, `forge upgrade` and
-  `forge toolchain list --remote` put the token on `curl`'s command line, and printed that command when the
-  request failed, so it could end up in a CI log. `install.sh` had it on the command line too. If a log of
-  yours holds `error: command failed: curl ... Authorization: Bearer`, replace that token.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
@@ -457,6 +453,10 @@ git log is authoritative for exact commits.
   They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
 - **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
   names the function, points at the call, and says why it cannot work and what to do instead.
+- **forge no longer shows `GITHUB_TOKEN`.** With the variable set, `forge toolchain install`, `forge upgrade` and
+  `forge toolchain list --remote` put the token on `curl`'s command line, and printed that command when the
+  request failed, so it could end up in a CI log. `install.sh` had it on the command line too. If a log of
+  yours holds `error: command failed: curl ... Authorization: Bearer`, replace that token.
 - **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
