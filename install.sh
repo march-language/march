@@ -35,9 +35,10 @@ else
 fi
 
 # Pass a token through if present, to dodge the unauthenticated API rate limit.
+# On curl's stdin: any user of the machine can read a command line.
 api_get() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" "$1"
+    printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" | curl -fsSL -K - "$1"
   else
     curl -fsSL "$1"
   fi
