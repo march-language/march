@@ -29,6 +29,11 @@ git log is authoritative for exact commits.
 - **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
   build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
   before. An experiment, off by default: see `selfhost/README.md`, "The seam".
+- **`forge outdated` says what holds a dependency back.** Under the table it names each
+  requirement that does not allow the newest release, whether a newer release of the package that
+  asks would, and the newest version that every requirement allows. It also lists what the next
+  `forge deps` would change, and dependencies installed against another package's requirement. A
+  pre-release no longer counts as the newest release unless you are on one.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -364,6 +369,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled call to your own `compare`, `eq`, `show` or `hash` in another module could run the wrong function.**
+  If a library module defined one of these names (or a name an interface declares as a method), compiled code
+  called the interface's implementation for the argument's type instead, and gave a wrong answer with no error.
+  Calls to a nested module's function, or through an `import` or `alias`, had the same problem. The interpreter
+  was always right.
 - **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
   goes to stderr. With nothing to run it prints `[]`.
 - **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**

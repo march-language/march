@@ -54,7 +54,7 @@ not, and each found something:
 - **`ForgeText.compare` with its sign swapped passed.** The function was never
   called: a compiled `M.compare(a, b)` on two strings runs the builtin
   `compare`. That is a compiler bug, filed as
-  `specs/todos/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md`.
+  `specs/progress/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md`.
   The functions are named `order` now, and the break fails.
 - **A negative version component accepted passed.** No text had one: a minus
   sign ends the core of a version, so a component is negative only when a

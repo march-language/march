@@ -15,6 +15,7 @@ as values, impl methods, and same-named functions in other modules.
 
 | Question | Command |
 |---|---|
+| Why can't I upgrade a dependency? Who pins it? | `forge outdated` |
 | What would another version of a dependency break or change? | `forge impact PKG` (`--to VERSION`, `--path DIR`) |
 | Which code needs a capability, and how does `main` get to it? | `forge facts --why-cap IO.Network` (`--from Mod.fn`) |
 | Which functions are dead? Who can reach `F`? What does `F` reach? | `forge facts --rules FILE GOAL` (recipes below) |

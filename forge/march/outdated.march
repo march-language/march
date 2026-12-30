@@ -1,0 +1,428 @@
+-- ForgeOutdated: the second half of `forge outdated`: what keeps a dependency
+-- from its newest release.
+--
+-- OCaml forge (forge/lib/cmd_outdated.ml) asks the registry which releases
+-- there are, prints the table, and writes what it learned to a file.  This
+-- reads that file and the manifests of the installed packages, and answers
+-- with Datalog rules: who asks for what, which requirement does not allow
+-- the newest release, and whether a newer release of the package that asks
+-- would.
+--
+-- `forge deps` does not combine requirements.  It goes by the one nearest to
+-- the project and passes over the rest, so what the project itself asks for
+-- always decides.  The report says when that breaks another package's
+-- requirement.
+--
+-- The file has one fact a line, its fields separated by tabs:
+--
+--   locked    PACKAGE VERSION        forge.lock's version
+--   release   PACKAGE VERSION        a release that is not retired
+--   outdated  PACKAGE VERSION        the newest release, when it is newer
+--   next      PACKAGE VERSION DIR    that release, unpacked
+--   unknown   PACKAGE                the registry did not answer
+mod ForgeOutdated do
+  needs IO.Console
+  needs IO.FileRead
+
+  -- Someone asks for `dep` with the constraint `want`, as written.
+  type FoAsk = { from : String, dep : String, want : String }
+
+  -- An installed package's manifest was read, or the package is not there.
+  -- `version` is the manifest's.
+  type FoPackage = { name : String, version : String, installed : Bool, asks : List(FoAsk), deps : List(String) }
+
+  type FoFacts = { locked : List((String, String)), releases : List((String, String)), outdated : List((String, String)),
+                   next : List((String, String, String)), unknown : List(String) }
+
+  doc """
+  `blocks(F, D, C)`: `F` asks for `D` with `C`, which does not allow the
+  newest release of `D`. `still(F, D, C)`: `F`'s own newest release asks for
+  `C`, which does not allow it either; `lifts(F, D)`: that release does.
+  `fits(D, V)`: every requirement on `D` allows the release `V`.
+  `clash(F, D, C)`: the installed `D` is not one that `F` allows.
+  """
+  fn rules() : String do
+    "[blocks] blocks(F, D, C) :- outdated(D, N), asks(F, D, C), not admits(D, C, N). "
+    ++ "[held] held(D) :- blocks(_, D, _). "
+    ++ "[free] free(D) :- outdated(D, _), not held(D). "
+    ++ "[still] still(F, D, C) :- blocks(F, D, _), next_asks(F, D, C), outdated(D, N), not admits(D, C, N). "
+    ++ "[stays] stays(F, D) :- still(F, D, _). "
+    ++ "[lifts] lifts(F, D) :- blocks(F, D, _), next_read(F), not stays(F, D). "
+    ++ "[refused] refused(D, V) :- release(D, V), asks(_, D, C), not admits(D, C, V). "
+    ++ "[fits] fits(D, V) :- release(D, V), not refused(D, V). "
+    ++ "[clash] clash(F, D, C) :- locked(D, V), asks(F, D, C), not admits(D, C, V)."
+  end
+
+  pfn s(x : String) : Datalog.DlConst do Datalog.sym(x) end
+
+  pfn str_le(a : String, b : String) : Bool do ForgeText.order(a, b) <= 0 end
+
+  pfn admits(want : String, version : String) : Bool do
+    match (ForgeConstraint.parse(want), ForgeVersion.parse(version)) do
+      (Ok(c), Ok(v)) -> ForgeConstraint.satisfies(v, c)
+      _ -> false
+    end
+  end
+
+  pfn newer(a : String, b : String) : Bool do
+    match (ForgeVersion.parse(a), ForgeVersion.parse(b)) do
+      (Ok(x), Ok(y)) -> ForgeVersion.order(x, y) > 0
+      _ -> false
+    end
+  end
+
+  pfn newest(vs : List(String)) : Option(String) do
+    List.fold_left(vs, None, fn (best, v) ->
+      match best do
+        None -> Some(v)
+        Some(b) -> if newer(v, b) do Some(v) else best end
+      end)
+  end
+
+  pfn second(rows : List((String, String)), key : String) : Option(String) do
+    match rows do
+      Nil -> None
+      Cons((k, v), rest) -> if k == key do Some(v) else second(rest, key) end
+    end
+  end
+
+  pfn seconds(rows : List((String, String)), key : String) : List(String) do
+    List.filter_map(rows, fn r -> match r do (k, v) -> if k == key do Some(v) else None end end)
+  end
+
+  -- ── Reading ─────────────────────────────────────────────────────────────
+
+  doc "The facts in the file's text."
+  fn parse(text : String) : FoFacts do
+    let none = { locked: Nil, releases: Nil, outdated: Nil, next: Nil, unknown: Nil }
+    List.fold_left(List.reverse(string_split(text, "\n")), none, fn (f, line) ->
+      match string_split(line, "\t") do
+        Cons("locked", Cons(p, Cons(v, Nil))) -> { f with locked: Cons((p, v), f.locked) }
+        Cons("release", Cons(p, Cons(v, Nil))) -> { f with releases: Cons((p, v), f.releases) }
+        Cons("outdated", Cons(p, Cons(v, Nil))) -> { f with outdated: Cons((p, v), f.outdated) }
+        Cons("next", Cons(p, Cons(v, Cons(d, Nil)))) -> { f with next: Cons((p, v, d), f.next) }
+        Cons("unknown", Cons(p, Nil)) -> { f with unknown: Cons(p, f.unknown) }
+        _ -> f
+      end)
+  end
+
+  -- The registry requirements among `deps`, in order.
+  pfn asks_in(from : String, deps : List((String, ForgeProject.FpDep))) : List(FoAsk) do
+    List.filter_map(deps, fn d ->
+      match d do
+        (n, ForgeProject.FpRegistry(want)) -> Some({ from: from, dep: n, want: want })
+        _ -> None
+      end)
+  end
+
+  pfn package(name : String, version : String, deps : List((String, ForgeProject.FpDep))) : FoPackage do
+    { name: name, version: version, installed: true, asks: asks_in(name, deps), deps: List.map(deps, fn d -> match d do (n, _) -> n end) }
+  end
+
+  -- What `forge deps` installs for the project itself: [deps] with [patch]
+  -- in place, then the patches of packages it does not name, then the
+  -- development sections.
+  pfn declared(proj : ForgeProject.FpProject) : List((String, ForgeProject.FpDep)) do
+    let named = fn (rows, n) -> List.find(rows, fn r -> match r do (m, _) -> m == n end)
+    let patched = List.map(proj.deps, fn d ->
+      match d do
+        (n, _) ->
+          match named(proj.patches, n) do
+            Some(p) -> p
+            None -> d
+          end
+      end)
+    let extra = List.filter(proj.patches, fn p ->
+      match p do
+        (n, _) ->
+          match named(proj.deps, n) do
+            Some(_) -> false
+            None -> true
+          end
+      end)
+    List.concat([patched, extra, proj.dev_deps, proj.dev_only_deps, proj.test_deps])
+  end
+
+  -- Breadth first, like a build: of two sources for one package the one
+  -- nearer to the project is meant.  `wave` holds the declaring directory.
+  @[no_warn_recursion]
+  pfn walk(world : ForgeProject.FpWorld, coords : List((String, String)), wave : List((String, String, ForgeProject.FpDep)),
+           later : List((String, String, ForgeProject.FpDep)), acc : List(FoPackage)) : List(FoPackage) do
+    match wave do
+      Nil ->
+        match later do
+          Nil -> List.reverse(acc)
+          _ -> walk(world, coords, List.reverse(later), Nil, acc)
+        end
+      Cons((base, name, dep), rest) ->
+        if List.any(acc, fn p -> p.name == name) do walk(world, coords, rest, later, acc)
+        else
+          let dir = ForgeProject.dep_dir_locked(world, coords, base, name, dep)
+          match ForgeProject.load_from_dir(dir) do
+            (_, _, Ok(p)) ->
+              let below = List.map(p.deps, fn d -> match d do (n, e) -> (dir, n, e) end)
+              walk(world, coords, rest, List.append(List.reverse(below), later), Cons(package(name, p.version, p.deps), acc))
+            (_, _, Err(_)) ->
+              walk(world, coords, rest, later, Cons({ name: name, version: "", installed: false, asks: Nil, deps: Nil }, acc))
+          end
+        end
+    end
+  end
+
+  -- ── Answering ───────────────────────────────────────────────────────────
+
+  -- Which of `wants`, constraints on `dep`, allow which of its versions.
+  pfn admit_facts(f : FoFacts, asks : List(FoAsk)) : List(Datalog.DlFact) do
+    List.flat_map(asks, fn a ->
+      let versions = List.append(seconds(f.locked, a.dep), List.append(seconds(f.outdated, a.dep), seconds(f.releases, a.dep)))
+      List.filter_map(versions, fn v ->
+        if admits(a.want, v) do Some(Datalog.fact("admits", [s(a.dep), s(a.want), s(v)])) else None end))
+  end
+
+  -- The requirements of each newest release that could be read.
+  pfn next_asks(f : FoFacts) : List((String, List(FoAsk))) do
+    List.filter_map(f.next, fn n ->
+      match n do
+        (name, _, dir) ->
+          match ForgeProject.load_from_dir(dir) do
+            (_, _, Ok(p)) -> Some((name, asks_in(name, p.deps)))
+            _ -> None
+          end
+      end)
+  end
+
+  doc "The database: who asks for what, the releases, and what follows."
+  fn solve(f : FoFacts, asks : List(FoAsk), next : List((String, List(FoAsk)))) : Result(Datalog.DlDb, String) do
+    let pair = fn pred -> fn r -> match r do (a, b) -> Datalog.fact(pred, [s(a), s(b)]) end
+    let ask = fn pred -> fn a -> Datalog.fact(pred, [s(a.from), s(a.dep), s(a.want)])
+    let later = List.flat_map(next, fn n -> match n do (_, xs) -> xs end)
+    let given = List.concat([
+      List.map(f.locked, pair("locked")), List.map(f.releases, pair("release")), List.map(f.outdated, pair("outdated")),
+      List.map(asks, ask("asks")), List.map(later, ask("next_asks")),
+      List.map(next, fn n -> match n do (p, _) -> Datalog.fact("next_read", [s(p)]) end),
+      admit_facts(f, List.append(asks, later))])
+    match Datalog.of_string(rules()) do
+      Err(e) -> Err("outdated: " ++ Datalog.error_to_string(e))
+      Ok(prog) ->
+        match Datalog.run_with(prog, given, Datalog.DlOff, 1000000) do
+          Err(e) -> Err("outdated: " ++ Datalog.error_to_string(e))
+          Ok(db) -> Ok(db)
+        end
+    end
+  end
+
+  pfn text_of(c : Datalog.DlConst) : String do
+    match c do
+      Datalog.DlSym(x) -> x
+      Datalog.DlInt(n) -> int_to_string(n)
+    end
+  end
+
+  pfn triple_le(x : (String, String, String), y : (String, String, String)) : Bool do
+    match (x, y) do
+      ((a, b, c), (d, e, f)) -> if a != d do str_le(a, d) else if b != e do str_le(b, e) else str_le(c, f) end end
+    end
+  end
+
+  -- The rows of a relation over (package that asks, dependency, constraint).
+  pfn triples(db : Datalog.DlDb, pred : String) : List((String, String, String)) do
+    List.sort_by(List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(a, Cons(b, Cons(c, Nil))) -> Some((text_of(a), text_of(b), text_of(c)))
+        _ -> None
+      end), triple_le)
+  end
+
+  pfn pairs(db : Datalog.DlDb, pred : String) : List((String, String)) do
+    List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(a, Cons(b, Nil)) -> Some((text_of(a), text_of(b)))
+        _ -> None
+      end)
+  end
+
+  pfn names(db : Datalog.DlDb, pred : String) : List(String) do
+    List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(a, Nil) -> Some(text_of(a))
+        _ -> None
+      end)
+  end
+
+  doc "The release `forge deps` takes for a package the project asks for: the newest that its own requirement allows."
+  fn pick(f : FoFacts, want : String, dep : String) : Option(String) do
+    newest(List.filter(seconds(f.releases, dep), fn v -> admits(want, v)))
+  end
+
+  -- ── The report ──────────────────────────────────────────────────────────
+
+  -- The shortest path from the project to a package.
+  pfn chain(root : String, packages : List(FoPackage), name : String) : List(String) do
+    fn deps(n : String) : List(String) do
+      match List.find(packages, fn p -> p.name == n) do
+        Some(p) -> p.deps
+        None -> Nil
+      end
+    end
+    fn go(paths : List(List(String)), seen : List(String), next : List(List(String))) : List(String) do
+      match paths do
+        Nil -> if is_nil(next) do [name] else go(List.reverse(next), seen, Nil) end
+        Cons(Nil, rest) -> go(rest, seen, next)
+        Cons(Cons(here, up), rest) ->
+          let path = Cons(here, up)
+          if here == name do List.reverse(path)
+          else if List.member(seen, here) do go(rest, seen, next)
+          else go(rest, Cons(here, seen), List.fold_left(deps(here), next, fn (acc, d) -> Cons(Cons(d, path), acc))) end end
+      end
+    end
+    go([[root]], Nil, Nil)
+  end
+
+  pfn version_in(packages : List(FoPackage), f : FoFacts, name : String) : String do
+    match second(f.locked, name) do
+      Some(v) -> v
+      None ->
+        match List.find(packages, fn p -> p.name == name) do
+          Some(p) -> p.version
+          None -> "?"
+        end
+    end
+  end
+
+  -- `bastion 0.9.0`, with the way to it when the project does not name it.
+  pfn asker(root : String, packages : List(FoPackage), f : FoFacts, name : String) : String do
+    if name == root do "forge.toml"
+    else
+      let way = match chain(root, packages, name) do
+        Cons(_, Cons(_, Nil)) -> ""
+        path -> " (" ++ string_join(path, " -> ") ++ ")"
+      end
+      name ++ " " ++ version_in(packages, f, name) ++ way
+    end
+  end
+
+  -- What a newer release of the package that asks would do about it.
+  pfn remedy(db : Datalog.DlDb, root : String, f : FoFacts, from : String, dep : String) : List(String) do
+    match second(f.outdated, from) do
+      _ when from == root -> Nil
+      Some(v) ->
+        let it = from ++ " " ++ v
+        if List.member(pairs(db, "lifts"), (from, dep)) do
+          [it ++ " allows it" ++ (if List.member(names(db, "held"), from) do ", but is held back too" else "" end)]
+        else
+          let still = List.filter_map(triples(db, "still"), fn t ->
+            match t do (a, d, want) -> if a == from && d == dep do Some("\"" ++ want ++ "\"") else None end end)
+          match still do
+            Nil -> [it ++ " is out, but what it asks for could not be read"]
+            wants -> [it ++ " does not allow it either: it asks for " ++ string_join(wants, " and ")]
+          end
+        end
+      None ->
+        match second(f.locked, from) do
+          None -> [from ++ " does not come from the registry"]
+          Some(_) ->
+            if List.member(f.unknown, from) do ["the registry did not say whether " ++ from ++ " has a newer release"]
+            else ["there is no newer " ++ from] end
+        end
+    end
+  end
+
+  pfn held_lines(db : Datalog.DlDb, root : String, packages : List(FoPackage), f : FoFacts, dep : String, now : String,
+                 top : String) : List(String) do
+    let why = List.flat_map(triples(db, "blocks"), fn t ->
+      match t do
+        (from, d, want) ->
+          if d != dep do Nil
+          else
+            Cons("  " ++ asker(root, packages, f, from) ++ " asks for \"" ++ want ++ "\"",
+                 List.map(remedy(db, root, f, from, dep), fn l -> "    " ++ l))
+          end
+      end)
+    let best = match newest(seconds(pairs(db, "fits"), dep)) do
+      Some(v) when newer(v, now) -> ["  " ++ v ++ " is the newest that every requirement allows"]
+      _ -> Nil
+    end
+    Cons("", Cons(dep ++ " " ++ top ++ " is held back:", List.append(why, best)))
+  end
+
+  pfn section(title : String, body : List(String)) : List(String) do
+    match body do
+      Nil -> Nil
+      _ -> Cons("", Cons(title, body))
+    end
+  end
+
+  -- A dependency the project names, when `forge deps` would change its version.
+  pfn move_lines(root : String, packages : List(FoPackage), f : FoFacts, asks : List(FoAsk)) : List(String) do
+    let own = List.filter(asks, fn a -> a.from == root)
+    List.flat_map(f.locked, fn r ->
+      match r do
+        (dep, now) ->
+          match List.find(own, fn a -> a.dep == dep) do
+            None -> Nil
+            Some(a) ->
+              match pick(f, a.want, dep) do
+                Some(v) when v != now ->
+                  let against = List.filter(asks, fn b -> b.dep == dep && b.from != root && !admits(b.want, v))
+                  Cons("  " ++ dep ++ " " ++ now ++ " -> " ++ v,
+                       List.map(against, fn b -> "    against " ++ asker(root, packages, f, b.from) ++ ", which asks for \"" ++ b.want ++ "\""))
+                _ -> Nil
+              end
+          end
+      end)
+  end
+
+  doc "The report under the table."
+  fn render(db : Datalog.DlDb, root : String, packages : List(FoPackage), f : FoFacts, asks : List(FoAsk)) : List(String) do
+    let held = List.flat_map(f.outdated, fn r ->
+      match r do
+        (dep, top) ->
+          if List.member(names(db, "held"), dep) do held_lines(db, root, packages, f, dep, version_in(packages, f, dep), top) else Nil end
+      end)
+    let free = List.filter_map(f.outdated, fn r ->
+      match r do (dep, top) -> if List.member(names(db, "free"), dep) do Some("  " ++ dep ++ " " ++ top) else None end end)
+    let clashes = List.map(triples(db, "clash"), fn t ->
+      match t do
+        (from, dep, want) ->
+          "  " ++ dep ++ " " ++ version_in(packages, f, dep) ++ ", but " ++ asker(root, packages, f, from) ++ " asks for \"" ++ want ++ "\""
+      end)
+    let absent = List.filter_map(packages, fn p ->
+      if p.installed do None else Some("  " ++ p.name) end)
+    let n = List.length(f.outdated)
+    let count = if n == 1 do "1 dependency is outdated." else int_to_string(n) ++ " dependencies are outdated." end
+    let verdict = if n > 0 do count
+      else if is_nil(f.unknown) do "All registry dependencies are up to date."
+      else "No newer release found." end end
+    List.concat([
+      ["", verdict],
+      held,
+      section("Allowed by every requirement:", free),
+      section("`forge deps` goes by forge.toml, and would now change:", move_lines(root, packages, f, asks)),
+      section("Installed against a requirement:", clashes),
+      section("Not installed, so what they ask for is not known (run `forge deps`):", absent)])
+  end
+
+  doc "The part of `forge outdated` after the table."
+  fn run(world : ForgeProject.FpWorld, cwd : String, file : String) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (_, _, Err(e)) -> Err(e)
+      (_, _, Ok(proj)) ->
+        match (File.read(file), File.read(proj.root ++ "/forge.lock")) do
+          (Ok(Ok(text)), Ok(Ok(lock))) ->
+            let f = parse(text)
+            let coords = match ForgeLockfile.of_text(lock) do (entries, _) -> ForgeProject.dep_coords(entries) end
+            let first = declared(proj)
+            let me = package(proj.name, proj.version, first)
+            let packages = Cons(me, walk(world, coords, List.map(first, fn d -> match d do (n, e) -> (proj.root, n, e) end), Nil, Nil))
+            let asks = List.flat_map(packages, fn p -> p.asks)
+            match solve(f, asks, next_asks(f)) do
+              Err(e) -> Err(e)
+              Ok(db) ->
+                List.each(render(db, proj.name, packages, f, asks), fn l -> println(l))
+                Ok(())
+            end
+          _ -> Err("cannot read " ++ file ++ " or forge.lock")
+        end
+    end
+  end
+end

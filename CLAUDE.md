@@ -407,6 +407,7 @@ methods and calls through dependencies, which reading and grep miss. The `forge-
 rule recipes and how to read the answers.
 
 ```
+forge outdated                            # newer releases, and whose requirement holds each one back
 forge impact PKG [--to V | --path DIR]    # what another version of a dependency would break or change
 forge facts --why-cap IO.Network          # which code needs a capability, and how main reaches it
 forge facts --rules FILE GOAL             # your own Datalog question: dead code, who reaches F
@@ -468,7 +469,7 @@ forge/                      build tool (new, build, run, test, deps, search, pub
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march),
                              and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `format`, `compile`, `toolchain list|which|pin|uninstall`, `audit` (audit.march; it asks `march caps --declared` and `--grant-diff`, lib/caps/declared_caps.ml, and is held equal by test_audit_march.ml), and `check`, `build`, `test`, `interactive`, `bench` and the interpreted `run` (each after a first part that stays in OCaml: the dependency preflight, the toolchain install, the FFI build) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
-                             OCaml module by forge/test/test_forge_march.ml. `forge audit --narrow` (narrow.march over `march caps --reach`; test_audit_narrow.ml) `forge audit --paths` (paths.march over `forge facts`; test_audit_paths.ml) `forge impact` (impact.march over `march facts --api --diagnostics`: lib/driver/api_facts.ml; test_impact.ml) and `forge audit --why` are answered there too (Datalog rules in
+                             OCaml module by forge/test/test_forge_march.ml. `forge audit --narrow` (narrow.march over `march caps --reach`; test_audit_narrow.ml) `forge audit --paths` (paths.march over `forge facts`; test_audit_paths.ml) `forge impact` (impact.march over `march facts --api --diagnostics`: lib/driver/api_facts.ml; test_impact.ml), the report of `forge outdated` (outdated.march; test_outdated.ml) and `forge audit --why` are answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`
                              (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml), and the choice behind `forge test --affected`
                              (`--test-facts`: lib/driver/test_facts.ml; affected.march; test_affected.ml). forge/march/README.md says how a module moves
