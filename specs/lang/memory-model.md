@@ -229,6 +229,11 @@ allocation when it can't:
 | Matched value is **shared** (RC > 1; someone else still retains it) | **Allocate fresh**, leave the shared value untouched |
 | No same-shape value is dying at this allocation point | **Allocate fresh** |
 
+A record update works the same way: `{ r with x: v }` writes `r`'s own cell when
+`r` dies there and nothing else holds it, and copies `r` otherwise. So a loop that
+passes its state along (`go({ st with n: st.n + 1 })`) allocates no new state per step.
+Keeping the old state around, or capturing it in a closure, brings the copy back.
+
 The crucial property: **the fallback is automatic and always correct.** If a
 value is shared, mutating it in place *would* be observable, so Perceus simply
 doesn't. It allocates a new value and decrements the shared one's count. You

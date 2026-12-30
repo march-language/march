@@ -157,6 +157,27 @@ scheduler threads (rebuild the runtime with -DMARCH_MAX_SCHEDULERS=200 to raise 
 
 A value that is not a positive integer or `auto` is likewise reported and the default used.
 
+#### Stack size
+
+Every green thread has its own stack, which grows on demand up to a fixed limit. Recursion that is not a tail call uses one frame per level, and a thread that passes its limit stops the program:
+
+```
+march: fatal SIGSEGV ... fault in its stack guard page (overflow)
+```
+
+| Thread | Limit |
+|---|---|
+| `main` | 256 MiB |
+| every task and actor | 1 MiB |
+
+Only address space is reserved; memory is committed page by page as the stack grows. `main` gets the large limit because that is where a program recurses over its input (a parser, a tree printer). `MARCH_MAIN_STACK_MB` sets `main`'s limit at run time, in MiB:
+
+```bash
+MARCH_MAIN_STACK_MB=1024 ./my_program   # 1 GiB for main
+```
+
+A value that is not a whole number from 1 to 65536 is ignored. Work that recurses deeply belongs on `main`, or in a loop with an accumulator: a task still has 1 MiB.
+
 #### The preemption signal
 
 Compiled programs preempt long-running green threads by signalling each scheduler thread about once a millisecond. The signal is **SIGUSR1** by default; `MARCH_PREEMPT_SIGNAL` moves it at run time:

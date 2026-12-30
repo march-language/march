@@ -5293,6 +5293,40 @@ let test_opt_runs_single_use_inline_after_inline () =
         (inline_index < single_use_index && single_use_index < cprop_index)
   | _ -> Alcotest.fail "optimizer snapshots omitted the single-use inline phase"
 
+(* Both inliners refuse a function that can reach itself.  Checked against the
+   definition (a path of one or more calls back to the node) on every graph of
+   up to 3 nodes and on random larger ones: a cycle that is missed makes the
+   optimiser unroll it. *)
+let test_recursive_nodes_match_reachability () =
+  let check graph =
+    let n = Array.length graph in
+    let reach = Array.make_matrix n n false in
+    Array.iteri (fun v -> List.iter (fun w -> reach.(v).(w) <- true)) graph;
+    for k = 0 to n - 1 do for i = 0 to n - 1 do for j = 0 to n - 1 do
+      if reach.(i).(k) && reach.(k).(j) then reach.(i).(j) <- true
+    done done done;
+    let want = Array.init n (fun v -> reach.(v).(v)) in
+    if March_tir.Inline.recursive_nodes graph <> want then
+      Alcotest.failf "wrong answer for %s"
+        (String.concat "; " (List.mapi (fun v ws ->
+             Printf.sprintf "%d -> [%s]" v
+               (String.concat "," (List.map string_of_int ws)))
+             (Array.to_list graph))) in
+  for n = 0 to 3 do
+    for bits = 0 to (1 lsl (n * n)) - 1 do
+      check (Array.init n (fun v ->
+          List.filter (fun w -> bits land (1 lsl ((v * n) + w)) <> 0)
+            (List.init n Fun.id)))
+    done
+  done;
+  let rng = Random.State.make [| 11 |] in
+  for _ = 1 to 500 do
+    let n = 1 + Random.State.int rng 14 in
+    (* A callee may be listed twice, as a function calling it twice does. *)
+    check (Array.init n (fun _ ->
+        List.init (Random.State.int rng 3) (fun _ -> Random.State.int rng n)))
+  done
+
 let test_single_use_impure_eliminated_from_llvm () =
   let x = mk_var "x" March_tir.Tir.TString in
   let helper =
@@ -11208,6 +11242,64 @@ let write_march_source ~name src_text =
   output_string oc src_text;
   close_out oc;
   (project_root, main_exe, src, tmp)
+
+(* [{ p with .. }] of a record that dies there writes its own cell
+   ([Drop.update_in_place]); the contract checker is the witness.  With the
+   pass off the same program is refused, so an acceptance is not vacuous. *)
+let test_record_update_in_place () =
+  let project_root, main_exe, src, _ = write_march_source ~name:"march_update_in_place"
+      {|mod InPlace do
+  type P = { x : Int, s : String }
+  @[no_alloc]
+  fn bump(p : P) : P do { p with x: p.x + 1 } end
+  fn main() : Unit do
+    let _ = bump({ x: 1, s: "q" })
+    ()
+  end
+end
+|} in
+  let emit env = read_cmd_output (Printf.sprintf "cd %s && %s %s --verify-tir --emit-llvm --opt 2 %s 2>&1"
+      (Filename.quote project_root) env (Filename.quote main_exe) (Filename.quote src)) in
+  let has needle s =
+    let n = String.length needle in
+    let rec go i = i + n <= String.length s && (String.sub s i n = needle || go (i + 1)) in go 0 in
+  let on = emit "" in
+  if has "[no_alloc]" on || has "verifier" on then Alcotest.failf "in-place update refused:\n%s" on;
+  let off = emit "MARCH_DISABLE_PASS=update-in-place" in
+  Alcotest.(check bool) "without the pass the update allocates" true
+    (has "a record update allocates" off)
+
+(* A string match switches on the length and compares short literals inline. *)
+let test_string_match_inline () =
+  let project_root, main_exe, src, _ = write_march_source ~name:"march_string_match"
+      {|mod StrMatch do
+  needs IO.Console
+  needs IO.Process
+  fn key(s : String) : Int do
+    match s do
+      "alpha" -> 1
+      "omega" -> 2
+      _ -> 0
+    end
+  end
+  fn main() : Unit do
+    println(int_to_string(key(String.join(Authority.must(Process.argv()), ""))))
+    ()
+  end
+end
+|} in
+  let out = read_cmd_output (Printf.sprintf "cd %s && %s --emit-llvm --opt 2 %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
+  let ll = Filename.remove_extension src ^ ".ll" in
+  if not (Sys.file_exists ll) then Alcotest.failf "march --emit-llvm wrote no %s\n%s" ll out;
+  let ir = read_file_contents ll in
+  let has needle =
+    let n = String.length needle in
+    let rec go i = i + n <= String.length ir && (String.sub ir i n = needle || go (i + 1)) in go 0 in
+  Alcotest.(check bool) "one switch, two literals of one length" true
+    (has "[ i64 5, label %str_len");
+  (* "alph" as a little-endian i32 *)
+  Alcotest.(check bool) "compared as a constant" true (has ", 1752198241")
 
 let test_browser_unscoped_launch_request () =
   let emit_ir ~target source =
@@ -24571,6 +24663,8 @@ let codegen_suites =
       ("single_use_inline", [
         Alcotest.test_case "impure helper is eliminated from emitted LLVM"
           `Quick test_single_use_impure_eliminated_from_llvm;
+        Alcotest.test_case "recursion check against reachability" `Quick
+          test_recursive_nodes_match_reachability;
         Alcotest.test_case "impure single call is inlined" `Quick
           test_single_use_impure_inlined;
         Alcotest.test_case "two calls are not inlined" `Quick
@@ -25121,6 +25215,10 @@ let codegen_suites =
             test_float_lit_no_wildcard_panics_compiled;
         ] );
       ( "string_literal_codegen", [
+          Alcotest.test_case "record update writes a dying record in place" `Quick
+            test_record_update_in_place;
+          Alcotest.test_case "string match: length switch, inline compares" `Quick
+            test_string_match_inline;
           Alcotest.test_case "compiled string literal as `++` operand does not leak per evaluation" `Quick
             test_string_literal_operand_no_leak_compiled;
           Alcotest.test_case "compiled String module-level let is computed once, not per reference" `Quick

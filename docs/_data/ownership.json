@@ -37,10 +37,10 @@
     }
   },
   "generated": {
-    "commit": "a6d0471e8",
+    "commit": "39c222cb",
     "compiler": "march 0.10.0",
-    "date": "2026-12-22",
-    "inputs_sha256": "098e5d8919d1ed54a03f876e7af036cd1ec7834f4f31bdbeab311c08be8c4d9e"
+    "date": "2026-12-30",
+    "inputs_sha256": "4484b0e8e73700d341420d9fd71466c32309c933693b104779a0837857db72e7"
   },
   "linear": {
     "affine_ok": {

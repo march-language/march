@@ -14,12 +14,15 @@
 ; where this rule puts it.  `dune build forge/bin/main.exe` alone does not
 ; build it; a bare `dune build` does, and so does anything that depends on it.
 ; HOME is private so the compile cache of the person building is not touched.
+; selfhost/ is on the library path for `forge format`: its formatter and the
+; parser under it are selfhost/format.march and selfhost/parse.march.
 (rule
  (target forge-march)
  (enabled_if (<> %{os_type} Win32))
  (deps %{bin:march}
        (source_tree %{workspace_root}/forge/march)
+       (source_tree %{workspace_root}/selfhost)
        (source_tree %{workspace_root}/stdlib)
        (source_tree %{workspace_root}/runtime))
  (action
-  (system "root=$PWD/%{workspace_root}; out=$PWD/%{target}; home=$PWD/.forge-march-home; mkdir -p $home && cd $home && HOME=$home MARCH_STDLIB=$root/stdlib MARCH_RUNTIME_DIR=$root/runtime MARCH_LIB_PATH=$root/forge/march $root/bin/main.exe --compile --opt 2 -o $out $root/forge/march/forge.march > log.txt 2>&1 || { cat log.txt; exit 1; }; cd .. && rm -rf $home")))
+  (system "root=$PWD/%{workspace_root}; out=$PWD/%{target}; home=$PWD/.forge-march-home; mkdir -p $home && cd $home && HOME=$home MARCH_STDLIB=$root/stdlib MARCH_RUNTIME_DIR=$root/runtime MARCH_LIB_PATH=$root/forge/march:$root/selfhost $root/bin/main.exe --compile --opt 2 -o $out $root/forge/march/forge.march > log.txt 2>&1 || { cat log.txt; exit 1; }; cd .. && rm -rf $home")))
