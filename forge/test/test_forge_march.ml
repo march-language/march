@@ -4999,6 +4999,58 @@ let test_impact_versions () =
   if s <> 1 || not (has "runs in the forge-march program" err) then Alcotest.failf "without the program: status %d\n%s" s err;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge cap query` and `forge cap coverage` ───────────────────────── *)
+
+let cap_trees =
+  let all = String.concat " && " in
+  let toml = check_file "p/forge.toml" "[package]\nname = \"p\"\n" in
+  let files = check_file "p/lib/files.march" "mod Files do\n  needs IO.FileRead(\"/etc\"), IO.Console\n  fn load(p : String) : String do inner(p) end\n  pfn inner(p : String) : String do again(p) end\n  pfn again(p : String) : String do inner(p) end\nend\n" in
+  let deep = check_file "p/lib/deep/time.march" "mod Deep.Time do\n  needs IO.Clock\n  needs IO.Clock\n  fn now() : Int do 1 end\n  mod Inner do\n    needs IO.Random\n    fn roll() : Int do now() end\n  end\nend\n" in
+  let states = check_file "p/lib/states.march" "mod States do\n  proof cap Live\n  always_linear type Tok = Tok(Int)\n  type Handle(s) = Handle(Int)\n  tag Open\n  tag Closed\n  fn open_it(h : Handle(Closed)) : Handle(Open) do Handle(1) end\n  fn close_it(h : Handle(Open)) : Handle(Closed) do Handle(1) end\n  transitions Handle do\n    ConnTag: Closed -> Open via open_it\n    ConnTag: Open -> Closed via close_it\n  end\n  proof cap Dead\nend\n" in
+  let net = check_file "p/lib/net.march" "mod Net do\n  needs IO.Network\n  fn get(u : String) : String do u end\nend\n" in
+  let app = check_file "p/lib/app.march" "mod App do\n  use Files.*\n  use Deep.Time\n  fn start(p : String) : String do load(p) end\n  fn tick() : Int do (if true do 1 else Time.now() end) end\nend\n" in
+  let test ?(name = "p/test/test_app.march") tests = check_file name ("mod TestApp do\n  needs IO.Process\n" ^ tests ^ "end\n") in
+  let starts = "  test \"starts\\twell\" do assert App.start(\"x\") == \"x\" end\n" in
+  let ticks = "  alias Deep.Time, as: T\n  describe \"time\" do\n    test \"now\" do assert T.now() == 1 end\n    test \"again\" do assert App.tick() == 1 end\n  end\n" in
+  let project = all [ toml; files; deep; states; net; app; "mkdir p/test" ] in
+  [ ("a project", "p", all [ project; test (starts ^ ticks) ], [ "query"; "coverage"; "query --dir lib"; "query --dir lib/"; "coverage --dir ."; "coverage --dir lib/deep"; "query --dir gone"; "coverage --dir gone"; "query --dir lib/net.march" ]);
+    ("from a subdirectory", "p/lib", all [ project; test starts ], [ "query"; "coverage" ]); ("no tests", "p", project, [ "coverage" ]);
+    ("everything is reached", "p", all [ toml; files; app; test starts ], [ "coverage" ]);
+    ("a test of the same name in two files", "p", all [ project; test starts; test ~name:"p/lib/app_test.march" (starts ^ "  test \"net\" do assert Net.get(\"a\") == \"a\" end\n") ], [ "coverage"; "query" ]);
+    ("files that do not parse", "p", all [ project; test starts; check_file "p/lib/bad.march" "mod Bad do\n  fn (\nend\n"; check_file "p/lib/zbad.march" "mod" ], [ "query"; "coverage" ]);
+    ("only files that do not parse", "p", all [ toml; check_file "p/lib/bad.march" "mod Bad do\n  fn (\nend\n" ], [ "query"; "coverage" ]);
+    ("nothing declared", "p", all [ toml; check_file "p/lib/p.march" (good "P") ], [ "query"; "coverage" ]); ("no files", "p", toml, [ "query"; "coverage" ]);
+    ("hidden and built directories", "p", all [ project; check_file "p/.hid/x.march" "mod X do\n  needs IO.Env\nend\n"; check_file "p/_build/y.march" "mod Y do\n  needs IO.Env\nend\n"; "ln -s . p/lib/loop" ], [ "query"; "coverage" ]);
+    ("an odd name", "p", all [ toml; check_file "p/lib/it's a.march" "mod A do\n  needs IO.Clock\nend\n" ], [ "query"; "coverage" ]);
+    ("an unknown key", "p", all [ project; "echo 'colour = 1' >> p/forge.toml" ], [ "query"; "coverage"; "query --dir lib" ]); ("a manifest that is broken", "p", all [ project; "echo '[' >> p/forge.toml" ], [ "query"; "coverage" ]);
+    ("no project", "o", check_file "o/x.march" "mod X do\n  needs IO.Clock\nend\n", [ "query"; "coverage" ]) ]
+
+let test_cap_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_cap" "" in
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let path = Printf.sprintf "HOME=%s MARCH_STDLIB=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "h")) (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (Filename.concat c "bin")) in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let seen = List.map (fun w -> (w, ref 0))
+      [ "Covered:"; "\n\nUncovered:"; " 1 test\n"; " 2 tests\n"; "(100%)"; "(0%)"; "Closed -> Open  via open_it"; "proof_caps:\n    Live\n    Dead"; "always_linear:"; "no `needs` declarations"; "no capability declarations"; "\n./lib/deep/time.march" ] in
+  List.iteri
+    (fun i (name, dir, tree, forms) ->
+      List.iter
+        (fun form ->
+          let outcome ?(march = real_march ()) bin =
+            fresh_outcome t ~setup:("mkdir -p h && " ^ march ^ " && " ^ tree) ~inspect:"true" ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) (forge ^ " cap " ^ form) in
+          let ((_, out, _, _) as ocaml) = outcome "off" in
+          let where = Printf.sprintf "%s, `forge cap %s`" name form in
+          check_same_outcome where ocaml (outcome march_forge);
+          if i = 0 || name = "an unknown key" then check_same_outcome (where ^ ", with an old compiler") ocaml (outcome ~march:old_march march_forge);
+          List.iter (fun (w, n) -> if has w out then incr n) seen)
+        forms)
+    cap_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -5047,5 +5099,6 @@ let () =
           Alcotest.test_case "forge search and forge refactor do the same from both" `Slow test_search_and_refactor_agree;
           Alcotest.test_case "forge refine asks, reports and edits the same from both" `Slow test_refine_agrees;
           Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree;
-          Alcotest.test_case "forge impact gets the other version from a registry or a directory" `Slow test_impact_versions ] in
+          Alcotest.test_case "forge impact gets the other version from a registry or a directory" `Slow test_impact_versions;
+          Alcotest.test_case "forge cap query and coverage print the same from both" `Slow test_cap_agrees ] in
   Alcotest.run name [ ("port", cases) ]

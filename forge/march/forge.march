@@ -76,6 +76,7 @@ mod ForgeMain do
                  | FmWatch(String, Int, Bool, Option(String))
                  | FmRelease(String)
                  | FmLint(Bool, Bool, String)
+                 | FmCap(Bool, Option(String))
                  | FmSearch(List(String))
                  | FmProjectFacts(ForgeProjectFacts.PfAsk)
                  | FmRefine(ForgeCmdRefine.RnOptions, String)
@@ -562,6 +563,10 @@ mod ForgeMain do
       Cons("doc", Cons("--", rest)) -> FmDoc(rest)
       Cons("notebook-render", Cons(renderer, Cons("--output", Cons(o, Cons("--", Cons(input, Nil)))))) -> FmRender(renderer, Some(o), input)
       Cons("notebook-render", Cons(renderer, Cons("--", Cons(input, Nil)))) -> FmRender(renderer, None, input)
+      Cons("cap-query", Nil) -> FmCap(false, None)
+      Cons("cap-query", Cons("--dir", Cons(dir, Nil))) -> FmCap(false, Some(dir))
+      Cons("cap-coverage", Nil) -> FmCap(true, None)
+      Cons("cap-coverage", Cons("--dir", Cons(dir, Nil))) -> FmCap(true, Some(dir))
       Cons("notebook-serve", Cons("--port", Cons(port, rest))) ->
         match (ForgeText.int_of_string(port), rest) do
           (Some(n), Nil) -> FmServe(n, false, None)
@@ -755,6 +760,9 @@ mod ForgeMain do
         let env = outside()
         let status = ForgeCmdSearch.run(world, env.march_home, cwd, rest)
         if status == 0 do () else Authority.ignore(Process.exit(status)) end
+      FmCap(coverage, dir) ->
+        let env = outside()
+        finish_or_old(if coverage do ForgeCmdCap.coverage(world, env.march_home, cwd, dir) else ForgeCmdCap.query(world, env.march_home, cwd, dir) end)
       FmRefactor(dry_run, rest) ->
         let env = outside()
         match ForgeCmdRefactor.run(world, env.march_home, cwd, dry_run, rest) do
@@ -835,6 +843,7 @@ mod ForgeMain do
         IO.warn("       forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE")
         IO.warn("       forge-march search SEARCH-OPTIONS")
         IO.warn("       forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...")
+        IO.warn("       forge-march (cap-query | cap-coverage) [--dir DIR]")
         IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march task TOOL.TASK -- ARGS...")
         IO.warn("       forge-march doc -- ARGS...")

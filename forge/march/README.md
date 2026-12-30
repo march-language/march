@@ -34,6 +34,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: read `.march-lint.toml`, find the files, have the compiler run the rules (`march lint`), report |
 | `project_facts.march` | the first half of `forge/lib/cmd_facts.ml`, the rules step of `cmd_check.ml` | `ForgeProjectFacts`: collect the project's facts (`march facts`, and which package each module is in) for `forge facts`, and run a project's rules.dl after `forge check` |
 | `cmd_refine.march` | `forge/lib/cmd_refine.ml` | `ForgeCmdRefine`: `forge refine`: ask the compiler for refinement types, report, have it write them (`march refine-edit`, `lib/refactor/refine_apply.ml`), and `--infer` over the whole project |
+| `cmd_cap.march` | the first half of `forge/lib/cmd_cap.ml` | `ForgeCmdCap`: `forge cap query` and `forge cap coverage`: have the compiler read the files (`march cap-scan`, `lib/caps/cap_scan.ml`), print the declarations, or work out which capabilities a test reaches |
 | `cmd_search.march` | `forge/lib/cmd_search.ml` | `ForgeCmdSearch`: `forge search`: find the directories of the dependencies, have the compiler search them (`march search`, `lib/search/search_cli.ml`) |
 | `cmd_refactor.march` | `forge/lib/cmd_refactor.ml` | `ForgeCmdRefactor`: `forge refactor`: have the compiler change the files (`march refactor`, `lib/refactor/refactor_cli.ml`), report |
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
@@ -111,6 +112,7 @@ forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 forge-march --check-deps audit-paths --project
 forge-march --check-deps facts [--obligations | --actors | [--explain] --rules FILE -- GOAL]
 forge-march --check-deps facts [--explain] [--all] [--from FN] --why-cap CAPABILITY
+forge-march (cap-query | cap-coverage) [--dir DIR]
 forge-march lint [--strict] [--all] --error-file FILE
 forge-march search SEARCH-OPTIONS
 forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...
@@ -683,6 +685,11 @@ error `old`, having printed nothing, and forge runs the rules it is linked with.
 with `march search` and `march refactor`. The first writes to the terminal
 itself, so the program asks `march search --probe` before. `forge refine --apply`
 asks `march refine-edit --probe` before it prints or changes anything.
+
+`forge cap query` and `forge cap coverage` read `march cap-scan FILE...` (or
+`--under DIR`, for every source file in it, the tests too): `march-cap-scan 1`,
+then `file PATH` and a line for each declaration, function and test, or `error
+PATH MESSAGE`. The fields are escaped as in `march facts`.
 
 ## What forge does around the program
 

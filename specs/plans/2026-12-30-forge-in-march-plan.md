@@ -159,7 +159,7 @@ zig and the topology check (5b) come before the March program.
 
 | Round | Moves |
 |---|---|
-| 5a | `cap query`, `cap coverage`, `cap inspect`, `cap run` |
+| 5a | `cap query`, `cap coverage` (**done**, `specs/progress/2026-12-30-forge-cap-query-and-coverage-in-march.md`), `cap inspect`, `cap run` (not started: one is a security gate, the other a sandbox) |
 | 5b | reading and checking `topology.toml` (1,524 lines, mostly pure) |
 | 5c | `topology check`, `export`, `gen` |
 | 5d | running a topology's processes (`run --compiled` is **done**) |
