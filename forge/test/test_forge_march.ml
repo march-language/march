@@ -4775,6 +4775,88 @@ let test_search_and_refactor_agree () =
   List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
+(* ── `forge refine` ───────────────────────────────────────────────────── *)
+
+(* A `march` that infers nothing itself, so no solver is needed.  A proposal is
+   the JSON beside the file asked about (FILE.QUESTION.json, @FILE@ in it for the
+   path); `--refine-infer` does what the script infer/FILE says; and the real
+   compiler makes the edits. *)
+let refine_stand_in () =
+  march_script
+    [ "here=$(cd \"$(dirname \"$0\")/..\" && pwd)"; Printf.sprintf "[ \"$1\" != refine-edit ] || exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN"));
+      "q=; prev=; for a in \"$@\"; do case \"$prev\" in --refine-suggest) q=fn-$a;; --refine-suggest-post) q=post-$a;; esac; case \"$a\" in --refine-suggest-all) q=all;; --refine-suggest-post-all) q=post-all;; esac; prev=$a; done; file=$prev";
+      "case \" $* \" in *' --refine-suggest-json '*) [ -f \"$file.$q.json\" ] && sed \"s#@FILE@#$file#g\" \"$file.$q.json\" || echo '{\"suggestions\":[],\"postconditions\":[]}'; exit 0;; esac";
+      "base=$(basename \"$file\")";
+      "case \" $* \" in *' --refine-infer '*) if [ \"$base\" = forge_refine_infer.march ]; then echo \"unit:$(sed -n 2p \"$file\")\"; sed -n '3,$p' \"$file\"; fi; if [ -f \"$here/infer/$base\" ]; then . \"$here/infer/$base\"; else echo \"inferred $base: $*\" | sed 's# [^ ]*/# #g'; fi; exit 0;; esac";
+      "case \"$(cat \"$file\")\" in *BROKEN*) echo; echo \"$base: error: made up\" >&2; exit 1;; *QUIET*) echo 'said on stdout'; exit 2;; *SILENT*) exit 5;; esac" ]
+
+let refine_trees =
+  let all = String.concat " && " in
+  let app = check_file "p/forge.toml" "[package]\nname = \"p\"\n" in
+  let source = "mod P do\n  fn split(n : Int, m : Map(String, Int)) : Int do 1 end\n\n  fn half(a : Int -- not (this\n  , b : Int) : Int do a end\n\n  fn main() : Int do split(1, Map.empty()) end\nend\n" in
+  let param ?(name = "n") ?(annotation = "{Int | _ > 0}") () = Printf.sprintf {|{"param":%S,"base":"Int","predicate":"_ > 0","annotation":%S}|} name annotation in
+  let answer ?(fn = "P.split") ?(line = 2) ?(before = 1) ?(after = 0) status params =
+    Printf.sprintf {|{"fn":%S,"file":"@FILE@","line":%d,"status":%S,"debt_before":%d,"debt_after":%d,"suggestions":[%s]}|} fn line status before after (String.concat "," params) in
+  let post ?(fn = "P.split") ?(line = 2) ?(predicate = "_ > 0") status =
+    Printf.sprintf {|{"fn":%S,"file":"@FILE@","line":%d,"status":%S,"base":"Int","predicate":%S,"annotation":"{Int | _ > 0}","callers":2,"debt_before":3,"debt_after":%d}|} fn line status predicate (if status = "partial" then 1 else 0) in
+  let ask ?(file = "p/lib/p.march") question answers = check_file (file ^ "." ^ question ^ ".json") (Printf.sprintf {|{"suggestions":[%s]}|} (String.concat "," answers)) in
+  let ask_post ?(file = "p/lib/p.march") question answers = check_file (file ^ "." ^ question ^ ".json") (Printf.sprintf {|{"postconditions":[%s]}|} (String.concat "," answers)) in
+  let base = all [ app; check_file "p/lib/p.march" source; check_file "p/lib/a/q.march" "mod Q do\n  fn one(x : Int) : Int do x end\nend\n"; "mkdir infer" ] in
+  let infer name script = check_file ("infer/" ^ name) script in
+  let unit script = infer "forge_refine_infer.march" script in
+  let skipped = "echo noise >&2; echo '  --refine-infer: skipped (the program has errors)' >&2; exit 0\n" in
+  let once = [ "refine split"; "refine split --apply" ] in
+  let infers = [ "refine --infer"; "refine --infer --apply --apply-public --allow-caller-violations"; "refine --fixpoint --diff" ] in
+  [ ("a proposal", all [ base; ask "fn-split" [ answer "solved" [ param () ] ] ], once @ [ "refine split --budget 7"; "refine other"; "refine"; "refine other --apply" ]);
+    ("two parameters", all [ base; ask "fn-split" [ answer ~before:4 ~after:1 "partial" [ param (); param ~name:"m" ~annotation:"{Map(String, Int) | true}" () ] ] ], once);
+    ("nothing to propose", all [ base; ask "all" [ answer "no-debt" []; answer "budget-exhausted" ~after:3 []; answer ~before:2 "no-candidate" [] ] ], [ "refine --all"; "refine --all --apply" ]); ("no answer at all", base, [ "refine --all"; "refine --all --apply"; "refine --all --postconditions" ]);
+    ( "every function of two files", all [ base; ask "all" [ answer "solved" [ param () ] ]; ask ~file:"p/lib/a/q.march" "all" [ answer ~fn:"Q.one" "solved" [ param ~name:"x" () ]; answer ~fn:"Q.gone" "not-found" [] ] ], [ "refine --all"; "refine --all --apply" ]);
+    ("a function in two files", all [ base; ask "fn-split" [ answer "solved" [ param () ] ]; ask ~file:"p/lib/a/q.march" "fn-split" [ answer ~fn:"Q.split" "solved" [ param () ] ] ], once);
+    ("edits that cannot be made", all [ base; ask "all" [ answer ~fn:"P.half" ~line:4 "solved" [ param ~name:"a" () ]; answer "solved" [ param ~annotation:"{Int |" () ]; answer ~fn:"P.gone" ~line:7 "solved" [ param () ]; answer "solved" [ param () ] ] ], [ "refine --all --apply" ]);
+    ("a file that is gone", all [ base; check_file "p/lib/p.march.fn-split.json" (Printf.sprintf {|{"suggestions":[%s]}|} (Str.global_replace (Str.regexp "@FILE@") "/nowhere/x.march" (answer "solved" [ param () ]))) ], once);
+    ("a return type", all [ base; ask_post "post-split" [ post "solved" ] ], [ "refine split --postconditions"; "refine split --postconditions --apply" ]);
+    ("every return type", all [ base; ask_post "post-all" (List.map (fun s -> post ~predicate:"" s) [ "no-return-type"; "already-refined"; "no-callers"; "no-debt"; "no-candidate" ] @ [ post "partial"; post ~fn:"P.none" "solved" ]) ], [ "refine --all --postconditions"; "refine --all --postconditions --apply" ]);
+    ("an answer that is not JSON", all [ base; check_file "p/lib/p.march.fn-split.json" "oops" ], once); ("no files", app, [ "refine split"; "refine --infer" ]); ("a manifest that is broken", check_file "p/forge.toml" "[package\n", [ "refine split" ]);
+    ("an entry outside lib/", all [ check_file "p/forge.toml" "[package]\nname = \"p\"\nentrypoint = \"main.march\"\ncolour = 1\n"; check_file "p/main.march" source; ask ~file:"p/main.march" "fn-split" [ answer "solved" [ param () ] ] ], once @ [ "refine --infer" ]);
+    ("inference", base, infers); ("one file", all [ app; check_file "p/lib/p.march" source; "mkdir infer" ], infers); ("files with no module", all [ app; check_file "p/lib/a.march" "-- mod no do\n"; check_file "p/lib/b.march" " \tmod  Good.Name_1\tdo end"; check_file "p/lib/c.march" "mod low do\nmod X  do\nmod Y do\n"; check_file "p/lib/d.march" "modX Z do\nmod Zdo\n" ], [ "refine --infer" ]);
+    ("inference that does not hold", all [ base; unit "exit 3\n" ], infers); ("inference that is refused", all [ base; unit "echo; echo '  bad flag' >&2; exit 2\n" ], [ "refine --infer" ]); ("one that says nothing", all [ base; unit "exit 9\n" ], [ "refine --infer" ]); ("a program that is skipped", all [ base; unit "echo '--refine-infer: skipped (no solver)' >&2\n" ], [ "refine --infer" ]);
+    ("a file that is broken", all [ base; unit skipped; check_file "p/lib/bad.march" "mod Bad do BROKEN\n"; check_file "p/lib/quiet.march" "mod Quiet do QUIET\n"; check_file "p/lib/silent.march" "mod Silent do SILENT\n" ], infers); ("all but one are broken", all [ app; check_file "p/lib/p.march" source; check_file "p/lib/bad.march" "mod Bad do BROKEN\n"; "mkdir infer"; unit skipped ], [ "refine --infer" ]);
+    ("all of them are", all [ app; check_file "p/lib/a.march" "mod A do BROKEN\n"; check_file "p/lib/bad.march" "mod Bad do BROKEN\n"; "mkdir infer"; unit skipped ], [ "refine --infer" ]); ("files that check only alone", all [ base; unit skipped; infer "q.march" "exit 3\n"; infer "p.march" "echo same\n" ], [ "refine --infer" ]);
+    ("the second time it does not hold", all [ base; unit "if grep -q Bad \"$file\"; then echo '--refine-infer: skipped: the program has errors' >&2; else exit 3; fi\n"; check_file "p/lib/bad.march" "mod Bad do BROKEN\n" ], [ "refine --infer" ]); ("the second time it is refused", all [ base; unit "if grep -q Bad \"$file\"; then echo '--refine-infer: skipped: the program has errors' >&2; else exit 4; fi\n"; check_file "p/lib/bad.march" "mod Bad do BROKEN\n" ], [ "refine --infer" ]) ]
+
+let test_refine_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_refine" "" in
+  let c = Filename.concat t "c" in
+  let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  let masked = Str.global_replace (Str.regexp "/c/tmp[A-Za-z0-9._/]*\\|unit/forge_refine\\|forge_refine_infer[0-9a-f]*/forge_refine") "TMP" in
+  let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
+  let seen = List.map (fun w -> (w, ref 0)) [ "applied 1 refinement(s)"; "applied 2 refinement(s)"; "applied a postcondition"; "unit:"; "does not check on its own"; "produced no inference"; "refine --infer: done" ] in
+  let errors = List.map (fun w -> (w, ref 0)) [ "could not locate"; "no longer parses"; "cannot read"; "did not match; edits reverted"; "no user function named" ] in
+  let old = march_script [ "[ \"$1\" != refine-edit ] || { echo no such file >&2; exit 1; }"; "exec \"$(dirname \"$0\")/march.new\" \"$@\"" ] in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let outcome ?(before = "true") bin =
+            let status, out, err, left =
+              fresh_outcome t ~setup:(String.concat " && " [ "mkdir -p tmp"; refine_stand_in (); before; tree ]) ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) (forge ^ " " ^ form)
+                ~inspect:"grep -v 'march refine-edit' calls.log; ls tmp; for f in $(find p -name '*.march' | sort); do echo \"== $f\"; cat \"$f\"; done" in
+            (status, masked out, masked err, masked left) in
+          let ((_, out, err, _) as ocaml) = outcome "off" in
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          check_same_outcome where ocaml (outcome march_forge);
+          if form = "refine split --apply" && name = "a proposal" then begin
+            let s, o, e, _ = outcome ~before:("mv bin/march bin/march.new && " ^ old) march_forge and s1, o1, e1, _ = ocaml in
+            check_same_outcome (where ^ ", with an old compiler") (s1, o1, e1, "") (s, o, e, "")
+          end;
+          List.iter (fun (w, n) -> if has w out then incr n) seen; List.iter (fun (w, n) -> if has w err then incr n) errors)
+        forms)
+    refine_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) (seen @ errors);
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -4820,5 +4902,6 @@ let () =
           Alcotest.test_case "compiled runs, release tag and watch do the same from both" `Slow test_whole_agrees;
           Alcotest.test_case "Ctrl-C ends forge watch while a program runs" `Slow test_watch_interrupt;
           Alcotest.test_case "forge lint reports the same from both" `Slow test_lint_agrees;
-          Alcotest.test_case "forge search and forge refactor do the same from both" `Slow test_search_and_refactor_agree ] in
+          Alcotest.test_case "forge search and forge refactor do the same from both" `Slow test_search_and_refactor_agree;
+          Alcotest.test_case "forge refine asks, reports and edits the same from both" `Slow test_refine_agrees ] in
   Alcotest.run name [ ("port", cases) ]

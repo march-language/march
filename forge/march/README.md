@@ -32,6 +32,7 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain_install.march` | the network part of `forge/lib/toolchain.ml` | `ForgeToolchainInstall`: `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: find a release on GitHub, check its checksum, put it in place, make it the active one |
 | `cmd_archive.march` | `forge/lib/cmd_archive.ml` and the registry in `archive_store.ml` | `ForgeCmdArchive`: tools for every project: `forge install NAME@SOURCE`, `uninstall`, `archives`, `update`, `verify` |
 | `cmd_lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: read `.march-lint.toml`, find the files, have the compiler run the rules (`march lint`), report |
+| `cmd_refine.march` | `forge/lib/cmd_refine.ml` | `ForgeCmdRefine`: `forge refine`: ask the compiler for refinement types, report, have it write them (`march refine-edit`, `lib/refactor/refine_apply.ml`), and `--infer` over the whole project |
 | `cmd_search.march` | `forge/lib/cmd_search.ml` | `ForgeCmdSearch`: `forge search`: find the directories of the dependencies, have the compiler search them (`march search`, `lib/search/search_cli.ml`) |
 | `cmd_refactor.march` | `forge/lib/cmd_refactor.ml` | `ForgeCmdRefactor`: `forge refactor`: have the compiler change the files (`march refactor`, `lib/refactor/refactor_cli.ml`), report |
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
@@ -296,7 +297,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, 33 cases:
+`forge/test/test_forge_march.ml`, 34 cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -541,7 +542,10 @@ plain breadth-first walk.
     and registry dependencies, whose files change between two searches; 5 projects
     and 24 forms of `refactor`, comparing every file.
 
-The cases take about 13 minutes one after another. The dune rules split them into
+34. `forge refine`: 25 projects and 51 forms. The answers of the compiler are files
+    in the project, so no solver is needed; the real compiler makes the edits.
+
+The cases take about 14 minutes one after another. The dune rules split them into
 four parts (`MARCH_TEST_SHARD=K/4`) and run `forge-march` as dune built it;
 `dune build @forge/test/runtest-forge_march` runs just these.
 
@@ -672,7 +676,8 @@ error `old`, having printed nothing, and forge runs the rules it is linked with.
 
 `forge search` and `forge refactor` need the parser too and work the same way,
 with `march search` and `march refactor`. The first writes to the terminal
-itself, so the program asks `march search --probe` before.
+itself, so the program asks `march search --probe` before. `forge refine --apply`
+asks `march refine-edit --probe` before it prints or changes anything.
 
 ## What forge does around the program
 

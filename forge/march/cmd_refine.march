@@ -1,0 +1,459 @@
+-- ForgeCmdRefine: `forge refine`: propose refinement types, and write them.
+--
+-- A port of forge/lib/cmd_refine.ml (see forge/march/README.md).  The compiler
+-- infers (`march --check --refine-suggest-json`, `--refine-infer`) and makes the
+-- edits (`march refine-edit`, lib/refactor/refine_apply.ml); this decides which
+-- files to ask about and reports.  forge/test/test_forge_march.ml holds the two
+-- equal.
+mod ForgeCmdRefine do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  type RnOptions = { all : Bool, apply : Bool, postconditions : Bool, infer : Bool, diff : Bool, apply_public : Bool, allow_violations : Bool, budget : Int }
+
+  -- A parameter: its name, its type, and the type with the refinement.
+  type RnParam = { name : String, base : String, annotation : String }
+
+  -- What the compiler says about one function.  A proposal for the return
+  -- type has `base`, `predicate` and `annotation`; one for the parameters has
+  -- `params`.
+  type RnAnswer = { name : String, file : String, line : Int, status : String, before : Int, after : Int, params : List(RnParam),
+                    base : String, predicate : String, annotation : String, callers : Int }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn num(n : Int) : String do int_to_string(n) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  -- What a command prints on stdout.
+  pfn stdout_of(cmd : String) : String do
+    match Process.run("sh", ["-c", cmd ++ " 2>/dev/null"]) do
+      Ok(Ok(r)) -> Process.stdout(r)
+      _ -> ""
+    end
+  end
+
+  -- ── The compiler's answers ────────────────────────────────────────────
+
+  pfn str(j : Json.JsonValue, key : String) : String do
+    match Json.get(j, key) do
+      Some(Json.Str(s)) -> s
+      _ -> ""
+    end
+  end
+
+  pfn int(j : Json.JsonValue, key : String) : Int do
+    match Json.get(j, key) do
+      Some(Json.Number(f)) -> float_to_int(f)
+      _ -> 0
+    end
+  end
+
+  pfn objects(j : Json.JsonValue, key : String) : List(Json.JsonValue) do
+    match Json.get(j, key) do
+      Some(Json.Array(xs)) -> List.filter(xs, fn x ->
+        match x do
+          Json.Object(_) -> true
+          _ -> false
+        end)
+      _ -> Nil
+    end
+  end
+
+  pfn answer_of(j : Json.JsonValue) : RnAnswer do
+    { name: str(j, "fn"), file: str(j, "file"), line: int(j, "line"), status: str(j, "status"), before: int(j, "debt_before"), after: int(j, "debt_after"),
+      params: List.map(objects(j, "suggestions"), fn s -> { name: str(s, "param"), base: str(s, "base"), annotation: str(s, "annotation") }),
+      base: str(j, "base"), predicate: str(j, "predicate"), annotation: str(j, "annotation"), callers: int(j, "callers") }
+  end
+
+  pfn ask(prefix : String, o : RnOptions, mode : String, file : String) : List(RnAnswer) do
+    let cmd = prefix ++ "march --check --refine-suggest-json " ++ mode ++ " --refine-suggest-budget " ++ num(o.budget) ++ " " ++ quoted(file)
+    let text = stdout_of(cmd)
+    match Authority.must(Process.env("FORGE_REFINE_DEBUG")) do
+      None -> ()
+      Some("") -> ()
+      Some(_) -> Authority.ignore(IO.warn("forge refine: " ++ cmd ++ "\n-> " ++ text))
+    end
+    match Json.parse(text) do
+      Ok(j) -> List.filter(List.map(objects(j, (if o.postconditions do "postconditions" else "suggestions" end)), fn a -> answer_of(a)), fn a -> a.status != "not-found")
+      Err(_) -> Nil
+    end
+  end
+
+  -- For a named function, the first file that knows it has the answer: each
+  -- question is a full check.
+  pfn sweep(prefix : String, o : RnOptions, mode : String, files : List(String), acc : List(RnAnswer)) : List(RnAnswer) do
+    match files do
+      Nil -> List.reverse(acc)
+      Cons(f, rest) ->
+        let found = ask(prefix, o, mode, f)
+        let acc2 = List.append(List.reverse(found), acc)
+        if !List.is_empty(found) && !o.all do List.reverse(acc2) else sweep(prefix, o, mode, rest, acc2) end
+    end
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────
+
+  pfn shown(root : String, file : String) : String do
+    if len(file) > len(root) && string_starts_with(file, root) do string_slice(file, len(root) + 1, len(file) - len(root) - 1) else file end
+  end
+
+  pfn say_return(root : String, a : RnAnswer) : Unit do
+    let obligations = num(a.before) ++ " obligation(s) across " ++ num(a.callers) ++ " caller(s)"
+    match a.status do
+      "no-return-type" -> out(a.name ++ ": no declared return type to refine")
+      "already-refined" -> out(a.name ++ ": its return is already refined")
+      "no-callers" -> out(a.name ++ ": nothing calls it here, so no postcondition could discharge anything")
+      "no-debt" -> out(a.name ++ ": its callers have no unproven obligations")
+      "no-candidate" ->
+        out(a.name ++ ": " ++ num(a.before) ++ " unproven obligation(s) in " ++ num(a.callers) ++ " caller(s), but no candidate postcondition is both provable and useful")
+      _ ->
+        out(shown(root, a.file) ++ ":" ++ num(a.line) ++ "  " ++ a.name)
+        out("    returns " ++ a.base ++ "  ->  returns " ++ a.annotation)
+        if a.status == "solved" do out("  discharges all " ++ obligations)
+        else
+          out("  discharges " ++ num(a.before - a.after) ++ " of " ++ num(a.before) ++ " across " ++ num(a.callers) ++ " caller(s); " ++ num(a.after) ++ " still unproven")
+        end
+    end
+  end
+
+  pfn say_params(root : String, a : RnAnswer) : Unit do
+    match a.status do
+      "no-debt" -> out(a.name ++ ": nothing to prove — every obligation in this body is already discharged")
+      "budget-exhausted" ->
+        out(a.name ++ ": search stopped at the probe budget with " ++ num(a.after) ++ " obligation(s) still unproven — re-run with a larger --budget")
+      "no-candidate" -> out(a.name ++ ": " ++ num(a.before) ++ " unproven obligation(s), but no candidate refinement discharges any of them")
+      _ ->
+        out(shown(root, a.file) ++ ":" ++ num(a.line) ++ "  " ++ a.name)
+        List.each(a.params, fn p -> out("    " ++ p.name ++ " : " ++ p.base ++ "  ->  " ++ p.name ++ " : " ++ p.annotation))
+        if a.status == "solved" do out("  discharges all " ++ num(a.before) ++ " unproven obligation(s)")
+        else out("  discharges " ++ num(a.before - a.after) ++ " of " ++ num(a.before) ++ "; " ++ num(a.after) ++ " still unproven") end
+    end
+  end
+
+  -- ── Writing ───────────────────────────────────────────────────────────
+
+  pfn last_dot(s : String, i : Int) : Int do if i < 0 || string_byte_at(s, i) == 46 do i else last_dot(s, i - 1) end end
+
+  pfn short_name(name : String) : String do
+    let dot = last_dot(name, len(name) - 1)
+    string_slice(name, dot + 1, len(name) - dot - 1)
+  end
+
+  pfn proposes(o : RnOptions, a : RnAnswer) : Bool do
+    if o.postconditions do a.predicate != "" else !List.is_empty(a.params) end
+  end
+
+  -- Have the compiler edit the file.  Gives the line to print.
+  pfn write(prefix : String, o : RnOptions, a : RnAnswer) : Result(String, String) do
+    let what = if o.postconditions do "a postcondition" else num(List.length(a.params)) ++ " refinement(s)" end
+    let edit = if o.postconditions do " --return " ++ quoted(a.annotation)
+      else string_join(List.map(a.params, fn p -> " --param " ++ quoted(p.name) ++ " " ++ quoted(p.annotation)), "") end
+    let answer = stdout_of(prefix ++ "march refine-edit " ++ quoted(a.file) ++ " " ++ num(a.line) ++ " " ++ quoted(short_name(a.name)) ++ edit)
+    match ForgeText.split_on(ForgeToml.trim(answer), 9) do
+      Cons("written", _) -> Ok(a.name ++ ": applied " ++ what ++ " to " ++ a.file)
+      Cons("not-found", which) ->
+        let place = if o.postconditions do "return annotation" else "annotation for `" ++ string_join(which, "") ++ "`" end
+        Err(a.name ++ ": could not locate the " ++ place ++ " in " ++ a.file ++ " — apply it by hand")
+      Cons("unparsed", _) -> Err(a.name ++ ": the edited source no longer parses, so nothing was written to " ++ a.file)
+      Cons("unwritable", _) -> Err("cannot write " ++ a.file)
+      _ -> Err("cannot read " ++ a.file)
+    end
+  end
+
+  pfn write_each(prefix : String, o : RnOptions, answers : List(RnAnswer), failed : List(String)) : List(String) do
+    match answers do
+      Nil -> List.reverse(failed)
+      Cons(a, rest) ->
+        match write(prefix, o, a) do
+          Ok(line) ->
+            out(line)
+            write_each(prefix, o, rest, failed)
+          Err(e) -> write_each(prefix, o, rest, Cons(e, failed))
+        end
+    end
+  end
+
+  -- `forge refine FN` and `--all`.
+  pfn suggest(prefix : String, root : String, o : RnOptions, target : String, files : List(String)) : Result(String, String) do
+    let option = if o.postconditions do "--refine-suggest-post" else "--refine-suggest" end
+    let answers = sweep(prefix, o, (if o.all do option ++ "-all" else option ++ " " ++ quoted(target) end), files, Nil)
+    -- With --all, no answer does not mean that everything is proven: only
+    -- functions with a proposal are named.
+    if List.is_empty(answers) && !o.all do Err("no user function named `" ++ target ++ "` in this project")
+    else
+      List.each(answers, fn a -> if o.postconditions do say_return(root, a) else say_params(root, a) end)
+      if !o.apply do Ok("run with --apply to write the annotations, if any were proposed above")
+      else
+        let wanted = List.filter(answers, fn a -> proposes(o, a))
+        match write_each(prefix, o, wanted, Nil) do
+          Nil ->
+            if List.is_empty(wanted) do Ok("nothing to apply")
+            else
+              Ok("applied " ++ num(List.length(wanted))
+                 ++ " function(s) — contracts propagate one call hop per round, so re-run (or use --fixpoint) to catch newly-exposed callers")
+            end
+          failed -> Err(string_join(failed, "\n"))
+        end
+      end
+    end
+  end
+
+  -- ── forge refine --infer ──────────────────────────────────────────────
+
+  -- One run: its status and what it wrote on stdout and on stderr.
+  type RnRun = { status : Int, stdout : String, stderr : String }
+
+  pfn capture(tmp : String, cmd : String) : RnRun do
+    let o = ForgeProject.concat(tmp, "out")
+    let e = ForgeProject.concat(tmp, "err")
+    let status = ForgeRun.status("sh", ["-c", cmd ++ " >" ++ quoted(o) ++ " 2>" ++ quoted(e)])
+    { status: status, stdout: read(o), stderr: read(e) }
+  end
+
+  pfn first_said(text : String) : Option(String) do
+    match List.find(ForgeText.split_on(text, 10), fn l -> ForgeToml.trim(l) != "") do
+      Some(l) -> Some(ForgeToml.trim(l))
+      None -> None
+    end
+  end
+
+  -- Why a run inferred nothing: the compiler's own line, else its status.
+  pfn skip_reason(r : RnRun) : Option(String) do
+    match List.find(ForgeText.split_on(r.stderr, 10), fn l -> string_contains(l, "--refine-infer: skipped")) do
+      Some(l) -> Some(ForgeToml.trim(l))
+      None ->
+        if r.status == 0 do None
+        else
+          Some("march exited " ++ num(r.status) ++ (match first_said(r.stderr) do
+            Some(l) -> ": " ++ l
+            None -> ""
+          end))
+        end
+    end
+  end
+
+  pfn blank(s : String, i : Int) : Bool do i < len(s) && (string_byte_at(s, i) == 32 || string_byte_at(s, i) == 9) end
+  pfn past_blanks(s : String, i : Int) : Int do if blank(s, i) do past_blanks(s, i + 1) else i end end
+
+  pfn name_byte(b : Int) : Bool do
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46
+  end
+  pfn past_name(s : String, i : Int) : Int do if i < len(s) && name_byte(string_byte_at(s, i)) do past_name(s, i + 1) else i end end
+
+  -- The name in a line `mod Name do`.
+  pfn module_in(line : String) : Option(String) do
+    let start = past_blanks(line, 0)
+    if start + 3 > len(line) || string_slice(line, start, 3) != "mod" || !blank(line, start + 3) do None
+    else
+      let from = past_blanks(line, start + 3)
+      let to = past_name(line, from)
+      let after = past_blanks(line, to)
+      let capital = to > from && string_byte_at(line, from) >= 65 && string_byte_at(line, from) <= 90
+      if capital && after > to && after + 2 <= len(line) && string_slice(line, after, 2) == "do" do Some(string_slice(line, from, to - from)) else None end
+    end
+  end
+
+  pfn modules_of(files : List(String)) : List(String) do
+    let names = List.filter_map(files, fn f ->
+      match List.filter_map(ForgeText.split_on(read(f), 10), fn l -> module_in(l)) do
+        Cons(m, _) -> Some(m)
+        Nil -> None
+      end)
+    distinct(List.sort_by(names, fn (a, b) -> ForgeText.order(a, b) < 0), Nil)
+  end
+
+  pfn distinct(sorted : List(String), acc : List(String)) : List(String) do
+    match sorted do
+      Nil -> List.reverse(acc)
+      Cons(x, rest) -> distinct(rest, (if List.member(acc, x) do acc else Cons(x, acc) end))
+    end
+  end
+
+  -- How far `--infer` is: the reports printed, the files without inference
+  -- (and why), and the errors.
+  type RnState = { printed : List(String), skipped : List(String), failed : List(String) }
+
+  -- The same report from two runs is printed once: the runs load the modules
+  -- their files name.
+  pfn show(st : RnState, r : RnRun) : RnState do
+    if List.member(st.printed, r.stdout) do st
+    else
+      Authority.ignore(IO.write(r.stdout))
+      { st with printed: Cons(r.stdout, st.printed) }
+    end
+  end
+
+  pfn mismatch(f : String) : String do f ++ ": the re-check after applying did not match; edits reverted" end
+  pfn has_errors(why : String) : Bool do string_contains(why, "the program has errors") end
+
+  -- Each file as its own entry.
+  pfn per_file(infer : String -> RnRun, st : RnState, files : List(String)) : RnState do
+    match files do
+      Nil -> st
+      Cons(f, rest) ->
+        let r = infer(f)
+        let st2 = show(st, r)
+        if r.status == 3 do per_file(infer, { st2 with failed: Cons(mismatch(f), st2.failed) }, rest)
+        else
+          match skip_reason(r) do
+            None -> per_file(infer, st2, rest)
+            Some(why) ->
+              out(f ++ ": no inference — " ++ why)
+              per_file(infer, { st2 with skipped: Cons(f, st2.skipped) }, rest)
+          end
+        end
+    end
+  end
+
+  -- One run over an entry that names every module: a caller in another file
+  -- counts only when it is part of the same run.
+  pfn as_unit(tmp : String, infer : String -> RnRun, mods : List(String)) : RnRun do
+    let dir = ForgeProject.concat(tmp, "unit")
+    let entry = ForgeProject.concat(dir, "forge_refine_infer.march")
+    Authority.ignore(Dir.mkdir_p(dir))
+    Authority.ignore(File.write(entry, "-- Generated by `forge refine --infer`: one checked unit naming every project module.\n-- " ++ string_join(mods, " ") ++ "\nmod ForgeRefineInfer__ do\nend\n"))
+    infer(entry)
+  end
+
+  -- Why a file does not check on its own.
+  pfn unchecked(tmp : String, prefix : String, file : String) : Option(String) do
+    let r = capture(tmp, prefix ++ "march --check " ++ quoted(file))
+    if r.status == 0 do None
+    else
+      let said = match first_said(r.stderr) do
+        Some(l) -> ": " ++ l
+        None ->
+          match first_said(r.stdout) do
+            Some(l) -> ": " ++ l
+            None -> ""
+          end
+      end
+      Some("does not check on its own (march exited " ++ num(r.status) ++ said ++ ")")
+    end
+  end
+
+  pfn skip_project(st : RnState, why : String) : RnState do
+    out("no inference — " ++ why)
+    { st with skipped: Cons("the project", st.skipped) }
+  end
+
+  -- The project does not check as one unit: infer once over the files that
+  -- check on their own.
+  pfn over_the_good(tmp : String, prefix : String, infer : String -> RnRun, st : RnState, files : List(String)) : RnState do
+    let verdicts = List.map(files, fn f -> (f, unchecked(tmp, prefix, f)))
+    let bad = List.filter_map(verdicts, fn v ->
+      match v do
+        (f, Some(why)) -> Some((f, why))
+        _ -> None
+      end)
+    List.each(bad, fn b -> match b do (f, why) -> out(f ++ ": no inference — " ++ why) end)
+    let st2 = { st with skipped: List.append(List.map(bad, fn b -> Tuple.first(b)), st.skipped) }
+    let good = List.filter(files, fn f -> !List.any(bad, fn b -> Tuple.first(b) == f))
+    let mods = modules_of(good)
+    if List.is_empty(good) do st2
+    else if List.length(good) < 2 || List.is_empty(mods) do per_file(infer, st2, good)
+    else
+      let r = as_unit(tmp, infer, mods)
+      let st3 = show(st2, r)
+      if r.status == 3 do { st3 with failed: [mismatch("the project")] }
+      else
+        match skip_reason(r) do
+          None -> st3
+          -- A file that checks alone, but not with the others.
+          Some(why) -> if has_errors(why) do per_file(infer, st3, good) else skip_project(st3, why) end
+        end
+      end
+    end end
+  end
+
+  pfn infer_all(tmp : String, prefix : String, o : RnOptions, files : List(String)) : RnState do
+    let flags = " --check --refine-infer" ++ (if o.apply do " --refine-infer-apply" else "" end) ++ (if o.diff do " --refine-infer-diff" else "" end)
+      ++ (if o.apply_public do " --apply-public" else "" end) ++ (if o.allow_violations do " --allow-caller-violations" else "" end)
+    let infer = fn f -> capture(tmp, prefix ++ "march" ++ flags ++ " " ++ quoted(f))
+    let start = { printed: Nil, skipped: Nil, failed: Nil }
+    let mods = modules_of(files)
+    if List.length(files) < 2 || List.is_empty(mods) do per_file(infer, start, files)
+    else
+      let r = as_unit(tmp, infer, mods)
+      let st = show(start, r)
+      if r.status == 3 do { st with failed: [mismatch("the project")] }
+      else
+        match skip_reason(r) do
+          None -> st
+          Some(why) ->
+            if !has_errors(why) do skip_project(st, why)
+            else
+              out("the project does not check as one unit (" ++ why ++ "); inferring over the files that check on their own")
+              over_the_good(tmp, prefix, infer, st, files)
+            end
+        end
+      end
+    end
+  end
+
+  pfn infer(prefix : String, o : RnOptions, files : List(String)) : Result(String, String) do
+    match ForgeArchives.temp_dir() do
+      None -> Err("no directory for temporary files")
+      Some(tmp) ->
+        let st = infer_all(tmp, prefix, o, files)
+        ForgeArchives.rm_rf(tmp)
+        if !List.is_empty(st.failed) do Err(string_join(List.reverse(st.failed), "\n"))
+        else if List.is_empty(st.skipped) do Ok("refine --infer: done")
+        else
+          Ok("refine --infer: done; " ++ num(List.length(st.skipped)) ++ " of " ++ num(List.length(files)) ++ " file(s) produced no inference (see above)")
+        end end
+    end
+  end
+
+  -- ── The command ───────────────────────────────────────────────────────
+
+  pfn sources(proj : ForgeProject.FpProject) : List(String) do
+    let files = ForgeBuildPaths.find_march_files(ForgeProject.concat(proj.root, "lib"))
+    match (proj.kind, ForgeProject.entry(proj, false)) do
+      ("lib", _) -> files
+      (_, Ok(entry)) -> if List.member(files, entry) do files else Cons(entry, files) end
+      _ -> files
+    end
+  end
+
+  doc """
+  `forge refine`.  Ok(None) when an edit is asked for and the project's
+  toolchain has no `march refine-edit`: nothing is printed or changed then.
+  """
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, o : RnOptions, target : String) : Result(Option(String), String) do
+    let toolchain = ForgeBuildPaths.toolchain_prefix(march_home, cwd)
+    if o.apply && !o.infer && ForgeToml.trim(stdout_of(toolchain ++ "march refine-edit --probe")) != "march-refine-edit 1" do Ok(None)
+    else
+      match ForgeProject.load(cwd) do
+        (path, ws, loaded) ->
+          let printed = ForgeWarn.fresh(world, Nil, path, ws)
+          let? proj = loaded
+          let files = sources(proj)
+          if List.is_empty(files) do Err("no .march files found under " ++ proj.root)
+          else
+            match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
+              (granted, loads) ->
+                let _ = ForgeWarn.loads(world, printed, loads)
+                let? prefix = granted
+                let? said = if o.infer do infer(prefix, o, files) else suggest(prefix, proj.root, o, target, files) end
+                Ok(Some(said))
+            end
+          end
+      end
+    end
+  end
+end

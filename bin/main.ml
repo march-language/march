@@ -7757,6 +7757,8 @@ let () =
      parser (lib/search/search_cli.ml, lib/refactor/refactor_cli.ml). *)
   if Array.length argv >= 2 && argv.(1) = "search" then
     exit (March_search.Search_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  if Array.length argv >= 2 && argv.(1) = "refine-edit" then
+    exit (March_refactor.Refine_apply.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
   if Array.length argv >= 2 && argv.(1) = "refactor" then
     exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
   (* `march lint [--rule RULE=SEVERITY]... FILE...`: the coding-standard rules
