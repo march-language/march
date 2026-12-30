@@ -338,7 +338,7 @@ mod ForgeCmdTest do
       Some(proj) ->
         ForgePrepare.preprocess(proj)
         let scope = List.append(proj.deps, List.append(proj.dev_deps, proj.test_deps))
-        let? prepared = ForgeFfi.prepare(world, cwd, printed, scope, proj)
+        let? prepared = ForgeFfi.prepare(world, cwd, printed, None, scope, proj)
         let printed2 = Tuple.first(prepared)
         match ForgeBuildPaths.scoped_lib_paths(world, scope, proj) do
           (paths, loads) ->

@@ -31,6 +31,8 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `toolchain_install.march` | the network part of `forge/lib/toolchain.ml` | `ForgeToolchainInstall`: `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: find a release on GitHub, check its checksum, put it in place, make it the active one |
 | `cmd_archive.march` | `forge/lib/cmd_archive.ml` and the registry in `archive_store.ml` | `ForgeCmdArchive`: tools for every project: `forge install NAME@SOURCE`, `uninstall`, `archives`, `update`, `verify` |
+| `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
+| `cmd_release.march` | `forge/lib/cmd_release.ml` | `ForgeCmdRelease`: `forge release tag`: clean tree, build, tests, new version, tag |
 | `tasks.march` | `find_task` and `run_task` in `forge/lib/archive_store.ml`, `forge/lib/cmd_doc.ml` | `ForgeTasks`: `forge TOOL.TASK`: find the task in the project, its deps/ or an installed tool, work out its library path, run it; `forge doc` is march_doc's task |
 | `cmd_notebook.march` | `forge/lib/cmd_notebook.ml` | `ForgeCmdNotebook`: `forge notebook`: render to HTML with `forge/tasks/notebook.march` (forge writes that program to a file), or serve with the tool Scroll |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
@@ -191,7 +193,7 @@ dependencies' manifests, so they must be the right ones.
 forge does both itself for:
 
 - `forge check` with a `rules.dl` (`Cmd_check.through_program`);
-- `run --compiled FILE`, `facts` and `impact`, which are still OCaml.
+- `facts` and `impact`, which are still OCaml.
 
 ## `forge deps` and `forge add`: who puts the files back
 
@@ -525,6 +527,10 @@ plain breadth-first walk.
     the command: where a task is found, its library path through the dependencies
     of dependencies, which stdlib and compiler it gets, notebooks in and outside
     a project, and a browser that is opened.
+30. `forge run --compiled`, `forge release tag` and `forge watch`: 17 setups and 40
+    forms of the first two; and 5 sessions of `forge watch`, each with changes to
+    the sources one after another and a Ctrl-C at the end.
+31. Ctrl-C while the program that `forge watch` started is running.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
@@ -611,6 +617,15 @@ given; `March_program.run_result` turns that back into a `result`.
 
 One difference: when a built file cannot be moved into place, the March
 code's message does not say why.
+
+## `forge watch`, `forge release tag` and `forge run --compiled`
+
+They build, test and run in one process, so nothing starts forge again. An app
+with a topology.toml still uses the OCaml code: its build begins with a check
+that has not moved.
+
+`File.mtime` counts whole seconds. For a file written less than three seconds
+ago the watch also keeps its hash, so two edits within one second are two changes.
 
 ## `forge test` and `forge interactive`
 

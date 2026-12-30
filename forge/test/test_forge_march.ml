@@ -4528,6 +4528,129 @@ let test_tasks_agree () =
     [ ("tasks ran", !ran, 45); ("forms failed", !failed, 20); ("notebooks were served", !served, 12); ("browser was opened", !opened, 1); ("notebook had native code", !native, 1) ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
+(* ── `forge run --compiled`, `forge release tag` and `forge watch` ────── *)
+
+(* A `march` that makes programs which say how they were started; a file that
+   holds NOBUILD does not compile, one that holds FAIL makes a program that
+   fails, and SLOW one that takes long. *)
+let whole_stand_in =
+  march_script
+    [ "out=; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; last=$1; shift; done"; "text=$(cat \"$last\" 2>/dev/null)";
+      "case \"$text\" in *NOBUILD*) echo \"$last:1:1: error: made up\" >&2; exit 3;; esac";
+      "end='exit 0'; case \"$text\" in *FAIL*) end='exit 6';; *SLOW*) end='sleep 20';; esac";
+      "[ -z \"$out\" ] || { echo \"compiled $(basename \"$out\")\"; printf '%s\\n' '#!/bin/sh' 'for a in \"$@\"; do printf \"[%s] \" \"$a\"; done' 'echo \"ran, grant ${MARCH_GRANT-none}\"' \"$end\" > \"$out\"; chmod +x \"$out\"; }" ]
+
+let whole_base =
+  String.concat " && "
+    [ "mkdir -p tmp"; whole_stand_in; check_file "bin/node" "#!/bin/sh\necho \"node with $(basename \"$1\")\"; f=$1; shift; exec sh \"$f\" \"$@\"\n"; "chmod +x bin/node";
+      check_file "p/forge.toml" "[package]\nname = \"p\"\nversion = \"0.1.0\"\n"; check_file "p/lib/p.march" (good "P"); check_file "p/x y.march" (good "X"); check_file "p/test/test_a.march" "mod TestA do\n  test \"t\" do assert true end\nend\n" ]
+
+let whole_trees =
+  let all = String.concat " && " in
+  let git = "(cd p && git init -q . && printf '.march\\n.forge\\n' > .gitignore && git config user.name a && git config user.email a@b && git add . && git commit -q -m first)" in
+  let manifest rest = check_file "p/forge.toml" ("[package]\nname = \"p\"\nversion = \"0.1.0\"\n" ^ rest) in
+  let both = [ "run --compiled"; "run --compiled 'x y.march'" ] in
+  [ ("an app", "p", "true", "", [ "run --compiled"; "run --compiled --target js"; "run --compiled --dump-phases"; "run --compiled --target linux/x86_64"; "run --compiled 'x y.march' -- a 'b c' ''"; "run --compiled 'x y.march' --target js -- a"; "run --compiled 'x y.march' --dump-phases"; "run --compiled gone.march"; "run --compiled lib" ]);
+    ("a grant", "p", "true", "MARCH_GRANT=IO.Console", both); ("a grant on the command line", "p", "true", "", [ "run --compiled --grant IO.Console"; "run --compiled --grant IO.Console 'x y.march'" ]);
+    ("no project", "o", all [ "mkdir o"; "cp 'p/x y.march' o/x.march" ], "MARCH_PMAP_THRESHOLD=7", [ "run --compiled x.march a"; "run --compiled"; "watch"; "release tag" ]);
+    ("a project with C code", "p", all [ manifest "pin_main = true\ncolour = 1\n[[ffi]]\nsources = [\"shim.c\"]\n"; check_file "p/shim.c" "int x;\n" ], "", both);
+    ("programs that fail", "p", "echo '-- FAIL' | tee p/lib/p.march > 'p/x y.march'", "", both); ("files that do not compile", "p", "echo '-- NOBUILD' | tee p/lib/p.march > 'p/x y.march'", "", both);
+    ("a library", "p", manifest "type = \"lib\"\n", "", both); ("a manifest that is broken", "p", check_file "p/forge.toml" "[package\n", "", both @ [ "watch"; "release tag" ]); ("a dependency that is missing", "p", manifest "[deps]\nd = { path = \"../d\", grant = [] }\n", "", both);
+    ("a clean tree", "p", git, "", [ "release tag"; "release tag --bump minor"; "release tag --bump 4.5.6"; "release tag --bump nonsense" ]); ("a tree with a change", "p", all [ git; "echo >> p/lib/p.march" ], "", [ "release tag" ]); ("a tree with a staged change", "p", all [ git; "echo >> p/lib/p.march"; "git -C p add lib/p.march" ], "", [ "release tag" ]);
+    ("a warning in forge.toml", "p", all [ manifest "colour = 1\n"; git ], "", [ "release tag" ]); ("a build that fails", "p", all [ "echo '-- NOBUILD' > p/lib/p.march"; git ], "", [ "release tag" ]); ("a test that fails", "p", all [ "echo '-- FAIL' > p/test/test_a.march"; git ], "", [ "release tag" ]); ("a tag that is there", "p", all [ git; "git -C p tag v0.1.1" ], "", [ "release tag" ]);
+    ("a topology", "p", all [ check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\n"; git ], "", [ "release tag" ]) ]
+
+(* Start `forge watch`, make the changes, one after each time it is done, and
+   press Ctrl-C.  Gives its status and what it printed. *)
+let watch_session c ~env args changes =
+  let p = Filename.concat c "p" in
+  let log = Filename.concat c "watch.txt" in
+  let fd = Unix.openfile log [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
+  let pid =
+    match Unix.fork () with
+    | 0 ->
+      ignore (Unix.setsid ()); Sys.set_signal Sys.sigint Sys.Signal_default; Unix.chdir p; Unix.dup2 fd Unix.stdout; Unix.dup2 fd Unix.stderr;
+      (try Unix.execv "/bin/sh" [| "sh"; "-c"; Printf.sprintf "exec env %s %s watch --interval 60 %s" env (Filename.quote (resolve "MARCH_TEST_FORGE_BIN")) args |] with _ -> Unix._exit 126)
+    | pid -> pid in
+  Unix.close fd;
+  let ends text = List.length (List.filter (fun l -> List.exists (fun mark -> Str.string_match (Str.regexp_string ("  " ^ mark)) l 0) [ "\xe2\x9c\x93"; "\xe2\x9c\x97"; "ran, grant" ] ) (String.split_on_char '\n' text)) in
+  let rec wait n left =
+    if ends (read log) >= n then ()
+    else if left = 0 then (Unix.kill (-pid) Sys.sigkill; ignore (Unix.waitpid [] pid); Alcotest.failf "forge watch %s: waited for run %d:\n%s" args n (read log))
+    else (Unix.sleepf 0.05; wait n (left - 1)) in
+  wait 1 400;
+  ignore (List.fold_left (fun n change -> ignore (sh p "%s" change); if change = "true" then (Unix.sleepf 0.3; n) else (wait n 400; n + 1)) 2 changes);
+  (* Long enough for a run that nothing asked for to show. *)
+  Unix.sleepf 0.4;
+  Unix.kill (-pid) Sys.sigint;
+  let rec reap left =
+    match Unix.waitpid [ Unix.WNOHANG ] pid with
+    | 0, _ -> if left = 0 then (Unix.kill (-pid) Sys.sigkill; ignore (Unix.waitpid [] pid); "still running") else (Unix.sleepf 0.05; reap (left - 1))
+    | _, Unix.WSIGNALED s when s = Sys.sigint -> "ended by Ctrl-C"
+    | _, Unix.WEXITED 130 -> "ended by Ctrl-C"
+    | _, Unix.WEXITED n -> Printf.sprintf "exit %d" n
+    | _ -> "ended by another signal" in
+  let status = reap 100 in
+  (status, mask_times (read log))
+
+let test_whole_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_whole" "" in
+  let c = Filename.concat t "c" in
+  let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  let masked = Str.global_replace (Str.regexp "/c/tmp[A-Za-z0-9._/-]*\\|forge-run[-A-Za-z0-9]*") "TMP" in
+  (* The compiler is not given the grant: the program that runs is (it says so). *)
+  let inspect = "sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g; s/ grant: .*//'; ls tmp; cat p/forge.toml; [ ! -d p/.git ] || { git -C p log --format=%s; git -C p tag; git -C p status --short; }; find . -path ./p/.git -prune -o -path ./tmp -prune -o -print | sort" in
+  let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
+  let ran = ref 0 and failed = ref 0 and tagged = ref 0 in
+  List.iter
+    (fun (name, dir, tree, vars, forms) ->
+      List.iter
+        (fun form ->
+          let outcome bin =
+            let status, out, err, left = fresh_outcome t ~setup:(whole_base ^ " && printf '#!/bin/sh\\n' > bin/zig && chmod +x bin/zig && " ^ tree) ~inspect ~dir ~env:(String.concat " " [ "FORGE_MARCH_BIN=" ^ bin; path; vars ]) (forge ^ " " ^ form) in
+            (status, masked (mask_times out), masked err, masked left) in
+          let ((status, out, _, _) as ocaml) = outcome "off" in
+          check_same_outcome (Printf.sprintf "%s, `forge %s`" name form) ocaml (outcome march_forge);
+          if has "ran, " out then incr ran; if status <> 0 then incr failed; if has "committed + tagged" out then incr tagged)
+        forms)
+    whole_trees;
+  List.iter (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what) [ ("programs ran", !ran, 14); ("forms failed", !failed, 16); ("versions were tagged", !tagged, 4) ];
+  let edit file = Printf.sprintf "echo '-- more' >> %s" file in
+  let session ?(tree = "true") bin args changes =
+    if sh t "chmod -R u+w c; rm -rf c; mkdir c" <> 0 || sh c "{ %s && %s; } > ../setup.txt 2>&1" whole_base tree <> 0 then Alcotest.fail "could not build the tree";
+    watch_session c ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) args changes in
+  let old = "touch -d '2026-01-01 00:00:00.1'" in
+  List.iter
+    (fun (args, tree, changes) ->
+      let where = Printf.sprintf "forge watch %s after %s" args (String.concat "; " changes) in
+      let ((status, _) as ocaml) = session ~tree "off" args changes in
+      Alcotest.(check string) (where ^ ": how it ends") "ended by Ctrl-C" status;
+      Alcotest.(check (pair string string)) where ocaml (session ~tree march_forge args changes))
+    [ ("", "true", [ edit "lib/p.march"; "true"; "echo '-- FAIL' > lib/q.march"; "echo '-- NOBUILD' > lib/p.march"; "rm lib/q.march" ]); ("test", "true", [ edit "test/test_a.march"; edit "test/test_a.march"; "mv test/test_a.march test/b_test.march" ]);
+      ("run --clear", "true", [ "mkdir -p src/deep && echo > src/deep/a.march"; "echo '-- FAIL' > lib/p.march" ]); ("build --target js", old ^ " p/lib/p.march", [ old ^ " lib/p.march; touch lib/p.march"; edit "forge.toml" ]);
+      ("test", "echo 'colour = 1' >> p/forge.toml", [ edit "lib/p.march" ]) ];
+  (* A change that matters to nobody, and Ctrl-C while a test runs. *)
+  let _, quiet = session march_forge "" [ "true" ] in
+  if List.length (List.filter (has "running build") (String.split_on_char '\n' quiet)) <> 1 then Alcotest.failf "forge watch built without a change: %s" quiet;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+let test_watch_interrupt () =
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_interrupt" "" in
+  let c = Filename.concat t "c" in
+  let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  List.iter
+    (fun (args, tree) ->
+      if sh t "rm -rf c; mkdir c" <> 0 || sh c "{ %s && %s; } > ../setup.txt 2>&1" whole_base tree <> 0 then Alcotest.fail "could not build the tree";
+      (* The program says it runs, and then takes long. *)
+      ignore (sh c "sed -i 's/echo .\"ran/echo \"  ran/' bin/march");
+      let status, out = watch_session c ~env:("FORGE_MARCH_BIN=" ^ march_forge ^ " " ^ path) args [] in
+      if status <> "ended by Ctrl-C" then Alcotest.failf "Ctrl-C while `forge watch %s` runs a program: %s\n%s" args status out)
+    [ ("test", "echo '-- SLOW' > p/test/test_a.march"); ("run", "echo '-- SLOW' > p/lib/p.march") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 let () =
   Alcotest.run "forge_march"
     [ ( "port",
@@ -4559,4 +4682,6 @@ let () =
           Alcotest.test_case "installing, updating and checking tools is the same from both" `Slow test_archives_agree;
           Alcotest.test_case "C code and Rust crates give the compiler the same flags from both" `Slow test_ffi_agrees;
           Alcotest.test_case "what a build needs before its compile is prepared the same from both" `Slow test_prepare_agrees;
-          Alcotest.test_case "a tool's tasks, forge doc and forge notebook run the same from both" `Slow test_tasks_agree ] ) ]
+          Alcotest.test_case "a tool's tasks, forge doc and forge notebook run the same from both" `Slow test_tasks_agree;
+          Alcotest.test_case "compiled runs, release tag and watch do the same from both" `Slow test_whole_agrees;
+          Alcotest.test_case "Ctrl-C ends forge watch while a program runs" `Slow test_watch_interrupt ] ) ]

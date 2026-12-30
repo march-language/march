@@ -77,7 +77,7 @@ mod ForgeCmdBuild do
     end
   end
 
-  pfn is_js(target : Option(String)) : Bool do
+  fn is_js(target : Option(String)) : Bool do
     target == Some("js") || target == Some("javascript")
   end
 
@@ -380,7 +380,7 @@ mod ForgeCmdBuild do
 
   pfn compile_app(env : ForgeCheck.FxEnv, o : FbOptions, proj : ForgeProject.FpProject, prefix : String, cache_dir : String,
                   others : List(String), entry : String) : Result((), String) do
-    let output = join(build_dir(proj.root, o), proj.name ++ o.suffix ++ output_ext(o.target))
+    let output = output_of(proj, o)
     let flags = compile_flags(o, proj.pin_main, (if o.hot_reload do hot_reload_of(proj) else None end))
     match start(env, ForgeCheck.stderr_is_tty(), prefix, output, flags, entry) do
       Err(e) -> Err(e)
@@ -453,6 +453,22 @@ mod ForgeCmdBuild do
     end
   end
 
+  doc "Where the build `o` of `proj` puts its output."
+  fn output_of(proj : ForgeProject.FpProject, o : FbOptions) : String do
+    join(build_dir(proj.root, o), proj.name ++ o.suffix ++ output_ext(o.target))
+  end
+
+  -- Building for the other platform takes zig, as its C compiler.
+  pfn cross_compiler(target : Option(String)) : Result((), String) do
+    match target do
+      Some(t) ->
+        if (t == "linux/amd64" || t == "linux/arm64") && ForgeRun.status("sh", ["-c", "command -v zig >/dev/null 2>&1"]) != 0 do
+          Err("cross target " ++ t ++ " requires `zig` (used as the C cross-compiler).\n  Install: brew install zig")
+        else Ok(()) end
+      None -> Ok(())
+    end
+  end
+
   doc """
   `forge build` in the project `cwd` is in.  forge prints
   the closing line (`built: ...`), and the error when this gives one.
@@ -464,6 +480,7 @@ mod ForgeCmdBuild do
         match loaded do
           Err(e) -> Err(e)
           Ok(proj) ->
+            let? _ = cross_compiler(o.target)
             let? _ = ForgePrepare.ready(env.march_home, cwd, o.frozen, proj)
             Authority.ignore(Dir.mkdir_p(build_dir(proj.root, o)))
             ForgePrepare.preprocess(proj)

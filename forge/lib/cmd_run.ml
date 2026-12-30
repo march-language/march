@@ -180,19 +180,34 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
     | Ok proj -> (match Topology.gate ~proj () with Error m -> Error m | Ok () -> k ())
     | Error _ -> k ()
   in
+  let through_program args k =
+    match March_program.run_checked (March_program.Unchecked { quiet = false }) args with
+    | Some 0 -> Ok ()
+    | Some status -> exit status
+    | None -> k ()
+  in
+  let compiled_handover =
+    [ "run-compiled" ] @ (if dump_phases then [ "--dump-phases" ] else [])
+    @ (match (if file = None then Option.map Cmd_build.normalise_target target else target) with
+       | Some t -> [ "--target"; t ] | None -> [])
+    @ (match file with Some f -> [ "--file"; f ] | None -> [])
+    @ ("--" :: args)
+  in
   match compiled, file with
   | true, None ->
-    (match Cmd_build.build ~release:false ~dump_phases ?target () with
+    through_program compiled_handover @@ fun () ->
+    (match Project.load () with
+     | Ok { Project.project_type = Project.Lib; _ } ->
+       Error "this is a library: there is no program to compile and run"
+     | _ ->
+     match Cmd_build.build ~release:false ~dump_phases ?target () with
      | Error msg -> Error msg
      | Ok output -> exec_output ~target ~args output)
   | false, _ ->
     gated @@ fun () ->
     (* The March program does it when there is one (forge/march/cmd_run.march). *)
-    (match March_program.run_checked (March_program.Unchecked { quiet = false }) (interpreted_handover ~dump_phases ?file ~args ()) with
-     | Some 0 -> Ok ()
-     | Some status -> exit status
-     | None ->
-    match resolve_entry ?file () with
+    through_program (interpreted_handover ~dump_phases ?file ~args ()) @@ fun () ->
+    (match resolve_entry ?file () with
      | Error msg -> Error msg
      | Ok (entry, ctx) ->
        let dump_flag = if dump_phases then " --dump-phases" else "" in
@@ -209,6 +224,7 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
        else Error (Printf.sprintf "program exited with code %d" rc))
   | true, Some _ ->
     gated @@ fun () ->
+    through_program compiled_handover @@ fun () ->
     (match resolve_entry ?target ?file () with
      | Error msg -> Error msg
      | Ok (entry, ctx) ->

@@ -83,7 +83,7 @@ A "round" is one pull request. Sizes are OCaml lines to port, without tests.
 
 | Round | Commands | Notes |
 |---|---|---|
-| 1a | `watch`, `phases`, `doc`, `release tag` | `watch` reruns `build`, `test` or `run`: in this round it starts forge again for each, since their first part is OCaml until phase 2. `phases` is a small local web server. |
+| 1a | `watch`, `phases`, `doc`, `release tag` | **Done** but for `phases` (`specs/progress/2026-12-30-forge-watch-release-tag-and-compiled-runs-in-march.md`). `phases` is a local web server. It must listen on 127.0.0.1 only: `HttpServer.bind_to` does that, `Socket.listen` alone does not. |
 | 1b | `fix`, `query` (**done**, `specs/progress/2026-12-30-forge-fix-and-query-in-march.md`) | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
 
 **Done when** each has a comparison case. For `phases`, compare the HTTP
@@ -153,7 +153,7 @@ zig and the topology check (5b) come before the March program.
 | 5a | `cap query`, `cap coverage`, `cap inspect`, `cap run` |
 | 5b | reading and checking `topology.toml` (1,524 lines, mostly pure) |
 | 5c | `topology check`, `export`, `gen` |
-| 5d | `run --compiled`, and running a topology's processes |
+| 5d | running a topology's processes (`run --compiled` is **done**) |
 | 5e | `release build` |
 
 **Done when** every command a developer runs on their own machine is March.
