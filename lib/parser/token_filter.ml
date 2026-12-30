@@ -56,6 +56,20 @@ let make (base_lexer : Lexing.lexbuf -> Parser.token) : Lexing.lexbuf -> Parser.
      here except in the DSL). We demote them before the rest of the filter runs,
      using a one-token lookahead that preserves lexbuf positions so spans stay
      correct. *)
+  (* Where the lexer itself stopped.  Everything below reads ahead and then
+     puts an older token's positions back in the lexbuf, and ocamllex takes
+     the line, line start and offset of a new token from [lex_curr_p].  So
+     the lexer's own position goes back in before each real read; without
+     that, the `(` of `on loop(x)` starts where `on` ended. *)
+  let base_lexer =
+    let orig = base_lexer in
+    let lexer_at = ref None in
+    fun lexbuf ->
+      Option.iter (fun p -> lexbuf.Lexing.lex_curr_p <- p) !lexer_at;
+      let tok = orig lexbuf in
+      lexer_at := Some lexbuf.Lexing.lex_curr_p;
+      tok
+  in
   let base_lexer =
     let orig = base_lexer in
     let pending : (Parser.token * Lexing.position * Lexing.position) option ref =
@@ -286,9 +300,18 @@ let make (base_lexer : Lexing.lexbuf -> Parser.token) : Lexing.lexbuf -> Parser.
      the [<-] (GETS) token, which appears only in with-bindings. *)
   let pending_with_depths : int Stack.t = Stack.create () in
   let paren_depth = ref 0 in
-  (* Buffer stores tokens with their original lexbuf positions so
-     that re-queued tokens restore the correct span information. *)
-  let buffer : tok_with_pos Queue.t = Queue.create () in
+  (* Tokens read ahead and not yet handed on, next one first, each with its
+     original lexbuf positions so that a re-read token restores the correct
+     span information.
+
+     It is a list and not a queue because a token is put back at the FRONT:
+     the token just read is the next one to read.  It used to be a FIFO queue
+     that only pushed at the end, which is the same thing only while it is
+     empty.  With tokens of an arm lookahead still queued, a `match` or a
+     continuation line put its token back BEHIND them, and the parser got
+     `foo ( match do y` for `foo(match y do`
+     (specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md). *)
+  let buffer : tok_with_pos list ref = ref [] in
   (* Stack of match states, one per nested match level *)
   let match_states : match_state Stack.t = Stack.create () in
 
@@ -358,23 +381,23 @@ let make (base_lexer : Lexing.lexbuf -> Parser.token) : Lexing.lexbuf -> Parser.
   (* Read the next token, restoring lexbuf positions if the token
      comes from the lookahead buffer. *)
   let raw lexbuf =
-    if not (Queue.is_empty buffer) then begin
-      let { tok; start_p; curr_p } = Queue.pop buffer in
+    match !buffer with
+    | { tok; start_p; curr_p } :: rest ->
+      buffer := rest;
       lexbuf.Lexing.lex_start_p <- start_p;
       lexbuf.Lexing.lex_curr_p  <- curr_p;
       tok
-    end else
-      base_lexer lexbuf
+    | [] -> base_lexer lexbuf
   in
 
-  (* Push a token back into the buffer, saving the current lexbuf
-     positions so they can be restored when the token is dequeued. *)
+  (* Put the token just read back at the front of the buffer, saving the
+     current lexbuf positions so they can be restored when it is read again. *)
   let push_buf tok lexbuf =
-    Queue.push {
+    buffer := {
       tok;
       start_p = lexbuf.Lexing.lex_start_p;
       curr_p  = lexbuf.Lexing.lex_curr_p;
-    } buffer
+    } :: !buffer
   in
 
   (* Peek one token and re-queue it, leaving the lexbuf positions on the
@@ -505,9 +528,12 @@ let make (base_lexer : Lexing.lexbuf -> Parser.token) : Lexing.lexbuf -> Parser.
     (* Process the first token *)
     process first_tok;
 
-    (* Continue reading if not done — save positions for each new token *)
+    (* Continue reading if not done — save positions for each new token.
+       [raw] takes the tokens already read ahead first, in order, and only
+       then asks the lexer; reading the lexer directly would scan PAST the
+       buffered tokens and then queue the new ones behind them. *)
     while not !done_ do
-      let tok = base_lexer lexbuf in
+      let tok = raw lexbuf in
       Queue.push {
         tok;
         start_p = lexbuf.Lexing.lex_start_p;
@@ -515,8 +541,8 @@ let make (base_lexer : Lexing.lexbuf -> Parser.token) : Lexing.lexbuf -> Parser.
       } buffered_tokens;
       process tok
     done;
-    (* Put all buffered tokens back into the global buffer *)
-    Queue.transfer buffered_tokens buffer;
+    (* Put the scanned tokens back in front of whatever is still buffered *)
+    buffer := List.of_seq (Queue.to_seq buffered_tokens) @ !buffer;
     !result
   in
 

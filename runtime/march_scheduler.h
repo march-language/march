@@ -93,6 +93,12 @@ typedef ucontext_t march_ctx;
  * produces an unrecoverable stack-overflow crash. */
 #define MARCH_STACK_MAX         (1024 * 1024)
 
+/* Maximum usable stack of the compiled `main` green thread (256 MiB of
+ * address space, committed page by page as it grows).  Programs recurse
+ * over their input on main; MARCH_MAIN_STACK_MB in the environment
+ * overrides it (in MiB).  See main_stack_max in march_scheduler.c. */
+#define MARCH_MAIN_STACK_MAX    (256 * 1024 * 1024)
+
 /* Legacy alias — external code that references MARCH_STACK_SIZE still
  * compiles; the value is now the initial (not fixed) stack size. */
 #define MARCH_STACK_SIZE        MARCH_STACK_INITIAL

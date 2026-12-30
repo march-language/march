@@ -61,5 +61,5 @@ None in depot, conduit or march_doc.
 
 ## Open
 
-Root cause 4 (a library module calling the entry module) is
-`specs/todos/2026-12-21-typecheck-order-dependence.md`.
+Root cause 4 (a library module calling the entry module); fixed since,
+`specs/progress/2026-12-21-typecheck-order-dependence.md`.

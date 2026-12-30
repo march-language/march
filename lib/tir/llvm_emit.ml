@@ -1531,6 +1531,13 @@ and emit_node ctx (e : Tir.expr) : string * string =
                 cp drop_fn.Tir.v_name);
     ("ptr", "null")
 
+  (* The two operations of an in-place record update ([Drop.update_fn_for]). *)
+  | Tir.EApp (f, [r]) when String.equal f.Tir.v_name Tir_names.rc_unique_op ->
+    Llvm_emit_data.emit_rc_unique ~emit_atom ctx r
+  | Tir.EApp (f, [r; Tir.ALit (March_ast.Ast.LitString field); v])
+    when String.equal f.Tir.v_name Tir_names.record_store_op ->
+    Llvm_emit_data.emit_record_store ~emit_atom ctx r field v
+
   (* ── Arithmetic builtins ───────────────────────────────────────────── *)
   | Tir.EApp (f, [a; b]) when is_int_arith f.Tir.v_name ->
     (* Every operand is read normalised: the overflow check of `+ - *`

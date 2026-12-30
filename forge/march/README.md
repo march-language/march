@@ -30,7 +30,8 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
 | `build_paths.march` | the first third of `forge/lib/cmd_build.ml` | `ForgeBuildPaths`: what a build hands the compiler: the library path (the project's lib/, every dependency's, walked level by level), the dependency-grants file, and the shell prefix with both |
-| `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check` after the dependency preflight: one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
+| `deps_check.march` | `deps_preflight` in `cmd_build.ml`, `offline_deps.ml`, `dep_refetch.ml`, `tarball_cache.ml`, the hash in `resolver_cas_package.ml` | `ForgeDepsCheck`: are the installed dependencies the ones forge.lock names: hash each, fetch one that does not match again, and offline restore one from its archive |
+| `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check`: the dependency check, then one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
 | `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
 | `cmd_test.march` | `forge/lib/cmd_test.ml`, but for the preprocessors, the preflight and the FFI step | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
@@ -57,6 +58,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
 | `cmd_init.march` | `forge/lib/cmd_init.ml` | `ForgeCmdInit`: `forge init` |
+| `cmd_format.march` | `forge/lib/cmd_format.ml` | `ForgeCmdFormat`: `forge format`. The formatter and the parser under it are `selfhost/format.march` and `selfhost/parse.march` |
 | `scaffold.march` | `forge/lib/scaffold.ml` | `ForgeScaffold`: `forge new`: the files of a new project |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
@@ -75,7 +77,7 @@ port keeps every rule and every error message.
 forge executable (the rule is in `forge/bin/dune`). By hand:
 
 ```bash
-MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
+MARCH_LIB_PATH=forge/march:selfhost march --compile -o forge-march forge/march/forge.march
 
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
@@ -89,9 +91,11 @@ forge-march deps-clashes
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
+forge-march check [--deps-checked | --hand-back FILE]
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
+forge-march format [--check | --stdin-file FILE]
 forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 forge-march toolchain list
 forge-march toolchain which
@@ -100,6 +104,11 @@ forge-march toolchain uninstall [--] VERSION
 ```
 
 The toolchain commands also read `MARCH_HOME`.
+
+`selfhost/` is on the library path because `forge format` is the formatter
+written there. For `forge format --stdin`, forge reads standard input into a
+temporary file and names it with `--stdin-file`: a March program cannot read
+all of standard input.
 
 forge still parses the command line (options in any position, `--offline`,
 `--help`, completions). For a moved command it then runs `forge-march` with
@@ -120,6 +129,21 @@ If it finds none, it runs the OCaml code, which prints the same.
 forge passes two things in the environment: `FORGE_OFFLINE=1` for
 `--offline`, and `FORGE_MARCH_WARNED`, the manifests whose unknown-key
 warnings it has already printed, so they are not printed twice.
+
+## `forge check`: one case is handed back
+
+`forge-march check` compares the dependencies with forge.lock itself. One case
+it cannot finish: a registry package that does not match, whose archive is not
+in the cache, has to be downloaded, and the registry client is started from
+OCaml. The program then changes nothing, writes the manifest warnings it has
+printed to the `--hand-back` file (so they are not printed twice), and exits
+with status 3. After that forge does the dependency check in OCaml and runs
+`forge-march check --deps-checked`. A project with a `rules.dl` takes this
+second way from the start, because the facts its rules read are collected in
+OCaml (`Cmd_check.through_program`).
+
+`build`, `run`, `test`, `interactive` and `bench` still check the dependencies
+in OCaml before they start the program.
 
 ## `forge audit`: the compiler answers two questions
 
@@ -196,7 +220,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, thirteen cases:
+`forge/test/test_forge_march.ml`, eighteen cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -288,8 +312,13 @@ plain breadth-first walk.
    (`forge.toml`, the source and test files, the README, `.editorconfig`,
    `.gitignore`, `.march-lint.toml`) are compared in the transcript for 11
    names and the three kinds.
+10. `forge format`: 7 trees (files that need formatting, files that do not
+    parse, a linked directory, a directory named like a source file),
+    `format` and `format --check` on each, one from a subdirectory, a second
+    `format` after the first, and 6 texts through `--stdin`: stdout, stderr,
+    exit status, and every file's permissions and text afterwards.
 
-10. `forge check`: 22 trees (libraries and apps that pass, warn and fail; an
+11. `forge check`: 22 trees (libraries and apps that pass, warn and fail; an
     entry under lib/, outside it, alone, and missing; no files; test files
     only; a run from a subdirectory; a dependency with an unknown key; a
     dependency granted nothing, granted what it uses, and granted but not
@@ -312,11 +341,11 @@ plain breadth-first walk.
     and sixty real compiler runs took this case past the time the CI shard
     has.
 
-11. A release archive's layout: `bin/forge` with `libexec/forge-march`, asked
+12. A release archive's layout: `bin/forge` with `libexec/forge-march`, asked
     by `scripts/check-forge-march.sh`, which must fail without the program;
     and forge started through a symlink.
 
-12. `forge run` and `forge compile`: 13 trees for `run` (an app; one that
+13. `forge run` and `forge compile`: 13 trees for `run` (an app; one that
     exits with 3; a run from a subdirectory; a missing entry; an entry for
     the browser too; a file outside any project; a rejected manifest; a
     program that does not typecheck; a dependency with an unknown key, one
@@ -338,7 +367,7 @@ plain breadth-first walk.
     than `forge-march` does; and a signal sent to forge while the program
     runs.
 
-13. `forge build`: 18 trees and 26 forms of the command (an app, for a dev,
+14. `forge build`: 18 trees and 26 forms of the command (an app, for a dev,
     release, JS, Linux and browser build; `run --compiled`; warnings in the
     entry and elsewhere; an entry that does not compile; a slow entry beside
     a file that does not typecheck, whose compiler must be stopped; an
@@ -352,7 +381,7 @@ plain breadth-first walk.
     an `@island` marks and the renaming of the staging directory are in the
     transcript.
 
-14. `forge test` and `forge interactive`: 33 trees and 88 forms of the
+15. `forge test` and `forge interactive`: 33 trees and 88 forms of the
     commands (every test file, one, several, a directory, one outside
     `test/`, one that is not there, a helper; from a subdirectory; the
     interpreter, by `--coverage` and by `MARCH_TEST_INTERPRETER`; no
@@ -365,7 +394,7 @@ plain breadth-first walk.
     is left. The test program and the REPL each read a line of stdin. One
     tree uses the real compiler.
 
-15. `forge bench`: 15 trees and 33 forms of the command (all benchmarks,
+16. `forge bench`: 15 trees and 33 forms of the command (all benchmarks,
     some, none, `--json`; one that fails, one that is killed, one that does
     not compile; names with dots, quotes and spaces; a link that leads
     nowhere; `[[ffi]]`, `pin_main`, dependencies with grants). Compared as in
@@ -373,6 +402,15 @@ plain breadth-first walk.
     second must be reported at a second or more, and a quick one run after
     it at less. The stdout of a `--json` run must parse as JSON. The report itself is in the
     transcript, for 16 times and 11 names, in both formats.
+17. The hash of a package: 200 generated trees (links, one that leads nowhere
+    and one back to its own directory, odd names, empty and binary files, the
+    files that do not count), with and without macOS's `._NAME` files; and
+    15 checksum texts.
+18. The dependency check of `forge check`: 48 setups (a package changed,
+    emptied or missing; an archive missing, corrupt or not one; a repository
+    or commit that is gone; a forge.lock that is absent, not one, out of date,
+    of the first format, or with another hash), online and offline, compared
+    as in 10 with the whole package cache.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.

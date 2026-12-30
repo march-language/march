@@ -66,11 +66,6 @@ type occurrence =
   | DirectCall of { arity : int }
   | NonDirect
 
-type summary = {
-  mutable count : int;
-  mutable sole : occurrence option;
-}
-
 let rewrite_expr ~changed candidates candidate_free_names resolve_name ~bound =
   let try_inline_call ~bound ~args ~call candidate_name =
     match Hashtbl.find_opt candidates candidate_name with
@@ -292,141 +287,136 @@ let free_names_of (fn : Tir.fn_def) : SSet.t =
     SSet.empty (mentions_of fn)
 
 let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
-  let summaries : (string, summary) Hashtbl.t = Hashtbl.create 4096 in
+  (* Functions are numbered by name (two functions of one name are one
+     number), and what a mentioned name refers to is worked out once per
+     distinct name: the counts, the call graph and the search for calls of a
+     candidate below all read the answer. *)
+  let ids : (string, int) Hashtbl.t = Hashtbl.create 8192 in
   List.iter
-    (fun fn -> Hashtbl.replace summaries fn.Tir.fn_name { count = 0; sole = None })
+    (fun fn ->
+      if not (Hashtbl.mem ids fn.Tir.fn_name) then
+        Hashtbl.replace ids fn.Tir.fn_name (Hashtbl.length ids))
     module_.Tir.tm_fns;
+  let id_of fn = Hashtbl.find ids fn.Tir.fn_name in
+  let n = Hashtbl.length ids in
+  let names = Array.make n "" in
+  Hashtbl.iter (fun name id -> names.(id) <- name) ids;
   let extern_names : (string, unit) Hashtbl.t = Hashtbl.create 64 in
   List.iter
     (fun extern_ -> Hashtbl.replace extern_names extern_.Tir.ed_march_name ())
     module_.Tir.tm_externs;
-  let aliases : (string, SSet.t) Hashtbl.t = Hashtbl.create 4096 in
-  List.iter
-    (fun fn ->
-      match String.rindex_opt fn.Tir.fn_name '.' with
-      | Some dot when not (Tir_names.is_iface_mangled fn.Tir.fn_name) ->
-        let bare =
-          String.sub fn.Tir.fn_name (dot + 1)
-            (String.length fn.Tir.fn_name - dot - 1)
-        in
-        let targets =
-          Option.value ~default:SSet.empty (Hashtbl.find_opt aliases bare)
-        in
-        Hashtbl.replace aliases bare (SSet.add fn.Tir.fn_name targets)
+  (* bare name -> the functions a bare reference to it may mean *)
+  let aliases : (string, int list) Hashtbl.t = Hashtbl.create 4096 in
+  Array.iteri
+    (fun id name ->
+      match String.rindex_opt name '.' with
+      | Some dot when not (Tir_names.is_iface_mangled name) ->
+        let bare = String.sub name (dot + 1) (String.length name - dot - 1) in
+        Hashtbl.replace aliases bare
+          (id :: Option.value ~default:[] (Hashtbl.find_opt aliases bare))
       | Some _ | None -> ())
-    module_.Tir.tm_fns;
-  let resolve_name name =
-    if Hashtbl.mem extern_names name then []
-    else if Hashtbl.mem summaries name then [name]
-    else
-      match Hashtbl.find_opt aliases name with
-      | Some targets -> SSet.elements targets
-      | None -> []
+    names;
+  let resolved : (string, int list) Hashtbl.t = Hashtbl.create 8192 in
+  let resolve name =
+    match Hashtbl.find_opt resolved name with
+    | Some targets -> targets
+    | None ->
+      let targets =
+        if Hashtbl.mem extern_names name then []
+        else match Hashtbl.find_opt ids name with
+          | Some id -> [id]
+          | None -> Option.value ~default:[] (Hashtbl.find_opt aliases name)
+      in
+      Hashtbl.replace resolved name targets;
+      targets
   in
-  let record name occurrence =
-    match Hashtbl.find_opt summaries name with
-    | None -> ()
-    | Some summary ->
-      summary.count <- summary.count + 1;
-      summary.sole <-
-        if summary.count = 1 then Some occurrence else None
+  let resolve_name name = List.map (Array.get names) (resolve name) in
+  let counts = Array.make n 0 in
+  let soles : occurrence option array = Array.make n None in
+  let record occurrence target =
+    counts.(target) <- counts.(target) + 1;
+    soles.(target) <- if counts.(target) = 1 then Some occurrence else None
   in
-  let record_resolved occurrence targets =
-    match targets with
+  let record_resolved occurrence = function
     | [] -> ()
-    | [target] -> record target occurrence
-    | targets -> List.iter (fun target -> record target NonDirect) targets
+    | [target] -> record occurrence target
+    | targets -> List.iter (record NonDirect) targets
   in
-  List.iter
-    (fun fn ->
-      List.iter
-        (function
-          | Call { name; arity } ->
-            record_resolved (DirectCall { arity }) (resolve_name name);
-            if Dispatch_registry.is_sentinel name then
-              (match Dispatch_registry.lookup name with
-               | Some rows ->
-                 List.iter
-                   (fun (_, target) ->
-                     record_resolved NonDirect (resolve_name target))
-                   rows
-               | None -> ())
-          | Value name -> record_resolved NonDirect (resolve_name name)
-          | Def name -> record name NonDirect)
-        (mentions_of fn))
-    module_.Tir.tm_fns;
+  (* The functions each function calls directly, and the ones of those the
+     name alone decides (the only calls [rewrite_expr] can touch). *)
+  let successors : int list array = Array.make n [] in
+  let call_lists =
+    List.map
+      (fun fn ->
+        let caller = id_of fn in
+        List.fold_left
+          (fun certain -> function
+            | Call { name; arity } ->
+              let targets = resolve name in
+              record_resolved (DirectCall { arity }) targets;
+              if Dispatch_registry.is_sentinel name then
+                (match Dispatch_registry.lookup name with
+                 | Some rows ->
+                   List.iter
+                     (fun (_, target) -> record_resolved NonDirect (resolve target))
+                     rows
+                 | None -> ());
+              successors.(caller) <- List.rev_append targets successors.(caller);
+              (match targets with
+               | [target] -> target :: certain
+               | [] | _ :: _ :: _ -> certain)
+            | Value name -> record_resolved NonDirect (resolve name); certain
+            | Def name ->
+              Option.iter (record NonDirect) (Hashtbl.find_opt ids name);
+              certain)
+          [] (mentions_of fn))
+      module_.Tir.tm_fns
+  in
   let roots = SSet.of_list (Dce.root_names module_) in
   (* Every condition but the last, which needs the call graph. *)
   let single_use =
     List.filter
       (fun fn ->
-        let summary = Hashtbl.find summaries fn.Tir.fn_name in
-        (match summary.sole with
-         | Some (DirectCall { arity }) ->
-           summary.count = 1 && arity = List.length fn.Tir.fn_params
+        (match soles.(id_of fn) with
+         | Some (DirectCall { arity }) -> arity = List.length fn.Tir.fn_params
          | Some NonDirect | None -> false)
         && not (SSet.mem fn.Tir.fn_name roots)
         && not (Inline.never_inline fn.Tir.fn_name)
         && Inline.is_small fn
+        && not (Tir_names.is_update_fn fn.Tir.fn_name)
         && not (Inline.has_pure_body fn))
       module_.Tir.tm_fns
   in
-  let recursive =
-    if single_use = [] then SSet.empty
-    else begin
-      let successors : (string, SSet.t) Hashtbl.t = Hashtbl.create 4096 in
-      List.iter
-        (fun fn ->
-          (* By name, not by definition: two functions of one name are one
-             node. *)
-          let before =
-            Option.value ~default:SSet.empty
-              (Hashtbl.find_opt successors fn.Tir.fn_name) in
-          Hashtbl.replace successors fn.Tir.fn_name
-            (List.fold_left
-               (fun targets -> function
-                 | Call { name; _ } ->
-                   List.fold_left (fun t n -> SSet.add n t) targets
-                     (resolve_name name)
-                 | Value _ | Def _ -> targets)
-               before (mentions_of fn)))
-        module_.Tir.tm_fns;
-      Inline.recursive_names_in_graph successors
-    end
-  in
-  let candidates : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 256 in
-  let free_names : (string, SSet.t) Hashtbl.t = Hashtbl.create 256 in
-  List.iter
-    (fun fn ->
-      if not (SSet.mem fn.Tir.fn_name recursive) then begin
-        Hashtbl.add candidates fn.Tir.fn_name fn;
-        Hashtbl.replace free_names fn.Tir.fn_name (free_names_of fn)
-      end)
-    single_use;
-  (* [rewrite_expr] touches nothing but calls of a candidate, so a function
-     that makes none is returned as it is. *)
-  let calls_candidate fn =
-    List.exists
-      (function
-        | Call { name; _ } ->
-          (match resolve_name name with
-           | [target] -> Hashtbl.mem candidates target
-           | [] | _ :: _ :: _ -> false)
-        | Value _ | Def _ -> false)
-      (mentions_of fn)
-  in
-  let one fn =
-    if Hashtbl.length candidates = 0 || not (calls_candidate fn) then fn
-    else
-      Inline.with_host fn @@ fun () ->
-      let bound =
-        SSet.of_list
-          (List.map (fun param -> param.Tir.v_name) fn.Tir.fn_params)
-      in
-      let c = ref false in
-      let body =
-        rewrite_expr ~changed:c candidates free_names resolve_name
-          ~bound fn.Tir.fn_body in
-      if !c then (changed := true; { fn with Tir.fn_body = body }) else fn
-  in
-  { module_ with Tir.tm_fns = List.map one module_.Tir.tm_fns }
+  if single_use = [] then module_
+  else begin
+    let recursive = Inline.recursive_nodes successors in
+    let is_candidate = Array.make n false in
+    let candidates : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 256 in
+    let free_names : (string, SSet.t) Hashtbl.t = Hashtbl.create 256 in
+    List.iter
+      (fun fn ->
+        let id = id_of fn in
+        if not recursive.(id) then begin
+          is_candidate.(id) <- true;
+          Hashtbl.add candidates fn.Tir.fn_name fn;
+          Hashtbl.replace free_names fn.Tir.fn_name (free_names_of fn)
+        end)
+      single_use;
+    (* [rewrite_expr] touches nothing but calls of a candidate, so a function
+       that makes none is returned as it is. *)
+    let one fn certain_calls =
+      if not (List.exists (Array.get is_candidate) certain_calls) then fn
+      else
+        Inline.with_host fn @@ fun () ->
+        let bound =
+          SSet.of_list
+            (List.map (fun param -> param.Tir.v_name) fn.Tir.fn_params)
+        in
+        let c = ref false in
+        let body =
+          rewrite_expr ~changed:c candidates free_names resolve_name
+            ~bound fn.Tir.fn_body in
+        if !c then (changed := true; { fn with Tir.fn_body = body }) else fn
+    in
+    { module_ with Tir.tm_fns = List.map2 one module_.Tir.tm_fns call_lists }
+  end

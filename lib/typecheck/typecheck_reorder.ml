@@ -115,20 +115,17 @@ let dependency_order_dfn_run (run : Ast.decl list) : Ast.decl list =
 
    Sibling modules are checked one strongly connected group at a time, groups
    in dependency order, over the COMPLETE reference graph (built at the end of
-   [dependency_order_dmod_run]).  Pass 1 pre-binds every unannotated public fn
-   to a level-0 placeholder, so a caller checked before the definition cannot
-   generalise over it; at each group's boundary every placeholder of the group
-   is unified with one instance of the scheme its definition was given (the
-   group is a monomorphic binding group, as in Hindley-Milner), the group's
+   [dependency_order_dmod_run]).  A use of a function of the same group that
+   is checked later is an early use ([Typecheck_early]): it is compared with
+   the definition when that is checked.  At each group's boundary the group's
    exported schemes are closed, and stale qualified placeholder keys are
    dropped ([Typecheck.close_dep_group]).
 
    MARCH_TC_ORDER_TRACE=FILE  append one tab-separated line per event to FILE
                          (prebinds, the order chosen, groups of more than one
-                         module, placeholders linked before their definition,
-                         reconciliations, schemes closed, stale keys dropped,
-                         and every public fn's final scheme).  A diagnostic
-                         aid; it changes nothing that is checked. *)
+                         module, schemes closed, stale keys dropped, and every
+                         public fn's final scheme).  A diagnostic aid; it
+                         changes nothing that is checked. *)
 let order_trace_file () =
   match Sys.getenv_opt "MARCH_TC_ORDER_TRACE" with
   | Some "" | None -> None
@@ -155,8 +152,6 @@ type order_placeholder = {
   ph_qname : string;
   ph_owner : string;            (* the module prefix it was pre-bound under *)
   ph_var   : ty;
-  ph_span  : Ast.span;
-  mutable ph_fixed_by : string option;
 }
 
 (* Every placeholder of the unit, newest first. *)
@@ -164,8 +159,6 @@ let order_placeholders : order_placeholder list ref = ref []
 (* Placeholders by the bare fn name (last segment of the qualified name), to
    find a stale key's placeholder without scanning them all. *)
 let order_ph_by_short : (string, order_placeholder list) Hashtbl.t = Hashtbl.create 64
-(* Placeholders not yet seen linked; only kept while tracing. *)
-let order_active : order_placeholder list ref = ref []
 (* Every pre-bound public fn's qualified name, annotated ones included; only
    filled while tracing. *)
 let order_prebound : string list ref = ref []
@@ -174,7 +167,6 @@ let reset_order_audit ~unit_name =
   order_trace_unit := unit_name;
   order_placeholders := [];
   Hashtbl.reset order_ph_by_short;
-  order_active := [];
   order_prebound := []
 
 let short_of_qname q =
@@ -182,33 +174,16 @@ let short_of_qname q =
   | Some i -> String.sub q (i + 1) (String.length q - i - 1)
   | None -> q
 
-let register_order_placeholder ~qname ~owner ~span (tv : ty) =
-  let p = { ph_qname = qname; ph_owner = owner; ph_var = tv; ph_span = span;
-            ph_fixed_by = None } in
+let register_order_placeholder ~qname ~owner (tv : ty) =
+  let p = { ph_qname = qname; ph_owner = owner; ph_var = tv } in
   order_placeholders := p :: !order_placeholders;
   let short = short_of_qname qname in
   Hashtbl.replace order_ph_by_short short
     (p :: Option.value ~default:[] (Hashtbl.find_opt order_ph_by_short short));
   if order_trace_file () <> None then begin
-    order_active := p :: !order_active;
     order_prebound := qname :: !order_prebound;
     order_trace [ "prebind"; qname; owner; "placeholder" ]
   end
-
-(* Called after each declaration is checked: every placeholder that became
-   [Link]ed since the previous call was fixed by a use site in the declaration
-   just checked ([by]).  A use that only links ANOTHER variable to the
-   placeholder (passing `M.f` around without calling it) leaves it [Unbound]
-   and is not seen. *)
-let scan_order_placeholders ~by =
-  if !order_active <> [] then
-    order_active := List.filter (fun p ->
-        match p.ph_var with
-        | TVar { contents = Link _ } ->
-          p.ph_fixed_by <- Some by;
-          order_trace [ "fixed"; p.ph_qname; p.ph_owner; by ];
-          false
-        | _ -> true) !order_active
 
 (* The groups the last [reorder_decls] call chose, read by
    [Typecheck.check_decls_with_callarity] straight after the call:
