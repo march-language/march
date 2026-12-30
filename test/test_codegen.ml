@@ -5293,6 +5293,40 @@ let test_opt_runs_single_use_inline_after_inline () =
         (inline_index < single_use_index && single_use_index < cprop_index)
   | _ -> Alcotest.fail "optimizer snapshots omitted the single-use inline phase"
 
+(* Both inliners refuse a function that can reach itself.  Checked against the
+   definition (a path of one or more calls back to the node) on every graph of
+   up to 3 nodes and on random larger ones: a cycle that is missed makes the
+   optimiser unroll it. *)
+let test_recursive_nodes_match_reachability () =
+  let check graph =
+    let n = Array.length graph in
+    let reach = Array.make_matrix n n false in
+    Array.iteri (fun v -> List.iter (fun w -> reach.(v).(w) <- true)) graph;
+    for k = 0 to n - 1 do for i = 0 to n - 1 do for j = 0 to n - 1 do
+      if reach.(i).(k) && reach.(k).(j) then reach.(i).(j) <- true
+    done done done;
+    let want = Array.init n (fun v -> reach.(v).(v)) in
+    if March_tir.Inline.recursive_nodes graph <> want then
+      Alcotest.failf "wrong answer for %s"
+        (String.concat "; " (List.mapi (fun v ws ->
+             Printf.sprintf "%d -> [%s]" v
+               (String.concat "," (List.map string_of_int ws)))
+             (Array.to_list graph))) in
+  for n = 0 to 3 do
+    for bits = 0 to (1 lsl (n * n)) - 1 do
+      check (Array.init n (fun v ->
+          List.filter (fun w -> bits land (1 lsl ((v * n) + w)) <> 0)
+            (List.init n Fun.id)))
+    done
+  done;
+  let rng = Random.State.make [| 11 |] in
+  for _ = 1 to 500 do
+    let n = 1 + Random.State.int rng 14 in
+    (* A callee may be listed twice, as a function calling it twice does. *)
+    check (Array.init n (fun _ ->
+        List.init (Random.State.int rng 3) (fun _ -> Random.State.int rng n)))
+  done
+
 let test_single_use_impure_eliminated_from_llvm () =
   let x = mk_var "x" March_tir.Tir.TString in
   let helper =
@@ -24443,6 +24477,8 @@ let codegen_suites =
       ("single_use_inline", [
         Alcotest.test_case "impure helper is eliminated from emitted LLVM"
           `Quick test_single_use_impure_eliminated_from_llvm;
+        Alcotest.test_case "recursion check against reachability" `Quick
+          test_recursive_nodes_match_reachability;
         Alcotest.test_case "impure single call is inlined" `Quick
           test_single_use_impure_inlined;
         Alcotest.test_case "two calls are not inlined" `Quick
