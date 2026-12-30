@@ -1214,9 +1214,14 @@ let rec owned_in (name : string) (bm : borrow_map) (e : Tir.expr) : bool =
   | Tir.ERecord fields ->
     List.exists (fun (_, a) -> atom_is name a) fields
 
-  | Tir.EUpdate (_, fields) ->
-    (* The base record is a borrow use; new field values being stored are owning *)
-    List.exists (fun (_, a) -> atom_is name a) fields
+  | Tir.EUpdate (base, fields) ->
+    (* The new field values are stored.  The base is only read, but it counts
+       as owned so that a function whose parameter is updated releases it
+       itself: [Drop.update_in_place] then sees the release beside the update
+       and writes the dying record's own cell.  Borrowed, the release is in
+       the caller and every update copies the record. *)
+    (Pass_switch.on "update-in-place" && atom_is name base)
+    || List.exists (fun (_, a) -> atom_is name a) fields
 
   (* ── Calls ────────────────────────────────────────────────────────────── *)
   | Tir.ECallPtr (fn_a, args) ->

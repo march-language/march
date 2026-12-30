@@ -582,7 +582,8 @@ let never_unwinds sym =
   List.exists (fun prefix -> String.starts_with ~prefix sym)
     [ "llvm."; "march_incrc"; "march_decrc"; "march_free"; "march_alloc";
       "march_clo_"; "march_string_lit"; "march_unbox_"; "march_make_float";
-      "march_tco_defer_"; "march_dispatch_"; "march_frame_"; "__drop" ]
+      "march_tco_defer_"; "march_dispatch_"; "march_frame_"; "__drop";
+      Tir_names.update_fn_prefix ]
 
 (* [Some (dst, rest)] when [line] is a call that can be jumped over: [dst] is
    "%r = " or empty, [rest] what follows the word [call]. *)

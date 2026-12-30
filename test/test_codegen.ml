@@ -11209,6 +11209,64 @@ let write_march_source ~name src_text =
   close_out oc;
   (project_root, main_exe, src, tmp)
 
+(* [{ p with .. }] of a record that dies there writes its own cell
+   ([Drop.update_in_place]); the contract checker is the witness.  With the
+   pass off the same program is refused, so an acceptance is not vacuous. *)
+let test_record_update_in_place () =
+  let project_root, main_exe, src, _ = write_march_source ~name:"march_update_in_place"
+      {|mod InPlace do
+  type P = { x : Int, s : String }
+  @[no_alloc]
+  fn bump(p : P) : P do { p with x: p.x + 1 } end
+  fn main() : Unit do
+    let _ = bump({ x: 1, s: "q" })
+    ()
+  end
+end
+|} in
+  let emit env = read_cmd_output (Printf.sprintf "cd %s && %s %s --verify-tir --emit-llvm --opt 2 %s 2>&1"
+      (Filename.quote project_root) env (Filename.quote main_exe) (Filename.quote src)) in
+  let has needle s =
+    let n = String.length needle in
+    let rec go i = i + n <= String.length s && (String.sub s i n = needle || go (i + 1)) in go 0 in
+  let on = emit "" in
+  if has "[no_alloc]" on || has "verifier" on then Alcotest.failf "in-place update refused:\n%s" on;
+  let off = emit "MARCH_DISABLE_PASS=update-in-place" in
+  Alcotest.(check bool) "without the pass the update allocates" true
+    (has "a record update allocates" off)
+
+(* A string match switches on the length and compares short literals inline. *)
+let test_string_match_inline () =
+  let project_root, main_exe, src, _ = write_march_source ~name:"march_string_match"
+      {|mod StrMatch do
+  needs IO.Console
+  needs IO.Process
+  fn key(s : String) : Int do
+    match s do
+      "alpha" -> 1
+      "omega" -> 2
+      _ -> 0
+    end
+  end
+  fn main() : Unit do
+    println(int_to_string(key(String.join(Authority.must(Process.argv()), ""))))
+    ()
+  end
+end
+|} in
+  let out = read_cmd_output (Printf.sprintf "cd %s && %s --emit-llvm --opt 2 %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
+  let ll = Filename.remove_extension src ^ ".ll" in
+  if not (Sys.file_exists ll) then Alcotest.failf "march --emit-llvm wrote no %s\n%s" ll out;
+  let ir = read_file_contents ll in
+  let has needle =
+    let n = String.length needle in
+    let rec go i = i + n <= String.length ir && (String.sub ir i n = needle || go (i + 1)) in go 0 in
+  Alcotest.(check bool) "one switch, two literals of one length" true
+    (has "[ i64 5, label %str_len");
+  (* "alph" as a little-endian i32 *)
+  Alcotest.(check bool) "compared as a constant" true (has ", 1752198241")
+
 let test_browser_unscoped_launch_request () =
   let emit_ir ~target source =
     let project_root, main_exe, src, _ = write_march_source ~name:"march_browser_launch" source in
@@ -25121,6 +25179,10 @@ let codegen_suites =
             test_float_lit_no_wildcard_panics_compiled;
         ] );
       ( "string_literal_codegen", [
+          Alcotest.test_case "record update writes a dying record in place" `Quick
+            test_record_update_in_place;
+          Alcotest.test_case "string match: length switch, inline compares" `Quick
+            test_string_match_inline;
           Alcotest.test_case "compiled string literal as `++` operand does not leak per evaluation" `Quick
             test_string_literal_operand_no_leak_compiled;
           Alcotest.test_case "compiled String module-level let is computed once, not per reference" `Quick

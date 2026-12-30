@@ -952,7 +952,11 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
-- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
+
+- **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
+  whole record every time. `@[no_alloc]` now accepts such an update.
+- **A `match` on string literals is faster.** Compiled code switches on the length and compares the
+  bytes inline, where it called the runtime once per arm.- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
 - **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a
