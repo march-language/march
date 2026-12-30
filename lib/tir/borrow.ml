@@ -1219,8 +1219,13 @@ let rec owned_in (name : string) (bm : borrow_map) (e : Tir.expr) : bool =
        as owned so that a function whose parameter is updated releases it
        itself: [Drop.update_in_place] then sees the release beside the update
        and writes the dying record's own cell.  Borrowed, the release is in
-       the caller and every update copies the record. *)
-    (Pass_switch.on "update-in-place" && atom_is name base)
+       the caller and every update copies the record.
+
+       Not for a base of unknown type (a TVar): its layout is not known, so
+       it is never updated in place, and Perceus releases no TVar parameter,
+       so an owned one would be released by nobody. *)
+    (Pass_switch.on "update-in-place" && atom_is name base
+     && (match Tir_names.atom_ty base with Tir.TVar _ -> false | _ -> true))
     || List.exists (fun (_, a) -> atom_is name a) fields
 
   (* ── Calls ────────────────────────────────────────────────────────────── *)

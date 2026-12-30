@@ -9,7 +9,9 @@ state is updated several times per token.
 `inc_rc` for each heap one, and the release of the base then undid all of that.
 
 - `Borrow.owned_in`: the base of an `EUpdate` is an owning use, so a function that
-  updates its parameter releases it itself.
+  updates its parameter releases it itself. Not when the base's type is unknown (a
+  `TVar`): Perceus releases no `TVar` parameter, so the first version of this leaked
+  the record on every call (`test/native/record_unknown_release_probe.march`).
 - `Drop.update_in_place`: an update followed by the release of its base becomes a
   call of a synthesized `__upd$<record>$$<fields>(base, values)`. That function tests
   the count (acquire load, as `EReuse` does). At 1 it swaps the fields in the cell
