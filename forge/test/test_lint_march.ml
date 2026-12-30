@@ -311,6 +311,203 @@ let actors = {|mod Actors do
 end
 |}
 
+(* A `panic` in each place the rules once did not look; its argument names the
+   place.  [test_every_place] wants every one. *)
+let places = {|mod Places do
+  type Rec = { n : Int }
+  fn lambda(xs : List(Int)) : List(Int) do List.map(xs, fn x -> panic("lambda")) end
+  fn lambda_body(xs : List(Int)) : List(Int) do
+    List.map(xs, fn x ->
+      let y = panic("lambda-let")
+      y)
+  end
+  fn letq(x : Result(Int, String)) : Result(Int, String) do
+    let? y = x
+    let? z = panic("letq-rhs")
+    save(y)
+    panic("letq-rest")
+  end
+  fn letstar(x : Option(Int)) : Option(Int) do
+    let* y = x
+    let* z = panic("letstar-rhs")
+    panic("letstar-rest")
+  end
+  fn cond_(x : Int) : Int do
+    match do
+      panic("cond-test") -> 1
+      x > 1 -> panic("cond-arm")
+      _ -> panic("cond-default")
+    end
+  end
+  fn arm_guard(x : Int) : Int do
+    match x do
+      n when panic("arm-guard") -> n
+      _ -> 0
+    end
+  end
+  fn guarded(x : Int) : Int when panic("fn-guard") do x end
+  fn defaulted(x : Int \\ panic("default")) : Int do x end
+  fn local(x : Int) : Int do
+    fn go(n : Int) : Int do panic("local-fn") end
+    go(x)
+  end
+  fn record(r : Rec) : Rec do { r with n: panic("update") } end
+  fn record2() : Rec do { n: panic("record") } end
+  fn atom() do :ok(panic("atom")) end
+  fn text(s : String) : String do "a ${panic("text")} b" end
+  fn sigil(s : String) do ~H"<p>${panic("sigil")}</p>" end
+  fn check() : Unit do assert panic("assert") end
+  fn debug() : Int do dbg(panic("dbg")) end
+  fn in_panic() : Int do panic(panic("argument")) end
+  fn restricted() : Int do restrict () do panic("restrict") end end
+  fn message(p) do send(p, panic("send")) end
+  fn start() do spawn(Child, panic("spawn")) end
+  fn piped(x : Int) : Int do x |> f(panic("pipe")) end
+  let top = panic("top-let")
+  interface Shape(a) do
+    fn area : a -> Int do fn x -> panic("interface") end
+  end
+  impl Shape(Int) do
+    fn area(x) do panic("impl") end
+  end
+  actor Child do
+    state { n : Int }
+    init(n : Int) { n: panic("actor-init") }
+    on Inc() do panic("handler") end
+    on_stop do panic("on-stop") end
+  end
+  pfn save(x : Int) : Result(Int, String) do Ok(x) end
+  pfn f(x : Int, y : Int) : Int do x + y end
+  setup do panic("IN-TEST") end
+  describe "group" do
+    test "t" do
+      panic("IN-TEST")
+    end
+  end
+end
+|}
+
+(* The other rules in those places. *)
+let deeper = {|mod Deeper do
+  pfn save(x : Int) : Result(Int, String) do Ok(x) end
+  pfn boom() : Never do panic("x") end
+  fn after_letq(x : Int) : Result(Int, String) do
+    let? y = save(x)
+    save(y)
+    boom()
+    Ok(y)
+  end
+  fn in_lambda(xs : List(Int)) : List(Int) do
+    List.map(xs, fn x ->
+      let b = !(x == 1 && x == 2)
+      let c = b == true
+      x)
+  end
+  fn in_cond(x : Int) : Int do
+    match do
+      x > 1 ->
+        save(x)
+        boom()
+        1
+      _ -> 2
+    end
+  end
+  fn arms(x : Int) : Result(Int, String) do
+    match x do
+      1 ->
+        let? a = save(1)
+        let? b = save(2)
+        let? c = save(3)
+        Ok(a + b + c)
+      2 ->
+        let? a = save(1)
+        let? b = save(2)
+        let? c = save(3)
+        let? d = save(4)
+        Ok(a + b + c + d)
+      _ ->
+        match do
+          x > 3 -> Ok(1)
+          _ -> Ok(2)
+        end
+    end
+  end
+  pfn only_in_default() : Int do 1 end
+  interface Area(a) do
+    fn area : a -> Int do fn x -> only_in_default() end
+  end
+  test "t" do
+    save(1)
+    assert(true == true)
+  end
+end
+|}
+
+let patterns = {|mod Patterns do
+  type Wrapper = Wrapper(Int)
+  type Two = One(Int) | Other
+  always_linear type Held = Held(Int)
+  mod Inner do
+    type Pair = Pair(Int, Int)
+    type Ok2 = Left2(Int) | Right2(Int)
+    let (Some(deep)) = Some(1)
+  end
+  let (Some(top)) = Some(1)
+  let (fine, _) = (1, 2)
+  fn bad(a, b, c, d) do
+    let (Some(x)) = a
+    let (None) = a
+    let (Ok(y)) = b
+    let (Err(z)) = b
+    let [p, q] = c
+    let [] = c
+    let (Cons(h, _)) = c
+    let (One(o)) = d
+    let (Left2(l)) = d
+    let (Some(n), _) = (a, b)
+    let (1, m) = (a, b)
+    let ("s", m2) = (a, b)
+    let (:tag, m3) = (a, b)
+    let (Wrapper(Some(w))) = d
+    let { n: Some(r) } = d
+    let ((Some(s) as whole), _) = (a, b)
+    let (Patterns.One(v)) = d
+    x
+  end
+  fn good(a, b) do
+    let x = a
+    let _ = a
+    let (Wrapper(w)) = a
+    let (Held(h)) = a
+    let (Pair(p, q)) = a
+    let (Elsewhere(e)) = a
+    let { n: n } = a
+    let (Wrapper(i), (j, _)) = (a, b)
+    x
+  end
+  fn more(a) do
+    let? (Some(x)) = a
+    let? y = a
+    Ok(x)
+  end
+  fn star(a) do
+    let* (Some(x)) = a
+    let* y = a
+    Some(x)
+  end
+end
+|}
+
+let untyped = {|mod Untyped do
+  actor Loose do
+    state { bare : a, listed : List(b), arrow : Int -> c, pair : (Int, d), fields : { x : e }, narrow : { v : f | v == v }, linear held : g,
+            fine : Int, fine2 : Map(String, List(Int)), fine3 : { x : Int } }
+    init { bare: 1 }
+    on Inc() do state end
+  end
+end
+|}
+
 let broken =
   [ ("lib/broken.march", "mod Broken do\n  fn f(x) do x +\nend\n"); ("lib/stuck.march", "mod S do\n  fn f() do 1 ) 2 end\nend\n");
     ("lib/string.march", "mod T do\n  fn f() do \"abc end\nend\n"); ("lib/empty.march", ""); ("lib/semi.march", "mod U do\n  fn f() do 1; 2 end\nend\n") ]
@@ -318,6 +515,7 @@ let broken =
 let all_rules =
   [ ("lib/naming.march", naming); ("lib/style.march", style); ("lib/sub/safety.march", safety); ("lib/dead.march", dead);
     ("lib/a.march", actors); ("lib/a/actors.march", actors);
+    ("lib/places.march", places); ("lib/deeper.march", deeper); ("lib/patterns.march", patterns); ("lib/untyped.march", untyped);
     (* The same panics where they are allowed. *)
     ("test/safety.march", safety); ("lib/x_test.march", safety); ("lib/main.march", safety); ("lib/tests/p.march", safety);
     ("lib/notes.txt", "not March\n"); ("other/skipped.march", naming) ]
@@ -344,9 +542,7 @@ let test_every_rule () =
   let _, out, _ = compare_on "every rule" dir in
   List.iter
     (fun (rule, _) ->
-      (* The parser refuses what these two look for: a state field without a
-         type, and `let Some(x) = e`. *)
-      if not (List.mem rule [ "actors/annotate-state-fields"; "safety/partial-let-pattern" ]) && not (contains out ("[" ^ rule ^ "]")) then Alcotest.failf "no finding of %s" rule)
+      if not (contains out ("[" ^ rule ^ "]")) then Alcotest.failf "no finding of %s" rule)
     March_lint.Lint.default_rules;
   let line path n rest = Printf.sprintf "%s/%s:%d:%s" dir path n rest in
   List.iter
@@ -370,6 +566,47 @@ let test_every_rule () =
   List.iter
     (fun path -> if contains out (path ^ ":4:26: warning [safety/no-panic-in-lib]") then Alcotest.failf "a panic was reported in %s" path)
     [ "test/safety.march"; "lib/x_test.march"; "lib/main.march"; "lib/tests/p.march" ]
+
+(* The lines of [src] that [out] reports for [rule]. *)
+let lines_of out file rule =
+  List.filter_map
+    (fun l ->
+      if contains l ("/" ^ file ^ ":") && contains l ("[" ^ rule ^ "]") then
+        let after = String.length (List.hd (String.split_on_char ':' l)) + 1 in
+        Scanf.sscanf (String.sub l after (String.length l - after)) "%d" Option.some
+      else None)
+    (String.split_on_char '\n' out)
+
+(* The lines of [text] with their numbers. *)
+let numbered text = List.mapi (fun i l -> (i + 1, l)) (String.split_on_char '\n' text)
+
+let test_every_place () =
+  let dir = project "places" [ ("lib/places.march", places); ("lib/deeper.march", deeper); ("lib/patterns.march", patterns); ("lib/untyped.march", untyped) ] in
+  let _, out, _ = compare_on "every place" dir in
+  let lines pred text = List.filter_map (fun (i, l) -> if pred l then Some i else None) (numbered text) in
+  let check_lines what expected got = Alcotest.(check (list int)) what expected (List.sort_uniq compare got) in
+  check_lines "a panic is found wherever it is, but not in a test"
+    (lines (fun l -> contains l "panic(" && not (contains l "IN-TEST")) places)
+    (lines_of out "places.march" "safety/no-panic-in-lib");
+  let deeper_lines rule = lines_of out "deeper.march" rule in
+  check_lines "discarded results" [ 6; 19; 50 ] (deeper_lines "safety/discard-result");
+  check_lines "unreachable code" [ 8; 21 ] (deeper_lines "dead-code/unreachable-after-diverge");
+  check_lines "De Morgan in a lambda" [ 12 ] (deeper_lines "style/de-morgan");
+  check_lines "a literal compared in a lambda and a test" [ 13; 51 ] (deeper_lines "style/no-boolean-literal-compare");
+  check_lines "complex arms" [ 33; 39 ] (deeper_lines "style/extract-arm-branches");
+  check_lines "a function used in an interface's default" [] (deeper_lines "dead-code/unused-private-fn");
+  let bad = lines (fun l -> contains l "let (Some(" || contains l "let? (Some(" || contains l "let* (Some(") patterns in
+  let from = 1 + List.hd (lines (fun l -> contains l "fn bad") patterns) in
+  check_lines "partial patterns"
+    (List.sort_uniq compare (bad @ List.init 17 (fun i -> from + i)))
+    (lines_of out "patterns.march" "safety/partial-let-pattern");
+  let fields = List.filter (fun l -> contains l "[actors/annotate-state-fields]") (String.split_on_char '\n' out) in
+  List.iter
+    (fun (field, var) ->
+      if not (List.exists (fun l -> contains l (Printf.sprintf "`%s` is not given: `%s` is" field var)) fields) then
+        Alcotest.failf "no finding for the field %s in:\n%s" field (String.concat "\n" fields))
+    [ ("bare", "a"); ("listed", "b"); ("arrow", "c"); ("pair", "d"); ("fields", "e"); ("narrow", "f"); ("held", "g") ];
+  Alcotest.(check int) "fields without a type" 7 (List.length fields)
 
 let test_configurations () =
   let files = List.filter (fun (p, _) -> not (List.mem_assoc p broken)) all_rules in
@@ -433,6 +670,7 @@ let () =
   Alcotest.run "forge lint in March"
     [ ( "lint",
         [ Alcotest.test_case "every rule gives the same findings, and the expected ones" `Slow test_every_rule;
+          Alcotest.test_case "every place code can stand" `Slow test_every_place;
           Alcotest.test_case "configurations and options" `Slow test_configurations;
           Alcotest.test_case "project shapes" `Slow test_projects;
           Alcotest.test_case "a toolchain without `march lint-types`" `Slow test_old_toolchain;

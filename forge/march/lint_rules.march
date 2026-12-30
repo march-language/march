@@ -196,6 +196,58 @@ mod ForgeLintRules do
     end
   end
 
+  pfn arm_exprs(a : AstBranch) : List(AstExpr) do
+    match a.branch_guard do
+      Some(g) -> [g, a.branch_body]
+      None -> [a.branch_body]
+    end
+  end
+
+  -- The expressions directly inside one, in source order.  Every walk below
+  -- goes through this function.  It has no `_` arm on purpose: the rules used
+  -- to end in one, and so never looked inside a lambda, after a `let?`, or in
+  -- a `match do`.
+  pfn children(e : AstExpr) : List(AstExpr) do
+    match e do
+      ELit(_, _) -> Nil
+      EVar(_) -> Nil
+      EHole(_, _) -> Nil
+      EResultRef(_) -> Nil
+      EDbg(None, _) -> Nil
+      EDbg(Some(x), _) -> [x]
+      EApp(f, args, _) -> Cons(f, args)
+      ECon(_, es, _) -> es
+      EAtom(_, es, _) -> es
+      ETuple(es, _) -> es
+      EBlock(es, _) -> es
+      ELam(_, body, _) -> [body]
+      ELetFn(_, _, _, body, _) -> [body]
+      ELet(b, _) -> [b.bind_expr]
+      EMatch(s, arms, _) -> Cons(s, List.flat_map(arms, fn a -> arm_exprs(a)))
+      ECond(arms, _) -> List.flat_map(arms, fn arm -> match arm do (c, x) -> [c, x] end)
+      EIf(c, t, f, _) -> [c, t, f]
+      ERestrict(es, b, _) -> List.append(es, [b])
+      EMock(es, h, b, _) -> List.append(es, [h, b])
+      ERecord(fs, _) -> field_exprs(fs)
+      ERecordUpdate(b, fs, _) -> Cons(b, field_exprs(fs))
+      EPipe(a, b, _) -> [a, b]
+      ESend(a, b, _) -> [a, b]
+      ELetQ(_, a, b, _) -> [a, b]
+      ELetStar(_, a, b, _) -> [a, b]
+      EField(x, _, _) -> [x]
+      EAnnot(x, _, _) -> [x]
+      ESpawn(x, _) -> [x]
+      EAssert(x, _) -> [x]
+      ESigil(_, x, _) -> [x]
+      ERefineMsg(x, _, _) -> [x]
+      EProof(p, _) -> MarchAst.proof_children(p)
+    end
+  end
+
+  pfn field_exprs(fs : List((AstName, AstExpr))) : List(AstExpr) do
+    List.map(fs, fn f -> match f do (_, x) -> x end)
+  end
+
   -- (`let`s, whether there is a branch) in the blocks of an arm's body.
   @[no_warn_recursion]
   pfn weigh(e : AstExpr, seen : (Int, Bool)) : (Int, Bool) do
@@ -203,9 +255,12 @@ mod ForgeLintRules do
       (lets, branches) ->
         match e do
           EMatch(_, _, _) -> (lets, true)
+          ECond(_, _) -> (lets, true)
           EIf(_, _, EBlock(_, _), _) -> (lets, true)
           EIf(_, _, EIf(_, _, _, _), _) -> (lets, true)
           ELet(_, _) -> (lets + 1, branches)
+          ELetQ(_, _, rest, _) -> weigh(rest, (lets + 1, branches))
+          ELetStar(_, _, rest, _) -> weigh(rest, (lets + 1, branches))
           EBlock(es, _) -> List.fold_left(es, seen, fn (s, x) -> weigh(x, s))
           _ -> seen
         end
@@ -245,70 +300,13 @@ mod ForgeLintRules do
   pfn names_in(e : AstExpr, acc : List(String)) : List(String) do
     match e do
       EVar(n) -> Cons(n.txt, acc)
-      EApp(f, args, _) -> names_all(args, names_in(f, acc))
-      ECon(_, args, _) -> names_all(args, acc)
-      ELam(_, body, _) -> names_in(body, acc)
-      EBlock(es, _) -> names_all(es, acc)
-      ELet(b, _) -> names_in(b.bind_expr, acc)
-      EMatch(s, arms, _) -> names_arms(arms, names_in(s, acc))
-      EIf(c, t, f, _) -> names_in(f, names_in(t, names_in(c, acc)))
-      ERestrict(es, b, _) -> names_in(b, names_all(es, acc))
-      EMock(es, h, b, _) -> names_in(b, names_in(h, names_all(es, acc)))
-      ECond(arms, _) -> names_cond(arms, acc)
-      EPipe(l, r, _) -> names_in(r, names_in(l, acc))
-      ETuple(es, _) -> names_all(es, acc)
-      ERecord(fs, _) -> names_fields(fs, acc)
-      ERecordUpdate(b, fs, _) -> names_fields(fs, names_in(b, acc))
       EField(inner, n, _) ->
         match module_path(inner) do
           Some(p) -> Cons(p ++ "." ++ n.txt, acc)
           None -> names_in(inner, acc)
         end
-      EAnnot(x, _, _) -> names_in(x, acc)
-      EAtom(_, args, _) -> names_all(args, acc)
-      ESend(a, b, _) -> names_in(b, names_in(a, acc))
       ESpawn(x, _) -> names_in(x, Cons("spawn", acc))
-      EDbg(Some(x), _) -> names_in(x, acc)
-      ELetFn(_, _, _, body, _) -> names_in(body, acc)
-      ELetQ(_, r, c, _) -> names_in(c, names_in(r, acc))
-      ELetStar(_, r, c, _) -> names_in(c, names_in(r, acc))
-      EAssert(x, _) -> names_in(x, acc)
-      EProof(p, _) -> names_all(MarchAst.proof_children(p), acc)
-      ESigil(_, x, _) -> names_in(x, acc)
-      ERefineMsg(x, _, _) -> names_in(x, acc)
-      ELit(_, _) -> acc
-      EHole(_, _) -> acc
-      EResultRef(_) -> acc
-      EDbg(None, _) -> acc
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn names_arms(arms : List(AstBranch), acc : List(String)) : List(String) do
-    match arms do
-      Nil -> acc
-      Cons(a, rest) ->
-        let guarded = match a.branch_guard do
-          Some(g) -> names_in(g, acc)
-          None -> acc
-        end
-        names_arms(rest, names_in(a.branch_body, guarded))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn names_cond(arms : List((AstExpr, AstExpr)), acc : List(String)) : List(String) do
-    match arms do
-      Nil -> acc
-      Cons((c, e), rest) -> names_cond(rest, names_in(e, names_in(c, acc)))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn names_fields(fs : List((AstName, AstExpr)), acc : List(String)) : List(String) do
-    match fs do
-      Nil -> acc
-      Cons((_, e), rest) -> names_fields(rest, names_in(e, acc))
+      _ -> names_all(children(e), acc)
     end
   end
 
@@ -328,6 +326,64 @@ mod ForgeLintRules do
 
   pfn fn_exprs(f : AstFnDef) : List(AstExpr) do
     List.flat_map(f.fn_clauses, fn c -> clause_exprs(c))
+  end
+
+  pfn some_exprs(e : Option(AstExpr)) : List(AstExpr) do
+    match e do
+      Some(x) -> [x]
+      None -> Nil
+    end
+  end
+
+  pfn actor_exprs(a : AstActorDef) : List(AstExpr) do
+    let children_args = match a.actor_supervise do
+      Some(sc) -> List.flat_map(sc.sc_fields, fn f -> f.sf_init_args)
+      None -> Nil
+    end
+    let bodies = List.map(MarchAst.actor_body_handlers(a), fn h -> h.ah_body)
+    let migrate = match a.actor_migrate do
+      Some((_, e)) -> [e]
+      None -> Nil
+    end
+    List.append(children_args, Cons(a.actor_init, List.append(bodies, migrate)))
+  end
+
+  -- Every expression the declarations run, in source order, and whether it is
+  -- part of a test.
+  @[no_warn_recursion]
+  pfn code_of(decls : List(AstDecl), test : Bool) : List((Bool, AstExpr)) do
+    List.flat_map(decls, fn d -> code_in(d, test))
+  end
+
+  @[no_warn_recursion]
+  pfn code_in(d : AstDecl, test : Bool) : List((Bool, AstExpr)) do
+    let mark = fn es -> List.map(es, fn e -> (test, e))
+    match d do
+      DFn(f, _) -> mark(fn_exprs(f))
+      DLet(_, b, _) -> mark([b.bind_expr])
+      DMod(_, _, inner, _) -> code_of(inner, test)
+      DDescribe(_, inner, _) -> code_of(inner, test)
+      DActor(_, _, a, _) -> mark(actor_exprs(a))
+      DInterface(i, _) -> mark(List.flat_map(i.iface_methods, fn m -> some_exprs(m.md_default)))
+      DImpl(i, _) -> mark(List.flat_map(i.impl_methods, fn m -> match m do (_, f) -> fn_exprs(f) end))
+      DApp(a, _) -> mark(Cons(a.app_body, List.append(some_exprs(a.app_on_start), some_exprs(a.app_on_stop))))
+      DTest(t, _) -> [(true, t.test_body)]
+      DSetup(e, _) -> [(true, e)]
+      DSetupAll(e, _) -> [(true, e)]
+      DType(_, _, _, _, _) -> Nil
+      DAlwaysLinearType(_, _, _, _, _, _) -> Nil
+      DTransitions(_, _, _) -> Nil
+      DProtocol(_, _, _) -> Nil
+      DSig(_, _, _) -> Nil
+      DExtern(_, _) -> Nil
+      DUse(_, _) -> Nil
+      DAlias(_, _) -> Nil
+      DNeeds(_, _) -> Nil
+      DProofCap(_, _, _) -> Nil
+      DOpts(_, _) -> Nil
+      DDeriving(_, _, _) -> Nil
+      DSatisfy(_, _, _) -> Nil
+    end
   end
 
   -- The function a collected name could be: the last part of a qualified one.
@@ -384,26 +440,6 @@ mod ForgeLintRules do
     end
   end
 
-  -- ── Walking ───────────────────────────────────────────────────────────
-
-  -- The bodies the expression rules look at: functions and actor handlers,
-  -- in nested modules too.
-  @[no_warn_recursion]
-  pfn over_bodies(decls : List(AstDecl), acc : List(FlFinding), on_fn : List(FlFinding) -> AstFnDef -> List(FlFinding),
-                  on_body : List(FlFinding) -> AstExpr -> List(FlFinding)) : List(FlFinding) do
-    match decls do
-      Nil -> acc
-      Cons(d, rest) ->
-        let acc1 = match d do
-          DFn(f, _) -> List.fold_left(f.fn_clauses, on_fn(acc, f), fn (found, c) -> on_body(found, c.fc_body))
-          DMod(_, _, inner, _) -> over_bodies(inner, acc, on_fn, on_body)
-          DActor(_, _, def, _) -> List.fold_left(MarchAst.actor_body_handlers(def), acc, fn (found, h) -> on_body(found, h.ah_body))
-          _ -> acc
-        end
-        over_bodies(rest, acc1, on_fn, on_body)
-    end
-  end
-
   -- ── Style ─────────────────────────────────────────────────────────────
 
   pfn style_fn(ctx : FlCtx, acc : List(FlFinding), f : AstFnDef) : List(FlFinding) do
@@ -416,6 +452,16 @@ mod ForgeLintRules do
         emit_if(Option.is_none(f.fn_ret_ty), ctx, acc1, name.span, "style/annotate-public-fns",
                 "public function `" ++ name.txt ++ "` has no return type annotation")
     end
+  end
+
+  @[no_warn_recursion]
+  pfn style_fns(ctx : FlCtx, acc : List(FlFinding), decls : List(AstDecl)) : List(FlFinding) do
+    List.fold_left(decls, acc, fn (found, d) ->
+      match d do
+        DFn(f, _) -> style_fn(ctx, found, f)
+        DMod(_, _, inner, _) -> style_fns(ctx, found, inner)
+        _ -> found
+      end)
   end
 
   pfn is_logic(op : String) : Bool do op == "&&" || op == "||" end
@@ -454,37 +500,29 @@ mod ForgeLintRules do
     end
   end
 
-  @[no_warn_recursion]
-  pfn style_all(ctx : FlCtx, es : List(AstExpr), acc : List(FlFinding)) : List(FlFinding) do
-    match es do
-      Nil -> acc
-      Cons(e, rest) -> style_all(ctx, rest, style(ctx, acc, e))
-    end
+  pfn style_arms(ctx : FlCtx, arms : List(AstBranch), acc : List(FlFinding)) : List(FlFinding) do
+    List.fold_left(arms, acc, fn (found, a) ->
+      emit_if(is_complex(a.branch_body), ctx, found, span_of(a.branch_body), "style/extract-arm-branches",
+              "match arm has complex body; extract logic to a private multi-head function"))
   end
 
   @[no_warn_recursion]
-  pfn style_arms(ctx : FlCtx, arms : List(AstBranch), acc : List(FlFinding)) : List(FlFinding) do
-    match arms do
-      Nil -> acc
-      Cons(a, rest) ->
-        let acc1 = emit_if(is_complex(a.branch_body), ctx, acc, span_of(a.branch_body), "style/extract-arm-branches",
-                           "match arm has complex body; extract logic to a private multi-head function")
-        style_arms(ctx, rest, style(ctx, acc1, a.branch_body))
-    end
+  pfn style_all(ctx : FlCtx, es : List(AstExpr), acc : List(FlFinding)) : List(FlFinding) do
+    List.fold_left(es, acc, fn (found, e) -> style(ctx, found, e))
   end
 
   @[no_warn_recursion]
   pfn style(ctx : FlCtx, acc : List(FlFinding), e : AstExpr) : List(FlFinding) do
     match e do
-      EIf(c, t, f, sp) ->
+      EIf(_, _, f, sp) ->
         let chained = match f do
           EIf(_, _, _, _) -> true
           _ -> false
         end
         let acc1 = emit_if(chained, ctx, acc, sp, "style/prefer-match",
                            "prefer `match` over if/else-if chain with two or more branches")
-        style(ctx, style(ctx, style(ctx, acc1, c), t), f)
-      EMatch(s, arms, _) -> style_arms(ctx, arms, style(ctx, acc, s))
+        style_all(ctx, children(e), acc1)
+      EMatch(_, arms, _) -> style_all(ctx, children(e), style_arms(ctx, arms, acc))
       EApp(f, args, sp) ->
         let acc1 = emit_if(app_depth(e) >= 3, ctx, acc, sp, "style/prefer-pipe",
                            "three or more nested function calls; prefer pipeline style with |>")
@@ -500,13 +538,7 @@ mod ForgeLintRules do
         end
         if is_chain(e) do style_all(ctx, operands_before(e, Nil), acc3)
         else style_all(ctx, args, style(ctx, acc3, f)) end
-      EBlock(es, _) -> style_all(ctx, es, acc)
-      ELet(b, _) -> style(ctx, acc, b.bind_expr)
-      EPipe(l, r, _) -> style(ctx, style(ctx, acc, l), r)
-      ETuple(es, _) -> style_all(ctx, es, acc)
-      EField(x, _, _) -> style(ctx, acc, x)
-      ECon(_, args, _) -> style_all(ctx, args, acc)
-      _ -> acc
+      _ -> style_all(ctx, children(e), acc)
     end
   end
 
@@ -520,41 +552,80 @@ mod ForgeLintRules do
       && base != "main.march"
   end
 
-  pfn is_partial(p : AstPattern) : Bool do
+  -- The constructors a file declares: `true` for the only one of its type.
+  @[no_warn_recursion]
+  pfn declared(decls : List(AstDecl), acc : Map(String, Bool)) : Map(String, Bool) do
+    List.fold_left(decls, acc, fn (known, d) ->
+      match d do
+        DType(_, _, _, def, _) -> declared_in(def, known)
+        DAlwaysLinearType(_, _, _, _, def, _) -> declared_in(def, known)
+        DMod(_, _, inner, _) -> declared(inner, known)
+        _ -> known
+      end)
+  end
+
+  pfn declared_in(def : AstTypeDef, acc : Map(String, Bool)) : Map(String, Bool) do
+    match def do
+      TDVariant(vs) ->
+        let alone = List.length(vs) == 1
+        List.fold_left(vs, acc, fn (known, v) ->
+          let name = v.var_name.txt
+          let before = Option.unwrap_or(Map.get(known, name, Map.str_cmp), false)
+          Map.insert(known, name, before || alone, Map.str_cmp))
+      _ -> acc
+    end
+  end
+
+  -- Whether some value of the pattern's type does not match it.  A constructor
+  -- from another file is taken to match: its type is not known here.
+  @[no_warn_recursion]
+  pfn is_partial(sole : Map(String, Bool), p : AstPattern) : Bool do
     match p do
-      PatCon(n, _) -> n.txt == "Some" || n.txt == "Ok" || n.txt == "Err"
-      _ -> false
+      PatWild(_) -> false
+      PatVar(_) -> false
+      PatOr(_, _) -> false
+      PatLit(_, _) -> true
+      PatAtom(_, _, _) -> true
+      PatCon(n, args) ->
+        let name = unqualified(n.txt)
+        let several = match Map.get(sole, name, Map.str_cmp) do
+          Some(alone) -> !alone
+          None -> List.any(["Some", "None", "Ok", "Err", "Cons", "Nil"], fn c -> c == name)
+        end
+        several || List.any(args, fn a -> is_partial(sole, a))
+      PatTuple(ps, _) -> List.any(ps, fn a -> is_partial(sole, a))
+      PatRecord(fs, _) -> List.any(fs, fn f -> match f do (_, a) -> is_partial(sole, a) end)
+      PatAs(a, _, _) -> is_partial(sole, a)
     end
   end
 
-  @[no_warn_recursion]
-  pfn safety_all(ctx : FlCtx, lib : Bool, es : List(AstExpr), acc : List(FlFinding)) : List(FlFinding) do
-    match es do
-      Nil -> acc
-      Cons(e, rest) -> safety_all(ctx, lib, rest, safety(ctx, lib, acc, e))
-    end
+  pfn check_pat(ctx : FlCtx, sole : Map(String, Bool), acc : List(FlFinding), p : AstPattern, sp : AstSpan) : List(FlFinding) do
+    emit_if(is_partial(sole, p), ctx, acc, sp, "safety/partial-let-pattern",
+            "partial let pattern will panic if value doesn't match; use match instead")
   end
 
   @[no_warn_recursion]
-  pfn safety_block(ctx : FlCtx, lib : Bool, es : List(AstExpr), acc : List(FlFinding)) : List(FlFinding) do
+  pfn top_lets(ctx : FlCtx, sole : Map(String, Bool), acc : List(FlFinding), decls : List(AstDecl)) : List(FlFinding) do
+    List.fold_left(decls, acc, fn (found, d) ->
+      match d do
+        DLet(_, b, sp) -> check_pat(ctx, sole, found, b.bind_pat, sp)
+        DMod(_, _, inner, _) -> top_lets(ctx, sole, found, inner)
+        DDescribe(_, inner, _) -> top_lets(ctx, sole, found, inner)
+        _ -> found
+      end)
+  end
+
+  @[no_warn_recursion]
+  pfn discarded(ctx : FlCtx, es : List(AstExpr), acc : List(FlFinding)) : List(FlFinding) do
     match es do
       Nil -> acc
       Cons(e, rest) ->
-        let discarded = match e do
+        let yes = match e do
           EApp(_, _, _) -> !List.is_empty(rest) && type_of(ctx, e) == "result"
           _ -> false
         end
-        let acc1 = emit_if(discarded, ctx, acc, span_of(e), "safety/discard-result",
-                           "Result value discarded; bind it, propagate with ?, or match both arms")
-        safety_block(ctx, lib, rest, safety(ctx, lib, acc1, e))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn safety_arms(ctx : FlCtx, lib : Bool, arms : List(AstBranch), acc : List(FlFinding)) : List(FlFinding) do
-    match arms do
-      Nil -> acc
-      Cons(a, rest) -> safety_arms(ctx, lib, rest, safety(ctx, lib, acc, a.branch_body))
+        discarded(ctx, rest, emit_if(yes, ctx, acc, span_of(e), "safety/discard-result",
+                                     "Result value discarded; bind it, propagate with ?, or match both arms"))
     end
   end
 
@@ -566,128 +637,73 @@ mod ForgeLintRules do
   end
 
   @[no_warn_recursion]
-  pfn safety(ctx : FlCtx, lib : Bool, acc : List(FlFinding), e : AstExpr) : List(FlFinding) do
-    match e do
-      EBlock(es, _) -> safety_block(ctx, lib, es, acc)
-      ELet(b, sp) ->
-        let acc1 = emit_if(is_partial(b.bind_pat), ctx, acc, sp, "safety/partial-let-pattern",
-                           "partial let pattern will panic if value doesn't match; use match instead")
-        safety(ctx, lib, acc1, b.bind_expr)
-      EApp(f, args, sp) ->
-        if is_panic(f) do
-          emit_if(lib, ctx, acc, sp, "safety/no-panic-in-lib", "panic in library code; return Result or Option instead")
-        else safety_all(ctx, lib, args, safety(ctx, lib, acc, f)) end
-      EMatch(s, arms, _) -> safety_arms(ctx, lib, arms, safety(ctx, lib, acc, s))
-      EIf(c, t, f, _) -> safety(ctx, lib, safety(ctx, lib, safety(ctx, lib, acc, c), t), f)
-      ERestrict(es, b, _) -> safety(ctx, lib, safety_all(ctx, lib, es, acc), b)
-      EMock(es, h, b, _) -> safety(ctx, lib, safety(ctx, lib, safety_all(ctx, lib, es, acc), h), b)
-      EPipe(l, r, _) -> safety(ctx, lib, safety(ctx, lib, acc, l), r)
-      ETuple(es, _) -> safety_all(ctx, lib, es, acc)
-      EField(x, _, _) -> safety(ctx, lib, acc, x)
-      ECon(_, args, _) -> safety_all(ctx, lib, args, acc)
+  pfn safety(ctx : FlCtx, sole : Map(String, Bool), lib : Bool, acc : List(FlFinding), e : AstExpr) : List(FlFinding) do
+    let acc1 = match e do
+      EBlock(es, _) -> discarded(ctx, es, acc)
+      ELet(b, sp) -> check_pat(ctx, sole, acc, b.bind_pat, sp)
+      ELetQ(p, _, _, sp) -> check_pat(ctx, sole, acc, p, sp)
+      ELetStar(p, _, _, sp) -> check_pat(ctx, sole, acc, p, sp)
+      EApp(f, _, sp) ->
+        emit_if(lib && is_panic(f), ctx, acc, sp, "safety/no-panic-in-lib", "panic in library code; return Result or Option instead")
       _ -> acc
     end
+    List.fold_left(children(e), acc1, fn (found, x) -> safety(ctx, sole, lib, found, x))
   end
 
   -- ── Dead code ─────────────────────────────────────────────────────────
 
   @[no_warn_recursion]
-  pfn dead_all(ctx : FlCtx, es : List(AstExpr), acc : List(FlFinding)) : List(FlFinding) do
-    match es do
-      Nil -> acc
-      Cons(e, rest) -> dead_all(ctx, rest, dead(ctx, acc, e))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn dead_block(ctx : FlCtx, es : List(AstExpr), diverged : Bool, acc : List(FlFinding)) : List(FlFinding) do
+  pfn after_diverge(ctx : FlCtx, es : List(AstExpr), diverged : Bool, acc : List(FlFinding)) : List(FlFinding) do
     match es do
       Nil -> acc
       Cons(e, rest) ->
         let acc1 = emit_if(diverged, ctx, acc, span_of(e), "dead-code/unreachable-after-diverge",
                            "unreachable code after diverging call")
-        dead_block(ctx, rest, diverged || type_of(ctx, e) == "never", dead(ctx, acc1, e))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn dead_arms(ctx : FlCtx, arms : List(AstBranch), acc : List(FlFinding)) : List(FlFinding) do
-    match arms do
-      Nil -> acc
-      Cons(a, rest) -> dead_arms(ctx, rest, dead(ctx, acc, a.branch_body))
+        after_diverge(ctx, rest, diverged || type_of(ctx, e) == "never", acc1)
     end
   end
 
   @[no_warn_recursion]
   pfn dead(ctx : FlCtx, acc : List(FlFinding), e : AstExpr) : List(FlFinding) do
-    match e do
-      EBlock(es, _) -> dead_block(ctx, es, false, acc)
-      ELet(b, _) -> dead(ctx, acc, b.bind_expr)
-      EApp(f, args, _) -> dead_all(ctx, args, dead(ctx, acc, f))
-      EMatch(s, arms, _) -> dead_arms(ctx, arms, dead(ctx, acc, s))
-      EIf(c, t, f, _) -> dead(ctx, dead(ctx, dead(ctx, acc, c), t), f)
-      ERestrict(es, b, _) -> dead(ctx, dead_all(ctx, es, acc), b)
-      EMock(es, h, b, _) -> dead(ctx, dead(ctx, dead_all(ctx, es, acc), h), b)
-      EPipe(l, r, _) -> dead(ctx, dead(ctx, acc, l), r)
-      ETuple(es, _) -> dead_all(ctx, es, acc)
-      EField(x, _, _) -> dead(ctx, acc, x)
-      ECon(_, args, _) -> dead_all(ctx, args, acc)
+    let acc1 = match e do
+      EBlock(es, _) -> after_diverge(ctx, es, false, acc)
       _ -> acc
     end
+    List.fold_left(children(e), acc1, fn (found, x) -> dead(ctx, found, x))
   end
 
   -- What the unused-function rule collects: each private function (its name,
   -- where it is declared), the expressions run from outside, and what each
   -- function's clauses evaluate, by name.
-  type FlCalls = { privates : Map(String, AstSpan), roots : List(AstExpr), bodies : Map(String, List(AstExpr)),
-                   found : List(FlFinding) }
+  type FlCalls = { privates : Map(String, AstSpan), roots : List(AstExpr), bodies : Map(String, List(AstExpr)) }
 
   pfn rooted(c : FlCalls, es : List(AstExpr)) : FlCalls do
     { c with roots: List.append(es, c.roots) }
   end
 
-  pfn some_exprs(e : Option(AstExpr)) : List(AstExpr) do
-    match e do
-      Some(x) -> [x]
-      None -> Nil
-    end
-  end
-
-  pfn add_fn(ctx : FlCtx, c : FlCalls, f : AstFnDef) : FlCalls do
+  pfn add_fn(c : FlCalls, f : AstFnDef) : FlCalls do
     let name = f.fn_name.txt
     let exprs = fn_exprs(f)
     let known = match Map.get(c.bodies, name, Map.str_cmp) do
       Some(es) -> es
       None -> Nil
     end
-    let found = List.fold_left(f.fn_clauses, c.found, fn (acc, cl) -> dead(ctx, acc, cl.fc_body))
     let bodies = Map.insert(c.bodies, name, List.append(exprs, known), Map.str_cmp)
     match f.fn_vis do
-      Private -> { privates: Map.insert(c.privates, name, f.fn_name.span, Map.str_cmp), roots: c.roots, bodies: bodies, found: found }
-      Public -> { privates: c.privates, roots: List.append(exprs, c.roots), bodies: bodies, found: found }
+      Private -> { privates: Map.insert(c.privates, name, f.fn_name.span, Map.str_cmp), roots: c.roots, bodies: bodies }
+      Public -> { privates: c.privates, roots: List.append(exprs, c.roots), bodies: bodies }
     end
   end
 
   @[no_warn_recursion]
-  pfn collect(ctx : FlCtx, decls : List(AstDecl), c : FlCalls) : FlCalls do
-    match decls do
-      Nil -> c
-      Cons(d, rest) ->
-        let c1 = match d do
-          DFn(f, _) -> add_fn(ctx, c, f)
-          DTest(t, _) -> rooted(c, [t.test_body])
-          DSetup(e, _) -> rooted(c, [e])
-          DSetupAll(e, _) -> rooted(c, [e])
-          DDescribe(_, inner, _) -> collect(ctx, inner, c)
-          DLet(_, b, _) -> rooted(c, [b.bind_expr])
-          DActor(_, _, def, _) -> rooted(c, Cons(def.actor_init, List.map(MarchAst.actor_body_handlers(def), fn h -> h.ah_body)))
-          DApp(def, _) -> rooted(c, Cons(def.app_body, List.append(some_exprs(def.app_on_start), some_exprs(def.app_on_stop))))
-          DImpl(def, _) -> rooted(c, List.flat_map(def.impl_methods, fn m -> match m do (_, f) -> fn_exprs(f) end))
-          DMod(_, _, inner, _) -> collect(ctx, inner, c)
-          _ -> c
-        end
-        collect(ctx, rest, c1)
-    end
+  pfn collect(decls : List(AstDecl), c : FlCalls) : FlCalls do
+    List.fold_left(decls, c, fn (known, d) ->
+      match d do
+        DFn(f, _) -> add_fn(known, f)
+        DDescribe(_, inner, _) -> collect(inner, known)
+        DMod(_, _, inner, _) -> collect(inner, known)
+        _ -> rooted(known, List.map(code_in(d, false), fn c -> match c do (_, e) -> e end))
+      end)
   end
 
   -- Follow the names from the roots through private functions' bodies.
@@ -710,9 +726,9 @@ mod ForgeLintRules do
   end
 
   pfn dead_code(ctx : FlCtx, decls : List(AstDecl), acc : List(FlFinding)) : List(FlFinding) do
-    let c = collect(ctx, decls, { privates: Map.empty(), roots: Nil, bodies: Map.empty(), found: acc })
+    let c = collect(decls, { privates: Map.empty(), roots: Nil, bodies: Map.empty() })
     let seen = reach(c, names_all(c.roots, Nil), Map.empty())
-    List.fold_left(Map.to_list(c.privates), c.found, fn (found, entry) ->
+    List.fold_left(Map.to_list(c.privates), acc, fn (found, entry) ->
       match entry do
         (name, sp) ->
           emit_if(!Map.contains_key(seen, name, Map.str_cmp), ctx, found, sp, "dead-code/unused-private-fn",
@@ -731,12 +747,45 @@ mod ForgeLintRules do
     end
   end
 
+  -- The first type variable in a type.
+  @[no_warn_recursion]
+  pfn type_variable(t : AstTy) : Option(String) do
+    match t do
+      TyVar(n) -> Some(n.txt)
+      TyCon(_, ts) -> first_variable(ts)
+      TyTuple(ts) -> first_variable(ts)
+      TyArrow(a, b) -> first_variable([a, b])
+      TyNatOp(_, a, b) -> first_variable([a, b])
+      TyRecord(fs) -> first_variable(List.map(fs, fn f -> match f do (_, x) -> x end))
+      TyLinear(_, x) -> type_variable(x)
+      TyScoped(x) -> type_variable(x)
+      TyNeeds(x, _) -> type_variable(x)
+      TyRefine(x, _, _) -> type_variable(x)
+      TyNat(_) -> None
+      TyChan(_, _) -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn first_variable(ts : List(AstTy)) : Option(String) do
+    match ts do
+      Nil -> None
+      Cons(t, rest) ->
+        match type_variable(t) do
+          Some(v) -> Some(v)
+          None -> first_variable(rest)
+        end
+    end
+  end
+
+  -- The parser refuses a field without a type, but takes a type variable,
+  -- which says nothing about the type: an actor has no type parameters.
   pfn state_field(ctx : FlCtx, acc : List(FlFinding), f : AstField) : List(FlFinding) do
-    match f.fld_ty do
-      TyCon(n, _) ->
-        emit_if(n.txt == "_", ctx, acc, f.fld_name.span, "actors/annotate-state-fields",
-                "actor state field `" ++ f.fld_name.txt ++ "` has no type annotation")
-      _ -> acc
+    match type_variable(f.fld_ty) do
+      Some(v) ->
+        emit(ctx, acc, f.fld_name.span, "actors/annotate-state-fields",
+             "the type of actor state field `" ++ f.fld_name.txt ++ "` is not given: `" ++ v ++ "` is a type variable")
+      None -> acc
     end
   end
 
@@ -781,8 +830,12 @@ mod ForgeLintRules do
     let decls = m.mod_decls
     let lib = is_lib_file(ctx.path)
     let named = naming(ctx, decls, Nil)
-    let styled = over_bodies(decls, named, fn (acc, f) -> style_fn(ctx, acc, f), fn (acc, e) -> style(ctx, acc, e))
-    let safe = over_bodies(decls, styled, fn (acc, _) -> acc, fn (acc, e) -> safety(ctx, lib, acc, e))
-    List.sort_by(actors(ctx, decls, Nil, dead_code(ctx, decls, safe)), fn (a, b) -> in_order(a, b))
+    let code = code_of(decls, false)
+    let sole = declared(decls, Map.empty())
+    let styled = List.fold_left(code, style_fns(ctx, named, decls), fn (acc, c) -> match c do (_, e) -> style(ctx, acc, e) end)
+    let safe = List.fold_left(code, top_lets(ctx, sole, styled, decls), fn (acc, c) ->
+      match c do (test, e) -> safety(ctx, sole, lib && !test, acc, e) end)
+    let live = List.fold_left(code, safe, fn (acc, c) -> match c do (_, e) -> dead(ctx, acc, e) end)
+    List.sort_by(actors(ctx, decls, Nil, dead_code(ctx, decls, live)), fn (a, b) -> in_order(a, b))
   end
 end

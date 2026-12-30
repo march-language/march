@@ -40,6 +40,11 @@ Each rule has:
 > constructor written where the parser happens to allow it), and it's those the linter
 > and LSP flag. Individual rules no longer repeat this caveat.
 
+> **Where the rules look.** Every rule about expressions reads all the code in a file:
+> function bodies, guards and default arguments, lambdas, code after a `let?` or `let*`, the arms
+> of a `match do`, `impl` methods and interface defaults, actors, top-level `let`s, and
+> tests. `safety/no-panic-in-lib` leaves tests out.
+
 ### `naming/snake-case-functions`
 
 **Severity:** warning  
@@ -404,16 +409,23 @@ end
 **Severity:** warning  
 **Auto-fix:** no
 
-A `let` binding that uses an irrefutable pattern on a fallible (multi-constructor) type
-will panic at runtime if the value does not match. Use `match` instead.
+A `let`, `let?` or `let*` whose pattern does not match every value of its type panics at run
+time on the values it does not match. Use `match` instead.
 
-**Why:** `let Some(x) = expr` is a runtime panic if `expr` is `None`. The exhaustiveness
-checker cannot catch this at the `let` site; it must be a lint rule.
+**Why:** `let (Some(x)) = expr` panics if `expr` is `None`. The exhaustiveness checker does
+not check a `let`.
+
+The rule looks at every part of the pattern. A literal, an atom, a list pattern, and `Some`,
+`None`, `Ok` or `Err` can fail to match. So can a constructor of a type declared in the same
+file that has more than one constructor. The linter reads one file at a time, so it says
+nothing about a constructor declared in another file.
 
 ```march
 -- Bad
 let (Some(user)) = find_user(id)   -- panics if None (a bare constructor pattern
 let (Ok(conn))   = connect(url)    -- panics if Err   needs parens in a `let`)
+let [a, b]       = parts           -- panics unless `parts` has two elements
+let (Some(x), y) = pair            -- panics if the first part is None
 
 -- Good
 match find_user(id) do
@@ -637,11 +649,14 @@ All fields in an actor's `state { ... }` block must have explicit type annotatio
 Actor state is long-lived, potentially serialised, and inspected by supervision
 tooling; implicit types are a maintenance hazard.
 
+A field with no type at all is a syntax error. What the rule finds is a type variable: the
+compiler accepts `n : a`, but an actor has no type parameters, so `a` says nothing about
+what the field holds.
+
 ```march
--- Bad (illustrative only — untyped state fields don't parse; see the note at
--- the top of Naming. Every state field requires `: Type`.)
+-- Bad
 actor Cache do
-  state { entries, ttl, hits }
+  state { entries : Map(String, a), ttl : b, hits : Int }
   ...
 end
 

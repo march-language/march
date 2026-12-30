@@ -10272,6 +10272,52 @@ let test_lint_rules_that_never_fired () =
   Alcotest.(check int) "both De Morgan forms" 2
     (List.length (List.filter (fun (d : March_lint.Lint.diagnostic) -> d.rule = "style/de-morgan") diags))
 
+let count_rule rule diags = List.length (List.filter (fun (d : March_lint.Lint.diagnostic) -> d.rule = rule) diags)
+
+(* forge/test/test_lint_march.ml has every place and every pattern; these are
+   the ones the rules missed first. *)
+let test_lint_reads_all_code () =
+  let diags = lint_check {|mod T do
+    pfn in_default() : Int do 1 end
+    interface Area(a) do
+      fn area : a -> Int do fn x -> in_default() end
+    end
+    fn f(xs : List(Int)) : List(Int) do List.map(xs, fn x -> x == true) end
+    fn g(r : Result(Int, String)) : Result(Int, String) do
+      let? y = r
+      println(y == true)
+      Ok(y)
+    end
+    fn h(x : Int) : Int do
+      match do
+        x == true -> 1
+        _ -> 2
+      end
+    end
+  end|} in
+  Alcotest.(check int) "in a lambda, after let?, in match do" 3 (count_rule "style/no-boolean-literal-compare" diags);
+  Alcotest.(check int) "used in an interface default" 0 (count_rule "dead-code/unused-private-fn" diags)
+
+let test_lint_partial_patterns_and_state_types () =
+  let diags = lint_check {|mod T do
+    type One = One(Int)
+    type Two = A(Int) | B
+    actor Loose do
+      state { n : a, m : Int }
+      init { n: 0, m: 0 }
+      on Go() do state end
+    end
+    fn f(a, b) do
+      let (Some(x)) = a
+      let (A(y), _) = (b, 1)
+      let (One(z)) = b
+      let (Elsewhere(w)) = b
+      x
+    end
+  end|} in
+  Alcotest.(check int) "partial patterns" 2 (count_rule "safety/partial-let-pattern" diags);
+  Alcotest.(check int) "a type variable in state" 1 (count_rule "actors/annotate-state-fields" diags)
+
 let test_lint_pfn_actor_init () =
   let src = {|mod Test do
 pfn initial_count(): Int do
@@ -16125,6 +16171,8 @@ let stdlib_suites =
         Alcotest.test_case "pfn used in a guard, a default, a nested module" `Quick test_lint_pfn_other_uses;
         Alcotest.test_case "prefer-pipe: calls, not pipes or ++ chains" `Quick test_lint_prefer_pipe;
         Alcotest.test_case "de-morgan and no-spawn-in-handler fire" `Quick test_lint_rules_that_never_fired;
+        Alcotest.test_case "lambdas, let?, match do and interface defaults are read" `Quick test_lint_reads_all_code;
+        Alcotest.test_case "partial patterns and untyped state fields" `Quick test_lint_partial_patterns_and_state_types;
       ]);
       ("lint/safety/no-panic-in-lib", [
         Alcotest.test_case "panic in *_test.march not flagged"     `Quick test_lint_no_panic_test_suffix_exempt;

@@ -373,6 +373,13 @@ git log is authoritative for exact commits.
 
 - **`Process.run` returns all of a child's output.** A compiled program got at most 64 KiB of stdout and
   16 KiB of stderr, and could wait forever for a child that wrote more.
+- **`forge lint` reads all the code in a file.** Its rules skipped lambdas, everything after a `let?` or `let*`,
+  the arms of a `match do`, local functions, record fields, match guards, default arguments, `impl` methods,
+  interface defaults, top-level `let`s and tests, so it can now report code it never mentioned before.
+- **`safety/partial-let-pattern` finds every `let` pattern that can fail**, not only a bare `Some`, `Ok` or `Err`:
+  nested patterns, literals, atoms, lists, `let?` and `let*`, and constructors of a type in the same file.
+- **`actors/annotate-state-fields` can fire.** It reports a state field whose type is a type variable (`n : a`),
+  which the compiler accepts.
 - **`forge lint` reports fewer wrong findings.** It no longer calls a private function unused when it is used
   from a nested module, a match guard, a default argument or by its qualified name, no longer reports functions
   the compiler generates, and no longer asks for a pipe where there is one, or in a long `++` chain. The rules

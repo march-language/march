@@ -38,14 +38,30 @@ more than that on a large project.
 compares stdout, stderr and the exit status: every rule, configurations,
 `--strict` and `--all`, files that do not parse, links, a workspace, a
 toolchain without `march lint-types`, and part of `stdlib` and `test/errors`.
-All of the repository's files (1,698) were compared once by hand: no difference.
+All 3,177 March files in git were compared once by hand: no difference.
 Some expected findings are written out, so a rule both sides lost shows too.
 `test/test_stdlib_suite.ml` pins the corrected findings.
 
-## Not covered
+## Gaps closed afterwards
 
-- Two rules cannot fire on a program that parses:
-  `actors/annotate-state-fields` (a state field needs a type) and
-  `safety/partial-let-pattern` (`let Some(x) = e` is a syntax error).
-- The rules do not look inside lambdas, after `let?`, or in the arms of a
-  `match do`. That was so before.
+- **Code the rules never read.** Each walk ended in a wildcard (`_ -> ()`) and
+  skipped lambdas, the rest of a block after `let?` or `let*`, `match do`, local
+  functions, records, guards and more; `impl` methods, interface defaults,
+  top-level `let`s and tests were never walked. All walks now go through one
+  `children` function, and one `code_of` for declarations. Neither has a
+  wildcard, so a new node does not compile until it is classified.
+  `test_every_place` puts a `panic` in each place and wants every one reported.
+- **`safety/partial-let-pattern`** was said here to be unable to fire. That was
+  wrong: `let (Some(x)) = e`, in parentheses, parses, typechecks without a
+  word, and panics. The rule now reads the whole pattern, and `let?` and `let*`.
+- **`actors/annotate-state-fields`** could not fire: a field without a type is
+  a syntax error. A type variable is not, and is what it reports now.
+- `dead-code/unused-private-fn` counts a use in an interface default, a
+  supervised child's `init` arguments and a `migrate` clause.
+
+## Limits
+
+- The linter reads one file at a time. A constructor from another file is taken
+  to match, so a partial pattern on it is not reported.
+- `style/prefer-pipe` counts an operator as a call, so `a + b + c + d` is "three
+  nested calls". That was so before.
