@@ -459,9 +459,7 @@ let test_deps_warning () =
   reject (ok (run case "deps")) [ "warning"; "nearest" ];
   if List.assoc "depot" (locked case) <> "0.9.1" then Alcotest.fail "depot should be back at 0.9.1"
 
-(* `forge add` installs through `forge deps`, so what it adds can clash too.
-   The additions are path dependencies: `forge add NAME` from the registry
-   does not install yet (specs/todos/2026-12-30-forge-add-registry-star.md). *)
+(* `forge add` installs through `forge deps`, so what it adds can clash too. *)
 let test_add_warning () =
   let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
   let case = installed [ ("depot", "~> 0.10") ] ~before:regs ~after:regs in
@@ -485,6 +483,42 @@ let test_add_warning () =
   expect (read (case ^ "/shop/forge.toml")) [ "\nstuck = " ];
   if List.assoc "depot" (locked case) <> "0.10.0" then Alcotest.fail "depot should stay at 0.10.0"
 
+let test_add_registry () =
+  let regs = [ ("web", [ rel "0.9.0" []; rel "0.10.0" [ ("depot", "0.9.1") ]; rel "0.11.0-rc.1" [] ]);
+               ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]);
+               ("early", [ rel "1.0.0-beta.1" []; rel "1.0.0-beta.2" [] ]);
+               ("solid", [ rel "1.4.2" []; { (rel "2.0.0" []) with retired = true } ]);
+               ("gone", [ { (rel "1.0.0" []) with retired = true } ]);
+               ("broken", [ rel "1.0.0" [ ("nowhere", "~> 1.0") ] ]) ] in
+  let case = installed [ ("web", "~> 0.9") ] ~before:regs ~after:regs in
+  let toml () = read (case ^ "/shop/forge.toml") and lock () = read (case ^ "/shop/forge.lock") in
+  let added name want version =
+    let text = ok (run case ("add " ^ name)) in
+    expect text [ Printf.sprintf "added %s to [deps]: { registry = \"forge\", version = \"%s\" }" name want; "\ndone.\n" ];
+    expect (toml ()) [ Printf.sprintf "\n%s = { registry = \"forge\", version = \"%s\" }" name want ];
+    let got = List.assoc_opt name (locked case) in
+    if got <> Some version then
+      Alcotest.failf "%s should be installed at %s, not %s" name version (Option.value ~default:"nothing" got);
+    text in
+  (* The newest release, up to the next breaking one. *)
+  reject (added "solid" "~> 1.4" "1.4.2") [ "warning" ];
+  ignore (added "early" "~> 1.0.0-beta.2" "1.0.0-beta.2");
+  ignore (added "depot" "~> 0.10" "0.10.0");
+  (* An add that cannot be done changes nothing and says so. *)
+  let refused name parts =
+    let before = (toml (), lock ()) in
+    let rc, text = run case ("add " ^ name) in
+    if rc = 0 then Alcotest.failf "forge add %s should fail:\n%s" name text;
+    expect text parts;
+    reject text [ "done." ];
+    if (toml (), lock ()) <> before then Alcotest.failf "forge add %s should change neither file:\n%s" name (toml ()) in
+  refused "nosuch" [ "cannot add `nosuch`: registry returned HTTP 4xx" ];
+  refused "gone" [ "cannot add `gone`: http://registry.test has no release of it that can be installed" ];
+  refused "broken" [ "nowhere"; "`broken` was not added; forge.toml is as it was." ];
+  refused "local --path ../missing" [ "`local` was not added; forge.toml is as it was." ];
+  refused "solid" [ "already exists" ];
+  ignore (ok (run case "deps"))
+
 let () =
   let quick n f = Alcotest.test_case n `Quick f in
   Alcotest.run "forge outdated"
@@ -492,5 +526,6 @@ let () =
       ("fixed", [ quick "the text, and without forge-march" test_text; quick "path dependencies" test_other_sources;
                   quick "nothing to say" test_quiet; quick "a package that is not installed" test_not_installed;
                   quick "the warning of forge deps" test_deps_warning;
-                  quick "the warning of forge add" test_add_warning ]) ];
+                  quick "the warning of forge add" test_add_warning;
+                  quick "forge add from the registry" test_add_registry ]) ];
   ()

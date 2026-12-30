@@ -16,7 +16,8 @@ forge add conduit
 forge add bastion
 ```
 
-Uses the forge archive registry. Choose the table with a flag:
+Asks the registry for the newest release and writes `~> X.Y` for it. If the add fails, it exits 1 and
+`forge.toml` and `forge.lock` stay as they were. Choose the table with a flag:
 
 ```bash
 forge add --dev some_helper        # [dev-deps]: dev and test
@@ -77,7 +78,8 @@ capability baseline, `forge audit --paths` then shows which calls reach somethin
 forge add my_lib --force
 ```
 
-Required if `my_lib` is already in `forge.toml`.
+Required if `my_lib` is already in `forge.toml`. It leaves the old line in place and the old line wins
+(`specs/todos/2026-12-30-forge-add-force-duplicates.md`), so to change an entry edit `forge.toml` and run `forge deps`.
 
 ## After adding
 

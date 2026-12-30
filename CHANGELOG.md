@@ -374,6 +374,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge add NAME` can add a package from the registry.** It wrote the version `"*"`, which forge does not accept, so
+  nothing was installed. It now asks for the newest release up to the next breaking one, such as `~> 0.4`. An add that
+  fails, from any source, exits 1 and leaves `forge.toml` and `forge.lock` as they were.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.

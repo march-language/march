@@ -3,10 +3,11 @@
     Usage:
       forge add <name> --git <url> [--tag v1.0 | --branch main | --rev abc123]
       forge add <name> --path ../local-lib
-      forge add <name>                          (registry dep, placeholder)
+      forge add <name>                          (registry dep: `~>` its newest release)
 
     Textually appends to the [deps] (or [dev-deps]) section, preserving
-    existing comments and formatting.  Then runs `forge deps` to resolve, and
+    existing comments and formatting.  Then runs `forge deps` to resolve (when
+    that fails, forge.toml and forge.lock are put back and the add fails), and
     checks what the change asks for against forge.caps.lock
     ([Cmd_audit.gate_dependency_change]): a dependency that arrives or changes
     asking for capabilities the baseline does not grant is refused, and
@@ -69,6 +70,30 @@ let insert_dep_line text ~section ~name ~dep =
   String.concat "\n" (scan [] false lines)
 
 (* ------------------------------------------------------------------ *)
+(*  The requirement for a registry package                             *)
+(* ------------------------------------------------------------------ *)
+
+(** What to ask for when [latest] is the newest release: it and the later
+    releases that should not break the project (`~> 1.4`; below 1.0 only the
+    same minor, `~> 0.4`).  A pre-release is written in full, because an
+    ordinary requirement does not select one. *)
+let requirement_for latest =
+  match Resolver_version.parse latest with
+  | Error _ as e -> e
+  | Ok v when v.Resolver_version.pre <> [] -> Ok ("~> " ^ Resolver_version.to_string v)
+  | Ok v -> Ok (Printf.sprintf "~> %d.%d" v.Resolver_version.major v.Resolver_version.minor)
+
+let ask_registry name =
+  let ( let* ) = Result.bind in
+  let registry = Registry_query.registry_base_url () in
+  Result.map_error (fun e -> Printf.sprintf "cannot add `%s`: %s" name e)
+    (let* binary = Registry_query.compile_client ~quiet:true () in
+     let* versions = Registry_query.available_versions ~binary ~registry name in
+     match Cmd_outdated.pick_latest versions with
+     | None -> Error (Printf.sprintf "%s has no release of it that can be installed" registry)
+     | Some latest -> requirement_for latest)
+
+(* ------------------------------------------------------------------ *)
 (*  Main command                                                       *)
 (* ------------------------------------------------------------------ *)
 
@@ -92,7 +117,8 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
            Ok (Project.GitBranchDep { url; branch = "main" }))
       | None, Some p -> Ok (Project.PathDep p)
       | None, None ->
-        Ok (Project.RegistryDep { version = "*" })
+        (* The version is filled in below, once the add is known to go ahead. *)
+        Ok (Project.RegistryDep { version = "" })
     in
     (* Offline, a registry or remote dependency cannot be added: resolving
        it is a fetch (and for the registry, version solving). Refuse before
@@ -125,12 +151,20 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
         Error (Printf.sprintf
           "dependency '%s' already exists in [%s] (use --force to overwrite)"
           name section)
-      else begin
+      else
+      let resolved = match dep with
+        | Project.RegistryDep _ ->
+          Result.map (fun version -> Project.RegistryDep { version }) (ask_registry name)
+        | _ -> Ok dep
+      in
+      match resolved with
+      | Error msg -> Error msg
+      | Ok dep ->
         (* Read the raw toml, insert the new dep line *)
         let toml_path = Filename.concat proj.Project.root "forge.toml" in
         let lock_path = Filename.concat proj.Project.root "forge.lock" in
         let text = Project.read_file toml_path in
-        (* Kept so a refused capability change can be undone exactly. *)
+        (* Kept so an add that fails or is refused can be undone exactly. *)
         let old_lock =
           if Sys.file_exists lock_path then Some (Project.read_file lock_path) else None in
         let lock_entries () =
@@ -143,6 +177,12 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
           let oc = open_out_bin path in
           output_string oc contents;
           close_out oc
+        in
+        let undo () =
+          write toml_path text;
+          match old_lock with
+          | Some l -> write lock_path l
+          | None -> (try Sys.remove lock_path with Sys_error _ -> ())
         in
         let text' = insert_dep_line text ~section ~name ~dep in
         write toml_path text';
@@ -167,13 +207,8 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
              Printf.printf "done.\n%!";
              Ok ()
            | Error msg ->
-             write toml_path text;
-             (match old_lock with
-              | Some l -> write lock_path l
-              | None -> (try Sys.remove lock_path with Sys_error _ -> ()));
+             undo ();
              Error msg)
         | Error msg ->
-          Printf.eprintf "warning: dep resolution failed: %s\n%!" msg;
-          Printf.printf "the entry was added to forge.toml — run `forge deps` to retry.\n%!";
-          Ok ()
-      end
+          undo ();
+          Error (Printf.sprintf "%s\n`%s` was not added; forge.toml is as it was." msg name)
