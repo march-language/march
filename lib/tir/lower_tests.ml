@@ -154,7 +154,7 @@ let run
            shadow the entry's (see [Lower_state._builtin_shadows]). *)
         let in_file_scope f =
           if mod_prefix = "" then
-            Lower_state.with_decl_builtin_shadows (Lower_decls.decl_span d) f
+            Lower_state.with_decl_builtin_shadows d (Lower_decls.decl_span d) f
           else f ()
         in
         let direct_fn_names = Lower_decls.direct_def_names inner_decls in
