@@ -18,6 +18,7 @@
 #include <netdb.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <time.h>
 
 static int g_sv[2];
 static _Atomic int     g_result   = -99;
@@ -230,25 +231,43 @@ static void rw_case(void (*first)(void *), void (*second)(void *), void (*events
 /* 8. Wake latency: ping-pong over a socketpair between two green threads.
  * Every hop parks the reader until the other side writes.  When only the
  * preempt daemon drained the poller (once per MARCH_QUANTUM_US, 1 ms) each
- * hop waited for the next tick, so 200 round trips took ~200-400 ms; the
- * fdwait poller thread wakes the reader as soon as the byte lands. */
+ * hop waited for the next tick, so a typical round trip took two ticks or
+ * more; a scheduler that polls for I/O wakes the reader as soon as the byte
+ * lands.
+ *
+ * Judged on the MEDIAN round trip, not on their sum: a loaded machine makes
+ * some of them slow (a shared macOS runner took 150 ms for all 200, over the
+ * old limit of 100), but waiting for a tick slows most of them.  With both
+ * I/O pollers turned off the median is about 2200 us, against about 10.  Not
+ * a lower percentile: some hops land just before a tick, and the fastest
+ * tenth is about 100 us even then. */
 #define PP_ROUNDS 200
+#define PP_MEDIAN_MAX_US 1500   /* under the two ticks of a tick-bound trip */
 static int g_pp[2];
-static _Atomic int64_t g_pp_elapsed = -1;
+static int64_t g_pp_us[PP_ROUNDS];   /* written by pinger, read after the run */
 static _Atomic int     g_pp_ok      = 0;
+static int64_t pp_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+static int pp_cmp(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
 static void pp_hop(int fd, char *c) {
     int r = march_sched_wait_fd(fd, 0, march_now_ms() + 5000);
     if (r != MARCH_FDWAIT_READY || read(fd, c, 1) != 1) atomic_store(&g_pp_ok, -1);
 }
 static void pinger(void *arg) {
     (void)arg;
-    int64_t start = march_now_ms();
     char c = 'p';
     for (int i = 0; i < PP_ROUNDS; i++) {
+        int64_t start = pp_now_us();
         if (write(g_pp[0], &c, 1) != 1) atomic_store(&g_pp_ok, -1);
         pp_hop(g_pp[0], &c);
+        g_pp_us[i] = pp_now_us() - start;
     }
-    atomic_store(&g_pp_elapsed, march_now_ms() - start);
     if (atomic_load(&g_pp_ok) == 0) atomic_store(&g_pp_ok, 1);
 }
 static void ponger(void *arg) {
@@ -407,9 +426,11 @@ int main(void) {
     march_sched_request_shutdown();
     march_sched_run();
     assert(atomic_load(&g_pp_ok) == 1);
-    printf("  ping-pong: %d round trips in %lld ms\n", PP_ROUNDS,
-           (long long)atomic_load(&g_pp_elapsed));
-    assert(atomic_load(&g_pp_elapsed) < 100);
+    qsort(g_pp_us, PP_ROUNDS, sizeof g_pp_us[0], pp_cmp);
+    printf("  ping-pong: %d round trips, median %lld us, slowest %lld us\n",
+           PP_ROUNDS, (long long)g_pp_us[PP_ROUNDS / 2], (long long)g_pp_us[PP_ROUNDS - 1]);
+    fflush(stdout);
+    assert(g_pp_us[PP_ROUNDS / 2] < PP_MEDIAN_MAX_US);
     close(g_pp[0]); close(g_pp[1]);
 
     /* 10 */
