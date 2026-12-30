@@ -361,6 +361,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
+  at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.

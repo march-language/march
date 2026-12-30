@@ -3276,6 +3276,180 @@ let test_bench_agrees () =
     [ ("bench", "[--check-deps] [FILE] [bench]"); ("bench 'a b' --json", "[bench] [--json] [--filter] [a b]") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge fix` and `forge query` ────────────────────────────────────── *)
+
+(* A `march` that answers `--check-json` and `--report-contracts` for each
+   file it is given with the lines kept in FILE.fixes, FILE.fixes2 on its
+   second run and so on, `%` in them being the file's path.  It writes down
+   each call. *)
+let fix_stand_in =
+  march_script
+    [ "n=$(cat \"$(dirname \"$0\")/../count\" 2>/dev/null || echo 1)"; "echo $((n + 1)) > \"$(dirname \"$0\")/../count\"";
+      "echo 'noise on stderr' >&2"; "echo 'not json'";
+      "for f in \"$@\"; do k=$f.fixes; [ $n -gt 1 ] && k=$f.fixes$n; case \"$f\" in *.march) [ -f \"$k\" ] && sed \"s#%#$f#g\" \"$k\";; esac; done"; "exit 1" ]
+
+let fix_line ?(code = "unused_binding") ?tier ?(file = "%") fix =
+  Printf.sprintf {|{"severity":"warning","file":"%s","start_line":1,"message":"m","code":"%s","fix":{%s%s}}|} file code fix
+    (match tier with Some t -> Printf.sprintf {|,"applicability":"%s"|} t | None -> "")
+
+let insert ?file line text = Printf.sprintf {|"kind":"insert","after_line":%d,"text":%s%s|} line (March_forge.Json_text.quoted text) (match file with Some f -> Printf.sprintf {|,"file":"%s"|} f | None -> "")
+let delete a b = Printf.sprintf {|"kind":"delete","start_line":%d,"end_line":%d|} a b
+let replace ?file line a b text =
+  Printf.sprintf {|"kind":"replace","start_line":%d,"start_col":%d,"end_line":%d,"end_col":%d,"text":%s%s|} line a line b (March_forge.Json_text.quoted text)
+    (match file with Some f -> Printf.sprintf {|,"file":"%s"|} f | None -> "")
+let multi edits = Printf.sprintf {|"kind":"multi","edits":[%s]|} (String.concat "," (List.map (Printf.sprintf "{%s}") edits))
+
+(* (name, the directory forge runs in, the tree, the forms). *)
+let fix_trees =
+  let all = String.concat " && " in
+  let toml ?(rest = "") kind = check_file "p/forge.toml" (Printf.sprintf "[package]\nname = \"p\"\ntype = \"%s\"\ncolour = 1\n%s" kind rest) in
+  let five = "one\ntwo\nthree\nfour\nfive\n" in
+  let fixes ?(n = "") file lines = check_file (file ^ ".fixes" ^ n) (String.concat "\n" lines ^ "\n") in
+  let lib ?rest lines = all [ toml ?rest "lib"; check_file "p/lib/p.march" five; check_file "p/lib/q.march" "a\nb\n"; fixes "p/lib/p.march" lines ] in
+  let usual = [ "fix"; "fix --dry-run" ] in
+  let everything =
+    [ fix_line (insert 2 "new line"); fix_line (delete 4 4); fix_line (replace 1 0 3 "ONE"); fix_line (replace 3 2 4 "XX"); fix_line (replace 3 0 1 "Y") ] in
+  [ ("every kind of edit", "p", lib everything, [ "fix"; "fix --dry-run"; "fix -n"; "fix --contracts"; "fix --only unused_binding"; "fix --only other"; "fix --only other --contracts" ]);
+    ("the same fix twice, and two on one line", "p", lib (everything @ everything @ [ fix_line (insert 2 "second"); fix_line (delete 1 2) ]), usual);
+    ("two on one line, the first one first", "p", lib [ fix_line (replace 3 0 1 "longer"); fix_line (replace 3 2 4 ""); fix_line (insert 3 "after"); fix_line (delete 3 3) ], usual);
+    ("edits outside the file", "p", lib [ fix_line (insert 6 "x"); fix_line (insert 0 "x"); fix_line (delete 4 9); fix_line (delete 3 2); fix_line (replace 9 0 1 "x"); fix_line (replace 5 2 99 "ZZ"); fix_line (replace 2 7 9 "end") ], usual);
+    ("nothing to fix", "p", lib [], usual @ [ "fix --contracts" ]);
+    ("only edits that cannot be applied", "p", lib [ fix_line (insert 99 "x") ], usual);
+    ("guesses", "p", lib [ fix_line ~tier:"maybe-incorrect" (insert 1 "guess"); fix_line ~tier:"machine-applicable" (insert 2 "sure"); fix_line ~code:"rename:Old" ~tier:"has-placeholders" (insert 3 "named") ],
+     usual @ [ "fix --only rename"; "fix --only rename,unused_binding"; "fix --only rename:Old" ]);
+    ("edits of several files in one fix", "p",
+     all [ lib [ fix_line (multi [ replace 1 0 0 "x"; insert 2 "y"; replace ~file:"../p/lib/q.march" 1 0 1 "A" ]); fix_line (insert ~file:"lib/q.march" 2 "c") ] ], usual);
+    ("a file of another project", "p",
+     all [ lib [ fix_line (insert ~file:"../p2/lib/z.march" 1 "not mine"); fix_line (insert ~file:"../other/o.march" 1 "not mine"); fix_line (insert 1 "mine") ];
+           check_file "p2/lib/z.march" "z\n"; check_file "other/o.march" "o\n" ], usual);
+    ("lines that are not a fix", "p",
+     lib [ "{"; "[]"; "3"; {|{"file":"%"}|}; {|{"severity":"error","file":"%","message":"m","fix":null}|}; {|{"severity":"error","file":"%","fix":{"kind":"insert","after_line":1,"text":"no message"}}|};
+           fix_line {|"kind":"rewrite"|}; fix_line {|"kind":"insert","after_line":"1","text":"x"|}; fix_line {|"kind":"multi","edits":3|}; fix_line (multi [ insert 1 "good"; {|"kind":"insert"|} ]);
+           {|{"severity":"error","file":"%","message":"m","code":null,"fix":{"kind":"insert","after_line":1,"text":"no code"}}|} ], usual);
+    ("text with quotes and accents", "p", lib [ fix_line (insert 1 "say \"caf\xc3\xa9\" \\ \t end"); fix_line (replace 2 0 3 "") ], usual);
+    ("a file with no last newline, and an empty one", "p",
+     all [ toml "lib"; "mkdir -p p/lib && printf 'one\\ntwo' > p/lib/p.march && : > p/lib/q.march"; fixes "p/lib/p.march" [ fix_line (insert 2 "three") ]; fixes "p/lib/q.march" [ fix_line (insert 1 "x") ] ], usual);
+    ("a file that is a link", "p", all [ toml "lib"; check_file "real/r.march" five; "mkdir -p p/lib && ln -s ../../real/r.march p/lib/p.march && ln -s ../keep/k.march p/lib/k.march"; check_file "p/keep/k.march" five;
+                                          fixes "p/lib/p.march" [ fix_line (insert 1 "outside") ]; fixes "p/lib/k.march" [ fix_line (insert 1 "inside") ] ], usual);
+    ("fixes that uncover others", "p",
+     all [ lib [ fix_line ~code:"deprecated:call" (insert 1 "first") ]; fixes ~n:"2" "p/lib/p.march" [ fix_line ~code:"reply_param_unannotated" (insert 2 "second") ]; fixes ~n:"3" "p/lib/p.march" [ fix_line (insert 3 "third") ];
+           fixes ~n:"4" "p/lib/p.march" [ fix_line (insert 1 "never") ] ], usual @ [ "fix --only deprecated"; "fix --contracts" ]);
+    ("fixes without end", "p", all (lib [ fix_line ~code:"deprecated" (insert 1 "1") ] :: List.map (fun n -> fixes ~n "p/lib/p.march" [ fix_line ~code:"deprecated" (insert 1 n) ]) [ "2"; "3"; "4"; "5"; "6"; "7" ]), [ "fix" ]);
+    ("an app", "p", all [ toml ~rest:"entrypoint = \"main.march\"\n" "app"; check_file "p/main.march" "m\n"; check_file "p/lib/a.march" "a\n"; fixes "p/main.march" [ fix_line (insert 1 "x") ]; fixes "p/lib/a.march" [ fix_line (insert 1 "y") ] ], usual @ [ "fix --contracts" ]);
+    ("an app whose entry is missing", "p", all [ toml ~rest:"entrypoint = \"gone.march\"\n" "app"; check_file "p/lib/a.march" "a\n"; fixes "p/lib/a.march" [ fix_line (insert 1 "y") ] ], usual);
+    ("no files", "p", all [ toml "lib"; "mkdir -p p/lib" ], usual);
+    ("no project", ".", "true", usual);
+    ("contracts in some modules", "p", lib ~rest:"[contracts]\nno_alloc = [\"P.*\", \"Q's\"]\n" [ fix_line (insert 1 "@[no_alloc]") ], [ "fix --contracts"; "fix --contracts --dry-run" ]);
+    ("a dependency", "p", all [ lib ~rest:"[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n" [ fix_line (insert 1 "x"); fix_line (insert ~file:"../d/lib/d.march" 1 "not mine") ]; check_file "d/forge.toml" "[package]\nname = \"d\"\ntype = \"lib\"\nshape = 2\n"; check_file "d/lib/d.march" "d\n" ], usual);
+    ("paths", ".",
+     all [ check_file "a/x.march" five; check_file "a/sub/y.march" five; check_file "a/.hidden/z.march" five; check_file "a/_build/w.march" five; check_file "a/note.txt" "t\n"; "ln -s x.march a/link.march && ln -s . a/loop";
+           fixes "a/x.march" (everything @ [ fix_line (insert ~file:"a/sub/y.march" 1 "from x"); fix_line (insert ~file:"b.march" 1 "not asked") ]); fixes "a/sub/y.march" [ fix_line (insert 1 "y") ]; check_file "b.march" five;
+           fixes ~n:"3" "a/x.march" [ fix_line (insert 1 "again") ] ],
+     [ "fix a"; "fix a --dry-run"; "fix a/x.march a/sub"; "fix a/x.march b.march"; "fix a a/link.march"; "fix gone"; "fix a/note.txt"; "fix --only other a"; "fix a --contracts" ]) ]
+
+let fix_env c = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin"))
+
+let test_fix_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_fix" "" in
+  let c = Filename.concat t "c" in
+  let inspect = "echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o \\( -type f -o -type l \\) -print | sort | while read -r f; do case $f in *.march) ls -l \"$f\" | cut -c1-10;; esac; echo \"== $f\"; cat \"$f\"; done; ls -A tmp" in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let fixed = ref 0 and dry = ref 0 and nothing = ref 0 and failed = ref 0 and again = ref 0 in
+  List.iter
+    (fun (name, dir, tree, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let outcome ?(run = forge ^ " " ^ form) env = fresh_outcome t ~setup:("mkdir -p tmp && " ^ fix_stand_in ^ " && " ^ tree) ~inspect ~dir ~env:(env ^ " " ^ fix_env c) run in
+          let ((status, out, _, left) as ocaml) = outcome "FORGE_MARCH_BIN=off" in
+          check_same_outcome where ocaml (outcome ("FORGE_MARCH_BIN=" ^ march_forge));
+          if has "not mine" left && not (has "\nnot mine\n" (Str.global_replace (Str.regexp "{.*}") "" left)) then ()
+          else if has "not mine" left then Alcotest.failf "%s: a file of another project was changed" where;
+          if has "would fix" out then incr dry else if has "applied" out then incr fixed;
+          if has "no auto-fixable" out || has "no allocation contracts" out then incr nothing;
+          if status <> 0 then incr failed;
+          if List.length (Str.split (Str.regexp_string "--check-json") left) > 2 then incr again)
+        forms)
+    fix_trees;
+  List.iter
+    (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
+    [ ("runs changed files", !fixed, 20); ("dry runs found something", !dry, 12); ("runs found nothing", !nothing, 8); ("runs failed", !failed, 8); ("runs asked the compiler again", !again, 4) ];
+  (* MARCH_BIN names another compiler, and what forge passes on. *)
+  let name, dir, tree, _ = List.hd fix_trees in
+  let with_bin env = fresh_outcome t ~setup:("mkdir -p tmp other && " ^ fix_stand_in ^ " && mv bin/march 'other/my march' && " ^ tree) ~inspect ~dir ~env:(env ^ " MARCH_BIN=" ^ Filename.quote (Filename.concat c "other/my march") ^ " " ^ fix_env c) (forge ^ " fix") in
+  let ((_, out, _, _) as ocaml) = with_bin "FORGE_MARCH_BIN=off" in
+  if not (has "applied" out) then Alcotest.failf "MARCH_BIN was not used: %s" out;
+  check_same_outcome (name ^ ", MARCH_BIN") ocaml (with_bin ("FORGE_MARCH_BIN=" ^ march_forge));
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* A `march` that prints what it was asked and ends as the query says. *)
+let query_stand_in = march_script [ "echo \"march $*\""; "echo on stderr >&2"; "case \"$*\" in *verify*) exit 1;; *three*) exit 3;; esac"; "exit 0" ]
+
+let query_trees =
+  let all = String.concat " && " in
+  let toml ?(rest = "") kind = check_file "p/forge.toml" (Printf.sprintf "[package]\nname = \"p\"\ntype = \"%s\"\ncolour = 1\n%s" kind rest) in
+  let app ?rest () = all [ toml ?rest "app"; check_file "p/lib/p.march" (good "P") ] in
+  let hot = "[hot-reload]\nsocket = \"s\"\nssh_host = \"h\"\npublic_key = \"k3y\"\nmodule_prefix = \"P\"\n" in
+  let usual = [ "query fn P.one"; "query fn P.one --release" ] in
+  [ ("an app", "p", app (), "",
+     usual @ [ "query verify"; "query fn three"; "query key --json"; "query fn P.one --at tir-perceus"; "query repr 'A (B)' --target js --release"; "query fn P.one lib/p.march"; "query fn P.one -- --no-opt";
+               "query fn P.one -- --opt 2"; "query fn P.one -- --target=js"; "query why-miss --target amd64" ]);
+    ("an app, asked from below, with the environment's flags", "p/lib", app (), "MARCH_PMAP_THRESHOLD=9 MARCH_JS_INT_CHECK=1", usual @ [ "query key --target js" ]);
+    ("hot reload and a pinned main", "p", app ~rest:("pin_main = true\n" ^ hot) (), "", usual);
+    ("a library with hot reload", "p", all [ toml ~rest:hot "lib"; check_file "p/lib/p.march" (good "P") ], "", usual @ [ "query fn P.one lib/p.march"; "query fn P.one lib/p.march --release" ]);
+    ("an entry that is missing", "p", app ~rest:"entrypoint = \"gone.march\"\n" (), "", usual @ [ "query fn P.one lib/p.march" ]);
+    ("a topology a build has written", "p", all [ app (); check_file "p/topology.toml" "x"; check_file "p/.forge/topology.json" "{}" ], "", usual);
+    ("a topology no build has written", "p", all [ app (); check_file "p/topology.toml" "x" ], "", usual);
+    ("protocols", "p", all [ app (); check_file "p/lib/proto.march" "mod Pr do\n  -- @[endpoints]\nend\n"; check_file "p/.forge/protocols/b.json" "{}"; check_file "p/.forge/protocols/a's.json" "{}"; check_file "p/.forge/protocols/c.txt" "" ], "", usual);
+    ("protocols kept, none declared", "p", all [ app (); check_file "p/.forge/protocols/b.json" "{}" ], "", usual);
+    ("C code", "p", all [ app ~rest:"[[ffi]]\nsources = [\"c/x.c\"]\nlink = [\"-lm\"]\n" (); check_file "p/c/x.c" "int x;\n" ], "", usual);
+    ("a dependency", "p", all [ app ~rest:"[deps]\nd = { path = \"../d\", grant = [] }\n[dev-deps]\ne = { path = \"../e\" }\n" (); check_file "d/forge.toml" "[package]\nname = \"d\"\ntype = \"lib\"\nshape = 2\n"; check_file "d/lib/d.march" (good "D");
+                                check_file "e/forge.toml" "[package]\nname = \"e\"\ntype = \"lib\"\n"; check_file "e/lib/e.march" (good "E") ], "", usual);
+    ("a missing git dependency", "p", all [ app ~rest:"[deps]\nd = { git = \"nowhere\", branch = \"main\" }\n" () ], "", usual @ [ "--offline query fn P.one" ]);
+    ("a manifest that is rejected", "p", check_file "p/forge.toml" "[package\n", "", usual @ [ "query fn P.one lib/p.march" ]);
+    ("no project", ".", check_file "f.march" (good "F"), "MARCH_PMAP_THRESHOLD=9", usual @ [ "query fn F.one f.march"; "query fn F.one f.march --release --target js" ]) ]
+
+let test_query_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_query" "" in
+  let c = Filename.concat t "c" in
+  let inspect = "echo calls:; cat calls.log; find . -path ./bin -prune -o -print | sort; ls -A tmp; for f in p/.forge/dep-grants-*; do [ -f \"$f\" ] && cat \"$f\"; done" in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let asked = ref 0 and failed = ref 0 and three = ref 0 in
+  List.iter
+    (fun (name, dir, tree, vars, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let outcome bin = fresh_outcome t ~setup:("mkdir -p tmp && " ^ query_stand_in ^ " && " ^ tree) ~inspect ~dir ~env:(Printf.sprintf "FORGE_MARCH_BIN=%s %s %s" bin (fix_env c) vars) (forge ^ " " ^ form) in
+          let ((status, out, _, _) as ocaml) = outcome "off" in
+          check_same_outcome where ocaml (outcome march_forge);
+          if has "march query" out then incr asked;
+          if status = 3 then incr three;
+          if status <> 0 then incr failed)
+        forms)
+    query_trees;
+  Alcotest.(check int) "the compiler's own status 3 is passed on" 1 !three;
+  (* The flags forge gives itself, refused by the program too. *)
+  let _, dir, tree, _, _ = List.hd query_trees in
+  List.iter
+    (fun args ->
+      let run env cmd = fresh_outcome t ~setup:("mkdir -p tmp && " ^ query_stand_in ^ " && " ^ tree) ~inspect ~dir ~env:(env ^ " " ^ fix_env c) cmd in
+      let s1, o1, e1, _ = run "FORGE_MARCH_BIN=off" (forge ^ " query " ^ args) and s2, o2, e2, _ = run "" (march_forge ^ " query " ^ args) in
+      if not (has "is set by" e1) then Alcotest.failf "forge query %s: %s" args e1;
+      Alcotest.(check int) ("the program alone, query " ^ args ^ ": status") s1 s2;
+      Alcotest.(check string) ("the program alone, query " ^ args ^ ": stdout") o1 o2;
+      (* forge has read the manifest by then, and warned about it. *)
+      let error text = String.concat "\n" (List.filter (String.starts_with ~prefix:"error:") (String.split_on_char '\n' text)) in
+      Alcotest.(check string) ("the program alone, query " ^ args ^ ": stderr") (error e1) (error e2))
+    [ "-- fn P.one --opt 2"; "-- fn P.one --opt=1"; "-- fn P.one --target js" ];
+  if !asked < 30 then Alcotest.failf "only %d queries reached the compiler" !asked;
+  if !failed < 10 then Alcotest.failf "only %d queries failed" !failed;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* The other commands that check the dependencies first.  Which files, flags
    and paths they give the compiler is compared elsewhere: here, that the
    check runs at the same place with the same dependencies, whichever side
@@ -3477,4 +3651,6 @@ let () =
           Alcotest.test_case "forge bench compiles, runs and reports the same from both" `Slow test_bench_agrees;
           Alcotest.test_case "the hash of a package is the same from both" `Slow test_package_hash_agrees;
           Alcotest.test_case "forge check compares, repairs and refuses dependencies the same from both" `Slow test_deps_check_agrees;
-          Alcotest.test_case "build, run, test, interactive and bench check dependencies the same from both" `Slow test_deps_check_everywhere_agrees ] ) ]
+          Alcotest.test_case "build, run, test, interactive and bench check dependencies the same from both" `Slow test_deps_check_everywhere_agrees;
+          Alcotest.test_case "forge fix makes the same edits from both" `Slow test_fix_agrees;
+          Alcotest.test_case "forge query asks the compiler the same from both" `Slow test_query_agrees ] ) ]

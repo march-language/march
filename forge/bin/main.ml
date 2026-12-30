@@ -279,15 +279,17 @@ let fix_cmd =
                  `--only migrate_rename_suggested` adds the migrate clause the compiler \
                  proposes for a state field that looks renamed.") in
   let run d c only paths =
-    let result =
-      if paths = [] then
-        (if only <> [] && c then Error "--only does not combine with --contracts"
-         else Cmd_fix.run ~dry_run:d ~contracts:c ~only ())
-      else if c then Error "--contracts works on a project, not on paths"
-      else Cmd_fix.run_paths ~dry_run:d ~only paths in
-    match result with
-    | Ok msg  -> Printf.printf "%s\n%!" msg
-    | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+    let report = function
+      | Ok msg  -> Printf.printf "%s\n%!" msg
+      | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+    in
+    if paths = [] && only <> [] && c then report (Error "--only does not combine with --contracts")
+    else if paths <> [] && c then report (Error "--contracts works on a project, not on paths")
+    else
+      March_program.run_or (Cmd_fix.program_args ~dry_run:d ~contracts:c ~only paths) (fun () ->
+          report
+            (if paths = [] then Cmd_fix.run ~dry_run:d ~contracts:c ~only ()
+             else Cmd_fix.run_paths ~dry_run:d ~only paths))
   in
   Cmd.v (Cmd.info "fix"
            ~doc:"Apply safe auto-fixes for compiler diagnostics (missing needs, unused params, redundant arms)")

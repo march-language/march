@@ -56,6 +56,9 @@ mod ForgeMain do
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
                  | FmCheck
+                 -- FmFix(options, the paths; none: the project)
+                 | FmFix(ForgeCmdFix.FiOptions, List(String))
+                 | FmAsk(ForgeCmdQuery.FqOptions, List(String))
                  | FmAudit(Bool, Bool, Bool)
                  | FmBuild(ForgeCmdBuild.FbOptions, String)
                  | FmTest(ForgeCmdTest.FtOptions, String)
@@ -108,6 +111,29 @@ mod ForgeMain do
       Cons("--file", Cons(f, rest)) -> test_args(rest, { o with files: Cons(f, o.files) }, error_file)
       Cons("--error-file", Cons(f, rest)) -> test_args(rest, o, f)
       Nil -> if error_file == "" do FmUsage else FmTest({ o with files: List.reverse(o.files) }, error_file) end
+      _ -> FmUsage
+    end
+  end
+
+  -- fix [--dry-run] [--contracts] [--only CODE]... -- PATH...
+  pfn fix_args(args : List(String), o : ForgeCmdFix.FiOptions) : FmCommand do
+    match args do
+      Cons("--dry-run", rest) -> fix_args(rest, { o with dry_run: true })
+      Cons("--contracts", rest) -> fix_args(rest, { o with contracts: true })
+      Cons("--only", Cons(code, rest)) -> fix_args(rest, { o with codes: Cons(code, o.codes) })
+      Cons("--", paths) -> FmFix({ o with codes: List.reverse(o.codes) }, paths)
+      _ -> FmUsage
+    end
+  end
+
+  -- query [--release] [--target T] [--at PASS] [--json] -- ARGS...
+  pfn ask_args(args : List(String), b : ForgeCmdBuild.FbOptions, o : ForgeCmdQuery.FqOptions) : FmCommand do
+    match args do
+      Cons("--release", rest) -> ask_args(rest, { b with release: true }, o)
+      Cons("--target", Cons(t, rest)) -> ask_args(rest, { b with target: Some(t) }, o)
+      Cons("--at", Cons(p, rest)) -> ask_args(rest, b, { o with at: Some(p) })
+      Cons("--json", rest) -> ask_args(rest, b, { o with json: true })
+      Cons("--", more) -> FmAsk({ o with build: b }, more)
       _ -> FmUsage
     end
   end
@@ -342,6 +368,11 @@ mod ForgeMain do
       Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
       Cons("check", Nil) -> FmCheck
+      Cons("fix", rest) -> fix_args(rest, { dry_run: false, contracts: false, codes: Nil, march_bin: None })
+      Cons("query", rest) ->
+        let build = { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
+                      pmap_threshold: None, js_int_check: None }
+        ask_args(rest, build, { build: build, at: None, json: false })
       Cons("build", rest) ->
         build_args(rest, { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
                            pmap_threshold: None, js_int_check: None }, "")
@@ -415,6 +446,18 @@ mod ForgeMain do
         let home = ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME")))
         finish(ForgeCmdRun.run(world, home, Authority.must(Process.env("FORGE_MARCH_GRANT")), cwd, dump, ffi, file, rest))
       FmCheck -> finish(ForgeCheck.run(world, outside(), cwd))
+      FmFix(o, paths) ->
+        let asked = { o with march_bin: Authority.must(Process.env("MARCH_BIN")) }
+        let env = outside()
+        match paths do
+          Nil -> finish(ForgeCmdFix.run(world, env.march_home, cwd, asked))
+          _ -> finish(ForgeCmdFix.run_paths(asked, paths))
+        end
+      FmAsk(o, asked) ->
+        let build = o.build
+        let full = { build with pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: Authority.must(Process.env("MARCH_JS_INT_CHECK")) }
+        let env = outside()
+        finish(ForgeCmdQuery.run(world, env.march_home, cwd, { o with build: full }, asked))
       FmBuild(o, error_file) ->
         let full = { o with pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: Authority.must(Process.env("MARCH_JS_INT_CHECK")) }
         finish_to(error_file, ForgeCmdBuild.run(world, outside(), cwd, full))
@@ -460,6 +503,8 @@ mod ForgeMain do
         IO.warn("       forge-march [--check-deps FILE] check")
         IO.warn("       forge-march run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...    (after forge's preparation)")
         IO.warn("       forge-march compile -- FILE")
+        IO.warn("       forge-march fix [--dry-run] [--contracts] [--only CODE]... -- PATH...")
+        IO.warn("       forge-march [--check-deps FILE] query [--release] [--target T] [--at PASS] [--json] -- ARGS...")
         IO.warn("       forge-march build [OPTIONS] --started MS --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march test [OPTIONS] [--file FILE]... --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march interactive [--flags FLAGS] --error-file FILE    (after forge's preparation)")

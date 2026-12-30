@@ -84,7 +84,7 @@ A "round" is one pull request. Sizes are OCaml lines to port, without tests.
 | Round | Commands | Notes |
 |---|---|---|
 | 1a | `watch`, `phases`, `doc`, `release tag` | `watch` reruns `build`, `test` or `run`: in this round it starts forge again for each, since their first part is OCaml until phase 2. `phases` is a small local web server. |
-| 1b | `fix`, `query` | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
+| 1b | `fix`, `query` (**done**, `specs/progress/2026-12-30-forge-fix-and-query-in-march.md`) | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
 
 **Done when** each has a comparison case. For `phases`, compare the HTTP
 responses; for `watch`, a file change must trigger one rerun.

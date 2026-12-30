@@ -53,6 +53,8 @@ written largely in March. This directory holds the parts that have moved.
 | `actors.march` | nothing | `ForgeActors`: `forge facts --actors`: cycles of calls between actors, messages nobody makes, actors nobody starts, as Datalog rules over the actor facts |
 | `affected.march` | nothing | `ForgeAffected`: which tests a change reaches, as Datalog rules over the test program's graph and the record of the last run |
 | `cmd_affected.march` | nothing | `ForgeCmdAffected`: the two steps of `forge test --affected` around the run: choose the tests, then write the new record. `cmd_test.march` builds and runs |
+| `cmd_fix.march` | `forge/lib/cmd_fix.ml` | `ForgeCmdFix`: `forge fix`, in a project or on paths: ask `march --check-json` and apply the edits it gives |
+| `cmd_query.march` | `forge/lib/cmd_query.ml`, but for a project with an FFI section | `ForgeCmdQuery`: `forge query`: `march query` with the build's entry, library path and flags |
 | `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
@@ -88,6 +90,8 @@ forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
 forge-march [--check-deps FILE] check
+forge-march fix [--dry-run] [--contracts] [--only CODE]... -- [PATH]...
+forge-march [--check-deps FILE] query [--release] [--target T] [--at PASS] [--json] -- ARGS...
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
@@ -123,15 +127,16 @@ warnings it has already printed, so they are not printed twice.
 ## The dependency check, and the case it hands back
 
 `forge-march --check-deps FILE COMMAND` compares the project's dependencies
-with forge.lock before `check`, `run`, `build`, `test`, `interactive` or
-`bench` (`ForgeDepsCheck.gate`). Without the option, forge has done it.
+with forge.lock before `check`, `run`, `build`, `test`, `interactive`,
+`bench` or `query` (`ForgeDepsCheck.gate`). Without the option, forge has done it.
 
 One case the program cannot finish: a registry package that does not match,
 whose archive is not in the cache, has to be downloaded, and the registry
 client is started from OCaml. The program then changes nothing, writes the
-manifest warnings it has printed to FILE (so they are not printed twice), and
-exits with status 3. After that forge does the check in OCaml and runs the
-program again without the option (`March_program.run_checked`).
+line `handed back` and the manifest warnings it has printed to FILE (so they
+are not printed twice), and exits with status 3. After that forge does the
+check in OCaml and runs the program again without the option
+(`March_program.run_checked`).
 
 forge does the check itself, before it starts the program, when something in
 between needs the dependencies or would report first:
@@ -139,8 +144,8 @@ between needs the dependencies or would report first:
 - a project with an `[[ffi]]` or `[[ffi.rust]]` section (`Cmd_build.before_handover`);
 - `forge build` for JavaScript (it installs npm packages) or without an entry file;
 - `forge check` with a `rules.dl` (`Cmd_check.through_program`);
-- `run --compiled FILE`, `query`, `install`, `facts` and `impact`, which are
-  still OCaml.
+- `run --compiled FILE`, `install`, `facts` and `impact`, which are still
+  OCaml.
 
 ## `forge audit`: the compiler answers two questions
 
@@ -217,7 +222,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, eighteen cases:
+`forge/test/test_forge_march.ml`, twenty cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -407,6 +412,13 @@ plain breadth-first walk.
     `test`, `interactive` and `bench`: 16 setups, seven of them from 17, the
     others with packages only the tests or development use, C code, a missing
     entry and grants. Online and offline, and who does the check.
+19. `forge fix`: 22 trees and 62 forms of the command, with a `march` that
+    prints fixes kept beside each file (every kind of edit, edits that
+    overlap or do not fit, guesses, lines that are not a fix, links, files of
+    other projects, fixes that uncover others), compared with every file and
+    the calls to `march`.
+20. `forge query`: 14 trees and 46 forms of the command (hot reload, a
+    topology, protocols, C code, dependencies, no project).
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.

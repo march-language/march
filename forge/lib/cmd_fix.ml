@@ -378,6 +378,17 @@ let project_entry_first (proj : Project.project) files =
     | (r :: _, rest) -> r :: rest
     | ([], _) -> files
 
+(** Is [path] the directory [root] or inside it?  Both are real paths.  A
+    longer name that starts with the root's is another directory: `p2` is not
+    in `p`, and its files are not this project's to edit. *)
+let inside ~root path =
+  path = root || String.starts_with ~prefix:(if root = "/" then root else root ^ "/") path
+
+(** The March program's arguments ([forge/march/cmd_fix.march]). *)
+let program_args ~dry_run ~contracts ~only paths =
+  [ "fix" ] @ (if dry_run then [ "--dry-run" ] else []) @ (if contracts then [ "--contracts" ] else [])
+  @ List.concat_map (fun c -> [ "--only"; c ]) only @ ("--" :: paths)
+
 let run ?(dry_run = false) ?(contracts = false) ?(only = []) () =
   match Project.load () with
   | Error msg -> Error msg
@@ -424,8 +435,7 @@ let run ?(dry_run = false) ?(contracts = false) ?(only = []) () =
         let owned = List.filter (fun fi ->
           let abs      = try Unix.realpath fi.fi_file with _ -> fi.fi_file in
           let abs_root = try Unix.realpath root       with _ -> root in
-          let n = String.length abs_root in
-          String.length abs >= n && String.sub abs 0 n = abs_root
+          inside ~root:abs_root abs
         ) items in
         let (nf, nx) = apply_items owned dry_run in
         let files_acc = files_acc + nf and fixes_acc = fixes_acc + nx in

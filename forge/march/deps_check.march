@@ -749,7 +749,8 @@ mod ForgeDepsCheck do
           (printed2, FdPassed) -> Ok(printed2)
           (_, FdRefused(e)) -> Err(e)
           (printed2, FdHandBack) ->
-            Authority.ignore(File.write(file, string_join(printed2, "\n")))
+            -- The first line says so: a command's own status can be 3 too.
+            Authority.ignore(File.write(file, string_join(Cons("handed back", printed2), "\n")))
             Authority.ignore(Process.exit(3))
             Err("a dependency has to be downloaded")
         end

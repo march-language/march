@@ -130,7 +130,8 @@ mod ForgeCmdBuild do
     prefix ++ "march --compile -o " ++ ForgeText.shell_quoted(output) ++ flags ++ " " ++ ForgeText.shell_quoted(entry)
   end
 
-  pfn hot_reload_of(proj : ForgeProject.FpProject) : Option((String, String)) do
+  doc "The module prefix and the key of the project's hot reload section, when it has both."
+  fn hot_reload_of(proj : ForgeProject.FpProject) : Option((String, String)) do
     match proj.hot_reload do
       None -> None
       Some(hr) ->

@@ -124,13 +124,15 @@ let run_checked (deps : deps) (args : string list) : (int, string) result option
     let first = run ("--check-deps" :: file :: args) in
     let printed = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
     (try Sys.remove file with Sys_error _ -> ());
-    match first with
-    | Some (Ok 3) ->
-      Project.mark_warned printed;
+    (* Its own status can be 3 too (`forge query` ends with the compiler's), so
+       the program says in the file that it handed the check back. *)
+    match first, String.split_on_char '\n' printed with
+    | Some (Ok 3), "handed back" :: warnings ->
+      Project.mark_warned warnings;
       (match check () with
        | Error e -> Some (Error e)
        | Ok () -> run args)
-    | first -> first
+    | first, _ -> first
 
 (** [run_result args]: like {!run}, for a command whose failure the caller
     handles as a value.  The program writes its error into the file named by
