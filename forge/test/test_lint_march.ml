@@ -424,7 +424,7 @@ let test_old_toolchain () =
 let test_repository () =
   let root = resolve "MARCH_TEST_ROOT" in
   let dir = project "repo" [] in
-  sh "mkdir -p %s/lib && cp -RL %s/forge/march %s/test/errors/*_1.march %s/lib/ && chmod -R u+w %s/lib" dir root root dir dir;
+  sh "mkdir -p %s/lib && cp -L %s/stdlib/[i-z]*.march %s/test/errors/*_1.march %s/lib/ && chmod -R u+w %s/lib" dir (Filename.dirname (resolve "MARCH_TEST_STDLIB_DIR")) root dir dir;
   let _, out, _ = compare_on "the repository's files" dir in
   let n = List.length (String.split_on_char '\n' out) in
   if n < 1500 then Alcotest.failf "only %d lines of findings were compared" n

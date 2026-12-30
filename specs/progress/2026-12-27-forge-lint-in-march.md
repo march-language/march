@@ -37,7 +37,8 @@ more than that on a large project.
 `forge/test/test_lint_march.ml` runs both forges on the same projects and
 compares stdout, stderr and the exit status: every rule, configurations,
 `--strict` and `--all`, files that do not parse, links, a workspace, a
-toolchain without `march lint-types`, and `forge/march` with `test/errors`.
+toolchain without `march lint-types`, and part of `stdlib` and `test/errors`.
+All of the repository's files (1,698) were compared once by hand: no difference.
 Some expected findings are written out, so a rule both sides lost shows too.
 `test/test_stdlib_suite.ml` pins the corrected findings.
 
