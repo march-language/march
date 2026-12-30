@@ -2134,18 +2134,24 @@ static void h2_close_all(int evfd) {
     }
 }
 
-/* Watch HTTP/3's UDP socket.  Level-triggered: a turn may leave datagrams in it. */
-static void evloop_watch_h3(int evfd, int fd) {
+/* Watch HTTP/3's UDP socket, and what wakes its host.  Level-triggered: a turn
+ * may leave datagrams in the socket. */
+static void evloop_watch_h3(int evfd, const march_h3_host_t *h) {
+    int fd[2];
+    g_march_h3_ops->fds(h, fd);
+    for (int i = 0; i < 2; i++) {
+        if (fd[i] < 0) continue;
 #if EVLOOP_USE_KQUEUE
-    struct kevent ev;
-    EV_SET(&ev, fd, EVFILT_READ, EV_ADD, 0, 0, EVLOOP_H3);
-    kevent(evfd, &ev, 1, NULL, 0, NULL);
+        struct kevent ev;
+        EV_SET(&ev, fd[i], EVFILT_READ, EV_ADD, 0, 0, EVLOOP_H3);
+        kevent(evfd, &ev, 1, NULL, 0, NULL);
 #elif EVLOOP_USE_EPOLL
-    struct epoll_event ev;
-    ev.events   = EPOLLIN;
-    ev.data.ptr = EVLOOP_H3;
-    epoll_ctl(evfd, EPOLL_CTL_ADD, fd, &ev);
+        struct epoll_event ev;
+        ev.events   = EPOLLIN;
+        ev.data.ptr = EVLOOP_H3;
+        epoll_ctl(evfd, EPOLL_CTL_ADD, fd[i], &ev);
 #endif
+    }
 }
 
 /* Give HTTP/3 its turn, after the finished jobs have answered.  How long the
@@ -2221,7 +2227,7 @@ static void *evloop_run(void *arg) {
      * offline while it waits (march_reclaim.h). */
     tl_evctx = evloop_inline_handlers() ? NULL : evloop_ctx_new(evfd);
     if (tl_evctx) march_reclaim_sched_attach();
-    if (h3) evloop_watch_h3(evfd, g_march_h3_ops->fd(h3));
+    if (h3) evloop_watch_h3(evfd, h3);
     int hosted_runnable = 0;   /* poll without blocking: procs are runnable */
 
     /* ── Main event loop ──────────────────────────────────────────── */
@@ -2406,28 +2412,37 @@ typedef struct {
     int        started;    /* out */
 } evloop_spawn_t;
 
-/* HTTP/3 has one thread, with the server's port number on UDP (march_h3_host.c
- * says why one).  Like an extra port, one that cannot start is reported, and
- * the server goes on without it: clients have HTTP/2 and HTTP/1.1. */
+/* HTTP/3's threads, on UDP with the server's port number: as many as TCP has,
+ * or fewer (march_h3_host.c).  Like an extra port, one that cannot start is
+ * reported, and the server goes on without it: clients have HTTP/2 and
+ * HTTP/1.1. */
 static void evloop_spawn_h3(evloop_spawn_t *s) {
-    evloop_thread_arg_t *arg = calloc(1, sizeof *arg);
-    if (arg && (arg->h3 = g_march_h3_ops->open(s->port, s->pipeline))) {
-        int rc = pthread_create(&s->threads[s->started], NULL, evloop_run, arg);
-        if (rc == 0) {
-            s->started++;
-            fprintf(stderr, "march: HTTP/3 on UDP port %d\n", s->port);
-            if (s->port > 0) {               /* 0: any port, and not TCP's */
-                static char v[16];
-                snprintf(v, sizeof v, "h3=\":%d\"", s->port);
-                atomic_store_explicit(&g_alt_svc, v, memory_order_release);
-            }
-            return;
+    march_h3_host_t **hosts = calloc((size_t)s->nthreads, sizeof *hosts);
+    int n = hosts ? g_march_h3_ops->open(s->port, s->pipeline, s->nthreads, hosts) : 0;
+    int up = 0, err = errno;
+    for (int i = 0; i < n; i++) {
+        evloop_thread_arg_t *arg = calloc(1, sizeof *arg);
+        int rc = ENOMEM;
+        if (arg) {
+            arg->h3 = hosts[i];
+            rc = pthread_create(&s->threads[s->started], NULL, evloop_run, arg);
         }
-        g_march_h3_ops->close(arg->h3);
-        errno = rc;
+        if (rc == 0) { s->started++; up++; continue; }
+        g_march_h3_ops->close(hosts[i]);
+        free(arg);
+        err = rc;
     }
-    fprintf(stderr, "march: HTTP/3 on UDP port %d failed: %s\n", s->port, strerror(errno));
-    free(arg);
+    free(hosts);
+    if (!up) {
+        fprintf(stderr, "march: HTTP/3 on UDP port %d failed: %s\n", s->port, strerror(err));
+        return;
+    }
+    fprintf(stderr, "march: HTTP/3 on UDP port %d (%d thread%s)\n", s->port, up, up == 1 ? "" : "s");
+    if (s->port > 0) {                       /* 0: any port, and not TCP's */
+        static char v[16];
+        snprintf(v, sizeof v, "h3=\":%d\"", s->port);
+        atomic_store_explicit(&g_alt_svc, v, memory_order_release);
+    }
 }
 
 /* Open the listeners and start the event-loop threads.  Runs on the
@@ -2506,7 +2521,7 @@ void march_evloop_server_listen(int port, void *pipeline) {
                 x->tls ? "HTTPS" : "plain HTTP", x->port);
     }
 
-    pthread_t *threads = malloc(sizeof(pthread_t) * (size_t)(nthreads + 1));   /* + HTTP/3's */
+    pthread_t *threads = malloc(sizeof(pthread_t) * (size_t)nthreads * 2);   /* + HTTP/3's */
     if (!threads) {
         fprintf(stderr, "march: thread alloc failed\n");
         return;

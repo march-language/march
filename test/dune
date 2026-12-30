@@ -1611,6 +1611,24 @@
           (env_var QUIC_REQUIRE))
  (action  (run bash ../scripts/quic-tls-test.sh)))
 
+; The UDP sockets under it (runtime/march_quic_sock.c), on loopback.
+(rule
+ (alias   runtest-quic-sock)
+ (deps    ../scripts/quic-tls-test.sh
+          quic_sim.h
+          quic_sim.c
+          test_quic_sock.c
+          (glob_files ../runtime/*.h)
+          ../runtime/march_quic_sock.c
+          ../runtime/march_quic.c
+          ../runtime/march_h3_host.c
+          (source_tree ../runtime/third_party/ngtcp2)
+          (source_tree ../runtime/third_party/nghttp3)
+          (env_var CC)
+          (env_var QUIC_OPENSSL_PREFIX)
+          (env_var QUIC_REQUIRE))
+ (action  (run bash ../scripts/quic-tls-test.sh --sock)))
+
 ; March's QUIC engine on it (runtime/march_quic_engine.c): two endpoints on a
 ; simulated network, its locking contract with threads, then the fuzz target
 ; over seeded inputs.  The real fuzzing
@@ -1663,6 +1681,7 @@
 (alias
  (name runtest)
  (deps (alias runtest-quic-tls)
+       (alias runtest-quic-sock)
        (alias runtest-quic-engine)
        (alias runtest-h3-conn)))
 
