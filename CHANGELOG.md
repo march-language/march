@@ -36,6 +36,9 @@ git log is authoritative for exact commits.
   once, and accepting one never refuses another still in the window. `BigInt.to_integer_mul`: a
   product is exact. `SortedSet` and `OrderedMap`: rebalancing keeps the tree balanced, the stored
   heights right, and the elements and their order unchanged.
+- **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
+  two requirements on one dependency, the one nearest to your project decides; the other was
+  dropped silently. The install still succeeds.
 - **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
   build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
   before. An experiment, off by default: see `selfhost/README.md`, "The seam".
