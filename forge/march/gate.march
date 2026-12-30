@@ -136,14 +136,22 @@ mod ForgeGate do
     end
   end
 
+  -- The packages of `names` that nothing looked at: the audit walks [deps] only.
+  pfn say_not_checked(c : ForgeAudit.FuCollected, names : List(String)) : Unit do
+    let skipped = List.filter(names, fn n -> !named(c.found, n) && !List.any(c.unknown, fn u -> Tuple.first(u) == n))
+    if is_nil(skipped) do () else out("capabilities: not checked: " ++ commas(skipped) ++ " (the audit reads [deps], not packages for development or tests)") end
+  end
+
   pfn against(ctx : ForgeAudit.FuCtx, ask : GtAsk, inferred : Bool, path : String, text : String, names : List(String), c : ForgeAudit.FuCollected) : Result(GtVerdict, String) do
     let? grants = ForgeAudit.recorded_grants(path, text)
     let all = ForgeAudit.diff_grants(picked(grants, names), picked(ForgeAudit.read_baseline(text), names), c.found,
       fn pair -> match pair do (olds, news) -> ForgeAudit.grant_diff(ctx.prefix, olds, news) end)
     let changes = List.filter(all, fn ch -> !is_removal(ch))
     let more = List.filter(changes, fn ch -> ForgeAudit.is_escalation(ch))
+    say_not_checked(c, names)
     if is_nil(more) && is_nil(c.unknown) do
-      out("capabilities: no new authority requested (" ++ commas(names) ++ ")")
+      let looked_at = List.filter(names, fn n -> named(c.found, n))
+      if is_nil(looked_at) do () else out("capabilities: no new authority requested (" ++ commas(looked_at) ++ ")") end
       Ok(GtKept)
     else
       out("capability changes against forge.caps.lock:")
@@ -190,6 +198,7 @@ mod ForgeGate do
               match recorded do
                 None ->
                   say_declared(c.found)
+                  say_not_checked(c, names)
                   out("(no forge.caps.lock: record one with `forge audit --record` to have `forge add` refuse a dependency that asks for new capabilities)")
                   (printed2, Ok(GtKept))
                 Some(text) -> (printed2, against(ctx, ask, inferred, path, text, names, c))

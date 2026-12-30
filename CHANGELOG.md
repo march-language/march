@@ -368,6 +368,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge add --dev` no longer calls a package fine that it did not look at.** The capability gate reads `[deps]`
+  only, but it said `no new authority requested` for packages in `[dev-deps]`, `[dev-only-deps]` and
+  `[test-deps]` too. It says `not checked: NAME` for them now.
 - **`forge build --target js` keeps your `package.json`.** When an entry of `[js_deps]` was missing from it, forge
   replaced the whole file, and `scripts`, `devDependencies` and packages you had added were lost. It adds the
   missing entries now, with `npm pkg set`.

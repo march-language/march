@@ -116,6 +116,9 @@ Review the change above, then re-run with --accept-caps to add it and record the
 diff. Without a `forge.caps.lock`, `forge add` only prints what the new
 dependency declares.
 
+The gate and `forge audit` read `[deps]`. A package for development or tests is not looked at,
+and `forge add --dev` says so: `capabilities: not checked: NAME`.
+
 `forge outdated` previews the same thing for an upgrade: for each outdated
 registry dependency it fetches the newer release (through the verified tarball
 cache) and prints `caps: asks for NEW capabilities: …` under its row when the
