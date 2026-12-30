@@ -7443,6 +7443,79 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/atom_ctor_field.expected native_atom_ctor_field.out)))
 
+; ── Regression: `main` runs on a larger stack than other green threads ──
+; (MARCH_MAIN_STACK_MAX), so a program that recurses 200,000 levels deep on
+; main runs; on the 1 MiB every other proc gets it died in its stack guard
+; page. Compile natively, run, diff stdout.
+(rule
+ (targets native_main_deep_recursion native_main_deep_recursion.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/main_deep_recursion.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_main_deep_recursion
+        native/main_deep_recursion.march)
+   (with-stdout-to native_main_deep_recursion.out
+        (system "./native_main_deep_recursion")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/main_deep_recursion.expected native_main_deep_recursion.out)))
+
+(rule
+ (targets native_record_update_in_place native_record_update_in_place.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/record_update_in_place.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_record_update_in_place
+        native/record_update_in_place.march)
+   (with-stdout-to native_record_update_in_place.out
+        (system "./native_record_update_in_place")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_update_in_place.expected native_record_update_in_place.out)))
+
+(rule
+ (targets native_string_match_lengths native_string_match_lengths.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/string_match_lengths.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_match_lengths
+        native/string_match_lengths.march)
+   (with-stdout-to native_string_match_lengths.out
+        (system "./native_string_match_lengths")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_match_lengths.expected native_string_match_lengths.out)))
+
 ; ── Regression: TCO self-call must not free a freshly-allocated argument it ──
 ; is itself forwarding into the next iteration (stdlib/toml.march
 ; string_to_int_digits: String.split/String.join accumulator recursion
@@ -18441,6 +18514,37 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/erased_record_deep_release_probe.expected native_erased_record_deep_release_probe.out)))
+
+; ── Generic functions used above their definitions, each at two types (an actor,
+; a wrapper above a module-level `let`, a nested module, a recursive group).
+; Compiled and interpreted, one golden.
+; specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md
+(rule
+ (targets native_early_use_generic native_early_use_generic.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/early_use_generic.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_early_use_generic
+        native/early_use_generic.march)
+   (with-stdout-to native_early_use_generic.out
+        (system "./native_early_use_generic")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/early_use_generic.expected native_early_use_generic.out)))
+
+(rule
+ (targets interp_early_use_generic.out)
+ (deps (source_tree ../stdlib) (file native/early_use_generic.march))
+ (action (with-stdout-to interp_early_use_generic.out
+          (run %{exe:../bin/main.exe} native/early_use_generic.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/early_use_generic.expected interp_early_use_generic.out)))
 
 ; ── A record whose fields are known only at run time (record_from_list,
 ; record_put, any record a function takes): `{ r with b: 5 }` used to type it as

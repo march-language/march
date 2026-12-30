@@ -1,0 +1,70 @@
+-- `{ r with .. }` writes the cell of a record that nothing else holds, and
+-- copies one that is shared.  Every shape here must print what the interpreter
+-- prints: a shared base, a field put back, values moved between two fields, a
+-- field read before the update and used after it, and an unboxed Float.
+mod RecordUpdateInPlace do
+  needs IO.Console
+  type In = { s : String, k : Int }
+  type R = { a : String, b : List(Int), c : Option(In), d : Float, e : In, f : Bool }
+  pfn mk(n : Int) : R do
+    { a: "a" ++ int_to_string(n), b: [n, n + 1], c: Some({ s: "c" ++ int_to_string(n), k: n }), d: int_to_float(n), e: { s: "e", k: n }, f: false }
+  end
+  pfn show(r : R) : String do
+    let c = match r.c do
+      Some(i) -> i.s ++ int_to_string(i.k)
+      None -> "none"
+    end
+    r.a ++ "|" ++ int_to_string(List.length(r.b)) ++ "|" ++ c ++ "|" ++ float_to_string(r.d) ++ "|" ++ r.e.s ++ int_to_string(r.e.k) ++ "|" ++ bool_to_string(r.f)
+  end
+  pfn up_a(r : R, a : String) : R do { r with a: a } end
+  pfn up_all(r : R, n : Int) : R do { r with a: r.a ++ "!", b: Cons(n, r.b), c: None, d: r.d +. 1.5, f: !r.f } end
+  -- swaps values between fields: the new value of one is the old of another
+  pfn swap(r : R) : R do { r with a: r.e.s, e: { r.e with s: r.a } } end
+  -- same value put back
+  pfn same(r : R) : R do { r with a: r.a, b: r.b, c: r.c, e: r.e } end
+  -- a field read out before the update and used after it
+  pfn keep(r : R) : (String, List(Int), R) do
+    let old = r.a
+    let ob = r.b
+    let r2 = { r with a: "new", b: Nil }
+    (old ++ "?", ob, r2)
+  end
+  -- the base lives on
+  pfn both(r : R) : (R, R) do
+    let r2 = { r with a: "two" }
+    (r, r2)
+  end
+  pfn nested(r : R, k : Int) : Result((Int, R), String) do
+    if k < 0 do Err(r.a) else
+      let r2 = { r with b: Cons(k * 2, r.b) }
+      Ok((k, r2))
+    end
+  end
+  pfn loop(r : R, n : Int) : R do
+    if n == 0 do r else loop(up_all(same(swap(swap(r))), n), n - 1) end
+  end
+  pfn step(n : Int) : String do
+    let r = mk(n)
+    let s1 = show(up_a(r, "x" ++ int_to_string(n)))
+    let s2 = show(r)
+    let (o, ob, r3) = keep(mk(n + 1))
+    let (p, q) = both(mk(n + 2))
+    let s3 = match nested(r3, n) do
+      Ok((k, z)) -> int_to_string(k) ++ show(z)
+      Err(e) -> e
+    end
+    let s4 = match nested(mk(9), 0 - 1) do
+      Ok((_, z)) -> show(z)
+      Err(e) -> e
+    end
+    String.join([s1, s2, o, int_to_string(List.length(ob)), show(p), show(q), s3, s4, show(loop(mk(3), 5)), show(swap(mk(4)))], "\n")
+  end
+  pfn many(n : Int, acc : Int) : Int do
+    if n == 0 do acc else many(n - 1, acc + String.byte_size(step(n))) end
+  end
+  fn main() : Unit do
+    println(step(1))
+    println(int_to_string(many(300, 0)))
+    ()
+  end
+end
