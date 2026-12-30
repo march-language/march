@@ -2716,6 +2716,10 @@ let test_deps_check_agrees () =
   if !quiet < 15 then Alcotest.failf "only %d runs had nothing to say" !quiet;
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
+(* What a fake program printed about its arguments, with the name of the file
+   after --check-deps as FILE. *)
+let mask_deps_file text = Str.global_replace (Str.regexp "/[^] \n]*/forge_warned[0-9a-f]+\\.txt") "FILE" text
+
 (* ── `forge run` (interpreted) and `forge compile` ────────────────────── *)
 
 let echo_program name =
@@ -2880,9 +2884,9 @@ let test_run_agrees () =
   List.iter
     (fun (args, passed) ->
       let status, out, _, _ = fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"true" ~dir:"app" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ env) (forge ^ " " ^ args) in
-      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") (mask_deps_file out);
       Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
-    [ ("run", "[run] [--ffi-flags] [] [--]"); ("run --dump-phases scratch.march a 'b c'", "[run] [--dump-phases] [--ffi-flags] [] [--file] [scratch.march] [--] [a] [b c]");
+    [ ("run", "[--check-deps] [FILE] [run] [--ffi-flags] [] [--]"); ("run --dump-phases scratch.march a 'b c'", "[--check-deps] [FILE] [run] [--dump-phases] [--ffi-flags] [] [--file] [scratch.march] [--] [a] [b c]");
       ("compile scratch.march", "[compile] [--] [scratch.march]") ];
   (* A MARCH_GRANT in the person's environment is for the programs they run;
      forge-march is one too, and must not be narrowed by it. *)
@@ -3147,10 +3151,10 @@ let test_test_agrees () =
   List.iter
     (fun (form, passed) ->
       let status, out, err, _ = fresh_outcome t ~setup:(setup test_stand_in suite) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ path) (forge ^ " " ^ form) in
-      Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, out, err))
-    [ ("test", "[test]"); ("test -v --release --skip-properties --filter 'a b' test/sub 'x y'", "[test] [--verbose] [--skip-properties] [--release] [--filter] [a b] [--file] [test/sub] [--file] [x y]");
-      ("test --coverage --seed 7 --reflection-parity", "[test] [--coverage] [--reflection-parity] [--seed] [7]");
-      ("test --affected", "[test] [--affected]"); ("test --affected --explain --release", "[test] [--release] [--affected] [--explain]"); ("interactive", "[interactive]") ];
+      Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, mask_deps_file out, err))
+    [ ("test", "[--check-deps] [FILE] [test]"); ("test -v --release --skip-properties --filter 'a b' test/sub 'x y'", "[--check-deps] [FILE] [test] [--verbose] [--skip-properties] [--release] [--filter] [a b] [--file] [test/sub] [--file] [x y]");
+      ("test --coverage --seed 7 --reflection-parity", "[--check-deps] [FILE] [test] [--coverage] [--reflection-parity] [--seed] [7]");
+      ("test --affected", "[--check-deps] [FILE] [test] [--affected]"); ("test --affected --explain --release", "[--check-deps] [FILE] [test] [--release] [--affected] [--explain]"); ("interactive", "[--check-deps] [FILE] [interactive]") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── `forge bench` ────────────────────────────────────────────────────── *)
@@ -3267,8 +3271,9 @@ let test_bench_agrees () =
   List.iter
     (fun (form, passed) ->
       let status, out, err, _ = fresh_outcome t ~setup:(setup bench_stand_in suite) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ path) (forge ^ " " ^ form) in
-      Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, out, err))
-    [ ("bench", "[bench]"); ("bench 'a b' --json", "[bench] [--json] [--filter] [a b]") ];
+      Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, mask_deps_file out, err))
+    (* No benchmark matches `a b`, so there is nothing to check. *)
+    [ ("bench", "[--check-deps] [FILE] [bench]"); ("bench 'a b' --json", "[bench] [--json] [--filter] [a b]") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* The other commands that check the dependencies first.  Which files, flags
