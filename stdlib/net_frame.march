@@ -411,6 +411,11 @@ mod NetFrame do
     else () end
   end
 
+  -- The old bits that stay in the window when it moves up by `shift`.
+  ghost pfn window_kept(mask : Int, shift : Int) : Int do
+    if shift >= 32 do 0 else window_slide(mask, shift) end
+  end
+
   -- The bits of the window after a number above `hi` is accepted.
   @[lemma]
   pfn window_kept_bits(mask : Int, shift : Int, i : Int, kept : Int)
@@ -455,7 +460,7 @@ mod NetFrame do
     if mask >= 0 && mask < 4294967296 do
       if seq > hi do
         if n <= seq && seq - n < 32 do
-          window_kept_bits(mask, seq - hi, seq - n, if seq - hi >= 32 do 0 else window_slide(mask, seq - hi) end)
+          window_kept_bits(mask, seq - hi, seq - n, window_kept(mask, seq - hi))
         else () end
       else
         if n <= hi && hi - n < 32 do
@@ -483,7 +488,7 @@ mod NetFrame do
               do hi2 >= hi && hi2 >= seq && mask2 >= 0 && mask2 < 4294967296 else true end} do
     if mask >= 0 && mask < 4294967296 do
       if seq > hi do
-        window_kept_bits(mask, seq - hi, 0, if seq - hi >= 32 do 0 else window_slide(mask, seq - hi) end)
+        window_kept_bits(mask, seq - hi, 0, window_kept(mask, seq - hi))
       else window_mark_range(mask, hi - seq) end
     else () end
   end

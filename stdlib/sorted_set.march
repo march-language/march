@@ -755,7 +755,7 @@ mod SortedSet do
                  (height(l) == hl || height(r) == hr)
               do rebalanced(balance(make_node(l, k, r)), height(l), height(r)) else true end} do
     make_node_is(l, k, r)
-    balance_restores_avl(l, k, r, if height(l) > height(r) do height(l) + 1 else height(r) + 1 end)
+    balance_restores_avl(l, k, r, height(make_node(l, k, r)))
   end
 
   @[lemma]
