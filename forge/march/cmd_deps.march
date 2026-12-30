@@ -602,6 +602,17 @@ mod ForgeCmdDeps do
     if written do Ok(()) else Err("cannot write " ++ lock) end
   end
 
+  -- Warn about each requirement that the installed versions do not meet: the
+  -- nearest one wins, and the others are dropped otherwise without a word.  It
+  -- never fails the install.
+  pfn say_clashes(world : ForgeProject.FpWorld, root : String) : Unit do
+    let entries = Tuple.first(ForgeLockfile.of_text(read(join(root, "forge.lock"))))
+    if List.length(entries) > 1 && List.any(entries, fn e -> Option.is_some(e.version)) do
+      let _ = ForgeOutdated.warn_clashes(world, root)
+      ()
+    else () end
+  end
+
   pfn online(world : ForgeProject.FpWorld, printed : List(String), proj : ForgeProject.FpProject, all : List((String, ForgeProject.FpDep)),
              lock : String, toml : String, toolchain : Option(String)) : (List(String), Result((), String)) do
     match all do
@@ -625,6 +636,7 @@ mod ForgeCmdDeps do
               Nil -> write_lock(lock, List.append(entries_in(run.results), run.packages), toml, toolchain)
               _ -> Err(string_join(failed, "\n") ++ "\nforge.lock was left as it was.")
             end
+            if Result.is_ok(done) do say_clashes(world, proj.root) else () end
             (run.st.printed, done)
         end
     end
@@ -714,6 +726,7 @@ mod ForgeCmdDeps do
                 match List.append(failed, List.append(lost, List.reverse(r.corrupt))) do
                   Nil ->
                     out("offline: all " ++ int_to_string(r.ok) ++ " dependencies available")
+                    say_clashes(world, proj.root)
                     (printed2, Ok(()))
                   problems -> (printed2, Err(string_join(problems, "\n")))
                 end
