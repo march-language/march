@@ -5443,9 +5443,39 @@ let eval_module_env ?launch (m : module_) : env =
      sees everything before it. *)
   scope_tails := [];
   let runs = top_level_file_runs m.mod_decls in
+  (* The entry module's fns under their qualified names ([Entry.f]), for the
+     modules of other files, which are evaluated before it, and for the
+     references its own file keeps qualified ([Desugar.strip_entry_self_qual]).
+     They start at the bottom of the environment, so a stdlib module that
+     shares the entry's name (a user `mod List`) keeps its own members
+     everywhere but in the entry file. *)
+  let entry_scope = ref (ref []) in
+  let entry_file = m.mod_name.span.file in
+  let is_entry_fn (def : fn_def) sp =
+    sp.file = entry_file && def.fn_name.span.file = entry_file in
+  let entry_members =
+    if m.mod_name.txt = "" then [] else
+    List.filter_map (function
+        | DFn (def, sp) when is_entry_fn def sp ->
+          (* `greet$1`, `greet$2`: the arities of a fn with default
+             arguments, all called as `greet`. *)
+          let f = match String.index_opt def.fn_name.txt '$' with
+            | Some i when i > 0 -> String.sub def.fn_name.txt 0 i
+            | _ -> def.fn_name.txt in
+          Some (m.mod_name.txt ^ "." ^ f,
+                VBuiltin ("<stub:" ^ f ^ ">", fun args ->
+                    apply (forward_stub !entry_scope f) args))
+        | _ -> None) m.mod_decls in
+  let shares_name =
+    List.exists (function DMod (n, _, _, _) -> n.txt = m.mod_name.txt | _ -> false)
+      m.mod_decls in
   let run_envs, final_env =
     List.fold_left (fun (acc, env) run ->
+        let is_entry_run =
+          List.exists (function DFn (def, sp) -> is_entry_fn def sp | _ -> false) run in
+        let env = if is_entry_run && shares_name then entry_members @ env else env in
         let scope_ref = ref env in
+        if is_entry_run then entry_scope := scope_ref;
         scope_ref := install_stubs scope_ref run env;
         local_def_scopes := local_fn_names run :: !local_def_scopes;
         let run_env =
@@ -5453,7 +5483,7 @@ let eval_module_env ?launch (m : module_) : env =
             (fun () -> make_recursive_env scope_ref run !scope_ref) in
         scope_ref := run_env;
         (run_env :: acc, run_env))
-      ([], task_builtins @ base_env) runs
+      ([], task_builtins @ base_env @ entry_members) runs
   in
   (* Never launched: no [Authority] was defined (or [launch_authority]
      fails closed on a half-defined one). *)

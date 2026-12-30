@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/unknown_qualified_name_8.march","start_line":5,"start_col":28,"end_line":5,"end_col":37,"message":"`Main.base` can't be used here, because another `base` is in scope and hides it.\nRename one of the two.","code":"unknown_qualified_name","fix":null,"labels":[],"notes":[],"category":"NAMING"}

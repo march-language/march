@@ -368,6 +368,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
+  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
+  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
+  and refinement contracts are checked through such a call.
+- **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
+  `f` it silently called that one, and where a parameter was named `f` it was a type error.
+- **A local recursive function named like its nested module's own function calls itself.** It
+  called the module's function instead.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
