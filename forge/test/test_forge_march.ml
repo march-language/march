@@ -900,6 +900,57 @@ let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env
 
 (* A March string literal.  March reads `${` as the start of an interpolation,
    so `$` is escaped too. *)
+(* ── topology.toml ────────────────────────────────────────────────────── *)
+
+(* (name, text) for each file, the base first. *)
+let topology_files : (string * string) list list =
+  let base = "[roles]\n\"Shop.Till\" = { actor = \"Shop.Till\", place = { on = \"db\", count = 2 }, set = true }\n\"Shop.Buyer\" = { body = \"Shop.buy\", capacity = 0x10 }\n\n"
+             ^ "[pool.edge]\nstart = \"Shop.start\"\nserves = [\"Shop.Buyer\"]\ninitiates = [\"Shop.Till\"]\ncaps = [\"IO.Console\"]\npublic = [80, 443]\nmain = \"Shop.main\"\n"
+             ^ "hosts = [\"a@one\", { host = \"b@two\", labels = [\"db\", \"lead\"] }]\n\n[pool.core]\nserves = \"*\"\nisolate = true\nreplicas = 3\n\n"
+             ^ "[drain]\nsoft_ms = 100\nhard_ms = 2_000\n\n[backend]\nkind = \"ssh\"\nport = 7000\n\n[control]\ncandidates = \"lead\"\nport = 7100\n" in
+  let values =
+    [ "\"s\""; "\"\""; "\"*\""; "true"; "3"; "\" 4 \""; "0"; "-1"; "65535"; "65536"; "word"; "99999999999999999999"; "[]"; "[\"a\", \"b\"]"; "[1, true, \"0x1F\", \"70000\", { a = 1 }]"; "{ }"; "{ on = \"x\" }";
+      "{ count = 2, z = 1 }"; "{ on = 3 }"; "{ count = \"none\" }"; "{ body = \"M.f\" }"; "{ body = \"M.f\", place = { count = 0 } }"; "{ body = \"M.f\", place = { count = 2 } }"; "{ actor = \"M.f\", place = { on = \"x\", at = 1 } }"; "{ body = 3, set = true }"; "[0, 65535, 65536]"; "{ body = \"M.f\", actor = \"M.A\", q = 1 }"; "{ actor = \"M.A\", capacity = 0, place = 3, set = 1 }"; "{ actor = \"M.A\", place = { }, set = false }";
+      "[\"u@h\", { host = \"v@h\", labels = [\"l\", 3], port = 1 }, { labels = [\"l\"] }, 3, { host = 5 }]" ] in
+  let key section k = List.map (fun v -> [ ("topology.toml", Printf.sprintf "[roles]\n\"A.B\" = { body = \"M.f\" }\n%s%s = %s\n" (if section = "roles" then "" else "[" ^ section ^ "]\n") k v) ]) values in
+  let keyed =
+    List.concat_map (key "pool.p") [ "start"; "serves"; "initiates"; "caps"; "isolate"; "public"; "main"; "hosts"; "replicas"; "colour" ]
+    @ List.concat_map (key "roles") [ "\"C.D\""; "\"C\""; "\"C.D.E\""; "\".D\""; "\"C.\""; "\"A.B\"" ] @ List.concat_map (key "drain") [ "soft_ms"; "hard_ms"; "x" ]
+    @ List.concat_map (key "backend") [ "kind"; "port"; "x" ] @ List.concat_map (key "control") [ "candidates"; "port"; "x" ] @ List.concat_map (key "pool.a.b") [ "start" ] @ List.concat_map (key "other") [ "start" ] in
+  let whole t = [ ("dir/topology.toml", t) ] in
+  let plain =
+    List.map whole
+      [ base; ""; "x = 1\ny = 2\n[roles]\n"; "[pool.]\n"; "[pool]\nstart = \"M.s\"\n"; "[drain]\nsoft_ms = 5\nhard_ms = 4\n"; "[drain]\nsoft_ms = 5\nhard_ms = 5\n"; "[control]\n"; "[control]\ncandidates = \"db\"\nport = 0\n";
+        "[control]\ncandidates = \"db\"\n[pool.p]\nhosts = [\"a@b\"]\n"; "[control]\ncandidates = \"db\"\n[pool.p]\nhosts = [{ host = \"a@b\", labels = [\"db\"] }]\n[pool.q]\nhosts = [\"c@d\"]\n";
+        "[pool.p]\nstart = 1\nstart = \"M.s\"\n"; "[pool.p]\nstart = \"M.s\"\n[pool.p]\nmain = \"M.m\"\n"; "[roles]\n\"A.B\" = { body = \"M.f\" }\n[roles]\n\"C.D\" = { body = \"M.g\" }\n"; "[pool.p]\nserves = \"*\"\n[roles]\n\"A.B\" = { body = \"M.f\" }\n\"A.C\" = 3\n";
+        "[pool.p]\nmain = true\ncaps = 1\ninitiates = 1\nstart = 1\nhosts = 1\nreplicas = {}\npublic = 1\nisolate = 1\nserves = 1\nzz = 1\n"; "[roles\n"; "[roles]\n\"A.B\" = {\n" ] in
+  let over t = [ ("topology.toml", base); ("topology.prod.toml", t) ] in
+  let overlays =
+    List.map over
+      [ ""; "[roles]\n\"Shop.Till\" = { place = { count = 5 } }\n"; "[roles]\n\"Shop.Till\" = { body = \"Shop.x\", place = { x = 5 } }\n\"New.Role\" = { body = \"N.r\" }\n"; "[roles]\n\"Shop.Till\" = \"no\"\n";
+        "[pool.edge]\nhosts = [\"z@prod\"]\nserves = \"*\"\nreplicas = 0\n"; "[pool.new]\nstart = \"N.s\"\n[drain]\nsoft_ms = 9000\n"; "[backend]\nport = 9\n[control]\ncandidates = \"nobody\"\n"; "top = 1\n[strange]\nx = 1\n"; "[pool.edge\n" ]
+    @ [ [ ("topology.toml", base); ("b.toml", "[drain]\nsoft_ms = 1\n"); ("c.toml", "[drain]\nhard_ms = 0\n[pool.c]\nstart = \"C.c\"\n") ]; [] ] in
+  let damaged = List.init 150 (fun _ -> [ ("topology.toml", damage base) ]) in
+  plain @ overlays @ keyed @ damaged
+
+let expected_topology files =
+  let opt_int = function Some n -> string_of_int n | None -> "none" in
+  let opt_strs = function Some xs -> strs xs | None -> "none" in
+  let at (l : Topology.loc) = Printf.sprintf "%s:%d" (esc l.file) l.line in
+  let head = Printf.sprintf "topology [%s]" (String.concat "|" (List.map (fun (f, t) -> esc f ^ "=" ^ esc t) files)) in
+  match Topology.of_strings files with
+  | Error ds -> head :: List.map (fun d -> "  wrong " ^ esc (Topology.render_diag d)) ds
+  | Ok t ->
+    (head :: List.map (fun (r : Topology.role) ->
+         Printf.sprintf "  role %s %s %s body %s actor %s capacity %s place %s set %b at %s" (esc r.role_name) (esc r.protocol) (esc r.role) (opt r.body) (opt r.actor) (opt_int r.capacity)
+           (match r.place with Some p -> opt p.on ^ "/" ^ opt_int p.count | None -> "none") r.set (at r.role_loc)) t.roles)
+    @ List.map (fun (p : Topology.pool) ->
+        Printf.sprintf "  pool %s start %s serves %s %b initiates %s caps %s isolate %b public [%s] main %s replicas %s hosts [%s] at %s keys [%s]" (esc p.pool_name) (opt p.start) (strs p.serves) p.serves_all
+          (opt_strs p.initiates) (opt_strs p.caps) p.isolate (String.concat "|" (List.map string_of_int p.public)) (opt p.main) (opt_int p.replicas)
+          (String.concat "|" (List.map (fun (h : Topology.host) -> esc h.host ^ strs h.labels) p.hosts)) (at p.pool_loc) (String.concat "|" (List.map (fun (k, l) -> esc k ^ "@" ^ at l) p.key_locs))) t.pools
+    @ [ Printf.sprintf "  drain %s backend %s control %s sources %s" (match t.drain with Some d -> opt_int d.soft_ms ^ "/" ^ opt_int d.hard_ms | None -> "none")
+          (match t.backend with Some b -> opt b.kind ^ "/" ^ opt_int b.port | None -> "none") (match t.control with Some c -> esc c.candidates ^ "/" ^ string_of_int c.control_port | None -> "none") (strs t.sources) ]
+
 let march_string s =
   let b = Buffer.create (String.length s + 2) in
   Buffer.add_char b '"';
@@ -1208,6 +1259,64 @@ let driver =
       None -> "none"
     end
     out("int [" ++ esc(s) ++ "]: " ++ shown)
+  end
+
+  fn opt_strs(o : Option(List(String))) : String do
+    match o do
+      Some(xs) -> strs(xs)
+      None -> "none"
+    end
+  end
+
+  fn at_loc(l : ForgeTopology.TpLoc) : String do esc(l.file) ++ ":" ++ int_to_string(l.line) end
+
+  fn show_place(p : Option(ForgeTopology.TpPlace)) : String do
+    match p do
+      Some(q) -> opt(q.label) ++ "/" ++ opt_int(q.count)
+      None -> "none"
+    end
+  end
+
+  fn show_role(r : ForgeTopology.TpRole) : String do
+    "  role " ++ esc(r.name) ++ " " ++ esc(r.proto) ++ " " ++ esc(r.role) ++ " body " ++ opt(r.body) ++ " actor " ++ opt(r.actor_name) ++ " capacity " ++ opt_int(r.capacity)
+      ++ " place " ++ show_place(r.place) ++ " set " ++ yes(r.set) ++ " at " ++ at_loc(r.loc)
+  end
+
+  fn show_host(h : ForgeTopology.TpHost) : String do esc(h.host) ++ strs(h.labels) end
+
+  fn show_key(k : (String, ForgeTopology.TpLoc)) : String do esc(Tuple.first(k)) ++ "@" ++ at_loc(Tuple.second(k)) end
+
+  fn show_pool(p : ForgeTopology.TpPool) : String do
+    "  pool " ++ esc(p.name) ++ " start " ++ opt(p.start) ++ " serves " ++ strs(p.serves) ++ " " ++ yes(p.serves_all) ++ " initiates " ++ opt_strs(p.initiates) ++ " caps " ++ opt_strs(p.caps)
+      ++ " isolate " ++ yes(p.isolate) ++ " public [" ++ string_join(List.map(p.public, fn n -> int_to_string(n)), "|") ++ "] main " ++ opt(p.main) ++ " replicas " ++ opt_int(p.replicas)
+      ++ " hosts [" ++ string_join(List.map(p.hosts, fn h -> show_host(h)), "|") ++ "] at " ++ at_loc(p.loc) ++ " keys [" ++ string_join(List.map(p.keys, fn k -> show_key(k)), "|") ++ "]"
+  end
+
+  fn show_ends(t : ForgeTopology.TpTopology) : String do
+    let drain = match t.drain do
+      Some(d) -> opt_int(d.soft_ms) ++ "/" ++ opt_int(d.hard_ms)
+      None -> "none"
+    end
+    let backend = match t.backend do
+      Some(b) -> opt(b.kind) ++ "/" ++ opt_int(b.port)
+      None -> "none"
+    end
+    let control = match t.control do
+      Some(c) -> esc(c.candidates) ++ "/" ++ int_to_string(c.port)
+      None -> "none"
+    end
+    "  drain " ++ drain ++ " backend " ++ backend ++ " control " ++ control ++ " sources " ++ strs(t.sources)
+  end
+
+  fn topology_case(files : List((String, String))) : Unit do
+    out("topology [" ++ string_join(List.map(files, fn f -> esc(Tuple.first(f)) ++ "=" ++ esc(Tuple.second(f))), "|") ++ "]")
+    match ForgeTopology.of_strings(files) do
+      Err(ds) -> List.each(ds, fn d -> out("  wrong " ++ esc(ForgeTopology.render(d))))
+      Ok(t) ->
+        List.each(t.roles, fn r -> out(show_role(r)))
+        List.each(t.pools, fn p -> out(show_pool(p)))
+        out(show_ends(t))
+    end
   end
 
   fn sign(c : Int) : String do
@@ -1532,6 +1641,7 @@ let calls =
   @ List.map rows_call row_sets
   @ List.map (fun p -> Printf.sprintf "    path_case(%s)" (march_string p)) paths
   @ List.map (fun s -> Printf.sprintf "    int_case(%s)" (march_string s)) int_texts
+  @ List.map (fun fs -> Printf.sprintf "    topology_case(%s)" (march_list (fun (f, t) -> Printf.sprintf "(%s, %s)" (march_string f) (march_string t)) fs)) topology_files
   @ [ Printf.sprintf "    versions_case(%s)" (march_list march_string version_texts) ]
   @ List.concat_map (fun cur -> List.map (fun spec -> Printf.sprintf "    resolve_case(%s, %s)" (march_string cur) (march_string spec)) bump_specs) bump_currents
   @ List.map (fun t -> Printf.sprintf "    rewrite_case(%s, %s)" (march_string t) (march_list march_string rewrite_versions)) rewrite_texts
@@ -1598,7 +1708,7 @@ let expected_all () =
   List.concat_map expected graphs
   @ List.concat_map expected_manifest all_manifests
   @ List.concat_map expected_rows row_sets
-  @ List.map expected_path paths @ List.map expected_int int_texts @ List.concat_map expected_version version_texts
+  @ List.map expected_path paths @ List.map expected_int int_texts @ List.concat_map expected_topology topology_files @ List.concat_map expected_version version_texts
   @ List.concat_map (fun cur -> List.map (expected_resolve cur) bump_specs) bump_currents
   @ List.concat_map expected_rewrite rewrite_texts
   @ List.concat_map expected_constraint constraint_texts @ List.map expected_tag tag_texts @ List.map expected_pin pin_texts
