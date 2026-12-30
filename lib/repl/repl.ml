@@ -627,7 +627,7 @@ let load_in_dependency_order ?(on_stall : ('d list -> 'd list option) option)
       match (if stall_ok then on_stall else None) with
       | Some f ->
         (match f (List.map fst failed) with
-         | Some rest -> pass ~stall_ok:false rest
+         | Some rest -> pass ~stall_ok:(List.length rest < List.length failed) rest
          | None -> List.iter (fun (_, report) -> report ()) failed)
       | None -> List.iter (fun (_, report) -> report ()) failed
   in
@@ -660,6 +660,60 @@ let preload_group_stalled_fns ~mod_name ~file_decls ~load_now (stuck : March_ast
        (match load_now open_it with Some report -> report () | None -> ()));
     Some rest
   end
+
+(** Check [ds] on [tc_env], which carries the diagnostics context, and return
+    the environment after them.  Several are modules that use each other, which
+    are checked as one unit, as the batch driver checks a program's modules. *)
+let check_together (tc_env : March_typecheck.Typecheck.env) (ds : March_ast.Ast.decl list) =
+  match ds with
+  | [ d ] -> March_typecheck.Typecheck.check_decl tc_env d
+  | _ ->
+    let _, _, env =
+      March_typecheck.Typecheck.check_module_with_env_full tc_env
+        { March_ast.Ast.mod_name = { txt = "Repl"; span = March_ast.Ast.dummy_span };
+          mod_decls = ds } in
+    env
+
+(** The [on_stall] fallback for modules that use each other: no one-at-a-time
+    order can check them, so each such group is loaded at once ([load_group]).
+    Returns the other stuck declarations, or [None] when there is no group. *)
+let load_module_cycles ~load_group (stuck : March_ast.Ast.decl list) =
+  let mods = List.filter (function March_ast.Ast.DMod _ -> true | _ -> false) stuck in
+  ignore (March_typecheck.Typecheck_reorder.reorder_decls mods);
+  let cycles =
+    List.filter_map (fun (_, _, is_last, members) ->
+        if is_last && List.length members > 1 then Some members else None)
+      !March_typecheck.Typecheck_reorder.last_dep_groups in
+  if cycles = [] then None
+  else begin
+    let in_group g = function
+      | March_ast.Ast.DMod (n, _, _, _) -> List.mem n.March_ast.Ast.txt g
+      | _ -> false in
+    List.iter (fun g ->
+        match load_group (List.filter (in_group g) mods) with
+        | Some report -> report ()
+        | None -> ()) cycles;
+    Some (List.filter (fun d -> not (List.exists (fun g -> in_group g d) cycles)) stuck)
+  end
+
+(** How a preloaded file is loaded.  Usually its declarations are loaded flat,
+    so its names are in scope at the prompt, its private ones too.  A module it
+    imports may name them through the file's own module, `App.f`; there must
+    then be a module `App`, so the file is loaded as one, which is then
+    imported. *)
+let preload_decls (file : March_ast.Ast.module_) (extra_decls : March_ast.Ast.decl list) =
+  let open March_ast.Ast in
+  let name = file.mod_name.txt in
+  if not (March_typecheck.Typecheck_types.StringSet.mem name
+            (March_typecheck.Typecheck_reorder.module_refs_in_decls ~deep:true
+               (extra_decls @ file.mod_decls)))
+  then extra_decls @ file.mod_decls
+  else
+    let directives =
+      List.filter (function DUse _ | DAlias _ -> true | _ -> false) file.mod_decls in
+    extra_decls
+    @ (DMod (file.mod_name, Public, file.mod_decls, dummy_span) :: directives)
+    @ [ DUse ({ use_path = [ file.mod_name ]; use_sel = UseAll }, dummy_span) ]
 
 (** Compile a function declared at the prompt with the JIT, shared by the
     line and TUI loops. Returns the bound name. A [Failure] from the JIT is
@@ -731,6 +785,15 @@ let jit_register_mod jit_ctx ~tc_env (decl : March_ast.Ast.decl) =
     (try March_jit.Repl_jit.register_module_decl jit ~tc_env decl
      with exn -> Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
   | _ -> ()
+
+(** [jit_register_mod] for modules loaded as one group; nothing for one
+    declaration, which goes through [jit_register_mod]'s callers. *)
+let jit_register_group jit_ctx ~tc_env (ds : March_ast.Ast.decl list) =
+  match jit_ctx, ds with
+  | Some _, ([] | [ _ ]) | None, _ -> ()
+  | Some jit, ds ->
+    (try March_jit.Repl_jit.register_module_group jit ~tc_env ds
+     with exn -> Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
 
 (** Compile a top-level fn of a preloaded file into the JIT, as a fn typed
     at the prompt is ([Repl_jit.run_decl]): the preload loads the file's
@@ -862,25 +925,31 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
 
   (* Load a file path into env/tc_env, printing any errors to stderr. *)
   let rec load_decls_list ?on_stall path all_decls =
-    load_in_dependency_order ?on_stall:(Option.map (fun f -> f (load_one_decl path)) on_stall)
-      all_decls (load_one_decl path)
-  and load_one_decl path decl =
-      make_room_for ~env ~tc_env ~stop_jit decl;
+    let load_one_decl path d = load_decls_together path [ d ] in
+    let on_stall stuck =
+      match load_module_cycles ~load_group:(load_decls_together path) stuck with
+      | Some rest -> Some rest
+      | None -> Option.bind on_stall (fun f -> f (load_one_decl path) stuck) in
+    load_in_dependency_order ~on_stall all_decls (load_one_decl path)
+  and load_decls_together path decls =
+      List.iter (make_room_for ~env ~tc_env ~stop_jit) decls;
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
-      let new_tc    = March_typecheck.Typecheck.check_decl input_tc decl in
+      let new_tc    = check_together input_tc decls in
       if March_errors.Errors.has_errors input_ctx then
         Some (fun () -> List.iter print_diag (March_errors.Errors.sorted input_ctx))
       else begin
         (try
-          env    := March_eval.Eval.eval_decl !env decl;
+          env    := March_eval.Eval.(match decls with [ d ] -> eval_decl !env d | ds -> eval_module_group !env ds);
           March_eval.Eval.install_global_tail !env;
           tc_env := register_module_impls
-              { new_tc with errors = March_errors.Errors.create () } [ decl ];
+              { new_tc with errors = March_errors.Errors.create () } decls;
           (* Register DMod functions in the JIT dylib so ORC can resolve
              module-qualified names (Counter.create etc.) in later fragments.
              Uses input_tc (the env before the DMod) to avoid double-definition. *)
-          (match jit_ctx, decl with
+          jit_register_group jit_ctx ~tc_env:input_tc decls;
+          List.iter (fun decl -> match jit_ctx, decl with
+           | Some _, March_ast.Ast.DMod _ when List.length decls > 1 -> ()
            | Some jit, (March_ast.Ast.DMod _ | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _) ->
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with exn ->
@@ -890,7 +959,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
            (* An import in the file maps its short names for later
               fragments, as one typed at the prompt does. *)
            | Some jit, March_ast.Ast.DUse (ud, _) -> March_jit.Repl_jit.register_use jit ud
-           | _ -> ())
+           | _ -> ()) decls
         with exn ->
           Printf.eprintf "runtime error loading %s: %s\n%!" path (Printexc.to_string exn));
         None
@@ -965,7 +1034,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
         ~on_stall:(fun load_now ->
             preload_group_stalled_fns ~mod_name
               ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
-        path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+        path (preload_decls desugared extra_decls);
       session_decls := List.rev_append desugared.March_ast.Ast.mod_decls !session_decls;
       Printf.printf "loaded %s\n%!" path;
       loaded_file := Some path
@@ -1815,14 +1884,18 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
   in
 
   let rec tui_load_decls_list ?on_stall path all_decls =
-    load_in_dependency_order ?on_stall:(Option.map (fun f -> f tui_load_one_decl) on_stall)
-      all_decls tui_load_one_decl;
+    let tui_load_one_decl d = tui_load_decls_together [ d ] in
+    let on_stall stuck =
+      match load_module_cycles ~load_group:tui_load_decls_together stuck with
+      | Some rest -> Some rest
+      | None -> Option.bind on_stall (fun f -> f tui_load_one_decl stuck) in
+    load_in_dependency_order ~on_stall all_decls tui_load_one_decl;
     ignore path
-  and tui_load_one_decl decl =
-      make_room_for ~env ~tc_env ~stop_jit decl;
+  and tui_load_decls_together decls =
+      List.iter (make_room_for ~env ~tc_env ~stop_jit) decls;
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
-      let new_tc    = March_typecheck.Typecheck.check_decl input_tc decl in
+      let new_tc    = check_together input_tc decls in
       if March_errors.Errors.has_errors input_ctx then
         Some (fun () ->
           List.iter (fun (d : March_errors.Errors.diagnostic) ->
@@ -1831,18 +1904,20 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
           ) (March_errors.Errors.sorted input_ctx))
       else begin
         (try
-          env := March_eval.Eval.eval_decl !env decl;
+          env := March_eval.Eval.(match decls with [ d ] -> eval_decl !env d | ds -> eval_module_group !env ds);
           March_eval.Eval.install_global_tail !env;
           tc_env := register_module_impls
-              { new_tc with errors = March_errors.Errors.create () } [ decl ];
-          (match jit_ctx, decl with
+              { new_tc with errors = March_errors.Errors.create () } decls;
+          jit_register_group jit_ctx ~tc_env:input_tc decls;
+          List.iter (fun decl -> match jit_ctx, decl with
+           | Some _, March_ast.Ast.DMod _ when List.length decls > 1 -> ()
            | Some jit, (March_ast.Ast.DMod _ | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _) ->
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with _ -> ())
            | _, March_ast.Ast.DFn _ when not !actors_declared ->
              jit_register_fn jit_ctx ~tc_env:input_tc decl
            | Some jit, March_ast.Ast.DUse (ud, _) -> March_jit.Repl_jit.register_use jit ud
-           | _ -> ())
+           | _ -> ()) decls
         with _ -> ());
         None
       end
@@ -1908,7 +1983,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
         ~on_stall:(fun load_now ->
             preload_group_stalled_fns ~mod_name
               ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
-        path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+        path (preload_decls desugared extra_decls);
       session_decls := List.rev_append desugared.March_ast.Ast.mod_decls !session_decls;
       add_line Notty.A.(fg green) (Printf.sprintf "loaded %s" path);
       loaded_file := Some path

@@ -293,7 +293,7 @@ type env = {
   impls : (ty * Ast.span * string option * (string * ty) list) list StrMap.t;
   import_tracker : import_entry list ref;
   import_idx : import_index;
-  deferred_check4 : (string * string list * string * Ast.span) list ref;
+  deferred_check4 : (string * string list * string * Ast.span * string list) list ref;
   deferred_unused_needs : (string * string * Ast.span) list ref;
   local_fns : unit StrMap.t;
   fn_arities : (int * Ast.span) StrMap.t;
@@ -356,6 +356,14 @@ type env = {
   grant_module_pkgs : (string, string) Hashtbl.t;
   module_scopes : (string, string list * (string * string) list) Hashtbl.t;
   edge_module_roots : (string, string) Hashtbl.t;
+  entry_file : string;
+  (** The entry module's source file, [""] when it has none: what tells the
+      entry's own nested modules from the modules loaded beside it. *)
+  entry_fns : (string * scheme option * (int * Ast.span) option) list;
+  (** The entry module's top-level functions, each with what its bare name
+      meant before pass 1 bound it.  A module from another file is checked
+      with those meanings ([Typecheck.without_entry_fns]): the entry's `f` is
+      `App.f` there, as any other module's is. *)
   local_mods : string list StrMap.t;
   offer_conts : (session_ty ref * (string * session_ty) list) list ref;
   offer_labels :

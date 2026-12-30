@@ -1,0 +1,7 @@
+mod App do
+  needs IO.Console, IO.FileRead
+  fn log(s : String) : () needs IO.Console do Authority.must(println(s)) end
+  fn main() needs IO.FileRead do
+    Helper.f()
+  end
+end

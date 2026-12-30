@@ -3962,7 +3962,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
                             ref_file = name.span.Ast.file;
                             ref_line = name.span.Ast.start_line } :: !(env.refs));
            instantiate ~use_span:name.span ~use_name:name.txt env.level env sch
-         | _ when is_confirmed_private_qualified name.txt env ->
+         | _ when is_confirmed_private_qualified name.txt env
+                  || program_module_lacks name.txt env ->
            (* A confirmed privacy violation (`Mod.priv_fn`) must be reported
               as such — falling through to the dot-suffix fallback below would
               let it silently resolve to an unrelated global of the same bare
@@ -4055,6 +4056,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
                   qualified_error_msg name.txt env, qualified_fix name.txt env
                 else begin
                   let base = Printf.sprintf "I cannot find `%s`." name.txt in
+                  match imported_let name env with
+                  | Some q -> base ^ "\n" ^ qualified_error_msg q env, None
+                  | None ->
                   match suggest_var_in_scope ?need:(suggest_type_at name.span) name.txt env with
                   | Some s -> base ^ Printf.sprintf " Did you mean `%s`?" s, Some s
                   | None   -> base, None
@@ -10022,6 +10026,38 @@ let with_stdlib_names env d check =
       (check inner d) covered
   | _ -> check env d
 
+(** Bind what the entry module's nested module [n] exports, `n.f`, as
+    `Entry.n.f` as well: the name another file's module has for it.  The same
+    scheme under both, so a placeholder is one placeholder. *)
+let under_entry_name ~(entry : string) (n : string) (env : env) : env =
+  let pre = n ^ "." in
+  let copy m =
+    StrMap.to_seq_from pre m
+    |> Seq.take_while (fun (k, _) -> String.starts_with ~prefix:pre k)
+    |> List.of_seq
+    |> List.fold_left (fun m (k, v) -> StrMap.add (entry ^ "." ^ k) v m) m in
+  { env with vars = copy env.vars; types = copy env.types; records = copy env.records;
+             ctors = copy env.ctors; ty_aliases = copy env.ty_aliases;
+             interfaces = copy env.interfaces; qual_fn_names = copy env.qual_fn_names;
+             qual_fn_arities = copy env.qual_fn_arities }
+
+(** Check the top-level declaration [d] with [check].  A module from another
+    file does not see the entry module's functions by their bare names: it
+    calls `App.f`, or imports it, as it would any other module's. *)
+let without_entry_fns env d check =
+  match d with
+  | Ast.DMod _ when env.entry_fns <> [] && Typecheck_layer.decl_file d <> env.entry_file ->
+    let bind name var arity e =
+      { e with vars = StrMap.update name (fun _ -> var) e.vars;
+               fn_arities = StrMap.update name (fun _ -> arity) e.fn_arities } in
+    let inner =
+      List.fold_left (fun e (name, outer, arity) -> bind name outer arity e)
+        env env.entry_fns in
+    List.fold_left (fun e (name, _, _) ->
+        bind name (StrMap.find_opt name env.vars) (StrMap.find_opt name env.fn_arities) e)
+      (check inner d) env.entry_fns
+  | _ -> check env d
+
 let rec check_decl env (d : Ast.decl) : env =
   check_reply_placement_decl env d;
   match d with
@@ -11541,8 +11577,10 @@ let rec check_decl env (d : Ast.decl) : env =
              bind_var n.Ast.txt sch env
            | None ->
              Err.error ~code:Err.Code.unknown_export env.errors ~span:n.Ast.span
-               (Printf.sprintf "Module `%s` does not export `%s`."
-                  mod_str n.Ast.txt);
+               (if program_let_of (prefix ^ n.Ast.txt) <> None
+                then qualified_error_msg (prefix ^ n.Ast.txt) env
+                else Printf.sprintf "Module `%s` does not export `%s`."
+                    mod_str n.Ast.txt);
              env) env names
      | Ast.UseExcept excluded ->
        let excl_set = List.map (fun n -> n.Ast.txt) excluded in
@@ -11865,13 +11903,14 @@ and check_decls_with_callarity ?plan env decls =
       (ordered, groups,
        List.fold_left (fun s (m, _, _, _) -> StringSet.add m s) StringSet.empty groups) in
   let top_level = env.cap_qual_prefix = "" in
+  let check_top env d = without_entry_fns env d check_decl in
   let env = List.fold_left (fun env d ->
       let env =
         if Tc_prof.on && top_level then
           Tc_prof.decl
             (match d with Ast.DMod _ -> Typecheck_layer.decl_file d | _ -> "<entry>")
-            (fun () -> with_stdlib_names env d check_decl)
-        else if top_level then with_stdlib_names env d check_decl
+            (fun () -> with_stdlib_names env d check_top)
+        else if top_level then with_stdlib_names env d check_top
         else check_decl env d in
       match d with
       | Ast.DMod (n, _, _, _) ->
@@ -11881,6 +11920,9 @@ and check_decls_with_callarity ?plan env decls =
             | Some (_, _, true, members) ->
               close_dep_group env ~siblings members
             | _ -> env in
+        let env =
+          if top_level && env.entry_file <> "" && Typecheck_layer.decl_file d = env.entry_file
+          then under_entry_name ~entry:env.current_module n.Ast.txt env else env in
         refresh env
       | _ -> env)
     (refresh env) ordered in
@@ -15471,6 +15513,41 @@ type stdlib_seed = {
 }
 let stdlib_seed : stdlib_seed ref = ref { seed_ids = []; seed_refs = [] }
 
+(** Record what the program's modules declare, for the lookups that need it
+    before the declaring module is checked.  Returns the entry module's source
+    file, [""] when it has none. *)
+let note_entry (m : Ast.module_) : string =
+  let file = m.Ast.mod_name.span.Ast.file in
+  let entry_file = if file = Ast.dummy_span.Ast.file then "" else file in
+  note_program_members ~entry:m.Ast.mod_name.txt ~entry_file m.Ast.mod_decls;
+  March_caps.Cap_rows.entry_module :=
+    (if entry_file = "" then "" else m.Ast.mod_name.txt);
+  entry_file
+
+(** [env] after pass 1, with what the entry module exports bound below its name
+    (`App.f`, `App.Inner.g`), as a module from another file names it.
+    [prebind] binds a module's public members below a prefix. *)
+let bind_below_entry ~prebind ~entry_file (m : Ast.module_) (env : env) : env =
+  (* Skip the [DMod]s, so imported modules are not double-prefixed. *)
+  let top_level = List.filter (function Ast.DMod _ -> false | _ -> true) m.Ast.mod_decls in
+  let env : env = prebind m.Ast.mod_name.txt env top_level in
+  if entry_file = "" then env
+  else
+    List.fold_left (fun e d -> match d with
+        | Ast.DMod (n, Ast.Public, _, _) when Typecheck_layer.decl_file d = entry_file ->
+          under_entry_name ~entry:m.Ast.mod_name.txt n.txt e
+        | _ -> e) { env with entry_file } m.Ast.mod_decls
+
+(** Before pass 1 binds the entry module's function [def]: remember what its
+    bare name means to every other module ([without_entry_fns]). *)
+let cover_entry_fn ~entry_file (def : Ast.fn_def) (env : env) : env =
+  if entry_file = "" || def.fn_name.span.Ast.file <> entry_file
+  || List.exists (fun (n, _, _) -> n = def.fn_name.txt) env.entry_fns then env
+  else
+    { env with entry_fns =
+        (def.fn_name.txt, StrMap.find_opt def.fn_name.txt env.vars,
+         StrMap.find_opt def.fn_name.txt env.fn_arities) :: env.entry_fns }
+
 (** What [check_module_core] reads of its seed before it needs the seed's
     whole environment.  With a dependency layer the environment comes out of
     the layer, and a caller that hands the seed over lazily ([?seed]) never
@@ -15693,6 +15770,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
   Hashtbl.reset stdlib_only_call_spans;
   Hashtbl.reset program_private_ctors;
   note_private_ctors m.Ast.mod_decls;
+  let entry_file = note_entry m in
   Hashtbl.reset field_access_keys;
   Hashtbl.reset field_call_arities;
   field_fn_values := [];
@@ -15973,6 +16051,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
           | c :: _ -> List.length c.Ast.fc_params | [] -> 0 in
         (* bind_var FIRST (it clears any shadowed fn_arities entry), then register
            this fn's own arity so the entry survives — see bind_var's comment. *)
+        let env = cover_entry_fn ~entry_file def env in
         let env = prebind ~path:m.Ast.mod_name.txt def env in
         { env with local_fns = StrMap.add def.fn_name.txt () env.local_fns;
                    fn_arities = StrMap.add def.fn_name.txt (arity, def.fn_name.span) env.fn_arities }
@@ -16146,13 +16225,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
      resolves a record type to a NOMINAL `TCon` that will not unify with the
      entry module's own structural use of it.  Pre-bind the entry's top-level
      declarations under its module name exactly as a wrapped sibling would be,
-     so qualified and unqualified references resolve to the same type.  Skip
-     [DMod]s so imported modules are not double-prefixed. *)
+     so qualified and unqualified references resolve to the same type. *)
   let pre_env =
-    let top_level = List.filter
-      (function Ast.DMod _ -> false | _ -> true) m.Ast.mod_decls in
-    prebind_mod_members m.Ast.mod_name.txt pre_env top_level
-  in
+    bind_below_entry ~prebind:(fun p e ds -> prebind_mod_members p e ds) ~entry_file m pre_env in
   Tc_prof.stamp "pass1";
   (* Pass 2: full checking *)
   let pre_env = match staged with
@@ -16779,6 +16854,10 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
      modules of this check are closed group by group too ([close_dep_group]),
      and must reconcile this check's placeholders, not an earlier one's. *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
+  let entry_file = note_entry m in
+  let env = { env with entry_file; entry_fns = [] } in
+  let env =
+    if entry_file = "" then env else { env with current_module = m.Ast.mod_name.txt } in
   let outer_early = !early in
   early := new_early_table ();
   let rec prebind_mod_members_inc ?(opaque = StringSet.empty) prefix e decls =
@@ -16929,6 +17008,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
   let pre_env = List.fold_left (fun env d ->
       match d with
       | Ast.DFn (def, _) ->
+        let env = cover_entry_fn ~entry_file def env in
         prebind ~path:(own_path env) def env
       | Ast.DMod (mname, Ast.Public, inner_decls, _) ->
         (* Register the sibling module's members, then its interface impls — an
@@ -16978,6 +17058,11 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
       | _ -> env
     ) env m.Ast.mod_decls
   in
+  let pre_env =
+    if entry_file = "" then pre_env
+    else
+      bind_below_entry ~prebind:(fun p e ds -> prebind_mod_members_inc p e ds)
+        ~entry_file m pre_env in
   (* Pass 2: full checking of new declarations *)
   (* Same order-independence seeding as [check_module_core]'s pass 1; the two
      prebind paths must not diverge on this (see [always_linear_names]). *)

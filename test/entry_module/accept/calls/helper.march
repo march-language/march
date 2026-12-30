@@ -1,0 +1,43 @@
+mod Helper do
+  needs IO.Console
+
+  -- Evaluated before the entry module's own `let base`.
+  let first = App.from_base(1)
+
+  fn qualified(n : Int) : Int do App.bump(App.bump(n)) end
+  fn nested(n : Int) : Int do App.Inner.up(n) + App.Inner.Deep.five() end
+  fn chain(n : Int) : Int do Second.f(n) end
+  fn odd(n : Int) : Bool do if n == 0 do false else App.even(n - 1) end end
+  fn defaults(n : Int) : Int do App.add(n) + App.add(n, 5) end
+  fn mapped(xs : List(Int)) : List(Int) do List.map(xs, App.bump) end
+
+  fn area(s : App.Shape) : Int do
+    match s do
+      App.Circle(r) -> r * r
+      App.Rect(a, b) -> a * b
+    end
+  end
+  fn rect(n : Int) : App.Shape do App.Rect(n, n + 1) end
+  fn origin() : App.Point do App.point(1, 2) end
+  fn px(p : App.Point) : Int do p.x end
+
+  fn string_same(s : String) : String do App.same(s) end
+  fn int_same(n : Int) : Int do App.same(n) end
+  fn shown(xs : List(Int)) : String do App.shown(xs) end
+  fn quad(n : Int) : Int do App.twice(fn x -> x * 2, n) end
+  fn glued(xs : List(String)) : String do App.glue(xs, "z") end
+
+  fn int_pair(n) do App.pair(n + 0) end
+  fn string_pair(s) do App.pair(s ++ "!") end
+  fn noted(s) needs IO.Console do App.note(s) end
+
+  fn talk(d : App.Dog) : String do App.Speak.speak(d) ++ " " ++ App.speak(d) end
+  fn label(n : Int) : String do App.label(n) end
+  fn start() : Int do first end
+  fn pos(n : Int) : { v : Int | v > 0 } do App.positive(n) end
+  fn logged(s : String) : () needs IO.Console do App.log(s) end
+
+  mod Sub do
+    fn f(n : Int) : Int do App.bump(n) end
+  end
+end

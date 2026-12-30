@@ -34,15 +34,23 @@ let fn_visibility (def : Ast.fn_def) =
   then Stdlib_only
   else Public
 
-let build_index (decls : Ast.decl list) : index =
+let build_index ?(entry : string * Ast.decl list = ("", [])) (decls : Ast.decl list) : index =
   let acc : (string, member list ref) Hashtbl.t = Hashtbl.create 512 in
   let add ~in_library prefix (n : Ast.name) vis =
     let qualified = prefix ^ n.txt in
     (* An entry-file fn whose qualified name the stdlib also has is defined
        under its own name ([Lower_state._entry_builtin_shadows]), and so is
        a library module's fn named like an interface method. *)
+    let below_entry =
+      let p = fst entry in
+      if p <> "" && String.starts_with ~prefix:p qualified then
+        Hashtbl.find_opt !Lower_state._entry_builtin_shadows
+          (String.sub qualified (String.length p) (String.length qualified - String.length p))
+      else None in
     let target =
-      if String.equal n.span.file !Lower_state._entry_file then
+      if below_entry <> None && String.equal n.span.file !Lower_state._entry_file then
+        Option.get below_entry
+      else if String.equal n.span.file !Lower_state._entry_file then
         Option.value ~default:qualified
           (Hashtbl.find_opt !Lower_state._entry_builtin_shadows qualified)
       else if in_library then
@@ -82,6 +90,13 @@ let build_index (decls : Ast.decl list) : index =
         | _ -> ()) decls
   in
   walk ~in_library:false "" decls;
+  (* The entry module's own fns, below its name: a module from another file
+     may import them ([Lower_state._entry_prefix]).  Not its `let`s: those have
+     no fn to call, and the typechecker does not let another module name one. *)
+  (let prefix, entry_decls = entry in
+   if prefix <> "" then
+     walk ~in_library:false prefix
+       (List.filter (function Ast.DLet _ -> false | _ -> true) entry_decls));
   let index = Hashtbl.create (Hashtbl.length acc) in
   Hashtbl.iter (fun m cell -> Hashtbl.replace index m (List.rev !cell)) acc;
   index

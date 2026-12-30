@@ -93,7 +93,6 @@ let _alias_reported = Lower_state._alias_reported
 let lower_type_def = Lower_decls.lower_type_def
 let lower_fn_def = Lower_decls.lower_fn_def
 let rename_tir_vars = Lower_decls.rename_tir_vars
-let uniquify_fn = Lower_decls.uniquify_fn
 
 (* ── CPS-based ANF lowering (moved to [Lower_expr]) ───────────────────────
    The mutual-recursive core [lower_to_atom_k]/[lower_expr]/[lower_atoms_k]
@@ -491,6 +490,17 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      `name$N` only (its bare dispatcher is never emitted), so it cannot
      collide and is left alone. *)
   Lower_state._entry_file := m.mod_name.span.file;
+  Lower_state._entry_prefix :=
+    (let f = !Lower_state._entry_file in
+     if f = "" || f = Ast.dummy_span.file then "" else m.mod_name.txt ^ ".");
+  Lower_state._entry_refs := false;
+  Hashtbl.reset Lower_state._entry_namesake;
+  List.iter (function
+      | Ast.DMod (nm, _, inner, _) when nm.txt = m.mod_name.txt ->
+        List.iter (fun n ->
+            Hashtbl.replace Lower_state._entry_namesake (nm.txt ^ "." ^ n) ())
+          (Lower_decls.direct_def_names inner @ Lower_decls.nested_qualified_fn_names inner)
+      | _ -> ()) (stdlib_context @ m.mod_decls);
   Lower_state._builtin_shadows := Hashtbl.create 0;
   Lower_state._library_shadows := Hashtbl.create 0;
   Lower_state._entry_builtin_shadows :=
@@ -630,6 +640,9 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
     | [] -> ()
   in
   preregister_mods m.mod_decls;
+  (* The entry module too: a reference `App.f` in another module names the
+     entry's `f` ([Lower_state._entry_prefix]), never a file to load. *)
+  Hashtbl.replace !_lowered_modules m.mod_name.txt ();
   (* Collect protocol → sorted-role-list mappings (mirrors the interpreter's
      [protocol_roles_tbl]) so the [MPST.new] lowering can pass role names to
      the runtime in tuple-position (role-name-sorted) order. *)
@@ -884,7 +897,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       ~ambient:(fn_names stdlib_context @ fn_names ambient_decls) (fn_names entry_decls) in
   _current_module_fns := top_level_fns;
   Lower_state._top_level_fns := top_level_fns;
-  let import_index = lazy (Lower_imports.build_index (stdlib_context @ m.mod_decls)) in
+  let import_index = lazy (Lower_imports.build_index
+      ~entry:(!Lower_state._entry_prefix, entry_decls) (stdlib_context @ m.mod_decls)) in
   (* Pass 1: Collect interface/impl declarations first so that interface
      method resolution is available when lowering function bodies.
      Recursively processes DMod contents so that impls declared inside
@@ -1192,6 +1206,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       ) decls
   in
   build_default_dispatch "" all_context_decls;
+  if !Lower_state._entry_prefix <> "" then
+    build_default_dispatch !Lower_state._entry_prefix entry_decls;
   _default_dispatch := default_dispatch;
   (* Pre-pass: Lower top-level DFn declarations from stdlib_context so that
      monomorphization can specialize them at user call sites.  These are
@@ -1772,7 +1788,14 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      [const] emitter) is immune to variable capture across shadowing.  A
      non-shadowing binder keeps its source name, so only genuinely-shadowing
      functions change shape.  See [Lower_decls.uniquify_fn]. *)
-  let all_fns = List.map uniquify_fn all_fns in
+  let defined =
+    let tbl = lazy (
+      let tbl = Hashtbl.create (List.length all_fns) in
+      List.iter (fun (fn : Tir.fn_def) -> Hashtbl.replace tbl fn.fn_name ()) all_fns;
+      List.iter (fun (e : Tir.extern_decl) -> Hashtbl.replace tbl e.ed_march_name ()) !externs;
+      tbl) in
+    fun n -> Hashtbl.mem (Lazy.force tbl) n in
+  let all_fns = List.map (Lower_decls.bind_entry_refs ~defined) all_fns in
   let result : Tir.tir_module = { tm_name = m.mod_name.txt;
     tm_fns = all_fns;
     tm_types = builtin_type_defs @ List.rev !types;
@@ -1854,7 +1877,10 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
              (* Lets lowered lazily by these decls join the module's. *)
              Hashtbl.iter (Hashtbl.replace fn_lets) Lower_state._fn_typed_module_lets;
              let new_fns = List.map (Lower_decls.call_fn_typed_module_lets fn_lets) new_fns in
-             (List.map uniquify_fn new_fns, List.rev !types))
+             let defined n =
+               defined n
+               || List.exists (fun (fn : Tir.fn_def) -> fn.fn_name = n) new_fns in
+             (List.map (Lower_decls.bind_entry_refs ~defined) new_fns, List.rev !types))
         with e ->
           Hashtbl.filter_map_inplace (fun k v ->
               if Hashtbl.mem lowered_before k then Some v else None) lowered;

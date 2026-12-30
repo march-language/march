@@ -1,0 +1,18 @@
+-- Every `bump` here is another one than `App.bump`.
+mod Own do
+  fn bump(n : Int) : Int do n + 100 end
+  fn f(n : Int) : Int do App.bump(n) + bump(n) end
+  fn param(bump : Int) : Int do App.bump(bump) end
+  fn local(n : Int) : Int do
+    let bump = 7
+    App.bump(bump) + n
+  end
+  fn local_fn(n : Int) : Int do
+    fn bump(q : Int) : Int do App.bump(q) + 1000 end
+    bump(n)
+  end
+  fn names(n : Int) : (Int, Float, Bool, Bool, Int) do
+    (App.int_to_float(n), int_to_float(n),
+     App.eq(n, n), eq(n, n), App.head([n]))
+  end
+end

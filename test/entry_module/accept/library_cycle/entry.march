@@ -1,0 +1,5 @@
+-- Two library modules that use each other, for comparison.
+mod Main do
+  needs IO.Console
+  fn main() needs IO.Console do Authority.must(println(to_string(Right.g(1)))) end
+end

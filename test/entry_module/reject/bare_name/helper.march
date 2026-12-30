@@ -1,0 +1,4 @@
+-- Not imported: `bump` is not in scope here.
+mod Helper do
+  fn f() : Int do bump(1) end
+end

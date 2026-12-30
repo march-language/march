@@ -664,6 +664,17 @@ git log is authoritative for exact commits.
   abort with "RC underflow", crash, or free a value still in use. The interpreter stopped the
   same call with "arity mismatch: expected 1 args, got 0"; it now runs it too, with `()` for
   the parameter.
+- **A library module can call the program's entry module.** `App.f(x)` in a module beside `app.march`, or in a
+  dependency, passed `march --check`, then stopped with "unbound variable: App.f" when run and did not compile. It
+  works now in the interpreter, native code, `--jit`, JavaScript, WebAssembly and the REPL, also through `import App`
+  and `alias App as A`, for functions of its nested modules, and in tests, where the entry module is a test file.
+  The checks follow the call: its capabilities count towards `main`'s grant and an importer's `needs`, and its
+  preconditions are verified.
+- **`march --check` no longer accepts calls between modules that cannot run.** A library module could name the entry
+  module's functions without importing it, or call its private ones; `M.f` was accepted when module `M` has no `f`
+  but the prelude or a builtin does. Each is an error at the call. An error about a module of your own no longer
+  says "Unknown module", and using a module-level `let` of a module that is checked later says what to do instead.
+- **The REPL loads modules that call each other.** `:load` and `march repl FILE` reported "Unknown module".
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.

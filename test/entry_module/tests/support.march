@@ -1,0 +1,4 @@
+mod Support do
+  fn is_seven(n : Int) : Bool do ATest.seven() == n end
+  fn eight() : Int do BTest.eight() end
+end

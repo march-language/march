@@ -1,0 +1,8 @@
+-- `march test` and `forge test` make one test file the entry module.  Its
+-- helper calls into it, and into the other test file.
+mod ATest do
+  fn seven() : Int do 7 end
+  test "a helper calls this test module" do
+    assert Support.is_seven(7)
+  end
+end

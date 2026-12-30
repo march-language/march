@@ -1,0 +1,10 @@
+mod App do
+  needs IO.Console
+  mod Cfg do
+    pfn k() : Int do 5 end
+    fn j() : Int do k() end
+  end
+  fn main() needs IO.Console do
+    Authority.must(println(to_string(Helper.f() + Cfg.j())))
+  end
+end

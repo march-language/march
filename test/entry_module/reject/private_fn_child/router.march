@@ -1,0 +1,4 @@
+-- Not inside `MyApp`, and `negate` is a builtin too.
+mod MyApp.Router do
+  fn f() : Int do MyApp.negate(1) end
+end

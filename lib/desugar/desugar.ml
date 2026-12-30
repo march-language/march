@@ -2677,6 +2677,22 @@ let qualify_module_refs ?(entry_prefix = "") (decls : decl list) : decl list =
   in
   walk entry_prefix decls
 
+(** [params] and every name bound inside [e]. *)
+let binders_in (params : string list) (e : expr) : string list =
+  let acc = ref params in
+  let pat p = acc := add_pat_vars !acc p in
+  let param (p : param) = acc := p.param_name.txt :: !acc in
+  ignore (March_ast.Calls.exists_subexpr (fun e ->
+      (match e with
+       | ELam (ps, _, _) -> List.iter param ps
+       | ELetFn (n, ps, _, _, _) -> acc := n.txt :: !acc; List.iter param ps
+       | ELet (b, _) -> pat b.bind_pat
+       | ELetQ (p, _, _, _) | ELetStar (p, _, _, _) -> pat p
+       | EMatch (_, brs, _) -> List.iter (fun br -> pat br.branch_pat) brs
+       | _ -> ());
+      false) e);
+  !acc
+
 (** Normalize hand-written references that self-qualify with the ENTRY
     module's OWN name. TIR unwraps the entry module (the parser splits a
     file's sole top-level [mod Foo do ... end] into [mod_name]/[mod_decls],
@@ -2713,9 +2729,15 @@ let qualify_module_refs ?(entry_prefix = "") (decls : decl list) : decl list =
     correctly leaves such a reference fully qualified while still stripping
     genuine self-references, including nested ones like
     [Outer.Inner.wrapped] whose next segment ("Inner") IS a nested DMod
-    declared directly in the entry's own [decls]. *)
-let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
-    (decls : decl list) : decl list =
+    declared directly in the entry's own [decls].
+
+    With [keep_hidden], a reference `Foo.f` to a public fn stays as it is where
+    a nearer `f` is in scope (a nested module's own, a parameter): the bare
+    name would mean that one.  Every stage reads `Foo.f` as the entry's `f`,
+    which is how a module from another file names it; that needs the entry to
+    have a source file. *)
+let strip_entry_self_qual ?(members_of : decl list option) ?(keep_hidden = false)
+    (mod_name : string) (decls : decl list) : decl list =
   let prefix = mod_name ^ "." in
   let plen = String.length prefix in
   (* Whose members count as "ours": the decls being rewritten, or (the
@@ -2735,11 +2757,22 @@ let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
     in
     List.mem head direct_names || List.mem head nested_mod_names
   in
+  let public_fns =
+    List.filter_map (function
+        | DFn (def, _) when def.fn_vis = Public -> Some def.fn_name.txt | _ -> None) owner in
+  (* The names bound between the entry's top level and the expression being
+     rewritten: a nested module's own, a parameter, a pattern variable. *)
+  let hidden : (string -> bool) ref = ref (fun _ -> false) in
+  let hiding : type a. string list Lazy.t -> (unit -> a) -> a = fun names f ->
+    let outer = !hidden in
+    hidden := (fun n -> outer n || List.mem n (Lazy.force names));
+    Fun.protect ~finally:(fun () -> hidden := outer) f in
   let rename (n : name) : name =
     let len = String.length n.txt in
     if len > plen && String.sub n.txt 0 plen = prefix then
       let suffix = String.sub n.txt plen (len - plen) in
-      if names_something_of_ours suffix
+      if keep_hidden && List.mem suffix public_fns && !hidden suffix then n
+      else if names_something_of_ours suffix
       then { n with txt = suffix }
       else n
     else n
@@ -2781,10 +2814,18 @@ let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
     | ESigil (s, ex, sp)        -> ESigil (s, rw ex, sp)
     | ERefineMsg (ex, s, sp)        -> ERefineMsg (rw ex, s, sp)
   in
+  let rw_under params e =
+    hiding (lazy (binders_in params e)) (fun () -> rw e) in
+  let rw = rw_under [] in
   let rw_fn (def : fn_def) =
     { def with fn_clauses = List.map (fun c ->
-        { c with fc_body  = rw c.fc_body
-               ; fc_guard = Option.map rw c.fc_guard }) def.fn_clauses }
+        let params =
+          List.concat_map (function
+              | FPNamed p -> [ p.param_name.txt ]
+              | FPDefault (p, _) -> [ p.param_name.txt ]
+              | FPPat p -> add_pat_vars [] p) c.fc_params in
+        { c with fc_body  = rw_under params c.fc_body
+               ; fc_guard = Option.map (rw_under params) c.fc_guard }) def.fn_clauses }
   in
   (* Exhaustive over [decl] — NO wildcard.  The `| d -> d` that used to close
      this match meant a self-qualified reference survived unstripped in every
@@ -2806,13 +2847,17 @@ let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
                     { sf with sf_init_args = List.map rw sf.sf_init_args })
                     sc.sc_fields }) actor.actor_supervise
         ; actor_handlers  = List.map (fun h ->
+              let rw = rw_under (List.map (fun p -> p.param_name.txt) h.ah_params) in
               { h with ah_body = rw h.ah_body; ah_ensures = Option.map rw h.ah_ensures })
                               actor.actor_handlers
         ; actor_on_stop   = Option.map (fun h -> { h with ah_body = rw h.ah_body })
                               actor.actor_on_stop
         ; actor_invariant = Option.map rw actor.actor_invariant } in
         DActor (vis, name, actor', sp)
-      | DMod (name, vis, inner, sp) -> DMod (name, vis, strip_decls inner, sp)
+      | DMod (name, vis, inner, sp) ->
+        DMod (name, vis,
+              hiding (lazy (collect_direct_names ~externs:true inner))
+                (fun () -> strip_decls inner), sp)
       | DImpl (idf, sp) ->
         DImpl ({ idf with impl_methods =
                             List.map (fun (n, def) -> (n, rw_fn def)) idf.impl_methods }, sp)
@@ -3047,7 +3092,11 @@ let desugar_module ?errors ?(is_entry = true) (m : module_) : module_ =
      [mod Foo]) must have that leading segment stripped before qualification,
      or the reference never converges on the bare-emitted definition. *)
   let decls =
-    if is_entry then strip_entry_self_qual m.mod_name.txt decls else decls in
+    if is_entry then
+      let file = m.mod_name.span.file in
+      strip_entry_self_qual m.mod_name.txt decls
+        ~keep_hidden:(file <> "" && file <> dummy_span.file)
+    else decls in
   let entry_prefix = if is_entry then "" else m.mod_name.txt ^ "." in
   let decls = qualify_module_refs ~entry_prefix decls in
   (* A computed path in a module whose own `needs` scopes it is checked

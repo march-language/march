@@ -41,6 +41,7 @@ val desugar_prompt_decl :
     remote shell passes the program's entry decls to rewrite an input. *)
 val strip_entry_self_qual :
   ?members_of:March_ast.Ast.decl list ->
+  ?keep_hidden:bool ->
   string -> March_ast.Ast.decl list -> March_ast.Ast.decl list
 
 val inject_defaults :

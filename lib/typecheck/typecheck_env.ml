@@ -425,11 +425,11 @@ type env = {
       [import_index] for why [record_use] must not scan [import_tracker]
       directly.  Shared (mutable) across all env copies derived from the
       same root, same as [import_tracker]. *)
-  deferred_check4 : (string * string list * string * Ast.span) list ref;
+  deferred_check4 : (string * string list * string * Ast.span * string list) list ref;
   (** Check-4 imports whose target sibling had not been analysed when the
       importer was checked (mutually importing modules: one is always first).
       Each row is (importer name, importer's declared [needs], imported path
-      as written, import span).  [check_module_needs] queues them and
+      as written, import span, the names the import had served).  [check_module_needs] queues them and
       [Typecheck_caps.check_deferred_imports] resolves them against the final
       [module_caps] once the whole module run is done.  Shared (mutable)
       across all env copies, same as [import_tracker]. *)
@@ -892,6 +892,14 @@ type env = {
       lies in a package named by a grant or a nested grant, to that
       package's library root ([Dep_grants.owner_of_file]).  Empty without
       nested grants. *)
+  entry_file : string;
+  (** The entry module's source file, [""] when it has none: what tells the
+      entry's own nested modules from the modules loaded beside it. *)
+  entry_fns : (string * scheme option * (int * Ast.span) option) list;
+  (** The entry module's top-level functions, each with what its bare name
+      meant before pass 1 bound it.  A module from another file is checked
+      with those meanings ([Typecheck.without_entry_fns]): the entry's `f` is
+      `App.f` there, as any other module's is. *)
   local_mods : string list StrMap.t;
   (** In-file nested modules → their PRIVATE value/function member names.
       Populated by the [Ast.DMod] export step.  A same-file qualified reference
@@ -1009,6 +1017,8 @@ let make_env errors type_map = {
   grant_module_pkgs = Hashtbl.create 1;
   module_scopes = Hashtbl.create 16;
   edge_module_roots = Hashtbl.create 1;
+  entry_file = "";
+  entry_fns = [];
   local_mods = StrMap.empty;
   offer_conts = ref [];
   offer_labels = [];
@@ -2083,6 +2093,101 @@ let rec note_private_ctors ?(path = "") (decls : Ast.decl list) : unit =
         note_private_ctors ~path:(if path = "" then n.Ast.txt else path ^ "." ^ n.Ast.txt) ds
       | _ -> ()) decls
 
+(** What the program's own modules declare that a reference can name as a
+    value: module path -> (member, what it is).  The entry module is here
+    under its name, its nested modules both under their own names and below
+    it.  Filled by [note_program_members] at the start of a check. *)
+type member_kind = Fn_member | Let_member | Private_member
+
+(* The member name that marks a path as a top-level module of the program. *)
+let top_level_mark = "<top>"
+
+let program_members : (string, string * member_kind) Hashtbl.t = Hashtbl.create 64
+
+let note_program_members ~(entry : string) ~(entry_file : string) (decls : Ast.decl list) : unit =
+  Hashtbl.reset program_members;
+  let rec go paths decls =
+    let add name kind =
+      List.iter (fun p -> Hashtbl.add program_members p (name, kind)) paths in
+    List.iter (function
+        | Ast.DFn (def, _) ->
+          add def.Ast.fn_name.txt
+            (if def.fn_vis = Ast.Public then Fn_member else Private_member)
+        | Ast.DLet (vis, { bind_pat = Ast.PatVar n; _ }, _) ->
+          add n.Ast.txt (if vis = Ast.Public then Let_member else Private_member)
+        | Ast.DExtern (edef, _) ->
+          List.iter (fun (ef : Ast.extern_fn) -> add ef.ef_name.txt Fn_member) edef.ext_fns
+        | Ast.DMod (n, _, inner, _) ->
+          (* The empty name marks the path as a module, whatever it holds. *)
+          let inner_paths = List.map (fun p -> p ^ "." ^ n.Ast.txt) paths in
+          List.iter (fun p -> Hashtbl.add program_members p ("", Private_member)) inner_paths;
+          go inner_paths inner
+        | _ -> ()) decls in
+  let of_entry d = entry_file <> "" && Typecheck_layer.decl_file d = entry_file in
+  let entry_decls = List.filter of_entry decls in
+  if entry_decls <> [] then begin
+    Hashtbl.add program_members entry ("", Private_member);
+    go [ entry ] entry_decls
+  end;
+  List.iter (fun d -> match d with
+      | Ast.DMod (n, _, inner, _) ->
+        Hashtbl.add program_members n.Ast.txt
+          ((if of_entry d then "" else top_level_mark), Private_member);
+        go [ n.Ast.txt ] inner
+      | _ -> ()) decls
+
+let program_member (path : string) (member : string) : member_kind option =
+  List.assoc_opt member (Hashtbl.find_all program_members path)
+
+(** Whether the code [env] is for is written inside the program module [q].
+    Not by the names alone: `MyApp.Router`, in its own file, is another
+    top-level module than `MyApp`. *)
+let written_inside (q : string) (env : env) : bool =
+  let within ~top p = p = top || String.starts_with ~prefix:(top ^ ".") p in
+  let rec top_of p =
+    if program_member p top_level_mark <> None then Some p
+    else Option.bind (split_qualified p) (fun (outer, _) -> top_of outer) in
+  match if env.cap_qual_prefix = "" then None else top_of env.cap_qual_prefix with
+  | Some top -> within ~top q && within ~top:q env.cap_qual_prefix
+  | None -> top_of q = None
+
+(** The program module that [name] (`M.f`) is qualified with and that cannot
+    answer for it: it has no such public function or `let`, and the reference
+    is not written inside it.  The dot-suffix fallback must not then resolve
+    the bare `f`, which is some other `f` (a builtin's, the prelude's). *)
+let program_module_lacks (name : string) (env : env) : bool =
+  match split_qualified name with
+  | None -> false
+  | Some (q, member) ->
+    Hashtbl.mem program_members q
+    && (match program_member q member with
+        | None | Some Private_member -> true
+        | Some (Fn_member | Let_member) -> false)
+    && not (written_inside q env)
+    && not (StrMap.exists (fun _ (i : Ast.interface_def) ->
+        List.exists (fun (m : Ast.method_decl) -> m.md_name.txt = member) i.iface_methods)
+        env.interfaces)
+
+(** The module-level `let` that [name] names, or goes through
+    (`App.table.go`), in one of the program's own modules. *)
+let rec program_let_of (name : string) : (string * string) option =
+  match split_qualified name with
+  | None -> None
+  | Some (q, member) ->
+    if program_member q member = Some Let_member then Some (q, member)
+    else program_let_of q
+
+(** The module-level `let` that the unresolved bare [name] would be if an
+    import in its file could bring it in (`import App`, then `limit`). *)
+let imported_let (name : Ast.name) (env : env) : string option =
+  Hashtbl.fold (fun path (member, kind) acc ->
+      let q = path ^ "." ^ name.txt in
+      if acc = None && kind = Let_member && member = name.txt
+         && List.exists (fun ie ->
+             ie.ie_span.Ast.file = name.span.Ast.file && ie.ie_matches q)
+           !(env.import_tracker)
+      then Some q else acc) program_members None
+
 (** The module and type of the private constructor that [name] (`C`, `M.C` or
     `M.T.C`), which resolved to nothing, spells. *)
 let private_ctor_of (name : string) : (string * string) option =
@@ -2198,6 +2303,34 @@ let qualified_error_msg (name : string) (env : env) : string =
        the registry lookup below would misreport "Unknown module" for a module
        that plainly exists in this file.  Report the real cause instead. *)
     Printf.sprintf "Function `%s` is private to module `%s`." member mod_name
+  | Some (mod_name, member) when program_member mod_name member = Some Private_member ->
+    Printf.sprintf "Function `%s` is private to module `%s`." member mod_name
+  | Some _ when program_let_of name <> None ->
+    (* A module's `let` has a type only once the module is checked.  This
+       reference is checked before that: the entry module is always checked
+       last, and two modules that use each other have no other order. *)
+    let q, l = Option.get (program_let_of name) in
+    Printf.sprintf
+      "`%s` is a module-level `let` of `%s`, which is checked after this module, so its \
+       value cannot be used here.\n\
+       A function can: write `fn %s() do ... end` in `%s` and call `%s.%s()`, or move the \
+       `let` to a module that `%s` and this one both use."
+      l q l q q l q
+  | Some (mod_name, member)
+    when Hashtbl.mem program_members mod_name && program_member mod_name member = None ->
+    let near =
+      Hashtbl.find_all program_members mod_name
+      |> List.filter_map (fun (n, k) ->
+          if k = Fn_member
+          && edit_distance (String.lowercase_ascii member) (String.lowercase_ascii n) <= 2
+          then Some n else None)
+      |> List.sort_uniq compare in
+    Printf.sprintf "Module `%s` does not export `%s`.%s" mod_name member
+      (match near with
+       | [] -> ""
+       | ss -> " Did you mean "
+               ^ String.concat " or " (List.map (fun s -> Printf.sprintf "`%s.%s`" mod_name s) ss)
+               ^ "?")
   | Some (mod_name, member) ->
     match March_modules.Module_registry.ensure_loaded mod_name with
     | None ->
@@ -2233,7 +2366,18 @@ let qualified_fix (name : string) (env : env) : string option =
   match split_qualified name with
   | None -> None
   | Some (mod_name, member) ->
-    if StrMap.mem mod_name env.local_mods then None
+    if StrMap.mem mod_name env.local_mods || program_let_of name <> None then None
+    else if Hashtbl.mem program_members mod_name then
+      match
+        Hashtbl.find_all program_members mod_name
+        |> List.filter_map (fun (n, k) ->
+            if k = Fn_member && program_member mod_name member = None
+            && edit_distance (String.lowercase_ascii member) (String.lowercase_ascii n) <= 2
+            then Some n else None)
+        |> List.sort_uniq compare
+      with
+      | [ s ] -> Some (mod_name ^ "." ^ s)
+      | _ -> None
     else
       match March_modules.Module_registry.ensure_loaded mod_name with
       | None ->

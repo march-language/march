@@ -218,7 +218,7 @@ type env = {
     list StrMap.t;
   import_tracker : import_entry list ref;
   import_idx : import_index;
-  deferred_check4 : (string * string list * string * Typecheck_types.Ast.span) list ref;
+  deferred_check4 : (string * string list * string * Typecheck_types.Ast.span * string list) list ref;
   deferred_unused_needs : (string * string * Typecheck_types.Ast.span) list ref;
   local_fns : unit StrMap.t;
   fn_arities : (int * Typecheck_types.Ast.span) StrMap.t;
@@ -316,6 +316,14 @@ type env = {
   (** Under nested grants: each module (capability-key prefix) to the
       library root of the package its file lies in
       ([Dep_grants.owner_of_file]).  Empty without nested grants. *)
+  entry_file : string;
+  (** The entry module's source file, [""] when it has none: what tells the
+      entry's own nested modules from the modules loaded beside it. *)
+  entry_fns : (string * Typecheck_types.scheme option * (int * Typecheck_types.Ast.span) option) list;
+  (** The entry module's top-level functions, each with what its bare name
+      meant before pass 1 bound it.  A module from another file is checked
+      with those meanings ([Typecheck.without_entry_fns]): the entry's `f` is
+      `App.f` there, as any other module's is. *)
   local_mods : string list StrMap.t;
   offer_conts :
     (Typecheck_types.session_ty ref *
@@ -401,6 +409,11 @@ val own_records_in :
     ["." ^ name].  Same index as [bare_ctors_of_type]. *)
 val ctors_name_a_variant : ctor_info list StrMap.t -> string -> bool
 val program_private_ctors : (string, string * string) Hashtbl.t
+val note_program_members :
+  entry:string -> entry_file:string -> Typecheck_types.Ast.decl list -> unit
+val program_module_lacks : string -> env -> bool
+val program_let_of : string -> (string * string) option
+val imported_let : Typecheck_types.Ast.name -> env -> string option
 val note_private_ctors : ?path:string -> March_ast.Ast.decl list -> unit
 (** Record the private constructors of the modules in a program about to be
     checked, for {!private_ctor_msg}. *)

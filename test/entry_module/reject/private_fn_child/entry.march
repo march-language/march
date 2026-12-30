@@ -1,0 +1,7 @@
+mod MyApp do
+  needs IO.Console
+  pfn negate(n : Int) : Int do n + 1 end
+  fn main() needs IO.Console do
+    Authority.must(println(to_string(MyApp.Router.f() + negate(1))))
+  end
+end

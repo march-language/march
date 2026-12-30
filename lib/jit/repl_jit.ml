@@ -1366,7 +1366,7 @@ let checked_type_map ((errors, type_map) : March_errors.Errors.ctx * _) =
     [tc_env] must be the type environment *before* the DMod was added (i.e.
     the env passed to check_decl that produced the DMod's type bindings).
     Silently ignores non-DMod decls. *)
-let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
+let rec register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
   match d with
   (* A preloaded file's declarations arrive flat, so its interfaces and
      impls come here on their own.  They only join the context: a later
@@ -1375,7 +1375,12 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
      ([Lower.collect_iface_impls], the non-stdlib top-level case). *)
   | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _ ->
     ctx.stdlib_decls <- ctx.stdlib_decls @ [d]
-  | March_ast.Ast.DMod _ ->
+  | March_ast.Ast.DMod _ -> register_module_group ctx ~tc_env [ d ]
+  | _ -> ()
+
+(** [register_module_decl] for modules that call each other: one fragment, so
+    each finds the others' functions. *)
+and register_module_group ctx ~tc_env (ds : March_ast.Ast.decl list) =
     (* Append to stdlib_context so subsequent REPL expression lowerings can
        find this module's type definitions and assign correct variant tags.
        Only AFTER this module is lowered: lowered with itself in the context,
@@ -1384,11 +1389,11 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
        registered when the module itself came by, so `Hi$Mine.hi` was never
        compiled and every call to it was an ambiguous interface call. *)
     let context = ctx.stdlib_decls in
-    ctx.stdlib_decls <- ctx.stdlib_decls @ [d];
+    ctx.stdlib_decls <- ctx.stdlib_decls @ ds;
     let s = March_ast.Ast.dummy_span in
     let m : March_ast.Ast.module_ = {
       March_ast.Ast.mod_name = { txt = "Repl"; span = s };
-      mod_decls = [d]
+      mod_decls = ds
     } in
     let errors = March_errors.Errors.create () in
     let env = { tc_env with March_typecheck.Typecheck.errors;
@@ -1400,8 +1405,23 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       refs = ref []; current_decl = ref "" } in
     (try
       let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
-      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases
+      let lower () = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases
         ~context_types:ctx.loaded_tir_types m in
+      let tir = match ds with
+        | [] | [ _ ] -> lower ()
+        | _ ->
+          (* A fragment does not rename a fn named like an interface method
+             ([lower_module]'s [shadow_builtins]), so a call `B.show(n)` from
+             another module of the group is told from the method as one to an
+             earlier fragment's fn is: by its name. *)
+          let fns = Hashtbl.copy ctx.compiled_fns in
+          List.iter (function
+              | March_ast.Ast.DMod (n, _, inner, _) ->
+                List.iter (fun f -> Hashtbl.replace fns (n.txt ^ "." ^ f) ())
+                  (March_tir.Lower_decls.direct_def_names inner
+                   @ March_tir.Lower_decls.nested_qualified_fn_names inner)
+              | _ -> ()) ds;
+          March_tir.Llvm_ctx.with_repl_prior_fns fns lower in
       register_type_defs ctx tir.March_tir.Tir.tm_types;
       ctx.loaded_tir_types <- ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types;
       let (new_fns, extern_fns) = partition_fns ctx tir.March_tir.Tir.tm_fns in
@@ -1428,7 +1448,6 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       end
     with exn ->
       Printf.eprintf "jit: module registration failed: %s\n%!" (Printexc.to_string exn))
-  | _ -> ()
 
 (* ── Whole-program JIT (`march --jit file.march`) ───────────────────────── *)
 

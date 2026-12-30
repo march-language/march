@@ -1,0 +1,3 @@
+mod Helper do
+  fn f() : Int do App.Cfg.k() end
+end

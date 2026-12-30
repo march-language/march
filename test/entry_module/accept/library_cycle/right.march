@@ -1,0 +1,4 @@
+mod Right do
+  fn bump(n : Int) : Int do n + 1 end
+  fn g(n : Int) : Int do Left.f(n) end
+end

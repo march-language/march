@@ -2204,6 +2204,35 @@ let rec assoc_str (name : string) (env : env) : value option =
          | Some tbl -> Hashtbl.find_opt tbl name
          | None -> assoc_str name rest)
 
+(** The type-dispatcher of method [mname] of the general interface [iface]:
+    calls the impl for the runtime type of the first argument. *)
+let dispatcher_of (iface : string) (mname : string) : value =
+  VBuiltin ("$dispatch$" ^ iface ^ "$" ^ mname, fun args ->
+      match args with
+      | arg0 :: _ ->
+        (match dispatch_type_name_of_value arg0 with
+         | Some tname ->
+           (match Hashtbl.find_opt iface_method_tbl (iface, mname, tname) with
+            | Some m -> !iface_dispatch_hook m args
+            | None -> eval_error
+                "no implementation of interface `%s` for type `%s`" iface tname)
+         | None -> eval_error
+             "cannot dispatch interface method `%s`: argument has no dispatchable type" mname)
+      | [] -> eval_error
+          "interface method `%s` called with no arguments" mname)
+
+(** The dispatcher of interface method [m], by the type of its first argument,
+    whichever interface declares it: `App.speak` where `speak` is a method of
+    an interface in `App`.  [None] when no interface has an impl of [m]. *)
+let method_dispatcher (m : string) : value option =
+  match
+    List.sort_uniq compare
+      (Hashtbl.fold (fun (iface, m', _) _ acc -> if m' = m then iface :: acc else acc)
+         iface_method_tbl [])
+  with
+  | [] -> None
+  | iface :: _ -> Some (dispatcher_of iface m)
+
 let lookup name env =
   match assoc_str name env with
   | Some v -> v
@@ -2252,7 +2281,10 @@ let lookup name env =
                when the impl was evaluated. *)
             let rec strip_lookup nm =
               match String.index_opt nm '.' with
-              | None -> own_module_lookup ()
+              | None ->
+                (match method_dispatcher nm with
+                 | Some v -> v
+                 | None -> own_module_lookup ())
               | Some i ->
                 let shorter = String.sub nm (i+1) (String.length nm - i - 1) in
                 match Hashtbl.find_opt module_registry shorter with
@@ -4875,20 +4907,7 @@ let rec eval_decl (env : env) (d : decl) : env =
             match List.assoc_opt mname.txt env with
             | Some (VBuiltin (n, _) as d) when n = disp_tag -> Some d
             | _ ->
-              let iface = idef.impl_iface.txt in
-              Some (VBuiltin (disp_tag, fun args ->
-                  match args with
-                  | arg0 :: _ ->
-                    (match dispatch_type_name_of_value arg0 with
-                     | Some tname ->
-                       (match Hashtbl.find_opt iface_method_tbl (iface, mname.txt, tname) with
-                        | Some m -> !iface_dispatch_hook m args
-                        | None -> eval_error
-                            "no implementation of interface `%s` for type `%s`" iface tname)
-                     | None -> eval_error
-                         "cannot dispatch interface method `%s`: argument has no dispatchable type" mname.txt)
-                  | [] -> eval_error
-                      "interface method `%s` called with no arguments" mname.txt))
+              Some (dispatcher_of idef.impl_iface.txt mname.txt)
         in
         let env_for_body = match disp with
           | Some d -> (mname.txt, d) :: List.remove_assoc mname.txt env
@@ -5210,6 +5229,87 @@ let launch_authority (env : env) ((text, scoped) : string * bool) : unit =
       failwith "internal error: the stdlib is loaded but Authority.launch_init is not \
                 bound, so the program cannot set its launch authority"
 
+(** The public functions of a module's declarations and of its public nested
+    modules', as paths below it: ["bump"], ["Inner.up"]. *)
+let rec public_fn_paths (prefix : string) (decls : decl list) : string list =
+  List.concat_map (function
+      | DFn (def, _) when def.fn_vis = Public ->
+        let name = prefix ^ def.fn_name.txt in
+        (* `add$1`, one arity of a fn with default arguments, is also called by
+           its base name. *)
+        (match String.rindex_opt name '$' with
+         | Some i when i > 0 -> [ name; String.sub name 0 i ]
+         | _ -> [ name ])
+      | DExtern (edef, _) ->
+        List.map (fun (ef : extern_fn) -> prefix ^ ef.ef_name.txt) edef.ext_fns
+      | DMod (n, Public, inner, _) -> public_fn_paths (prefix ^ n.txt ^ ".") inner
+      | _ -> []) decls
+
+(** A value for each public function of the modules in [decls], under its
+    qualified name, that finds the function in [module_registry] when it is
+    called.  Modules that use each other are evaluated one after the other, and
+    the first one's `import B` or `alias B as C` binds these: `B`'s functions
+    do not exist yet.  Bound below everything else, so a module's own exports
+    take their place once it is evaluated. *)
+let forward_module_fns (decls : decl list) : env =
+  List.concat_map (function
+      | DMod (n, Public, inner, _) ->
+        List.map (fun path ->
+            let qname = n.txt ^ "." ^ path in
+            (qname, VBuiltin ("<forward:" ^ qname ^ ">", fun args ->
+                 match Hashtbl.find_opt module_registry qname with
+                 | Some v -> apply v args
+                 | None -> eval_error "`%s` is called before module `%s` is initialised"
+                             qname n.txt)))
+          (public_fn_paths "" inner)
+      | _ -> []) decls
+
+(** The modules of [decls] that a module before them imports or aliases. *)
+let imported_before_evaluated (decls : decl list) : decl list =
+  let rec paths acc = function
+    | DUse (ud, _) -> String.concat "." (List.map (fun (n : name) -> n.txt) ud.use_path) :: acc
+    | DAlias (ad, _) ->
+      String.concat "." (List.map (fun (n : name) -> n.txt) ad.alias_path) :: acc
+    | DMod (_, _, inner, _) -> List.fold_left paths acc inner
+    | _ -> acc in
+  let _, found =
+    List.fold_left (fun (imported, found) d ->
+        match d with
+        | DMod (n, _, _, _) ->
+          let named p = p = n.txt || String.starts_with ~prefix:(n.txt ^ ".") p in
+          (paths imported d, if List.exists named imported then d :: found else found)
+        | _ -> (imported, found)) ([], []) decls in
+  found
+
+(** Evaluate modules that use each other (a REPL load).  A module-level `let`
+    may call a function of a module that is not evaluated yet, so a module that
+    stops is evaluated again after the others, as long as one more succeeds. *)
+let eval_module_group (env : env) (decls : decl list) : env =
+  let rec pass env = function
+    | [] -> env
+    | pending ->
+      let env', stopped =
+        List.fold_left (fun (env, stopped) d ->
+            match eval_decl env d with
+            | env -> (env, stopped)
+            | exception (Eval_error _ as e) -> (env, (d, e) :: stopped))
+          (env, []) pending in
+      if List.length stopped = List.length pending then raise (snd (List.hd stopped))
+      else pass env' (List.rev_map fst stopped) in
+  pass (forward_module_fns (imported_before_evaluated decls) @ env) decls
+
+(** The entry module's public functions ([public_fn_paths]).  [] when the
+    module has no source file (a string-parsed fixture), where its declarations
+    cannot be told from the prelude's. *)
+let entry_public_fns (m : module_) : string list =
+  let file = m.mod_name.span.file in
+  if file = "" || file = March_ast.Ast.dummy_span.file then []
+  else
+    public_fn_paths "" (List.filter (fun d ->
+        match d with
+        | DMod (n, _, _, sp) -> sp.file = file || n.span.file = file
+        | _ -> top_level_decl_file d = Some file) m.mod_decls)
+
 let eval_module_env ?launch (m : module_) : env =
   (* The launch happens as soon as [Authority] is defined: right after the
      stdlib's `mod Authority` is evaluated (stdlib/authority.march, second in
@@ -5276,6 +5376,11 @@ let eval_module_env ?launch (m : module_) : env =
         (def.fn_name.txt, forward_stub scope_ref def.fn_name.txt) :: env
       | _ -> env) env decls
   in
+
+  (* The entry module's top-level `let`s that ran before its turn, with what
+     they bind: see [entry_early]. *)
+  let early_done : (decl * env) list ref = ref [] in
+  let in_early = ref false in
 
   (* Pass 2: evaluate declarations in order, building up real closures.
      Each closure closes over [env_ref], which by the time any function
@@ -5353,15 +5458,22 @@ let eval_module_env ?launch (m : module_) : env =
       env_ref := env'';
       make_recursive_env env_ref rest env''
 
-    | DLet (_, b, sp) :: rest ->
+    | (DLet _ as d) :: rest when List.mem_assq d !early_done ->
+      let env' = List.assq d !early_done @ env in
+      env_ref := env';
+      make_recursive_env env_ref rest env'
+
+    | (DLet (_, b, sp) as d) :: rest ->
       let v =
         with_module_grant sp.file env (fun () ->
             in_module_init (fun () -> eval_expr env b.bind_expr)) in
       note_edge_let sp.file v;
-      let env' = match match_pattern v b.bind_pat with
-        | Some bs -> bs @ env
+      let bs = match match_pattern v b.bind_pat with
+        | Some bs -> bs
         | None    -> eval_error "top-level let pattern failed"
       in
+      if !in_early then early_done := (d, bs) :: !early_done;
+      let env' = bs @ env in
       env_ref := env';
       make_recursive_env env_ref rest env'
 
@@ -5443,17 +5555,75 @@ let eval_module_env ?launch (m : module_) : env =
      sees everything before it. *)
   scope_tails := [];
   let runs = top_level_file_runs m.mod_decls in
+  (* A module from another file may call the entry module `App`'s functions as
+     `App.f`, or import them, like any other module's.  The entry's own
+     declarations are bound bare and evaluated last, so every `App.f` is bound
+     from the start to a value that finds `f` in the entry's scope when it is
+     called. *)
+  let is_entry_run run =
+    List.exists (fun d -> top_level_decl_file d = Some m.mod_name.span.file) run in
+  let current_scope = ref (ref []) and entry_scope = ref None in
+  (* A library's module-level `let` can call the entry before the entry's turn.
+     The entry's declarations are then evaluated on what has been evaluated so
+     far, one by one: one that needs a module that is not ready yet is left
+     out.  A `let` that ran here does not run again ([early_done]). *)
+  let early = ref None in   (* (the scope it was made on, the entry's scope) *)
+  let entry_early () : env =
+    let base = !(!current_scope) in
+    match !early with
+    | Some (made_on, r) when made_on == base -> !r
+    | _ ->
+    let decls = List.concat (List.filter is_entry_run runs) in
+    let r = ref base in
+    early := Some (base, r);
+    let saved_stack = !module_stack and saved_override = !closure_prefix_override
+    and saved_early = !in_early in
+    module_stack := []; closure_prefix_override := None; in_early := true;
+    Fun.protect ~finally:(fun () ->
+        module_stack := saved_stack; closure_prefix_override := saved_override;
+        in_early := saved_early)
+      (fun () ->
+         r := install_stubs r decls !r;
+         List.iter (function
+             | (DFn _ | DLet _ | DUse _ | DAlias _ | DExtern _ | DType _ | DImpl _) as d ->
+               (try ignore (make_recursive_env r [ d ] !r) with Eval_error _ -> ())
+             | _ -> ()) decls;
+         !r)
+  in
+  let entry_forwards =
+    List.map (fun path ->
+        let qname = m.mod_name.txt ^ "." ^ path in
+        let target () =
+          let in_scope = match !entry_scope with
+            | Some scope -> List.assoc_opt path !scope
+            | None -> None in
+          match in_scope with
+          | Some v -> v
+          | None ->
+            match Hashtbl.find_opt module_registry path with
+            | Some v when String.contains path '.' -> v
+            | _ ->
+              match List.assoc_opt path (entry_early ()) with
+              | Some v -> v
+              | None -> eval_error "`%s` is called before module `%s` is initialised"
+                          qname m.mod_name.txt in
+        (qname, VBuiltin ("<entry:" ^ qname ^ ">", fun args -> apply (target ()) args)))
+      (entry_public_fns m)
+  in
+  let library_forwards = forward_module_fns (imported_before_evaluated m.mod_decls) in
   let run_envs, final_env =
     List.fold_left (fun (acc, env) run ->
         let scope_ref = ref env in
         scope_ref := install_stubs scope_ref run env;
+        current_scope := scope_ref;
+        if is_entry_run run then entry_scope := Some scope_ref;
         local_def_scopes := local_fn_names run :: !local_def_scopes;
         let run_env =
           Fun.protect ~finally:(fun () -> local_def_scopes := List.tl !local_def_scopes)
             (fun () -> make_recursive_env scope_ref run !scope_ref) in
         scope_ref := run_env;
         (run_env :: acc, run_env))
-      ([], task_builtins @ base_env) runs
+      ([], entry_forwards @ library_forwards @ task_builtins @ base_env) runs
   in
   (* Never launched: no [Authority] was defined (or [launch_authority]
      fails closed on a half-defined one). *)

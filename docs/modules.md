@@ -434,6 +434,48 @@ MARCH_LIB_PATH=lib march --compile -o my_app lib/my_app.march
 
 `forge build` handles this automatically; see [Tooling]({{ site.baseurl }}/docs/tooling/).
 
+### Modules that use each other
+
+Two modules may call each other's functions, in either direction and through a longer chain. This
+includes the program's **entry module**, the one in the file you compile or run: a module beside it, or
+in a dependency, can call the entry module's public functions as `MyApp.f(x)`, after `import MyApp`, or
+through an `alias`, and can use its types, constructors, interfaces and nested modules.
+
+```march
+-- lib/my_app.march
+mod MyApp do
+  needs IO.Console
+  fn title(page : String) : String do "MyApp: " ++ page end
+  fn main() needs IO.Console do
+    println(MyApp.Router.home())
+  end
+end
+
+-- lib/my_app/router.march
+mod MyApp.Router do
+  fn home() : String do MyApp.title("home") end
+end
+```
+
+A function of the entry module is not in scope elsewhere by its bare name: write `MyApp.title` or
+import it. Importing the entry module owes the capabilities of what you use from it, like any
+[import]({{ site.baseurl }}/docs/capabilities/). In a test build the entry module is a test file, and
+the same rules apply to the helper modules in `test/`.
+
+**A module-level `let` does not work across such a loop.** Its value is known only once its module has
+been checked, and the entry module is always checked last, so no other module can use the entry
+module's `let`s:
+
+```text
+`limit` is a module-level `let` of `MyApp`, which is checked after this module, so its value cannot be
+used here. [unknown_qualified_name]
+A function can: write `fn limit() do ... end` in `MyApp` and call `MyApp.limit()`, or move the `let` to
+a module that `MyApp` and this one both use.
+```
+
+The second fix is the better one for shared constants: a small module that both sides import, and that
+imports neither.
+
 Module names map to file paths by convention: `MyApp.Router` → `my_app/router.march`, `MyApp.Templates.Layout` → `my_app/templates/layout.march`.
 
 ---

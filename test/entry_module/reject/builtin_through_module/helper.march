@@ -1,0 +1,4 @@
+-- `negate` is a builtin, and nothing in `App`.
+mod Helper do
+  fn f() : Int do App.negate(1) end
+end
