@@ -229,9 +229,8 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
         | Ok (deps, ffi_flags) ->
           match March_program.run_checked deps (interpreted_handover ~dump_phases ~ffi_flags ?file ~args ()) with
           | None -> None
-          | Some (Error e) -> Some (Error e)
-          | Some (Ok 0) -> Some (Ok ())
-          | Some (Ok status) -> exit status
+          | Some 0 -> Some (Ok ())
+          | Some status -> exit status
     in
     (match handed with Some r -> r | None ->
     match resolve_entry ?file () with

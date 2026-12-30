@@ -98,7 +98,7 @@ The most useful phase: it completes commands that are now half moved.
 | 2a | The package hash, the archive cache, `offline_deps`, `dep_refetch` and `deps_preflight`, used by `forge check` (**done**, `specs/progress/2026-12-30-forge-dependency-check-in-march.md`) |
 | 2b | The other five commands use it when the project has no FFI section (**done**, `specs/progress/2026-12-30-forge-dependency-check-for-five-commands.md`) |
 
-Downloading an archive needs the registry client, so that one case goes back
+Downloading an archive needs the registry client, so that one case went back
 to the OCaml code until round 3a.
 
 The package hash must equal the OCaml one byte for byte: a different hash makes
@@ -113,9 +113,9 @@ message from both.
 
 | Round | Commands | Notes |
 |---|---|---|
-| 3a | `outdated` | Also moves the registry reader. Tests use a local registry, as `test_registry_fetch.ml` does. |
-| 3b | the version solver | A pure function. Compare thousands of generated package graphs, and the text of every "no solution" explanation. |
-| 3c | `deps`, `deps update` | Compare `forge.lock` and the installed trees. |
+| 3a | `outdated` | Also moves the registry reader and the archive downloads (**done**, `specs/progress/2026-12-30-forge-outdated-in-march.md`). |
+| 3b | the version solver | A pure function (**done**, `specs/progress/2026-12-30-forge-version-solver-in-march.md`). |
+| 3c | `deps`, `deps update` | (**done**, `specs/progress/2026-12-30-forge-deps-in-march.md`) The capability gate around it stays in OCaml until 3d. |
 | 3d | `add`, `install <project>`, `toolchain install`, `use`, `list --remote`, `upgrade` | Includes the capability gate in `cmd_audit.ml`. |
 | 3e | archives, `notebook` | |
 | 3f | `login`, `logout` | Hidden password input and the macOS Keychain. |

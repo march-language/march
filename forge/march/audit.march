@@ -374,6 +374,19 @@ mod ForgeAudit do
     end
   end
 
+  doc "The inferred set of a package in `root` that is not installed as a dependency: analyzed under its own library path."
+  fn inferred_caps_of_tree(ctx : FuCtx, printed : List(String), root : String) : (Result(List(String), String), List(String)) do
+    match ForgeProject.load_from_dir(root) do
+      (path, ws, Ok(dp)) ->
+        let printed2 = ForgeWarn.fresh(ctx.world, printed, path, ws)
+        match ForgeBuildPaths.lib_path_env(ctx.world, ctx.env.march_home, ctx.cwd, false, false, dp) do
+          (Ok(prefix), loads) -> (inferred_caps_of_dir(prefix, root), warn_loads(ctx.world, printed2, loads))
+          (Err(_), loads) -> (inferred_caps_of_dir("", root), warn_loads(ctx.world, printed2, loads))
+        end
+      (path, ws, Err(_)) -> (inferred_caps_of_dir("", root), ForgeWarn.fresh(ctx.world, printed, path, ws))
+    end
+  end
+
   pfn first_lines(lines : List(String), n : Int) : List(String) do
     match lines do
       Nil -> Nil
@@ -424,8 +437,10 @@ mod ForgeAudit do
 
   -- What a run needs from outside: the world, the check environment, the
   -- working directory, the project's root and the prefix its toolchain's
-  -- `march` runs under.
-  type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String }
+  -- `march` runs under.  With `wanted`, only that dependency's set is worked
+  -- out.
+  type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String,
+                 wanted : Option(String) }
 
   -- The walk so far.  `seen` and `visited` are newest first.  `caps` is the
   -- set of each dependency already analyzed (inferred mode), `failed` each
@@ -439,6 +454,13 @@ mod ForgeAudit do
     match loads do
       Nil -> printed
       Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)
+    end
+  end
+
+  pfn is_wanted(ctx : FuCtx, name : String) : Bool do
+    match ctx.wanted do
+      None -> true
+      Some(n) -> n == name
     end
   end
 
@@ -513,7 +535,7 @@ mod ForgeAudit do
       let dir = ForgeProject.dep_dir(ctx.world, base, name, dep)
       let installed = is_dir(dir)
       let w1 = { w with seen: Cons(name, w.seen), visited: Cons((name, dir, installed), w.visited) }
-      let w2 = if inferred && installed do infer(ctx, w1, name, dir) else w1 end
+      let w2 = if inferred && installed && is_wanted(ctx, name) do infer(ctx, w1, name, dir) else w1 end
       match w2.stopped do
         Some(_) -> w2
         None ->
@@ -594,7 +616,7 @@ mod ForgeAudit do
     let start = { seen: Nil, visited: Nil, caps: Nil, failed: Nil, nested: Nil, printed: printed, identity: None, probed: false,
                   stopped: None }
     let w = visit_all(ctx, inferred, start, proj.root, proj.deps)
-    let visited = List.reverse(w.visited)
+    let visited = List.filter(List.reverse(w.visited), fn v -> match v do (name, _, _) -> is_wanted(ctx, name) end)
     let sets = if inferred do Some(w.caps) else declared_sets(ctx, visited) end
     match (w.stopped, sets) do
       (Some(e), _) -> (Err(e), w.printed)
@@ -1079,7 +1101,7 @@ mod ForgeAudit do
               match loaded do
                 Err(e) -> Err(e)
                 Ok(proj) ->
-                  let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix }
+                  let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix, wanted: None }
                   match collect(ctx, inferred, proj, printed) do
                     (Err(e), _) -> Err(e)
                     (Ok(None), _) -> Err("the March toolchain could not read the dependencies' `needs` declarations (`march caps --declared` failed)")

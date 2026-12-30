@@ -34,8 +34,10 @@
 -- `--check-deps FILE` in front of check, run, build, test, interactive or
 -- bench: compare the project's dependencies with forge.lock first
 -- (ForgeDepsCheck.gate).  Without it forge has done that.  When a package has
--- to be downloaded, which only forge can do, the program exits 3 with the
--- warnings it printed in FILE, and forge does the check and runs it again.
+-- to be downloaded, the program exits 3 and says so in FILE, with the
+-- warnings it printed.  forge compiles the registry client and runs the
+-- program again with `--client PATH`, or `--no-client WHY` when it could not.
+-- `--quiet`: what is said about downloads goes to stderr.
 --
 -- It reads $HOME, FORGE_OFFLINE, and FORGE_MARCH_WARNED: the manifests, joined
 -- by `:`, whose unknown-key warnings OCaml forge has already printed.
@@ -55,7 +57,9 @@ mod ForgeMain do
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
-                 | FmCheck
+                 | FmCheck | FmOutdated
+                 -- FmDeps(the file for an error, for the warnings printed), FmUpdate(package; none: all)
+                 | FmDeps(String, String) | FmUpdate(Option(String), String, String)
                  -- FmFix(options, the paths; none: the project)
                  | FmFix(ForgeCmdFix.FiOptions, List(String))
                  | FmAsk(ForgeCmdQuery.FqOptions, List(String))
@@ -166,6 +170,15 @@ mod ForgeMain do
       Err(m) ->
         Authority.ignore(File.write(file, m))
         Authority.ignore(Process.exit(1))
+    end
+  end
+
+  -- The same, and the warnings printed go to another file.
+  pfn finish_deps(error : String, file : String, done : (List(String), Result((), String))) : Unit do
+    match done do
+      (printed, r) ->
+        Authority.ignore(File.write(file, string_join(printed, "\n")))
+        finish_to(error, r)
     end
   end
 
@@ -368,6 +381,10 @@ mod ForgeMain do
       Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
       Cons("check", Nil) -> FmCheck
+      Cons("outdated", Nil) -> FmOutdated
+      Cons("deps", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmDeps(error, printed)
+      Cons("deps-update", Cons("--name", Cons(name, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))))) -> FmUpdate(Some(name), error, printed)
+      Cons("deps-update", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmUpdate(None, error, printed)
       Cons("fix", rest) -> fix_args(rest, { dry_run: false, contracts: false, codes: Nil, march_bin: None })
       Cons("query", rest) ->
         let build = { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
@@ -405,17 +422,34 @@ mod ForgeMain do
     end
   end
 
+  -- The options in front of the command: what forge has worked out for it.
+  pfn before_command(args : List(String), w : ForgeProject.FpWorld) : (ForgeProject.FpWorld, List(String)) do
+    match args do
+      Cons("--check-deps", rest) -> before_command(rest, { w with check_deps: true })
+      Cons("--client", Cons(path, rest)) -> before_command(rest, { w with client: ForgeProject.FpClient(path) })
+      Cons("--quiet", rest) -> before_command(rest, { w with quiet: true })
+      _ -> (w, args)
+    end
+  end
+
   fn main() do
     let args = match Authority.must(Process.argv()) do
       Cons(_, more) -> more
       Nil -> Nil
     end
-    let split = match args do
-      Cons("--check-deps", Cons(file, more)) -> (Some(file), more)
-      _ -> (None, args)
+    let client = match Authority.must(Process.env("FORGE_MARCH_FORGE")) do
+      Some(forge) -> ForgeProject.FpForge(forge)
+      None -> ForgeProject.FpNoClient
     end
-    let check_deps = Tuple.first(split)
+    let start = { home: Authority.must(Process.env("HOME")), offline: false, warned: Nil, check_deps: false, client: client,
+                  registry: "https://forgepm.org", quiet: false }
+    let split = before_command(args, start)
+    let given = Tuple.first(split)
     let rest = Tuple.second(split)
+    let registry = match Authority.must(Process.env("FORGE_REGISTRY")) do
+      Some(r) -> if r == "" do given.registry else r end
+      None -> given.registry
+    end
     let offline = match Authority.must(Process.env("FORGE_OFFLINE")) do
       Some(v) -> ForgeProject.offline_value(v)
       None -> false
@@ -424,7 +458,7 @@ mod ForgeMain do
       Some(v) -> string_split(v, ":")
       None -> Nil
     end
-    let world = { home: Authority.must(Process.env("HOME")), offline: offline, warned: warned, check_deps: check_deps }
+    let world = { given with offline: offline, warned: warned, registry: registry }
     let cwd = Authority.must(Process.cwd())
     match command(rest) do
       FmTree(cycles) -> finish(ForgeCmdTree.run_tree(world, cwd, cycles))
@@ -446,6 +480,16 @@ mod ForgeMain do
         let home = ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME")))
         finish(ForgeCmdRun.run(world, home, Authority.must(Process.env("FORGE_MARCH_GRANT")), cwd, dump, ffi, file, rest))
       FmCheck -> finish(ForgeCheck.run(world, outside(), cwd))
+      FmDeps(error, printed) ->
+        let env = outside()
+        finish_deps(error, printed, ForgeCmdDeps.run(world, env.march_home, cwd))
+      FmUpdate(name, error, printed) -> finish_deps(error, printed, ForgeCmdDeps.run_update(world, cwd, name))
+      FmOutdated ->
+        match ForgeCmdOutdated.run(world, outside(), cwd) do
+          Ok(ForgeCmdOutdated.FoDone) -> ()
+          Ok(ForgeCmdOutdated.FoOld) -> Authority.ignore(Process.exit(3))
+          Err(m) -> finish(Err(m))
+        end
       FmFix(o, paths) ->
         let asked = { o with march_bin: Authority.must(Process.env("MARCH_BIN")) }
         let env = outside()
@@ -500,11 +544,14 @@ mod ForgeMain do
         IO.warn("       forge-march clean [--cas] [--all]")
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
-        IO.warn("       forge-march [--check-deps FILE] check")
+        IO.warn("       forge-march [--check-deps] check")
         IO.warn("       forge-march run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...    (after forge's preparation)")
         IO.warn("       forge-march compile -- FILE")
+        IO.warn("       forge-march --client PATH outdated")
+        IO.warn("       forge-march deps --printed-file FILE --error-file FILE")
+        IO.warn("       forge-march deps-update [--name PACKAGE] --printed-file FILE --error-file FILE")
         IO.warn("       forge-march fix [--dry-run] [--contracts] [--only CODE]... -- PATH...")
-        IO.warn("       forge-march [--check-deps FILE] query [--release] [--target T] [--at PASS] [--json] -- ARGS...")
+        IO.warn("       forge-march [--check-deps] query [--release] [--target T] [--at PASS] [--json] -- ARGS...")
         IO.warn("       forge-march build [OPTIONS] --started MS --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march test [OPTIONS] [--file FILE]... --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march interactive [--flags FLAGS] --error-file FILE    (after forge's preparation)")

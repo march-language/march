@@ -2,21 +2,18 @@
 -- names?
 --
 -- A port of `deps_preflight` in forge/lib/cmd_build.ml and what it stands on:
--- the hash of a package (resolver_cas_package.ml), the cache of registry
--- archives (tarball_cache.ml), offline_deps.ml and dep_refetch.ml (see
--- forge/march/README.md).  forge/test/test_forge_march.ml holds them equal.
+-- the hash of a package (resolver_cas_package.ml), offline_deps.ml and
+-- dep_refetch.ml (see forge/march/README.md; the archive cache is
+-- ForgeArchives, the downloads are ForgeRegistry).
+-- forge/test/test_forge_march.ml holds them equal.
 --
--- One thing is not here: downloading an archive, which takes the registry
--- client.  When a tree has to be fetched again and its archive is not in the
--- cache, `preflight` changes nothing and gives `FdHandBack`, and forge runs
--- the OCaml code.
 mod ForgeDepsCheck do
   needs IO.Console
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.Process
 
-  type FdOutcome = FdPassed | FdRefused(String) | FdHandBack
+  type FdOutcome = FdPassed | FdRefused(String)
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
@@ -46,14 +43,6 @@ mod ForgeDepsCheck do
 
   pfn warn(line : String) : Unit do
     Authority.ignore(IO.warn(line))
-    ()
-  end
-
-  -- Run a shell command with forge's own stdout and stderr.
-  pfn sh(cmd : String) : Int do ForgeRun.status("sh", ["-c", cmd]) end
-
-  pfn rm_rf(path : String) : Unit do
-    let _ = sh("rm -rf " ++ ForgeText.shell_quoted(path))
     ()
   end
 
@@ -145,77 +134,27 @@ mod ForgeDepsCheck do
     "sha256:" ++ Crypto.sha256(string_join(archive_parts(dir, collect_files(dir, appledouble), Nil), ""))
   end
 
-  -- ── The archive cache ─────────────────────────────────────────────────
-
-  pfn home_of(world : ForgeProject.FpWorld) : String do
-    match world.home do
-      Some(h) -> h
-      None -> ""
-    end
-  end
-
-  pfn cas(world : ForgeProject.FpWorld, part : String) : String do
-    join(home_of(world), join(".march", join("cas", part)))
-  end
-
-  pfn all_hex(s : String, i : Int) : Bool do
-    if i >= len(s) do true
+  doc """
+  `hash_directory`, and a copy of what was hashed in the package store, with
+  the package's name and source.  `pending:<name>` when there is no `dir`.
+  """
+  fn store_directory(world : ForgeProject.FpWorld, name : String, source : String, dir : String) : String do
+    if !exists(dir) do "pending:" ++ name
     else
-      let b = string_byte_at(s, i)
-      ((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) && all_hex(s, i + 1)
+      let text = string_join(archive_parts(dir, collect_files(dir, false), Nil), "")
+      let hex = Crypto.sha256(text)
+      let hash = "sha256:" ++ hex
+      let kept = join(ForgeArchives.cas(world, "packages"), hex)
+      if exists(kept) do ()
+      else
+        let _ = ForgeArchives.sh("mkdir -p " ++ ForgeText.shell_quoted(kept))
+        Authority.ignore(File.write(join(kept, "archive"), text))
+        Authority.ignore(File.write(join(kept, "info.toml"),
+          "name   = " ++ ForgeText.quoted(name) ++ "\nsource = " ++ ForgeText.quoted(source) ++ "\nhash   = " ++ ForgeText.quoted(hash) ++ "\n"))
+        ()
+      end
+      hash
     end
-  end
-
-  doc "A checksum as 64 lower-case hex digits, with or without `sha256:` in front; None for anything else."
-  fn hex_of_checksum(text : String) : Option(String) do
-    let trimmed = ForgeToml.trim(text)
-    let bare = if len(trimmed) > 7 && string_slice(trimmed, 0, 7) == "sha256:" do string_slice(trimmed, 7, len(trimmed) - 7) else trimmed end
-    let hex = string_to_lowercase(bare)
-    if len(bare) == 64 && len(hex) == 64 && all_hex(hex, 0) do Some(hex) else None end
-  end
-
-  -- FdCorrupt(path, the hash it has)
-  type FdCached = FdHit(String) | FdMiss | FdCorrupt(String, String)
-
-  doc "The archive with this checksum, if the cache has it and its bytes have that hash. Changes nothing."
-  fn peek(world : ForgeProject.FpWorld, checksum : String) : FdCached do
-    match hex_of_checksum(checksum) do
-      None -> FdMiss
-      Some(hex) ->
-        let path = join(cas(world, "tarballs"), hex ++ ".tar.gz")
-        if !exists(path) do FdMiss
-        else
-          match read(path) do
-            Some(bytes) ->
-              let actual = Crypto.sha256(bytes)
-              if actual == hex do FdHit(path) else FdCorrupt(path, actual) end
-            None -> FdCorrupt(path, "<unreadable>")
-          end
-        end
-    end
-  end
-
-  doc "`peek`, and a corrupt archive is removed."
-  fn lookup(world : ForgeProject.FpWorld, checksum : String) : FdCached do
-    let found = peek(world, checksum)
-    match found do
-      FdCorrupt(path, _) ->
-        Authority.ignore(File.delete(path))
-        found
-      _ -> found
-    end
-  end
-
-  -- The shell command that extracts an archive without its `._NAME` files,
-  -- or with them.
-  pfn extract_command(tarball : String, dest : String, keep_appledouble : Bool) : String do
-    "tar xzf " ++ ForgeText.shell_quoted(tarball) ++ " -C " ++ ForgeText.shell_quoted(dest) ++ " --strip-components=1"
-    ++ (if keep_appledouble do "" else " " ++ ForgeText.shell_quoted("--exclude=._*") end)
-  end
-
-  pfn extract(tarball : String, dest : String) : Bool do
-    let _ = sh("mkdir -p " ++ ForgeText.shell_quoted(dest))
-    sh(extract_command(tarball, dest, false)) == 0
   end
 
   -- ── One dependency against forge.lock ─────────────────────────────────
@@ -247,27 +186,18 @@ mod ForgeDepsCheck do
     "forge.lock records the hash an older forge computed on Linux, which counted the macOS AppleDouble `._*` files in the published tarball. forge no longer extracts or counts them, so the hash is now the same on macOS and Linux. Nothing was tampered with: run `forge deps` (online) to rewrite forge.lock with the new hash, and commit it."
   end
 
-  pfn temp_dir() : Option(String) do
-    match Process.run("mktemp", ["-d"]) do
-      Ok(Ok(r)) ->
-        let path = ForgeToml.trim(Process.stdout(r))
-        if Process.ok(r) && path != "" do Some(path) else None end
-      _ -> None
-    end
-  end
-
   -- Does the archive of `e`, extracted with its `._NAME` files, have the
   -- hash forge.lock records?
   pfn archive_was_counted_whole(world : ForgeProject.FpWorld, e : ForgeLockfile.FkEntry, expected : String) : Bool do
     match (e.source == "registry:forge", e.checksum) do
       (true, Some(cs)) ->
-        match lookup(world, cs) do
-          FdHit(tarball) ->
-            match temp_dir() do
+        match ForgeArchives.lookup(world, cs) do
+          ForgeArchives.FaHit(tarball) ->
+            match ForgeArchives.temp_dir() do
               None -> false
               Some(tmp) ->
-                let same = sh(extract_command(tarball, tmp, true) ++ " 2>/dev/null") == 0 && hash_directory(tmp, true) == expected
-                rm_rf(tmp)
+                let same = ForgeArchives.sh(ForgeArchives.extract_command(tarball, tmp, true) ++ " 2>/dev/null") == 0 && hash_directory(tmp, true) == expected
+                ForgeArchives.rm_rf(tmp)
                 same
             end
           _ -> false
@@ -276,7 +206,7 @@ mod ForgeDepsCheck do
     end
   end
 
-  pfn mismatch_error(name : String, label : String, dir : String, expected : String, actual : String) : String do
+  fn mismatch_error(name : String, label : String, dir : String, expected : String, actual : String) : String do
     let trees = "\n  cached tree: " ++ dir ++ "\n  expected (forge.lock): " ++ expected ++ "\n  actual:                " ++ actual ++ "\n  "
     if hash_directory(dir, true) == expected do
       "dependency `" ++ name ++ "` (" ++ label ++ ") does not match forge.lock:" ++ trees ++ appledouble_note()
@@ -315,7 +245,7 @@ mod ForgeDepsCheck do
     end
   end
 
-  pfn lock_error(root : String, lock : FdLock) : Option(String) do
+  fn lock_error(root : String, lock : FdLock) : Option(String) do
     match lock do
       FdLock(_, _, _) -> None
       FdNoLock ->
@@ -327,10 +257,11 @@ mod ForgeDepsCheck do
 
   -- FdNotLocked(the versions in the cache), FdMissing(coordinate, label),
   -- FdPresent(entry, directory, label, verdict)
-  type FdStatus = FdPathDep | FdNotLocked(List(String)) | FdMissing(String, String)
+  -- FdPathDep(its directory, whether that is there),
+  type FdStatus = FdPathDep(String, Bool) | FdNotLocked(List(String)) | FdMissing(String, String)
                 | FdPresent(ForgeLockfile.FkEntry, String, String, FdVerdict)
 
-  pfn is_path(dep : ForgeProject.FpDep) : Bool do
+  fn is_path(dep : ForgeProject.FpDep) : Bool do
     match dep do
       ForgeProject.FpPath(_) -> true
       _ -> false
@@ -338,7 +269,7 @@ mod ForgeDepsCheck do
   end
 
   pfn cached_versions(world : ForgeProject.FpWorld, name : String) : List(String) do
-    let container = join(cas(world, "deps"), name)
+    let container = join(ForgeArchives.cas(world, "deps"), name)
     List.filter(ForgeBuildPaths.sorted_entries(container), fn n ->
       n != "" && string_byte_at(n, 0) != 46 && is_dir(join(container, n)))
   end
@@ -358,8 +289,10 @@ mod ForgeDepsCheck do
     end
   end
 
-  pfn status_of(world : ForgeProject.FpWorld, entries : List(ForgeLockfile.FkEntry), format : Int, name : String, dep : ForgeProject.FpDep) : FdStatus do
-    if is_path(dep) do FdPathDep
+  pfn path_status(path : String) : FdStatus do FdPathDep(path, exists(path)) end
+
+  pfn status_of(world : ForgeProject.FpWorld, entries : List(ForgeLockfile.FkEntry), format : Int, root : String, name : String, dep : ForgeProject.FpDep) : FdStatus do
+    if is_path(dep) do path_status(ForgeProject.dep_dir(world, root, name, dep))
     else
       match entry_named(entries, name) do
         None -> FdNotLocked(cached_versions(world, name))
@@ -367,7 +300,7 @@ mod ForgeDepsCheck do
           let coord = coordinate(e)
           if coord == "" do FdNotLocked(cached_versions(world, name))
           else
-            let dir = join(join(cas(world, "deps"), name), coord)
+            let dir = join(join(ForgeArchives.cas(world, "deps"), name), coord)
             let label = entry_label(e)
             if exists(dir) do FdPresent(e, dir, label, verify_tree(format, e, dir)) else FdMissing(coord, label) end
           end
@@ -378,20 +311,25 @@ mod ForgeDepsCheck do
   pfn statuses(world : ForgeProject.FpWorld, entries : List(ForgeLockfile.FkEntry), format : Int, deps : List(ForgeBuildPaths.FbDep)) : List((String, FdStatus)) do
     match deps do
       Nil -> Nil
-      Cons(ForgeBuildPaths.FbDep(_, name, dep), rest) ->
-        Cons((name, status_of(world, entries, format, name, dep)), statuses(world, entries, format, rest))
+      Cons(ForgeBuildPaths.FbDep(root, name, dep), rest) ->
+        Cons((name, status_of(world, entries, format, root, name, dep)), statuses(world, entries, format, rest))
     end
   end
 
   -- Each dependency `scope` reaches, by name, with its status; and the
   -- manifests whose warnings have been printed.
-  pfn assess(world : ForgeProject.FpWorld, printed : List(String), root : String, scope : List((String, ForgeProject.FpDep)),
+  fn assess(world : ForgeProject.FpWorld, printed : List(String), root : String, scope : List((String, ForgeProject.FpDep)),
              entries : List(ForgeLockfile.FkEntry), format : Int) : (List((String, FdStatus)), List(String)) do
     match ForgeBuildPaths.collect_transitive_deps(world, ForgeProject.dep_coords(entries), root, scope) do
       (deps, loads) ->
         let printed2 = ForgeWarn.loads(world, printed, loads)
         (statuses(world, entries, format, deps), printed2)
     end
+  end
+
+  doc "What an offline command says when forge.toml is newer than forge.lock."
+  fn drift_warning() : String do
+    "warning: offline: forge.toml has changed since `forge deps` last wrote forge.lock. Offline mode cannot re-resolve, so it is using the versions the lockfile recorded, which may be stale."
   end
 
   -- ── Offline ───────────────────────────────────────────────────────────
@@ -412,7 +350,7 @@ mod ForgeDepsCheck do
     match status do
       FdMissing(coord, label) ->
         Some("warning: offline: dependency `" ++ name ++ "` (" ++ label ++ ") is not in the local cache — skipping it.\n         If the build fails with \"Unknown module "
-             ++ module_guess(name) ++ "\", this is why.\n         Cached copies live in " ++ join(cas(world, "deps"), name) ++ "/ (this one would be " ++ coord
+             ++ module_guess(name) ++ "\", this is why.\n         Cached copies live in " ++ join(ForgeArchives.cas(world, "deps"), name) ++ "/ (this one would be " ++ coord
              ++ "); run `forge deps` with network access to populate it.")
       FdNotLocked(cached) ->
         let one = List.length(cached) == 1
@@ -428,38 +366,37 @@ mod ForgeDepsCheck do
     end
   end
 
-  pfn restored(name : String, version : String, dest : String) : Unit do
-    warn("note: offline: restored " ++ name ++ " " ++ version ++ " from the tarball cache into " ++ dest)
-  end
+  -- FdRestored(package, version, where it is now or what went wrong)
+  type FdRestored = FdRestored(String, String, Result(String, String))
 
   -- Extract the archive of a registry dependency whose tree is gone.  The
   -- tree is checked before it gets its place, so one that is cut short or
-  -- wrong is never built.
-  pfn restore(world : ForgeProject.FpWorld, format : Int, e : ForgeLockfile.FkEntry, version : String, checksum : String) : Unit do
-    let dest = join(join(cas(world, "deps"), e.name), version)
+  -- wrong is never built.  None: nothing to do.
+  pfn restore(world : ForgeProject.FpWorld, format : Int, e : ForgeLockfile.FkEntry, version : String, checksum : String) : Option(Result(String, String)) do
+    let dest = join(join(ForgeArchives.cas(world, "deps"), e.name), version)
     let label = e.name ++ " " ++ version
-    if exists(dest) do ()
+    if exists(dest) do None
     else
-      match lookup(world, checksum) do
-        FdMiss -> ()
-        FdCorrupt(path, actual) -> warn("warning: " ++ corrupt_warning(label, path, checksum, actual))
-        FdHit(tarball) ->
+      match ForgeArchives.lookup(world, checksum) do
+        ForgeArchives.FaMiss -> None
+        ForgeArchives.FaCorrupt(path, actual) -> Some(Err(ForgeArchives.corrupt_warning(label, path, checksum, actual)))
+        ForgeArchives.FaHit(tarball) ->
           let staging = dest ++ ".restoring-" ++ pid()
-          rm_rf(staging)
-          if !extract(tarball, staging) do
-            rm_rf(staging)
-            warn("warning: " ++ label ++ ": could not extract cached tarball " ++ tarball)
+          ForgeArchives.rm_rf(staging)
+          if !ForgeArchives.extract(tarball, staging) do
+            ForgeArchives.rm_rf(staging)
+            Some(Err(label ++ ": could not extract cached tarball " ++ tarball))
           else
             match verify_tree(format, e, staging) do
               FdMismatch(expected, actual) ->
-                rm_rf(staging)
-                warn("warning: " ++ label ++ ": the cached tarball extracts to tree hash " ++ actual ++ ", but forge.lock records " ++ expected ++ "; not restored")
+                ForgeArchives.rm_rf(staging)
+                Some(Err(label ++ ": the cached tarball extracts to tree hash " ++ actual ++ ", but forge.lock records " ++ expected ++ "; not restored"))
               _ ->
                 match File.rename(staging, dest) do
-                  Ok(Ok(_)) -> restored(e.name, version, dest)
+                  Ok(Ok(_)) -> Some(Ok(dest))
                   _ ->
-                    rm_rf(staging)
-                    warn("warning: " ++ label ++ ": could not put the restored tree at " ++ dest)
+                    ForgeArchives.rm_rf(staging)
+                    Some(Err(label ++ ": could not put the restored tree at " ++ dest))
                 end
             end
           end
@@ -467,19 +404,33 @@ mod ForgeDepsCheck do
     end
   end
 
-  pfn corrupt_warning(label : String, path : String, expected : String, actual : String) : String do
-    "warning: " ++ label ++ ": cached tarball " ++ path ++ " is corrupt (expected sha256 " ++ expected ++ ", got " ++ actual ++ "); discarded it"
-  end
-
-  pfn restore_all(world : ForgeProject.FpWorld, format : Int, entries : List(ForgeLockfile.FkEntry)) : Unit do
+  doc "Extract every registry package of forge.lock that is gone and has its archive in the cache, and say what came of each."
+  fn restore_all(world : ForgeProject.FpWorld, format : Int, entries : List(ForgeLockfile.FkEntry)) : List(FdRestored) do
     match entries do
-      Nil -> ()
+      Nil -> Nil
       Cons(e, rest) ->
         match (e.source == "registry:forge", e.version, e.checksum) do
-          (true, Some(v), Some(cs)) -> restore(world, format, e, v, cs)
-          _ -> ()
+          (true, Some(v), Some(cs)) ->
+            let done = restore(world, format, e, v, cs)
+            let others = restore_all(world, format, rest)
+            match done do
+              Some(r) -> Cons(FdRestored(e.name, v, r), others)
+              None -> others
+            end
+          _ -> restore_all(world, format, rest)
         end
-        restore_all(world, format, rest)
+    end
+  end
+
+  pfn say_restored(done : List(FdRestored)) : Unit do
+    match done do
+      Nil -> ()
+      Cons(FdRestored(name, version, r), rest) ->
+        match r do
+          Ok(dest) -> warn("note: offline: restored " ++ name ++ " " ++ version ++ " from the tarball cache into " ++ dest)
+          Err(e) -> warn("warning: " ++ e)
+        end
+        say_restored(rest)
     end
   end
 
@@ -524,9 +475,9 @@ mod ForgeDepsCheck do
     let known = match lock do
       FdLock(entries, drifted, format) ->
         if drifted do
-          warn("warning: offline: forge.toml has changed since `forge deps` last wrote forge.lock. Offline mode cannot re-resolve, so it is using the versions the lockfile recorded, which may be stale.")
+          warn(drift_warning())
         else () end
-        restore_all(world, format, entries)
+        say_restored(restore_all(world, format, entries))
         (entries, format)
       _ -> (Nil, 2)
     end
@@ -561,8 +512,8 @@ mod ForgeDepsCheck do
     else if e.source == "registry:forge" do
       match (e.version, e.checksum) do
         (Some(_), Some(cs)) ->
-          match peek(world, cs) do
-            FdHit(tarball) -> FdArchive(tarball)
+          match ForgeArchives.peek(world, cs) do
+            ForgeArchives.FaHit(tarball) -> FdArchive(tarball)
             _ -> FdDownload
           end
         _ -> FdNowhere("forge.lock records no version and tarball checksum to re-fetch")
@@ -570,23 +521,53 @@ mod ForgeDepsCheck do
     else FdNowhere("cannot re-fetch a dependency from " ++ e.source) end end
   end
 
-  pfn fetch(e : ForgeLockfile.FkEntry, from : FdFetch, staging : String) : Result((), String) do
+  pfn version_of(e : ForgeLockfile.FkEntry) : String do
+    match e.version do
+      Some(v) -> v
+      None -> ""
+    end
+  end
+
+  -- The archive of `e`, downloaded into the cache.
+  pfn download(world : ForgeProject.FpWorld, e : ForgeLockfile.FkEntry) : Result(String, String) do
+    let checksum = match e.checksum do
+      Some(cs) -> cs
+      None -> ""
+    end
+    -- A corrupt copy goes first, or it would count as there.
+    match ForgeArchives.lookup(world, checksum) do
+      ForgeArchives.FaCorrupt(path, actual) -> warn(ForgeArchives.corrupt_warning(e.name ++ " " ++ version_of(e), path, checksum, actual))
+      _ -> ()
+    end
+    match ForgeRegistry.client_path(world) do
+      Err(why) -> Err(why)
+      Ok(path) ->
+        match ForgeArchives.temp_dir() do
+          None -> Err("no directory for temporary files")
+          Some(dir) ->
+            let got = ForgeRegistry.archive(world, ForgeRegistry.client_at(world, path), dir, ForgeRegistry.FrRelease(e.name, version_of(e), checksum))
+            ForgeArchives.rm_rf(dir)
+            got
+        end
+    end
+  end
+
+  pfn unpack(e : ForgeLockfile.FkEntry, tarball : String, staging : String) : Result((), String) do
+    if ForgeArchives.extract(tarball, staging) do Ok(())
+    else Err(e.name ++ " " ++ version_of(e) ++ ": could not extract tarball " ++ tarball) end
+  end
+
+  pfn fetch(world : ForgeProject.FpWorld, e : ForgeLockfile.FkEntry, from : FdFetch, staging : String) : Result((), String) do
     match from do
       FdNowhere(why) -> Err(why)
-      FdDownload -> Err("its archive has to be downloaded")
-      FdArchive(tarball) ->
-        if extract(tarball, staging) do Ok(())
-        else
-          let version = match e.version do
-            Some(v) -> v
-            None -> ""
-          end
-          Err(e.name ++ " " ++ version ++ ": could not extract tarball " ++ tarball)
-        end
+      FdDownload ->
+        let? tarball = download(world, e)
+        unpack(e, tarball, staging)
+      FdArchive(tarball) -> unpack(e, tarball, staging)
       FdGit(url, commit) ->
         -- A full clone: a shallow one cannot name any commit.
         let into = ForgeText.shell_quoted(staging)
-        let rc = sh("git clone -q " ++ ForgeText.shell_quoted(url) ++ " " ++ into ++ " && git -C " ++ into ++ " checkout -q " ++ ForgeText.shell_quoted(commit))
+        let rc = ForgeArchives.sh("git clone -q " ++ ForgeText.shell_quoted(url) ++ " " ++ into ++ " && git -C " ++ into ++ " checkout -q " ++ ForgeText.shell_quoted(commit))
         if rc == 0 do Ok(()) else Err("could not re-fetch " ++ url ++ " @ " ++ commit ++ " (git exit " ++ int_to_string(rc) ++ ")") end
     end
   end
@@ -600,19 +581,19 @@ mod ForgeDepsCheck do
 
   -- Put `staging` where `dest` is.  The old tree is moved aside and only
   -- deleted once the new one is in its place.
-  pfn swap_in(staging : String, dest : String) : Result((), String) do
+  fn swap_in(staging : String, dest : String) : Result((), String) do
     let aside = join(ForgeProject.dirname(dest), "." ++ ForgeProject.basename(dest) ++ ".corrupt-" ++ pid())
-    rm_rf(aside)
+    ForgeArchives.rm_rf(aside)
     if !renamed(dest, aside) do
-      rm_rf(staging)
+      ForgeArchives.rm_rf(staging)
       Err("could not move it aside")
     else
       if renamed(staging, dest) do
-        rm_rf(aside)
+        ForgeArchives.rm_rf(aside)
         Ok(())
       else
         let _ = renamed(aside, dest)
-        rm_rf(staging)
+        ForgeArchives.rm_rf(staging)
         Err("could not put the fresh copy in its place")
       end
     end
@@ -624,15 +605,15 @@ mod ForgeDepsCheck do
     let failed = fn detail ->
       "dependency `" ++ e.name ++ "` (" ++ label ++ ") failed its integrity check and could not be re-fetched:\n  cached tree: " ++ dest
       ++ "\n  expected (forge.lock): " ++ e.hash ++ "\n  actual:                " ++ cached ++ "\n  " ++ detail
-    rm_rf(staging)
-    match fetch(e, fetch_from(world, e), staging) do
+    ForgeArchives.rm_rf(staging)
+    match fetch(world, e, fetch_from(world, e), staging) do
       Err(detail) ->
-        rm_rf(staging)
+        ForgeArchives.rm_rf(staging)
         Err(failed(detail))
       Ok(_) ->
         match verify_tree(format, e, staging) do
           FdMismatch(expected, fresh) ->
-            rm_rf(staging)
+            ForgeArchives.rm_rf(staging)
             let hashes = "\n  expected (forge.lock): " ++ expected ++ "\n  fresh copy:            " ++ fresh
             if hash_directory(dest, true) == expected || archive_was_counted_whole(world, e, expected) do
               Err("dependency `" ++ e.name ++ "` (" ++ label ++ ") does not match forge.lock:" ++ hashes ++ "\n  " ++ appledouble_note())
@@ -645,7 +626,7 @@ mod ForgeDepsCheck do
             match swap_in(staging, dest) do
               Ok(_) -> Ok(())
               Err(msg) ->
-                rm_rf(staging)
+                ForgeArchives.rm_rf(staging)
                 Err(failed("replacing the cached tree failed: " ++ msg))
             end
         end
@@ -695,6 +676,15 @@ mod ForgeDepsCheck do
     end
   end
 
+  -- `world` with the client compiled, or with the reason it cannot be, so
+  -- that forge is asked once.
+  fn with_client(world : ForgeProject.FpWorld) : ForgeProject.FpWorld do
+    match ForgeRegistry.client_path(world) do
+      Ok(path) -> { world with client: ForgeProject.FpClient(path) }
+      Err(why) -> { world with client: ForgeProject.FpClientFailed(why) }
+    end
+  end
+
   -- A replaced tree may name dependencies the damaged one did not, so the
   -- walk starts again after one; each tree is fetched at most once.
   pfn pass(world : ForgeProject.FpWorld, printed : List(String), root : String, scope : List((String, ForgeProject.FpDep)),
@@ -702,13 +692,11 @@ mod ForgeDepsCheck do
     match assess(world, printed, root, scope, entries, format) do
       (statuses, printed2) ->
         let trees = stale(statuses, tried)
-        if needs_download(world, trees) do (printed2, FdHandBack)
-        else
-          match replace_all(world, format, trees, false, errors) do
-            (true, errors2) ->
-              pass(world, printed2, root, scope, entries, format, List.append(List.map(trees, fn t -> stale_dir(t)), tried), errors2)
-            (false, errors2) -> (printed2, refused(List.reverse(errors2)))
-          end
+        let ready = if needs_download(world, trees) do with_client(world) else world end
+        match replace_all(ready, format, trees, false, errors) do
+          (true, errors2) ->
+            pass(ready, printed2, root, scope, entries, format, List.append(List.map(trees, fn t -> stale_dir(t)), tried), errors2)
+          (false, errors2) -> (printed2, refused(List.reverse(errors2)))
         end
     end
   end
@@ -737,23 +725,15 @@ mod ForgeDepsCheck do
 
   doc """
   `preflight` for a command, unless forge has done it (`world.check_deps` is
-  None).  Gives the manifests whose warnings have been printed, or the error.
-  When a package has to be downloaded, this ends the program with status 3,
-  after writing what was printed to the file `world.check_deps` names.
+  false).  Gives the manifests whose warnings have been printed, or the error.
   """
   fn gate(world : ForgeProject.FpWorld, printed : List(String), root : String, scope : List((String, ForgeProject.FpDep))) : Result(List(String), String) do
-    match world.check_deps do
-      None -> Ok(printed)
-      Some(file) ->
-        match preflight(world, printed, root, scope) do
-          (printed2, FdPassed) -> Ok(printed2)
-          (_, FdRefused(e)) -> Err(e)
-          (printed2, FdHandBack) ->
-            -- The first line says so: a command's own status can be 3 too.
-            Authority.ignore(File.write(file, string_join(Cons("handed back", printed2), "\n")))
-            Authority.ignore(Process.exit(3))
-            Err("a dependency has to be downloaded")
-        end
+    if !world.check_deps do Ok(printed)
+    else
+      match preflight(world, printed, root, scope) do
+        (printed2, FdPassed) -> Ok(printed2)
+        (_, FdRefused(e)) -> Err(e)
+      end
     end
   end
 end

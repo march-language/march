@@ -119,11 +119,7 @@ let prepare ~filter ~json () =
   | Ok proj ->
     if not (List.exists (fun (n, _) -> matches ~filter n) (discover proj.Project.root)) then Ok (March_program.Checked, "")
     else
-      Result.map
-        (function
-          | March_program.Unchecked check, flags -> (March_program.Unchecked (fun () -> aside ~json check), flags)
-          | checked -> checked)
-        (Cmd_build.before_handover proj)
+      Cmd_build.before_handover ~quiet:json proj
 
 let run ?(filter = "") ?(json = false) () =
   match March_program.locate () with

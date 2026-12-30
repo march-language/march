@@ -60,15 +60,10 @@ let has_rules () =
     the project loaded, so then it is prepared here first. *)
 let through_program () : int option =
   let refused m = Printf.eprintf "error: %s\n%!" m; Some 1 in
-  let run deps =
-    match March_program.run_checked deps [ "check" ] with
-    | Some (Error m) -> refused m
-    | Some (Ok status) -> Some status
-    | None -> None
-  in
+  let run deps = March_program.run_checked deps [ "check" ] in
   if March_program.locate () = None then None
   else if not (has_rules ()) then
-    run (March_program.Unchecked (fun () -> Result.map ignore (prepare ())))
+    run (March_program.Unchecked { quiet = false })
   else
     match prepare () with
     | Error m -> refused m

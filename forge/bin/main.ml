@@ -75,6 +75,14 @@ let argv =
   end;
   argv
 
+(* Not a command for people: forge-march asks for the registry client. *)
+let () =
+  match Array.to_list argv with
+  | _ :: flag :: file :: rest when flag = March_program.client_flag ->
+    March_program.write_client ~file ~quiet:(rest = [ "--quiet" ]);
+    exit 0
+  | _ -> ()
+
 let () =
   if Array.length argv >= 2 then begin
     let cmd = argv.(1) in

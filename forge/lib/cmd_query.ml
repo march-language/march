@@ -128,9 +128,7 @@ let run ?(release = false) ?target ?at ?(json = false) (args : string list) : (u
       match Project.load_optional () with
       | Error _ | Ok None -> Some March_program.Checked
       | Ok (Some proj) when Cmd_build.needs_ffi proj -> None
-      | Ok (Some proj) ->
-        Some (March_program.Unchecked (fun () ->
-            Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release proj) proj))
+      | Ok (Some _) -> Some (March_program.Unchecked { quiet = false })
     in
     match unchecked with
     | None -> here ()
@@ -143,6 +141,5 @@ let run ?(release = false) ?target ?at ?(json = false) (args : string list) : (u
            @ opt "--at" at @ (if json then [ "--json" ] else []) @ ("--" :: args))
       with
       | None -> here ()
-      | Some (Error e) -> Error e
-      | Some (Ok 0) -> Ok ()
-      | Some (Ok status) -> exit status
+      | Some 0 -> Ok ()
+      | Some status -> exit status

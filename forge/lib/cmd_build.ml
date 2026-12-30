@@ -1179,12 +1179,10 @@ let needs_ffi (proj : Project.project) = proj.ffi_bindings <> [] || proj.ffi_rus
 (** What a command does about the dependencies and the FFI step before it
     hands over to the March program.  The FFI step reads the dependencies, so
     a project that has one is checked here; any other is left to the program. *)
-let before_handover ?target ?scope proj : (March_program.deps * string, string) result =
-  let checked = Option.value ~default:(build_scope ~release:false proj) scope in
-  let check () = deps_preflight ~scope:checked proj in
-  if not (needs_ffi proj) then Ok (March_program.Unchecked check, "")
+let before_handover ?target ?scope ?(quiet = false) proj : (March_program.deps * string, string) result =
+  if not (needs_ffi proj) then Ok (March_program.Unchecked { quiet }, "")
   else
-    match check () with
+    match deps_preflight ~scope:(Option.value ~default:(build_scope ~release:false proj) scope) proj with
     | Error e -> Error e
     | Ok () -> Result.map (fun flags -> (March_program.Checked, flags)) (ffi_flags_full ?target ?scope proj)
 
@@ -1682,7 +1680,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
          about the entry, which comes after the check's. *)
       let by_program = March_program.locate () <> None && not (needs_ffi proj) && not js && entry_found in
       let deps =
-        if by_program then March_program.Unchecked (fun () -> deps_preflight ~scope proj)
+        if by_program then March_program.Unchecked { quiet = false }
         else March_program.Checked in
       match (if by_program then Ok () else deps_preflight ~scope proj) with
       | Error e -> Error e

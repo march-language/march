@@ -360,6 +360,8 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge deps` finds relative path dependencies from the project that declares them.** It looked from
+  the current directory, so it failed in a subdirectory, and for a path dependency of a dependency.
 
 - **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
   at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
@@ -923,6 +925,11 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge outdated` and `forge deps` run in March**, in `forge-march`. Same output, exit status and files.
+  Commands that check dependencies first now also download a damaged package in March.
+- **`forge deps` writes `forge.lock` in a fixed order**: packages as they are found, then registry
+  packages by name. The order used to be that of an internal table. The first run may move entries; what
+  they say does not change.
 - **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.

@@ -26,11 +26,16 @@ written largely in March. This directory holds the parts that have moved.
 | `text.march` | (OCaml's `%S`, `int_of_string_opt`, `String.compare`, `String.split_on_char`) | `ForgeText`: text read and written the way OCaml's standard library does it |
 | `semver.march` | `forge/lib/resolver_version.ml`, the bump in `versioning.ml` | `ForgeVersion`: a version: read, print, compare, bump |
 | `constraint.march` | `forge/lib/resolver_constraint.ml` | `ForgeConstraint`: a constraint on a version: read, print, test a version against it |
+| `solver.march` | `solve` in `forge/lib/resolver_pubgrub.ml`, the in-memory index in `resolver_registry.ml` | `ForgeSolver`: choose one version of every package, or say what stands in the way. `forge deps` uses it |
 | `lockfile.march` | `forge/lib/resolver_lockfile.ml` | `ForgeLockfile`: forge.lock: its text to entries and back, the manifest hash, the format, the toolchain, drift |
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
 | `build_paths.march` | the first third of `forge/lib/cmd_build.ml` | `ForgeBuildPaths`: what a build hands the compiler: the library path (the project's lib/, every dependency's, walked level by level), the dependency-grants file, and the shell prefix with both |
 | `deps_check.march` | `deps_preflight` in `cmd_build.ml`, `offline_deps.ml`, `dep_refetch.ml`, `tarball_cache.ml`, the hash in `resolver_cas_package.ml` | `ForgeDepsCheck`: are the installed dependencies the ones forge.lock names: hash each, fetch one that does not match again, and offline restore one from its archive |
+| `archives.march` | `forge/lib/tarball_cache.ml` and the extract command | `ForgeArchives`: the archive cache under `~/.march/cas/tarballs`: look one up by its checksum, store one, unpack one |
+| `registry.march` | the reading half of `forge/lib/registry_query.ml`, the downloads in `dep_refetch.ml` | `ForgeRegistry`: run the registry client, many requests in one run, a package's versions, an archive checked against its checksum |
+| `cmd_outdated.march` | `forge/lib/cmd_outdated.ml`, `inferred_caps_of_tree` in `cmd_audit.ml` | `ForgeCmdOutdated`: `forge outdated`: the newest version of each registry dependency, and what an upgrade would newly be allowed to do |
+| `cmd_deps.march` | `forge/lib/cmd_deps.ml` | `ForgeCmdDeps`: `forge deps`, with `--offline`, and `deps update`: install path and git dependencies level by level, choose and install registry packages, write forge.lock |
 | `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check`: the dependency check, then one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
 | `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
@@ -89,9 +94,12 @@ forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
-forge-march [--check-deps FILE] check
+forge-march [--check-deps] check
+forge-march --client PATH outdated
+forge-march deps --printed-file FILE --error-file FILE
+forge-march deps-update [--name PACKAGE] --printed-file FILE --error-file FILE
 forge-march fix [--dry-run] [--contracts] [--only CODE]... -- [PATH]...
-forge-march [--check-deps FILE] query [--release] [--target T] [--at PASS] [--json] -- ARGS...
+forge-march [--check-deps] query [--release] [--target T] [--at PASS] [--json] -- ARGS...
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
@@ -124,19 +132,33 @@ forge passes two things in the environment: `FORGE_OFFLINE=1` for
 `--offline`, and `FORGE_MARCH_WARNED`, the manifests whose unknown-key
 warnings it has already printed, so they are not printed twice.
 
-## The dependency check, and the case it hands back
+## The dependency check, and the registry client
 
-`forge-march --check-deps FILE COMMAND` compares the project's dependencies
-with forge.lock before `check`, `run`, `build`, `test`, `interactive`,
-`bench` or `query` (`ForgeDepsCheck.gate`). Without the option, forge has done it.
+`forge-march --check-deps COMMAND` compares the project's dependencies with
+forge.lock before `check`, `run`, `build`, `test`, `interactive`, `bench` or
+`query` (`ForgeDepsCheck.gate`). Without the option, forge has done it.
+`--quiet` sends what is said about downloads to stderr (`forge bench --json`).
 
-One case the program cannot finish: a registry package that does not match,
-whose archive is not in the cache, has to be downloaded, and the registry
-client is started from OCaml. The program then changes nothing, writes the
-line `handed back` and the manifest warnings it has printed to FILE (so they
-are not printed twice), and exits with status 3. After that forge does the
-check in OCaml and runs the program again without the option
-(`March_program.run_checked`).
+Everything that talks to the registry goes through one more March program, the
+registry client (`forge/tasks/forge_registry.march`). It stays a separate
+program because it needs OpenSSL and `forge-march` is a static binary. forge
+compiles it the first time it is needed and keeps it.
+
+Most runs never need it, and the program finds out late: after hashing every
+package, or after cloning the git dependencies. So it asks for the client when
+it gets there (`ForgeRegistry.client_path`):
+
+```bash
+"$FORGE_MARCH_FORGE" --registry-client FILE   # forge itself, a hidden command
+```
+
+forge compiles the client if there is none, says so as usual, and writes
+`ok <path>` or the error to FILE. `FORGE_MARCH_FORGE` is the forge that started
+the program; without it, a run that needs the client is an error.
+
+`forge outdated` always needs the client, so forge gives it with `--client`.
+The client runs with a limit of 30 seconds, and without `FORGE_TOKEN` in its
+environment: nothing it reads needs a key.
 
 forge does the check itself, before it starts the program, when something in
 between needs the dependencies or would report first:
@@ -146,6 +168,15 @@ between needs the dependencies or would report first:
 - `forge check` with a `rules.dl` (`Cmd_check.through_program`);
 - `run --compiled FILE`, `install`, `facts` and `impact`, which are still
   OCaml.
+
+## `forge deps`, and the gate around it
+
+`forge deps` and `forge add` compare what the new dependencies may do with
+forge.caps.lock, and put the old forge.lock back when that is refused. That
+gate is still OCaml (`Cmd_audit.deps_with_gate`). It calls `Cmd_deps.run`, and
+that is what the program does. The gate then reads the dependencies' manifests
+too, so the program writes the unknown-key warnings it has printed to
+`--printed-file`, and they are not printed twice.
 
 ## `forge audit`: the compiler answers two questions
 
@@ -187,9 +218,8 @@ copies at the same path, and stdout, stderr, the exit status and
 `forge.caps.lock` must be the same.
 
 Still OCaml: the collecting half of `--why` (next section), `--laws`,
-`--release`, and the gates `forge add`, `forge deps` and `forge outdated` put
-on a dependency change (`gate_dependency_change`, which needs the registry
-client).
+`--release`, and the gates `forge add` and `forge deps` put
+on a dependency change (`gate_dependency_change`).
 
 ## A command that is only half moved: `forge audit --why`
 
@@ -222,7 +252,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, twenty cases:
+`forge/test/test_forge_march.ml`, twenty-three cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -419,6 +449,18 @@ plain breadth-first walk.
     the calls to `march`.
 20. `forge query`: 14 trees and 46 forms of the command (hot reload, a
     topology, protocols, C code, dependencies, no project).
+21. `forge outdated`: projects whose packages are current, behind, retired,
+    unknown to the registry or under another checksum, with and without a
+    baseline and with a `march` too old to answer. A shell script stands in for
+    the registry client, so the requests, their number and the client's
+    environment are compared too.
+22. The version solver: 4,000 package graphs made at random from a fixed seed,
+    each with the versions chosen or the whole text of the explanation.
+23. `forge deps`: some 50 trees and 114 forms of the command, with real git
+    repositories and the registry client of 21 (dependencies of dependencies,
+    patches, damaged and missing copies, the cache layout before versions,
+    archives that do not match, a refused capability, `forge add`), compared
+    with forge.lock, the whole package cache and the requests.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
@@ -576,7 +618,7 @@ Shipping through opam. The release archives carry `forge-march`, but
 `opam install forge` installs only `forge`, so a forge from opam still runs
 the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
-`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge test`, `forge interactive`, `forge bench`, `forge audit` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
+`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge test`, `forge interactive`, `forge bench`, `forge audit`, `forge fix`, `forge query`, `forge outdated`, `forge deps` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can

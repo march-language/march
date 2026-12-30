@@ -48,7 +48,16 @@ mod ForgeProject do
 
   -- What the outside world says: $HOME, whether forge is offline, and the
   -- manifests whose warnings the caller has already printed.
-  type FpWorld = { home : Option(String), offline : Bool, warned : List(String), check_deps : Option(String) }
+  -- `check_deps`: compare the dependencies with forge.lock before the
+  -- command.  `registry` is the registry's address.  With `quiet`, what is said about downloads goes to
+  -- stderr.
+  type FpWorld = { home : Option(String), offline : Bool, warned : List(String), check_deps : Bool, client : FpClient,
+                   registry : String, quiet : Bool }
+
+  -- The registry client: none can be had, where it is, why there is none, or
+  -- the forge to run to have it compiled (ForgeRegistry.client_path).
+  type FpClient = FpNoClient | FpClient(String) | FpClientFailed(String) | FpForge(String)
+  derive Eq for FpClient
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
