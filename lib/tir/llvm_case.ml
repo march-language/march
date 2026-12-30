@@ -939,7 +939,9 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
     (* A switch on the byte length, then a compare with each literal of that
        length, in arm order.  A literal is a pattern, not a TIR value: short
        ones are compared as integer constants, so an arm costs no call and
-       needs no string of its own. *)
+       needs no string of its own.  Only the native runtime keeps a string's
+       bytes in its cell; the WASM one's cell points at them (with the length
+       at the same offset), so there every compare is a runtime call. *)
     let lits = List.map2 (fun br lbl ->
         (String.sub br.Tir.br_tag 1 (String.length br.Tir.br_tag - 2), lbl))
         branches branch_lbls in
@@ -959,7 +961,7 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
     (* i1: the string, already known to be as long as [s], is [s]. *)
     let equals s =
       let n = String.length s in
-      if n > 32 then begin
+      if n > 32 || not ctx.Llvm_ctx.native_rt then begin
         let (gname, cell) = Llvm_ctx.intern_string_site ctx s in
         let slit = Llvm_ctx.fresh ctx "sl" in
         Llvm_ctx.emit ctx (Printf.sprintf
