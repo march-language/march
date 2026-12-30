@@ -12,7 +12,7 @@ module Ast = March_ast.Ast
 (* Parsing                                                              *)
 (* ------------------------------------------------------------------ *)
 
-let parse_file path : (Ast.decl list, string) result =
+let parse_module path : (string * Ast.decl list, string) result =
   try
     let ic  = open_in path in
     let src = really_input_string ic (in_channel_length ic) in
@@ -21,10 +21,12 @@ let parse_file path : (Ast.decl list, string) result =
     lexbuf.Lexing.lex_curr_p <-
       { lexbuf.Lexing.lex_curr_p with Lexing.pos_fname = path };
     let m = March_parser.Parse.module_of_lexbuf lexbuf in
-    Ok m.Ast.mod_decls
+    Ok (m.Ast.mod_name.Ast.txt, m.Ast.mod_decls)
   with
   | Sys_error msg -> Error msg
   | exn -> Error (Printexc.to_string exn)
+
+let parse_file path = Result.map snd (parse_module path)
 
 (* ------------------------------------------------------------------ *)
 (* Extraction                                                           *)
@@ -124,12 +126,18 @@ let render_summary ~root (s : cap_summary) : string option =
 (* Call graph + capability coverage                                     *)
 (* ------------------------------------------------------------------ *)
 
+(** The name `A.B.f` an expression spells, if it is one. A module name parses as a
+    constructor without arguments. *)
+let rec dotted_name (e : Ast.expr) : string option =
+  match e with
+  | Ast.EVar n | Ast.ECon (n, [], _) -> Some n.Ast.txt
+  | Ast.EField (m, f, _) -> Option.map (fun m -> m ^ "." ^ f.Ast.txt) (dotted_name m)
+  | _ -> None
+
 (** Collect direct function-call names from an expression. *)
 let rec calls_in_expr acc (e : Ast.expr) =
   let acc = match e with
-    | Ast.EApp (Ast.EVar n, _, _) -> n.Ast.txt :: acc
-    | Ast.EApp (Ast.EField (Ast.EVar m, f, _), _, _) ->
-      (m.Ast.txt ^ "." ^ f.Ast.txt) :: acc
+    | Ast.EApp (f, _, _) -> Option.to_list (dotted_name f) @ acc
     | _ -> acc
   in
   match e with
@@ -157,10 +165,23 @@ let rec calls_in_expr acc (e : Ast.expr) =
 let fn_body_calls (fn : Ast.fn_def) : string list =
   List.concat_map (fun (cl : Ast.fn_clause) -> calls_in_expr [] cl.Ast.fc_body)
     fn.Ast.fn_clauses
-  |> List.sort_uniq String.compare
 
-let expr_calls (e : Ast.expr) : string list =
-  calls_in_expr [] e |> List.sort_uniq String.compare
+(** What a name used inside the module [prefix] ("A.B") can mean: the name
+    itself, a member of B in A, of A, or of a module in [imports] (`use M.*`), or
+    with its first part spelled out ([short]: `use Long.Name`, `alias`). Names
+    that turn out to be no function are ignored by the walk over the calls. *)
+let meanings ~prefix ~imports ~short name =
+  let spelled_out =
+    match String.index_opt name '.' with
+    | None -> []
+    | Some i ->
+      let rest = String.sub name i (String.length name - i) in
+      List.filter_map (fun (s, long) -> if s = String.sub name 0 i then Some (long ^ rest) else None) short in
+  let rec enclosing p =
+    if p = "" then []
+    else (p ^ "." ^ name) :: enclosing (match String.rindex_opt p '.' with Some i -> String.sub p 0 i | None -> "")
+  in
+  (name :: enclosing prefix) @ List.map (fun m -> m ^ "." ^ name) imports @ spelled_out
 
 type coverage_data = {
   cv_fn_calls  : (string, string list) Hashtbl.t;
@@ -169,42 +190,50 @@ type coverage_data = {
   cv_tests     : (string * string list) list;
 }
 
-let build_coverage_data files =
+(** [files]: each path with its module's name and declarations. The `needs` of
+    a test file are the test's own, so they are not capabilities of the project
+    that a test should reach. *)
+let build_coverage_data (files : (string * string * Ast.decl list) list) =
   let fn_calls  = Hashtbl.create 64 in
   let fn_file   = Hashtbl.create 64 in
   let file_caps = Hashtbl.create 16 in
   let tests     = ref [] in
-  let rec walk_decls ~prefix ~file decls =
-    List.iter (walk_decl ~prefix ~file) decls
-  and walk_decl ~prefix ~file (d : Ast.decl) =
-    match d with
-    | Ast.DFn (fn, _) ->
-      let qname = if prefix = "" then fn.Ast.fn_name.Ast.txt
-                  else prefix ^ "." ^ fn.Ast.fn_name.Ast.txt in
-      Hashtbl.replace fn_calls qname (fn_body_calls fn);
-      Hashtbl.replace fn_file  qname file
-    | Ast.DMod (name, _, inner, _) ->
-      let p = if prefix = "" then name.Ast.txt
-              else prefix ^ "." ^ name.Ast.txt in
-      walk_decls ~prefix:p ~file inner
-    | Ast.DNeeds (paths, _) ->
-      (* Coverage keys on the bare capability, not the scope: a test that
-         exercises IO.FileRead covers it however it is scoped. *)
-      let caps = List.map (fun (path, _scope) ->
-          String.concat "." (List.map (fun (n : Ast.name) -> n.txt) path)
-        ) paths in
-      let existing = match Hashtbl.find_opt file_caps file with
-        | Some cs -> cs | None -> []
-      in
-      Hashtbl.replace file_caps file
-        (List.sort_uniq String.compare (existing @ caps))
-    | Ast.DTest (td, _) ->
-      tests := (td.Ast.test_name, expr_calls td.Ast.test_body) :: !tests
-    | Ast.DDescribe (_, inner, _) -> walk_decls ~prefix ~file inner
-    | _ -> ()
+  let dotted path = String.concat "." (List.map (fun (n : Ast.name) -> n.txt) path) in
+  let last path = (List.nth path (List.length path - 1)).Ast.txt in
+  let imported decls =
+    List.filter_map (function Ast.DUse ({ use_sel = UseSingle; _ }, _) -> None
+                            | Ast.DUse ({ use_path; _ }, _) -> Some (dotted use_path) | _ -> None) decls in
+  let shortened decls =
+    List.filter_map (function Ast.DUse ({ use_path = _ :: _ as p; use_sel = UseSingle }, _) -> Some (last p, dotted p)
+                            | Ast.DAlias (a, _) -> Some (a.Ast.alias_name.txt, dotted a.alias_path) | _ -> None) decls in
+  let rec walk_decls ~prefix ~imports ~short ~file ~is_test decls =
+    let imports = imported decls @ imports and short = shortened decls @ short in
+    let resolved calls =
+      List.sort_uniq String.compare (List.concat_map (meanings ~prefix ~imports ~short) calls) in
+    List.iter (function
+        | Ast.DFn (fn, _) ->
+          let qname = prefix ^ "." ^ fn.Ast.fn_name.Ast.txt in
+          Hashtbl.replace fn_calls qname (resolved (fn_body_calls fn));
+          Hashtbl.replace fn_file  qname file
+        | Ast.DMod (name, _, inner, _) ->
+          walk_decls ~prefix:(prefix ^ "." ^ name.Ast.txt) ~imports ~short ~file ~is_test inner
+        | Ast.DNeeds (paths, _) when not is_test ->
+          (* Coverage keys on the bare capability, not the scope: a test that
+             exercises IO.FileRead covers it however it is scoped. *)
+          let caps = List.map (fun (path, _scope) ->
+              String.concat "." (List.map (fun (n : Ast.name) -> n.txt) path)
+            ) paths in
+          let existing = Option.value ~default:[] (Hashtbl.find_opt file_caps file) in
+          Hashtbl.replace file_caps file
+            (List.sort_uniq String.compare (existing @ caps))
+        | Ast.DTest (td, _) ->
+          tests := (td.Ast.test_name, resolved (calls_in_expr [] td.Ast.test_body)) :: !tests
+        | Ast.DDescribe (_, inner, _) -> walk_decls ~prefix ~imports ~short ~file ~is_test inner
+        | _ -> ())
+      decls
   in
-  List.iter (fun (path, decls) ->
-      walk_decls ~prefix:"" ~file:path decls
+  List.iter (fun (path, name, decls) ->
+      walk_decls ~prefix:name ~imports:[] ~short:[] ~file:path ~is_test:(Cmd_build.is_test_file (Filename.basename path)) decls
     ) files;
   { cv_fn_calls = fn_calls; cv_fn_file = fn_file;
     cv_file_caps = file_caps; cv_tests = !tests }
@@ -238,6 +267,19 @@ let caps_for_fns (cv : coverage_data) (fn_names : string list) : string list =
     ) fn_names;
   List.sort_uniq String.compare !caps
 
+(** Each capability the project's modules declare, with the tests that reach a
+    file declaring it: the reasoning of `forge cap coverage`, over [files]. *)
+let capability_tests (files : (string * string * Ast.decl list) list) : (string * string list) list =
+  let cv = build_coverage_data files in
+  let all_caps =
+    List.sort_uniq String.compare (Hashtbl.fold (fun _ caps acc -> caps @ acc) cv.cv_file_caps []) in
+  let reached =
+    List.map (fun (test, entry_calls) -> (test, caps_for_fns cv (reachable_fns cv entry_calls))) cv.cv_tests in
+  List.map (fun cap ->
+      (cap, List.sort_uniq String.compare
+              (List.filter_map (fun (test, caps) -> if List.mem cap caps then Some test else None) reached)))
+    all_caps
+
 let coverage ~dir () =
   let root = match dir with
     | Some d -> d
@@ -246,59 +288,36 @@ let coverage ~dir () =
        | Ok proj -> proj.Project.root
        | Error _ -> Sys.getcwd ())
   in
-  let files = Cmd_build.find_march_files root in
+  (* Not [Cmd_build.find_march_files]: it leaves the tests out. *)
+  let files = March_refactor.Refactor.discover_march_files root in
   if files = [] then
     Error (Printf.sprintf "no .march files found under %s" root)
   else begin
     let parsed = List.filter_map (fun path ->
-        match parse_file path with
-        | Ok decls -> Some (path, decls)
+        match parse_module path with
+        | Ok (name, decls) -> Some (path, name, decls)
         | Error msg ->
           Printf.eprintf "forge cap: %s: %s\n%!" path msg; None
       ) files in
-    let cv = build_coverage_data parsed in
-    let all_caps =
-      Hashtbl.fold (fun _ caps acc ->
-          List.fold_left (fun a c -> if List.mem c a then a else c :: a) acc caps
-        ) cv.cv_file_caps []
-      |> List.sort String.compare
-    in
-    if all_caps = [] then begin
-      Printf.printf "no `needs` declarations found under %s\n%!" root; Ok ()
-    end else begin
-      let cap_to_tests : (string, string list) Hashtbl.t = Hashtbl.create 16 in
-      List.iter (fun (test_name, entry_calls) ->
-          let reachable = reachable_fns cv entry_calls in
-          let caps = caps_for_fns cv (entry_calls @ reachable) in
-          List.iter (fun cap ->
-              let existing = match Hashtbl.find_opt cap_to_tests cap with
-                | Some ts -> ts | None -> []
-              in
-              if not (List.mem test_name existing) then
-                Hashtbl.replace cap_to_tests cap (test_name :: existing)
-            ) caps
-        ) cv.cv_tests;
-      let covered   = List.filter (fun c ->  Hashtbl.mem cap_to_tests c) all_caps in
-      let uncovered = List.filter (fun c -> not (Hashtbl.mem cap_to_tests c)) all_caps in
+    match capability_tests parsed with
+    | [] -> Printf.printf "no `needs` declarations found under %s\n%!" root; Ok ()
+    | caps ->
+      let covered, uncovered = List.partition (fun (_, tests) -> tests <> []) caps in
       if covered <> [] then begin
         Printf.printf "Covered:\n";
-        List.iter (fun cap ->
-            let n = List.length (match Hashtbl.find_opt cap_to_tests cap with
-                | Some ts -> ts | None -> []) in
-            Printf.printf "  %-30s  %d test%s\n%!" cap n (if n = 1 then "" else "s")
-          ) covered
+        List.iter (fun (cap, tests) ->
+            let n = List.length tests in
+            Printf.printf "  %-30s  %d test%s\n%!" cap n (if n = 1 then "" else "s"))
+          covered
       end;
       if uncovered <> [] then begin
         if covered <> [] then Printf.printf "\n";
         Printf.printf "Uncovered:\n";
-        List.iter (fun cap -> Printf.printf "  %s\n%!" cap) uncovered
+        List.iter (fun (cap, _) -> Printf.printf "  %s\n%!" cap) uncovered
       end;
-      let total = List.length all_caps in
-      let n_cov  = List.length covered in
-      Printf.printf "\n%d/%d capabilities covered (%d%%)\n%!"
-        n_cov total (if total > 0 then n_cov * 100 / total else 0);
+      let total = List.length caps and n = List.length covered in
+      Printf.printf "\n%d/%d capabilities covered (%d%%)\n%!" n total (n * 100 / total);
       Ok ()
-    end
   end
 
 let query ~dir () =
