@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
+  two requirements on one dependency, the one nearest to your project decides; the other was
+  dropped silently. The install still succeeds.
 - **`forge outdated` says what holds a dependency back.** Under the table it names each
   requirement that does not allow the newest release, whether a newer release of the package that
   asks would, and the newest version that every requirement allows. It also lists what the next
