@@ -2229,6 +2229,7 @@ jobs:
 
       - name: The engine, under ASAN and UBSan
         run: |
+          scripts/quic-tls-test.sh --sock --sanitize
           scripts/quic-tls-test.sh --engine --sanitize
           scripts/quic-tls-test.sh --fuzz --sanitize
           scripts/quic-tls-test.sh --threads --tsan
