@@ -13,7 +13,7 @@
 --   forge-march audit [--record] [--inferred] [--allow-unanalyzable]
 --   forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 --   forge-march audit-why [--explain] FACTS_FILE
---   forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
+--   forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE
 --   forge-march outdated FACTS_FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
@@ -90,7 +90,7 @@ mod ForgeMain do
                  | FmAuditWhy(Bool, String) | FmAuditNarrow(Bool)
                  -- FmAuditPaths(record, gate, only, facts)
                  | FmAuditPaths(Bool, Bool, List(String), String) | FmAuditReport
-                 | FmImpact(ForgeImpact.FiAsk, String, String, String)
+                 | FmImpact(ForgeCmdImpact.ImAsk)
                  | FmHeldBack(String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
@@ -480,17 +480,18 @@ mod ForgeMain do
     end
   end
 
-  doc "Read the arguments after the program name."
-  -- impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
-  pfn impact_args(args : List(String), all : Bool) : FmCommand do
+  -- impact [--all] [--to VERSION] [--path DIR] -- NAME
+  pfn impact_args(args : List(String), ask : ForgeCmdImpact.ImAsk) : FmCommand do
     match args do
-      Cons("--all", rest) -> impact_args(rest, true)
-      [name, was, now, project, root, was_facts, now_facts] ->
-        FmImpact({ name: name, was: was, now: now, root: root, all: all }, project, was_facts, now_facts)
+      Cons("--all", rest) -> impact_args(rest, { ask with all: true })
+      Cons("--to", Cons(v, rest)) -> impact_args(rest, { ask with wanted: Some(v) })
+      Cons("--path", Cons(dir, rest)) -> impact_args(rest, { ask with path: Some(dir) })
+      Cons("--", Cons(name, Nil)) -> FmImpact({ ask with name: name })
       _ -> FmUsage
     end
   end
 
+  doc "Read the arguments after the program name."
   fn command(args : List(String)) : FmCommand do
     match args do
       Cons("tree", rest) -> tree_args(rest, false)
@@ -503,7 +504,7 @@ mod ForgeMain do
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
       Cons("audit-narrow", Nil) -> FmAuditNarrow(false)
       Cons("audit-narrow", Cons("--apply", Nil)) -> FmAuditNarrow(true)
-      Cons("impact", rest) -> impact_args(rest, false)
+      Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
@@ -641,7 +642,7 @@ mod ForgeMain do
       None -> ForgeProject.FpNoClient
     end
     let start = { home: Authority.must(Process.env("HOME")), offline: false, warned: Nil, check_deps: false, client: client,
-                  registry: "https://forgepm.org", quiet: false }
+                  registry: "https://forgepm.org", quiet: false, swap: None }
     let split = before_command(args, start)
     let given = Tuple.first(split)
     let rest = Tuple.second(split)
@@ -792,8 +793,9 @@ mod ForgeMain do
       FmAuditPaths(true, _, picked, file) -> finish(ForgePaths.record(cwd, file, picked))
       FmAuditPaths(false, gate, picked, file) -> finish(ForgePaths.run(cwd, file, gate, picked))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
-      FmImpact(ask, project, was, now) ->
-        match ForgeImpact.run(ask, project, was, now) do
+      FmImpact(ask) ->
+        let env = outside()
+        match ForgeCmdImpact.run(world, env.march_home, cwd, ask) do
           Ok(false) -> ()
           Ok(true) -> Authority.ignore(Process.exit(1))
           Err(m) -> finish(Err(m))
@@ -830,6 +832,7 @@ mod ForgeMain do
         IO.warn("       forge-march refine [OPTIONS] [-- FUNCTION]")
         IO.warn("       forge-march --check-deps facts [--obligations | --actors | [--explain] --rules FILE -- GOAL]")
         IO.warn("       forge-march --check-deps facts [--explain] [--all] [--from FN] --why-cap CAPABILITY")
+        IO.warn("       forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE")
         IO.warn("       forge-march search SEARCH-OPTIONS")
         IO.warn("       forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...")
         IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
@@ -847,7 +850,6 @@ mod ForgeMain do
         IO.warn("       forge-march audit-paths --project")
         IO.warn("       forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
-        IO.warn("       forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS")
         IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")

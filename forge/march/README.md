@@ -67,7 +67,8 @@ written largely in March. This directory holds the parts that have moved.
 | `audit.march` | `forge/lib/cmd_audit.ml`: `collect`, the baseline file, `diff_grants`, the reports, `record`, `check_proj`, `run` | `ForgeAudit`: `forge audit`, `--record`, `--inferred`, `--allow-unanalyzable`; asks the compiler for each dependency's declared `needs` and for how two grants compare |
 | `narrow.march` | nothing (the report has no OCaml version) | `ForgeNarrow`: `forge audit --narrow`: runs `march caps --reach` (what each dependency's reached code needs, from the grant check's own walk) and compares it with each grant; with `--apply`, writes the result and checks it. `forge/test/test_audit_narrow.ml` holds it to a plain reference and to the real grant check |
 | `paths.march` | nothing (the report has no OCaml version) | `ForgePaths`: `forge audit --paths`: Datalog rules over `forge facts` that compare the calls into dependencies with the ones recorded in forge.caps.lock, whose `[calls]` section it writes. `forge/test/test_audit_paths.ml` holds it to a plain graph search |
-| `impact.march` | nothing (the report has no OCaml version) | `ForgeImpact`: `forge impact`: Datalog rules over the project's facts with two versions of a dependency (`march facts --api --diagnostics`, collected by `forge/lib/cmd_impact.ml`). `forge/test/test_impact.ml` holds it to a plain reference and to the compiler |
+| `impact.march` | nothing (the report has no OCaml version) | `ForgeImpact`: `forge impact`: Datalog rules over the project's facts with two versions of a dependency (`march facts --api --diagnostics`, collected by `cmd_impact.march`). `forge/test/test_impact.ml` holds it to a plain reference and to the compiler |
+| `cmd_impact.march` | nothing (`forge/lib/cmd_impact.ml` only calls it) | `ForgeCmdImpact`: gets the other version of the dependency (a directory, a clone, a release from the registry) and typechecks the project with each. `swap` in the project's world puts the other version on the library path |
 | `outdated.march` | nothing (the report has no OCaml version) | `ForgeOutdated`: the report of `forge outdated`: Datalog rules over the releases the registry has and the installed manifests: whose requirement holds a dependency back, and what `forge deps` would change. `forge/test/test_outdated.ml` holds it to `forge deps` |
 | `edit.march` | nothing | `ForgeEdit`: a replacement at a source position, and a dependency's `grant` set in the text of forge.toml, with every other byte kept |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
@@ -122,7 +123,7 @@ forge-march doc -- ARGS...
 forge-march notebook-render RENDERER [--output FILE] -- FILE
 forge-march notebook-serve --port PORT [--no-open] [-- FILE]
 forge-march audit-why [--explain] FACTS_FILE
-forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
+forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE
 forge-march outdated FACTS_FILE
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
@@ -209,8 +210,6 @@ environment: nothing it reads needs a key.
 
 The FFI step comes right after the check, in `ForgeFfi.prepare`: it reads the
 dependencies' manifests, so they must be the right ones.
-
-forge still does both itself for `forge impact`, which collects its facts in OCaml.
 
 ## `forge deps` and `forge add`: putting the files back
 

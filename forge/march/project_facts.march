@@ -48,7 +48,8 @@ mod ForgeProjectFacts do
     string_replace_all(string_replace_all(string_replace_all(s, "\\", "\\\\"), "\t", "\\t"), "\n", "\\n")
   end
 
-  pfn line(fields : List(String)) : String do string_join(List.map(fields, fn f -> field(f)), "\t") end
+  doc "A line of facts."
+  fn line(fields : List(String)) : String do string_join(List.map(fields, fn f -> field(f)), "\t") end
 
   pfn names(deps : List((String, ForgeProject.FpDep))) : List(String) do List.map(deps, fn d -> Tuple.first(d)) end
 
@@ -123,9 +124,11 @@ mod ForgeProjectFacts do
 
   -- ── Collecting ────────────────────────────────────────────────────────
 
-  -- The files `forge check` checks.  An entry comes first: its module is the
-  -- one `march facts` calls the entry.
-  pfn project_files(proj : ForgeProject.FpProject) : Result(List(String), String) do
+  doc """
+  The files `forge check` checks.  An entry comes first: its module is the
+  one `march facts` calls the entry.
+  """
+  fn project_files(proj : ForgeProject.FpProject) : Result(List(String), String) do
     let lib = join(proj.root, "lib")
     let files = ForgeBuildPaths.find_march_files(lib)
     if proj.kind == "lib" do if List.is_empty(files) do Err("no .march files found in " ++ lib) else Ok(files) end
@@ -144,7 +147,8 @@ mod ForgeProjectFacts do
     end
   end
 
-  pfn module_of(fact : String) : Option((String, String)) do
+  doc "The module and the file a `module` fact names."
+  fn module_of(fact : String) : Option((String, String)) do
     if !string_starts_with(fact, "module\t") do None
     else
       match List.map(ForgeText.split_on(fact, 9), fn f -> ForgeFacts.unescape(f)) do
@@ -154,8 +158,8 @@ mod ForgeProjectFacts do
     end
   end
 
-  -- Run a command and keep what it prints in two files under `tmp`.
-  pfn capture(tmp : String, cmd : String) : (Int, String, String) do
+  doc "Run a command with its output kept in two files under `tmp`: its status, stdout and stderr."
+  fn capture(tmp : String, cmd : String) : (Int, String, String) do
     let o = join(tmp, "out")
     let e = join(tmp, "err")
     let rc = ForgeRun.status("sh", ["-c", cmd ++ " >" ++ ForgeText.shell_quoted(o) ++ " 2>" ++ ForgeText.shell_quoted(e)])

@@ -208,10 +208,8 @@ let installed_dep_root ?coords ~root ((name, dep) as entry) =
     resolved relative to (a PathDep is relative to the DECLARING project's
     root, not the top-level one).  Dedup is by dep name, nearest-wins (a
     project's own direct dep shadows the same name pulled in transitively),
-    and a [visited] set guards against dependency cycles.
-    [swap = (name, dir)] takes that package from [dir], whatever version is
-    installed, and walks the dependencies [dir] declares ([forge impact]). *)
-let collect_transitive_deps ?coords ?swap visited (root, deps) =
+    and a [visited] set guards against dependency cycles. *)
+let collect_transitive_deps ?coords visited (root, deps) =
   (* Walk the dependency graph BREADTH-FIRST by depth, so a SHALLOWER dep
      always shadows a same-named dep reachable only through a deeper path.
      In particular every DIRECT dep of the root is claimed before any
@@ -241,9 +239,6 @@ let collect_transitive_deps ?coords ?swap visited (root, deps) =
               if Hashtbl.mem visited dep_name then None
               else begin
                 Hashtbl.add visited dep_name ();
-                let dep = match swap with
-                  | Some (name, dir) when name = dep_name -> Project.PathDep dir
-                  | _ -> dep in
                 Some (root, dep_name, dep)
               end)
             deps)
@@ -280,7 +275,7 @@ let build_scope ~release proj =
 
     [release=true]  → only prod [deps] are on the path (ships to users).
     [release=false] → [deps] + [dev-deps] + [dev-only-deps] are included. *)
-let lib_paths ?(release=false) ?swap proj =
+let lib_paths ?(release=false) proj =
   let lib_dir    = Filename.concat proj.Project.root "lib" in
   let config_dir = Filename.concat proj.Project.root "config" in
   (* Collect deps for the current build scope. *)
@@ -291,7 +286,7 @@ let lib_paths ?(release=false) ?swap proj =
   let coords = Project.dep_coords ~project_root:proj.Project.root in
   let visited = Hashtbl.create 16 in
   let transitive_deps =
-    collect_transitive_deps ~coords ?swap visited (proj.Project.root, scoped_deps) in
+    collect_transitive_deps ~coords visited (proj.Project.root, scoped_deps) in
   (* A dependency's lib/ may group modules into subfolders exactly like the
      primary package (e.g. lib/api, lib/wire).  The module resolver searches
      each lib path flatly, so expand every dep lib root into the root plus all
@@ -535,8 +530,8 @@ let dep_grants_file_of_env (env : string) : string option =
     leaves grants out: `forge audit` analyzes each dependency in its own
     scope, where its own forge.toml's grants do not apply (plan Q1) and
     must not be written into its tree. *)
-let lib_path_env ?(release=false) ?(grants=true) ?swap proj =
-  let all_lib_paths = lib_paths ~release ?swap proj in
+let lib_path_env ?(release=false) ?(grants=true) proj =
+  let all_lib_paths = lib_paths ~release proj in
   (* Put the resolved toolchain (project .march-version pin, else global) first
      on PATH so the bare `march` in the commands below uses the pinned version.
      Quote each path so a metachar in a project/dep path can't inject shell. *)

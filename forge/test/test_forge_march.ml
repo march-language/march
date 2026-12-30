@@ -1140,7 +1140,7 @@ let driver =
     match names do
       Nil -> ()
       Cons(name, rest) ->
-        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
         out("cache [" ++ show_pairs(coords) ++ "] offline " ++ yes(offline) ++ " strict " ++ yes(strict) ++ " " ++ name ++ ": "
             ++ opt(ForgeProject.cache_dir(world, coords, strict, name)))
         cache_case(home, coords, offline, strict, rest)
@@ -1436,7 +1436,7 @@ let driver =
   end
 
   fn bp_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("bp " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -1473,7 +1473,7 @@ let driver =
   end
 
   fn key_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("key " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -4918,6 +4918,72 @@ let test_facts_agree () =
   check "rules that are none" (rules "violation(\n") 1 [ "checked "; "error: project rules failed (" ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge impact` with releases ─────────────────────────────────────── *)
+
+(* `forge impact` has no OCaml version to compare with, and test_impact.ml holds
+   its report to a reference.  These cases are the ways it gets the other
+   version that test_impact.ml does not have: a registry, a branch of a
+   repository, and a version that needs a package the project lacks. *)
+let impact_trees t =
+  let trees = outdated_trees t in
+  let tree name = List.assoc name trees in
+  let uses = check_file "p/lib/p.march" "mod P do\n  fn two() : Int do A.one() end\nend\n" in
+  let on name = tree name ^ " && " ^ uses in
+  let one = on "only one package" in
+  let git dep = check_file "p/forge.toml" (Printf.sprintf "[package]\nname = \"p\"\ntype = \"lib\"\n[deps]\ncore = { path = \"../core\" }\n%s" dep)
+                ^ " && " ^ check_file "p/lib/p.march" (good "P") ^ " && cp -a ../git/core core" in
+  let greedy = check_file "greedy/forge.toml" "[package]\nname = \"core\"\nversion = \"3.0.0\"\ntype = \"lib\"\n[deps]\nabsent = \"1.0.0\"\n" in
+  [ ("the newest release", one, "a", 0, [ "a 1.0.0 -> 1.2.0" ]);
+    ("a release by name", one, "a --to 1.2.0", 0, [ "a 1.0.0 -> 1.2.0" ]);
+    ("the installed release again", one ^ Printf.sprintf " && cp %s/rel/a-1.0.0.tar.gz reg/" t, "a --to 1.0.0", 0, [ "a 1.0.0 -> 1.0.0 (1.0.0)" ]);
+    ("a release that is not there", one, "a --to 7.0.0", 1, [ "a 7.0.0: release not in registry metadata" ]);
+    ("the newest release is installed", on "nothing is outdated", "a", 1, [ "a 1.0.0 is the newest release and is installed; name another with --to" ]);
+    ("every version is retired", on "every version retired", "a", 1, [ "the registry lists no release of `a`" ]);
+    ("the registry does not know the package", one ^ " && rm reg/a.json", "a", 1, [ "error: " ]);
+    ("an archive with other bytes", on "an archive with other bytes", "a", 1, [ "a 1.2.0: " ]);
+    ("an archive that is not an archive", on "an archive that is not an archive", "a", 1, [ "a 1.2.0: could not extract the release tarball" ]);
+    ("an archive in the cache", on "an archive in the cache" ^ " && rm reg/a-1.2.0.tar.gz", "a", 0, [ "a 1.0.0 -> 1.2.0" ]);
+    ("offline", one, "--offline a", 1, [ "`--path DIR` compares with a copy on disk." ]);
+    ("a dependency that is not one", one, "zebra", 1, [ "`zebra` is not a dependency of this project" ]);
+    ("both a path and a version", one, "a --to 1.2.0 --path x", 1, [ "--path and --to both name the version; give one" ]);
+    ("the wrong package", one ^ " && cp -a ../rel/b-2.0.0 other", "a --path ../other", 1, [ "holds the package `b`, not `a`" ]);
+    ("a path dependency", git "", "core", 1, [ "`core` is a path dependency: name the other copy, --path DIR" ]);
+    ("a version that needs a package", git "" ^ " && " ^ greedy ^ " && " ^ check_file "greedy/lib/core.march" (good "Core"), "core --path ../greedy", 0,
+      [ "note: core 3.0.0 needs absent, which this project does not have installed" ]);
+    ("a version that does not load without a package", git "" ^ " && " ^ greedy ^ " && " ^ check_file "greedy/lib/core.march" "mod Core do\n  fn one( : Int do 1 end\nend\n",
+      "core --path ../greedy", 1, [ "the project does not load with core 3.0.0:"; "It needs absent, which this project does not have installed." ]) ]
+
+let test_impact_versions () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_impact" "" in
+  List.iter (make_release t) releases;
+  ignore (make_repositories t);
+  let env = deps_env (Filename.concat t "c") in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let setup = registry_setup t in
+  let cases = impact_trees t in
+  let run ?(bin = march_forge) tree args =
+    let flag, args = if String.starts_with ~prefix:"--offline " args then (" --offline", String.sub args 10 (String.length args - 10)) else ("", args) in
+    fresh_outcome t ~setup:(setup ^ " && " ^ tree) ~dir:"p"
+      ~inspect:"cat requests.log; echo tmp:; ls -A tmp; echo project:; find p -type f | sort | grep -v '/.march/' | xargs sha256sum; ls home/.march/cas/deps/a"
+      ~env:(Printf.sprintf "%s FORGE_REGISTRY=http://reg.example FORGE_TOKEN=secret FORGE_MARCH_BIN=%s" env bin) (forge ^ flag ^ " impact " ^ args) in
+  List.iter
+    (fun (name, tree, args, status, words) ->
+      let before = let _, _, _, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree) ~dir:"p" ~env ~inspect:"find p -type f | sort | grep -v '/.march/' | xargs sha256sum; ls home/.march/cas/deps/a" "true" in l in
+      let s, out, err, left = run tree args in
+      let shown = Printf.sprintf "%s, `forge impact %s`: status %d\n%s%s%s" name args s out err left in
+      List.iter (fun w -> if not (has w (out ^ err)) then Alcotest.failf "no `%s`: %s" w shown) words;
+      if s <> status then Alcotest.failf "want status %d: %s" status shown;
+      if has "the key is here" left then Alcotest.failf "the client was given the API key: %s" shown;
+      if not (has "tmp:\nproject:\n" left) then Alcotest.failf "temporary files are left: %s" shown;
+      if not (String.ends_with ~suffix:before left) then Alcotest.failf "the project or an installed package changed: %s" shown)
+    cases;
+  (* It has to say that it needs the program. *)
+  let _, tree, _, _, _ = List.hd cases in
+  let s, _, err, _ = run ~bin:"off" tree "a" in
+  if s <> 1 || not (has "runs in the forge-march program" err) then Alcotest.failf "without the program: status %d\n%s" s err;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -4965,5 +5031,6 @@ let () =
           Alcotest.test_case "forge lint reports the same from both" `Slow test_lint_agrees;
           Alcotest.test_case "forge search and forge refactor do the same from both" `Slow test_search_and_refactor_agree;
           Alcotest.test_case "forge refine asks, reports and edits the same from both" `Slow test_refine_agrees;
-          Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree ] in
+          Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree;
+          Alcotest.test_case "forge impact gets the other version from a registry or a directory" `Slow test_impact_versions ] in
   Alcotest.run name [ ("port", cases) ]
