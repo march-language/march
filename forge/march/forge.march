@@ -79,6 +79,8 @@ mod ForgeMain do
                  | FmWatch(String, Int, Bool, Option(String))
                  | FmRelease(String)
                  | FmLint(Bool, Bool, String)
+                 | FmSearch(List(String))
+                 | FmRefactor(Bool, List(String))
                  | FmDoc(List(String))
                  | FmRender(String, Option(String), String)
                  | FmServe(Int, Bool, Option(String))
@@ -528,6 +530,9 @@ mod ForgeMain do
       Cons("run-compiled", rest) -> compiled_args(rest, plain_build(), None)
       Cons("watch", rest) -> watch_args(rest, 300, false, None)
       Cons("release-tag", Cons("--bump", Cons(bump, Nil))) -> FmRelease(bump)
+      Cons("search", rest) -> FmSearch(rest)
+      Cons("refactor", Cons("--dry-run", rest)) -> FmRefactor(true, rest)
+      Cons("refactor", rest) -> FmRefactor(false, rest)
       Cons("lint", rest) -> lint_args(rest, false, false)
       Cons("task", Cons(name, Cons("--", rest))) -> FmTask(name, rest)
       Cons("doc", Cons("--", rest)) -> FmDoc(rest)
@@ -716,6 +721,17 @@ mod ForgeMain do
                   pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None }
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
+      FmSearch(rest) ->
+        let env = outside()
+        let status = ForgeCmdSearch.run(world, env.march_home, cwd, rest)
+        if status == 0 do () else Authority.ignore(Process.exit(status)) end
+      FmRefactor(dry_run, rest) ->
+        let env = outside()
+        match ForgeCmdRefactor.run(world, env.march_home, cwd, dry_run, rest) do
+          Ok(true) -> ()
+          Ok(false) -> Authority.ignore(Process.exit(3))
+          Err(m) -> finish(Err(m))
+        end
       FmLint(strict, all, error_file) ->
         let env = outside()
         finish_to(error_file, ForgeCmdLint.run(world, env.march_home, cwd, strict, all))
@@ -781,6 +797,8 @@ mod ForgeMain do
         IO.warn("       forge-march --check-deps run-compiled [--dump-phases] [--target T] [--file FILE] -- ARGS...")
         IO.warn("       forge-march --check-deps watch [--interval MS] [--clear] [--target T] -- ACTION")
         IO.warn("       forge-march --check-deps release-tag --bump KIND")
+        IO.warn("       forge-march search SEARCH-OPTIONS")
+        IO.warn("       forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...")
         IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march task TOOL.TASK -- ARGS...")
         IO.warn("       forge-march doc -- ARGS...")

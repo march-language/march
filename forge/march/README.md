@@ -32,6 +32,8 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain_install.march` | the network part of `forge/lib/toolchain.ml` | `ForgeToolchainInstall`: `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: find a release on GitHub, check its checksum, put it in place, make it the active one |
 | `cmd_archive.march` | `forge/lib/cmd_archive.ml` and the registry in `archive_store.ml` | `ForgeCmdArchive`: tools for every project: `forge install NAME@SOURCE`, `uninstall`, `archives`, `update`, `verify` |
 | `cmd_lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: read `.march-lint.toml`, find the files, have the compiler run the rules (`march lint`), report |
+| `cmd_search.march` | `forge/lib/cmd_search.ml` | `ForgeCmdSearch`: `forge search`: find the directories of the dependencies, have the compiler search them (`march search`, `lib/search/search_cli.ml`) |
+| `cmd_refactor.march` | `forge/lib/cmd_refactor.ml` | `ForgeCmdRefactor`: `forge refactor`: have the compiler change the files (`march refactor`, `lib/refactor/refactor_cli.ml`), report |
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
 | `cmd_release.march` | `forge/lib/cmd_release.ml` | `ForgeCmdRelease`: `forge release tag`: clean tree, build, tests, new version, tag |
 | `tasks.march` | `find_task` and `run_task` in `forge/lib/archive_store.ml`, `forge/lib/cmd_doc.ml` | `ForgeTasks`: `forge TOOL.TASK`: find the task in the project, its deps/ or an installed tool, work out its library path, run it; `forge doc` is march_doc's task |
@@ -51,7 +53,7 @@ written largely in March. This directory holds the parts that have moved.
 | `prepare.march` | `run_preprocessors`, `ensure_js_deps`, `protocol_flags` and the first checks of `build` in `forge/lib/cmd_build.ml` | `ForgePrepare`: what comes before a compile: is the lockfile fresh (`--frozen`), does the toolchain suit the project, is it installed, the preprocessors, the npm packages, the protocol baselines |
 | `offline.march` | `permit` in `forge/lib/net_gate.ml` | `ForgeOffline`: the message that refuses a download when forge is offline |
 | `cmd_build.march` | `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build`, all but the search for zig and the topology check |
-| `cmd_test.march` | `forge/lib/cmd_test.ml`, but for the preprocessors | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
+| `cmd_test.march` | `forge/lib/cmd_test.ml` | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
 | `cmd_interactive.march` | `forge/lib/cmd_interactive.ml` | `ForgeCmdInteractive`: `forge interactive` |
 | `cmd_bench.march` | `forge/lib/cmd_bench.ml` | `ForgeCmdBench`: `forge bench`: compile each program in bench/ for release, run it, report the times |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm with forge's own stdout and stderr (`Process.run_inherit`) |
@@ -294,7 +296,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, twenty-seven cases:
+`forge/test/test_forge_march.ml`, 33 cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -535,6 +537,13 @@ plain breadth-first walk.
 32. `forge lint`: 12 projects and 20 forms, with the real compiler and with one
     that has no `march lint`: every severity, a config for every rule, configs
     that are wrong, files that do not parse.
+33. `forge search` and `forge refactor`, the same way: 4 projects with path, git
+    and registry dependencies, whose files change between two searches; 5 projects
+    and 24 forms of `refactor`, comparing every file.
+
+The cases take about 13 minutes one after another. The dune rules split them into
+four parts (`MARCH_TEST_SHARD=K/4`) and run `forge-march` as dune built it;
+`dune build @forge/test/runtest-forge_march` runs just these.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
@@ -660,6 +669,10 @@ a command for it: `march lint [--rule RULE=SEVERITY]... FILE...` prints
 line, column, rule and message (`findings_text` in `lib/lint/lint.ml`). A pinned
 toolchain from before that prints something else; the program then gives the
 error `old`, having printed nothing, and forge runs the rules it is linked with.
+
+`forge search` and `forge refactor` need the parser too and work the same way,
+with `march search` and `march refactor`. The first writes to the terminal
+itself, so the program asks `march search --probe` before.
 
 ## What forge does around the program
 

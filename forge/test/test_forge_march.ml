@@ -1628,6 +1628,14 @@ let compile ~name source =
   if status <> 0 then Alcotest.failf "%s did not compile:\n%s" source (read log);
   Filename.concat dir name
 
+(* The March program under test.  The dune rule names the one it has built,
+   which is also the one a release ships; without it, compile the sources in
+   MARCH_TEST_FORGE_MARCH_DIR (to try a change to them). *)
+let forge_march_program () =
+  match Sys.getenv_opt "MARCH_TEST_FORGE_MARCH_BIN" with
+  | Some path when path <> "" -> resolve "MARCH_TEST_FORGE_MARCH_BIN"
+  | _ -> compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")
+
 let run_march () =
   let dir = Lazy.force work in
   let file name = Filename.concat dir name in
@@ -2027,7 +2035,7 @@ let golden_lookup t inv =
 
 let test_programs_agree () =
   let forge = resolve "MARCH_TEST_FORGE_BIN" in
-  let march_forge = compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march") in
+  let march_forge = forge_march_program () in
   let t = Filename.temp_dir "forge_march_world" "" in
   make_world t;
   (* `off`: this is the OCaml code, not the March program forge would run. *)
@@ -2118,7 +2126,7 @@ let check_same_outcome where (s1, o1, e1, l1) (s2, o2, e2, l2) =
 
 let test_clean_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_clean" "" in
   let removed = ref 0 and failed = ref 0 and outcomes = ref [] in
   let compare_on ?(program = true) (name, tree) ~dir form =
@@ -2199,7 +2207,7 @@ let version_inspect =
 
 let test_version_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_version" "" in
   let tagged = ref 0 and failed = ref 0 and rewritten = ref 0 in
   let compare_on ?program (name, setup) ~dir form =
@@ -2250,7 +2258,7 @@ let init_trees =
 
 let test_init_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_init" "" in
   let created = ref 0 in
   List.iter
@@ -2302,7 +2310,7 @@ let toolchain_inspect =
 
 let test_toolchain_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_toolchain" "" in
   let c = Filename.concat t "c" in
   let failed = ref 0 and removed = ref 0 and pinned = ref 0 and outputs = ref [] in
@@ -2360,7 +2368,7 @@ let new_forms =
 
 let test_new_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_new" "" in
   let c = Filename.concat t "c" in
   let created = ref 0 and failed = ref 0 and with_reference = ref 0 in
@@ -2511,7 +2519,7 @@ let check_no_deps name = not (List.exists (fun w -> let n = String.length w and 
 
 let test_check_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_check" "" in
   let c = Filename.concat t "c" in
   (* `march` on PATH is a script that records how it was called and runs the
@@ -2823,7 +2831,7 @@ let deps_env c =
 
 let test_deps_check_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_deps" "" in
   let f = make_fixtures t in
   let c = Filename.concat t "c" in
@@ -2956,7 +2964,7 @@ let compile_trees = with_march (fun _ -> compile_stand_in) compile_trees
 
 let test_run_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_run" "" in
   let c = Filename.concat t "c" in
   let wrapper =
@@ -3104,7 +3112,7 @@ let build_trees =
 
 let test_build_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_build_cmd" "" in
   let c = Filename.concat t "c" in
   let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
@@ -3239,7 +3247,7 @@ let test_trees =
 
 let test_test_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_test_cmd" "" in
   let c = Filename.concat t "c" in
   let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
@@ -3345,7 +3353,7 @@ let bench_trees =
 
 let test_bench_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_bench" "" in
   let c = Filename.concat t "c" in
   let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
@@ -3495,7 +3503,7 @@ let fix_env c = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Fi
 
 let test_fix_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_fix" "" in
   let c = Filename.concat t "c" in
   let inspect = "echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o \\( -type f -o -type l \\) -print | sort | while read -r f; do case $f in *.march) ls -l \"$f\" | cut -c1-10;; esac; echo \"== $f\"; cat \"$f\"; done; ls -A tmp" in
@@ -3557,7 +3565,7 @@ let query_trees =
 
 let test_query_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_query" "" in
   let c = Filename.concat t "c" in
   let inspect = "echo calls:; cat calls.log; find . -path ./bin -prune -o -print | sort; ls -A tmp; for f in p/.forge/dep-grants-*; do [ -f \"$f\" ] && cat \"$f\"; done" in
@@ -3701,7 +3709,7 @@ let outdated_trees t =
 
 let test_outdated_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_outdated" "" in
   let c = Filename.concat t "c" in
   List.iter (make_release t) releases;
@@ -3843,7 +3851,7 @@ let deps_trees t (main, tagged) =
    must reach each outcome. *)
 let compare_deps trees least =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_fdeps" "" in
   let c = Filename.concat t "c" in
   let commits = make_repositories t in
@@ -4003,7 +4011,7 @@ let install_trees =
 
 let test_install_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_install" "" in
   let c = Filename.concat t "c" in
   make_toolchains t;
@@ -4073,7 +4081,7 @@ let archive_trees t =
 
 let test_archives_agree () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_tools" "" in
   let c = Filename.concat t "c" in
   make_tools t;
@@ -4113,7 +4121,7 @@ let test_archives_agree () =
    does it, and that nothing runs when it refuses. *)
 let test_deps_check_everywhere_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_deps_all" "" in
   let f = make_fixtures t in
   let c = Filename.concat t "c" in
@@ -4161,7 +4169,7 @@ let test_deps_check_everywhere_agrees () =
   List.iter
     (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
     [ ("runs repaired a package", !repaired, 20); ("runs refused one", !refused, 15); ("runs went on to the compiler", !ran, 80) ];
-  (* Who does the check: the program, but for JavaScript, whose npm packages are installed in between. *)
+  (* Who does the check: the program. *)
   let fake = Filename.concat t "fake" in
   write fake "#!/bin/sh\nprintf 'got:'; while [ $# -gt 0 ]; do case \"$1\" in --check-deps|run|build|test|interactive|bench) printf ' %s' \"$1\";; esac; shift; done; echo\nexit 1\n";
   ignore (sh t "chmod +x fake");
@@ -4174,8 +4182,8 @@ let test_deps_check_everywhere_agrees () =
         forms)
     [ ("everything as locked", "true",
        [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("test", "--check-deps test"); ("interactive", "--check-deps interactive"); ("bench", "--check-deps bench");
-         ("build --target js", "build") ]);
-      ("C code", List.assoc "C code and a changed package" more, [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("build --target js", "build") ]) ];
+         ("build --target js", "--check-deps build") ]);
+      ("C code", List.assoc "C code and a changed package" more, [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("build --target js", "--check-deps build") ]) ];
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
 (* ── C code and Rust crates ───────────────────────────────────────────── *)
@@ -4210,7 +4218,7 @@ let ffi_trees t =
 
 let test_ffi_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_ffi" "" in
   let c = Filename.concat t "c" in
   let script name lines = Printf.sprintf "mkdir -p bin && printf '%%s\\n' '#!/bin/sh' %s > bin/%s && chmod +x bin/%s" (String.concat " " (List.map Filename.quote lines)) name name in
@@ -4254,7 +4262,7 @@ let test_ffi_agrees () =
    takes, and the program must get the plain form of the command. *)
 let test_handover () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march") in
+  let march_forge = forge_march_program () in
   let t = Filename.temp_dir "forge_march_handover" "" in
   make_world t;
   let home = "HOME=" ^ Filename.quote (Filename.concat t "home") in
@@ -4409,7 +4417,7 @@ let prepare_trees =
 
 let test_prepare_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_prepare" "" in
   let c = Filename.concat t "c" in
   let q = Filename.quote in
@@ -4468,7 +4476,7 @@ let task_trees =
   let installed ?rest ?tasks name = all [ tool ?rest ?tasks ("h/.march/archives/" ^ name) name; registry [ (name, git) ] ] in
   let cached name = "h/.march/cas/deps/" ^ name in
   let scroll = installed ~tasks:[ "serve" ] "scroll" in
-  let has ?(stdlib = true) tag = Printf.sprintf "mkdir -p mh/versions/%s/bin %s && cp bin/march mh/versions/%s/bin/march" tag (if stdlib then "mh/versions/" ^ tag ^ "/stdlib" else "") tag in
+  let has ?(stdlib = true) tag = Printf.sprintf "mkdir -p mh/versions/%s/bin %s && sed 's/\"march /\"march of %s /' bin/march > mh/versions/%s/bin/march && chmod +x mh/versions/%s/bin/march" tag (if stdlib then "mh/versions/" ^ tag ^ "/stdlib" else "") tag tag tag in
   let pin dir tag = check_file (dir ^ "/.march-version") (tag ^ "\n") in
   let page = "# Notes\n" in
   let go = [ "t.go"; "t.go a 'b c' --flag"; "t.none"; "u.go" ] in
@@ -4484,14 +4492,14 @@ let task_trees =
     ("a tool whose forge.toml is broken", "p", all [ installed "t"; check_file "h/.march/archives/t/forge.toml" "[package]\nname = \n" ], "", [ "t.go" ]); ("a list of tools that is broken", "p", all [ installed "t"; "echo '[t' > h/.march/archives/registry.toml" ], "", [ "t.go"; "doc" ]);
     ( "a tool with dependencies", "p",
       all [ installed ~rest:"[deps]\na = { path = \"../a\" }\nr = \"1.0.0\"\nflat = \"1.0.0\"\ngone = \"1.0.0\"\nmissing = { path = \"../missing\" }\nt = { path = \"../t\" }\n[deps.g]\ngit = \"u\"\nbranch = \"main\"\n" "t";
-            tool ~rest:"[deps]\nb = { path = \"../b\" }\nr = \"2.0.0\"\n" "h/.march/archives/a" "a"; tool ~rest:"[deps]\na = { path = \"../a\" }\n" "h/.march/archives/b" "b"; tool (cached "r/1.0.0") "r"; tool (cached "g/abc") "g"; check_file (cached "flat/1.0.0" ^ "/f.march") (good "F");
-            check_file "h/.march/archives/t/forge.lock" "[[package]]\nname = \"r\"\nversion = \"1.0.0\"\nsource = \"registry\"\n[[package]]\nname = \"g\"\nversion = \"abc\"\nsource = \"git\"\ncommit = \"abc\"\n" ], "", [ "t.go" ] );
+            tool ~rest:"[deps]\nb = { path = \"../b\" }\nr = \"2.0.0\"\nk = \"2.0.0\"\n" "h/.march/archives/a" "a"; tool ~rest:"[deps]\na = { path = \"../a\" }\n" "h/.march/archives/b" "b"; tool (cached "r/1.0.0") "r"; tool (cached "g/abc") "g"; tool (cached "k/1.0.0") "k"; tool (cached "k/2.0.0") "k"; check_file "h/.march/archives/a/forge.lock" "[[package]]\nname = \"k\"\nversion = \"2.0.0\"\nsource = \"registry:forge\"\n"; check_file (cached "flat/1.0.0" ^ "/f.march") (good "F");
+            check_file "h/.march/archives/t/forge.lock" "[[package]]\nname = \"r\"\nversion = \"1.0.0\"\nsource = \"registry:forge\"\n[[package]]\nname = \"g\"\nversion = \"abc\"\nsource = \"git\"\ncommit = \"abc\"\n" ], "", [ "t.go" ] );
     ("a tool whose dependency is broken", "p", all [ installed ~rest:"[deps]\na = { path = \"../a\" }\n" "t"; check_file "h/.march/archives/a/forge.toml" "[deps\n" ], "", [ "t.go" ]);
     ("march_doc here", "p", all [ tool ~tasks:[ "doc" ] "p/march_doc" "march_doc"; installed ~tasks:[ "doc" ] "march-doc" ], "", [ "doc"; "doc -o out --private --stdlib --try-it --site-base /x" ]); ("march_doc beside the project", "p", tool ~tasks:[ "doc" ] "march_doc" "march_doc", "", [ "doc" ]); ("march_doc in code/", "p", tool ~tasks:[ "doc" ] "h/code/march_doc" "march_doc", "", [ "doc" ]);
     ("march-doc installed", "p", installed ~tasks:[ "doc" ] "march-doc", "", [ "doc" ]); ("both names installed", "p", all [ tool ~tasks:[ "doc" ] "h/.march/archives/march_doc" "march_doc"; tool ~tasks:[ "doc" ] "h/.march/archives/march-doc" "march-doc"; registry [ ("march_doc", git); ("march-doc", git) ] ], "", [ "doc" ]);
     ("march-doc whose files are gone", "p", all [ tool ~tasks:[ "doc" ] "h/.march/archives/march_doc" "march_doc"; registry [ ("march_doc", git); ("march-doc", git) ] ], "", [ "doc" ]); ("march_doc that fails", "p", all [ tool ~tasks:[ "doc" ] "march_doc" "march_doc"; "echo FAIL > march_doc/forge/doc.march" ], "", [ "doc" ]);
     ("notebooks", "p", all [ scroll; check_file "p/n/a b.c.scrollmd" page; check_file "loose/x.scrollmd" page; check_file "p/n/plain" page; check_file "p/n/.hidden" page ], "",
-      [ "notebook 'n/a b.c.scrollmd'"; "notebook n/plain"; "notebook n/.hidden -o out.html"; "notebook gone.scrollmd"; "notebook --serve --no-open 'n/a b.c.scrollmd'"; "notebook serve --no-open --port 99 new.scrollmd"; "notebook --no-open"; "notebook serve n/plain"; "notebook serve --no-open ../loose/x.scrollmd"; "notebook serve --no-open ../loose/none/x.scrollmd" ]);
+      [ "notebook 'n/a b.c.scrollmd'"; "notebook n/plain"; "notebook n/.hidden"; "notebook n/.hidden -o out.html"; "notebook gone.scrollmd"; "notebook --serve --no-open 'n/a b.c.scrollmd'"; "notebook serve --no-open --port 99 new.scrollmd"; "notebook --no-open"; "notebook serve n/plain"; "notebook serve --no-open ../loose/x.scrollmd"; "notebook serve --no-open ../loose/none/x.scrollmd"; "notebook serve --no-open lib/../../loose/x.scrollmd" ]);
     ("notebooks with a toolchain", "p", all [ scroll; has "v1.0.0"; has ~stdlib:false "v2.0.0"; pin "p" "v1.0.0"; tool "q" "q"; pin "q" "v2.0.0"; check_file "p/a.scrollmd" page; check_file "q/a.scrollmd" page; check_file "r/a.scrollmd" page ], "", [ "notebook a.scrollmd"; "notebook serve --no-open a.scrollmd"; "notebook serve --no-open ../q/a.scrollmd"; "notebook serve --no-open ../r/a.scrollmd" ]);
     ("a notebook in a project with dependencies and C code", "p", all [ scroll; check_file "p/forge.toml" "[package]\nname = \"p\"\n[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n"; check_file "p/shim.c" "int x;\n"; tool "d" "d"; check_file "p/a.scrollmd" page ], "MARCH_GRANT=IO.Console", [ "notebook serve --no-open a.scrollmd"; "notebook a.scrollmd" ]);
     ("a notebook in a project whose crate does not build", "p", all [ scroll; check_file "p/forge.toml" "[package]\nname = \"p\"\n[[ffi.rust]]\ncrate = \"native\"\nlib = \"native\"\n"; check_file "p/a.scrollmd" page ], "", [ "notebook serve --no-open a.scrollmd" ]);
@@ -4500,7 +4508,7 @@ let task_trees =
 
 let test_tasks_agree () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_tasks" "" in
   let c = Filename.concat t "c" in
   let q = Filename.quote in
@@ -4565,15 +4573,16 @@ let whole_trees =
 let watch_session c ~env args changes =
   let p = Filename.concat c "p" in
   let log = Filename.concat c "watch.txt" in
+  let forge = resolve "MARCH_TEST_FORGE_BIN" in
   let fd = Unix.openfile log [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
   let pid =
     match Unix.fork () with
     | 0 ->
       ignore (Unix.setsid ()); Sys.set_signal Sys.sigint Sys.Signal_default; Unix.chdir p; Unix.dup2 fd Unix.stdout; Unix.dup2 fd Unix.stderr;
-      (try Unix.execv "/bin/sh" [| "sh"; "-c"; Printf.sprintf "exec env %s %s watch --interval 60 %s" env (Filename.quote (resolve "MARCH_TEST_FORGE_BIN")) args |] with _ -> Unix._exit 126)
+      (try Unix.execv "/bin/sh" [| "sh"; "-c"; Printf.sprintf "exec env %s %s watch --interval 60 %s" env (Filename.quote forge) args |] with _ -> Unix._exit 126)
     | pid -> pid in
   Unix.close fd;
-  let ends text = List.length (List.filter (fun l -> List.exists (fun mark -> Str.string_match (Str.regexp_string ("  " ^ mark)) l 0) [ "\xe2\x9c\x93"; "\xe2\x9c\x97"; "ran, grant" ] ) (String.split_on_char '\n' text)) in
+  let ends text = List.length (List.filter (fun l -> List.exists (fun mark -> Str.string_match (Str.regexp (".*  " ^ mark)) l 0) [ "\xe2\x9c\x93"; "\xe2\x9c\x97"; "ran, grant" ] ) (String.split_on_char '\n' text)) in
   let rec wait n left =
     if ends (read log) >= n then ()
     else if left = 0 then (Unix.kill (-pid) Sys.sigkill; ignore (Unix.waitpid [] pid); Alcotest.failf "forge watch %s: waited for run %d:\n%s" args n (read log))
@@ -4595,7 +4604,7 @@ let watch_session c ~env args changes =
 
 let test_whole_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_whole" "" in
   let c = Filename.concat t "c" in
   let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
@@ -4637,7 +4646,7 @@ let test_whole_agrees () =
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 let test_watch_interrupt () =
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_interrupt" "" in
   let c = Filename.concat t "c" in
   let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
@@ -4645,7 +4654,7 @@ let test_watch_interrupt () =
     (fun (args, tree) ->
       if sh t "rm -rf c; mkdir c" <> 0 || sh c "{ %s && %s; } > ../setup.txt 2>&1" whole_base tree <> 0 then Alcotest.fail "could not build the tree";
       (* The program says it runs, and then takes long. *)
-      ignore (sh c "sed -i 's/echo .\"ran/echo \"  ran/' bin/march");
+      if sh c "sed -i 's/echo \"ran/echo \"  ran/' bin/march && grep -q '  ran, grant' bin/march" <> 0 then Alcotest.fail "the stand-in has another text";
       let status, out = watch_session c ~env:("FORGE_MARCH_BIN=" ^ march_forge ^ " " ^ path) args [] in
       if status <> "ended by Ctrl-C" then Alcotest.failf "Ctrl-C while `forge watch %s` runs a program: %s\n%s" args status out)
     [ ("test", "echo '-- SLOW' > p/test/test_a.march"); ("run", "echo '-- SLOW' > p/lib/p.march") ];
@@ -4669,7 +4678,7 @@ let lint_trees =
 
 let test_lint_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
-  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let march_forge = Filename.quote (forge_march_program ()) in
   let t = Filename.temp_dir "forge_march_lint" "" in
   let c = Filename.concat t "c" in
   let march = march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] in
@@ -4698,9 +4707,87 @@ let test_lint_agrees () =
   List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge search` and `forge refactor` ──────────────────────────────── *)
+
+let real_march () = march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ]
+
+(* A compiler from before a command takes its name for a file. *)
+let old_march = march_script [ "echo \"march: $1: no such file\" >&2; exit 1" ]
+
+let search_trees =
+  let all = String.concat " && " in
+  let source name fn = Printf.sprintf "mod %s do\n  doc \"Stripes for %s.\"\n  fn %s(x : Int, s : String) : List(Int) do [x] end\n\n  fn uses_%s(x : Int) : List(Int) do %s(x, \"\") end\nend\n" name name fn fn fn in
+  let dep dir name fn = check_file (dir ^ "/lib/deep/" ^ String.lowercase_ascii name ^ ".march") (source name fn) in
+  let cached name = "h/.march/cas/deps/" ^ name in
+  let project =
+    all
+      [ check_file "p/forge.toml" "[package]\nname = \"p\"\n[deps]\na = { path = \"../a\" }\nr = \"1.0.0\"\nmissing = \"1.0.0\"\n[dev-deps]\ng = { git = \"u\", tag = \"v1\" }\n[test-deps]\nt = { path = \"../t\" }\n";
+        check_file "p/forge.lock" "[[package]]\nname = \"r\"\nversion = \"1.0.0\"\nsource = \"registry:forge\"\n[[package]]\nname = \"g\"\nversion = \"v1\"\nsource = \"git\"\ncommit = \"abc\"\n";
+        dep "a" "Aa" "zebra_path"; dep (cached "r/1.0.0") "Rr" "zebra_registry"; dep (cached "r/0.9.0") "Rr" "zebra_older"; dep (cached "g/abc") "Gg" "zebra_git"; dep "t" "Tt" "zebra_test"; check_file "p/lib/p.march" (source "P" "zebra_own") ] in
+  [ ("a project", "p", project,
+      [ "$F search zebra; $F search zebra --limit 2; $F search zebra --json; $F search; $F search --json; $F search --type '(Int, String) -> List(Int)' --limit 3; $F search --doc Stripes --plain"; "$F search --callers Rr.zebra_registry; $F search --callers zebra_path --json; $F search --callers nobody"; "$F search --type '((' "; "$F search zebra_registry; rm -rf ../h/.march/cas/deps/r; $F search zebra_registry";
+        "$F search zebra_new; sed -i 's/zebra_path/zebra_new/' ../a/lib/deep/aa.march; $F search zebra_new; $F search zebra_new --rebuild" ]);
+    ("no project", "o", "mkdir o", [ "$F search monotonic_ns" ]); ("a project with an unknown key", "p", all [ project; "sed -i '2a colour = 1' p/forge.toml" ], [ "$F search zebra_git" ]); ("a project that cannot be read", "p", check_file "p/forge.toml" "[package\n", [ "$F search monotonic_ns" ]) ]
+
+let refactor_trees =
+  let all = String.concat " && " in
+  let source = "mod P do\n  type Shape = Circle(Int) | Square(Int)\n\n  fn area(s : Shape) : Int do\n    match s do\n      Circle(r) -> scale(r, 3)\n      Square(w) -> scale(w, w)\n    end\n  end\n\n  fn scale(a : Int, b : Int) : Int do a * b end\n\n  fn badName(a : Int) : Int do scale(a, 2) end\nend\n" in
+  let other = "mod Q do\n  fn twice(a : Int) : Int do P.scale(a, 2) + P.badName(a) end\nend\n" in
+  let tree = all [ check_file "p/forge.toml" "[package]\nname = \"p\"\n"; check_file "p/lib/p.march" source; check_file "p/lib/deep/q.march" other; check_file "p/test/it's a_test.march" "mod T do\n  test \"t\" do assert P.scale(1, 2) == 2 end\nend\n"; check_file "p/lib/broken.march" "mod B do\n  fn (scale\nend\n"; check_file "p/.march/hidden.march" source ] in
+  let twice form = [ form ^ " --dry-run"; form ] in
+  [ ("a project", "p", tree,
+      List.concat_map twice [ "rename scale grow"; "move badName lib/deep/q.march"; "bundle scale --record Pair" ]
+      @ [ "rename Circle Disc --kind ctor"; "rename a b --kind var"; "rename 'sc\\(.*\\)' 'x\\1' --pattern"; "replace 'scale($a, $b)' 'scale($b, $a)'"; "fix"; "bundle scale"; "rename nothing here"; "rename '\\(' x --pattern"; "rename scale 'not a name'"; "rename scale grow --kind nonsense"; "move gone lib/deep/q.march"; "move badName lib/new.march"; "move badName /nowhere/x.march"; "replace '((' x"; "bundle gone"; "bundle badName" ]);
+    ("from a subdirectory", "p/lib", tree, [ "rename scale grow"; "move badName lib/deep/q.march" ]); ("an unknown key", "p", all [ tree; "echo 'colour = 1' >> p/forge.toml" ], [ "fix" ]); ("no project", "o", "mkdir o", [ "fix" ]); ("a manifest that is broken", "p", check_file "p/forge.toml" "[package\n", [ "fix" ]) ]
+
+let test_search_and_refactor_agree () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_search" "" in
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let path = Printf.sprintf "F=%s HOME=%s MARCH_STDLIB=%s PATH=%s:\"$PATH\"" forge (q (Filename.concat c "h")) (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (Filename.concat c "bin")) in
+  let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
+  let seen = List.map (fun w -> (w, ref 0)) [ "zebra_registry"; "zebra_git"; "zebra_test"; "no results found"; "would change"; "changed "; "skipped "; "no matches found" ] in
+  let compare_on ~old name dir tree form command inspect =
+    let outcome ?(march = real_march ()) bin =
+      let status, out, err, left = fresh_outcome t ~setup:("mkdir -p h && " ^ march ^ " && " ^ tree) ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) command in
+      (status, out, err, left) in
+    let ((_, out, _, _) as ocaml) = outcome "off" in
+    let where = Printf.sprintf "%s, `%s`" name form in
+    check_same_outcome where ocaml (outcome march_forge);
+    if old then check_same_outcome (where ^ ", with an old compiler") ocaml (outcome ~march:old_march march_forge);
+    (* The declaration stays where it is when its new place cannot be written. *)
+    let _, _, _, left = ocaml in
+    if form = "move badName /nowhere/x.march" && not (has "fn badName" left) then Alcotest.failf "%s: the declaration is lost" where;
+    if has "zebra_older" out || has "zebra_own" out then Alcotest.failf "%s found what is not a dependency: %s" where out;
+    List.iter (fun (w, n) -> if has w out then incr n) seen in
+  List.iteri
+    (fun i (name, dir, tree, forms) ->
+      List.iteri (fun j form -> compare_on ~old:(i = 0 && j = 0) name dir tree form ("sh -c " ^ q form) "find . -name 'search-index.json*' | sort") forms)
+    search_trees;
+  List.iter
+    (fun (name, dir, tree, forms) ->
+      List.iter
+        (fun form -> compare_on ~old:(form = "move badName lib/deep/q.march" || form = "rename scale grow") name dir tree form (forge ^ " refactor " ^ form) "find . -name '*.march' | sort | while read -r f; do echo \"== $f\"; cat \"$f\"; done")
+        forms)
+    refactor_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
+(* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
+   rules run four shards at once: one after another the cases take most of an
+   hour on a CI machine. *)
+let shard cases =
+  match Option.map (String.split_on_char '/') (Sys.getenv_opt "MARCH_TEST_SHARD") with
+  | None | Some [ "" ] -> ("forge_march", cases)
+  | Some [ k; n ] ->
+    let k = int_of_string k and n = int_of_string n in
+    (Printf.sprintf "forge_march_%d_of_%d" k n, List.filteri (fun i _ -> i mod n = k) cases)
+  | Some _ -> failwith "MARCH_TEST_SHARD is not K/N"
+
 let () =
-  Alcotest.run "forge_march"
-    [ ( "port",
+  let name, cases = shard
         [ Alcotest.test_case "the transcript covers every kind of graph" `Quick test_transcript_has_content;
           Alcotest.test_case "forge in March agrees with forge in OCaml" `Slow test_port_agrees;
           Alcotest.test_case "the two forge programs print the same on the same projects" `Slow test_programs_agree;
@@ -4732,4 +4819,6 @@ let () =
           Alcotest.test_case "a tool's tasks, forge doc and forge notebook run the same from both" `Slow test_tasks_agree;
           Alcotest.test_case "compiled runs, release tag and watch do the same from both" `Slow test_whole_agrees;
           Alcotest.test_case "Ctrl-C ends forge watch while a program runs" `Slow test_watch_interrupt;
-          Alcotest.test_case "forge lint reports the same from both" `Slow test_lint_agrees ] ) ]
+          Alcotest.test_case "forge lint reports the same from both" `Slow test_lint_agrees;
+          Alcotest.test_case "forge search and forge refactor do the same from both" `Slow test_search_and_refactor_agree ] in
+  Alcotest.run name [ ("port", cases) ]
