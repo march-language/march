@@ -4272,8 +4272,8 @@ let test_deps_check_everywhere_agrees () =
         forms)
     [ ("everything as locked", "true",
        [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("test", "--check-deps test"); ("interactive", "--check-deps interactive"); ("bench", "--check-deps bench");
-         ("build --target js", "build") ]);
-      ("C code", List.assoc "C code and a changed package" more, [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("build --target js", "build") ]) ];
+         ("build --target js", "--check-deps build") ]);
+      ("C code", List.assoc "C code and a changed package" more, [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("build --target js", "--check-deps build") ]) ];
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
 (* ── C code and Rust crates ───────────────────────────────────────────── *)
@@ -4661,6 +4661,7 @@ let whole_trees =
 (* Start `forge watch`, make the changes, one after each time it is done, and
    press Ctrl-C.  Gives its status and what it printed. *)
 let watch_session c ~env args changes =
+  let forge = resolve "MARCH_TEST_FORGE_BIN" in
   let p = Filename.concat c "p" in
   let log = Filename.concat c "watch.txt" in
   let fd = Unix.openfile log [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
@@ -4668,7 +4669,7 @@ let watch_session c ~env args changes =
     match Unix.fork () with
     | 0 ->
       ignore (Unix.setsid ()); Sys.set_signal Sys.sigint Sys.Signal_default; Unix.chdir p; Unix.dup2 fd Unix.stdout; Unix.dup2 fd Unix.stderr;
-      (try Unix.execv "/bin/sh" [| "sh"; "-c"; Printf.sprintf "exec env %s %s watch --interval 60 %s" env (Filename.quote (resolve "MARCH_TEST_FORGE_BIN")) args |] with _ -> Unix._exit 126)
+      (try Unix.execv "/bin/sh" [| "sh"; "-c"; Printf.sprintf "exec env %s %s watch --interval 60 %s" env (Filename.quote forge) args |] with _ -> Unix._exit 126)
     | pid -> pid in
   Unix.close fd;
   let ends text = List.length (List.filter (fun l -> List.exists (fun mark -> Str.string_match (Str.regexp_string ("  " ^ mark)) l 0) [ "\xe2\x9c\x93"; "\xe2\x9c\x97"; "ran, grant" ] ) (String.split_on_char '\n' text)) in
