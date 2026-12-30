@@ -2,8 +2,8 @@
 -- runtime read at most 64 KiB of stdout, then 16 KiB of stderr: a child that
 -- printed more waited for room in the pipe, and the program waited for the
 -- child, for good.  It also read stdout to its end first, so a child that filled
--- stderr before it closed stdout had the same end.  Compiled only: the
--- interpreter passes the child's stderr through instead of capturing it.
+-- stderr before it closed stdout had the same end.  The interpreter let the
+-- child's stderr through and gave "" for it.
 -- specs/progress/2026-12-30-process-run-large-output.md
 mod ProcessRunLargeOutput do
   needs IO.Console

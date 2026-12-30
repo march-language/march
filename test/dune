@@ -11186,7 +11186,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/live_process_registry.expected interp_live_process_registry.out)))
 
-; ── Process.run with more output than a pipe holds (compiled only) ──
+; ── Process.run with more output than a pipe holds, on both backends ──
 ; specs/progress/2026-12-30-process-run-large-output.md
 (rule
  (targets native_process_run_large_output native_process_run_large_output.out)
@@ -11204,6 +11204,19 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/process_run_large_output.expected native_process_run_large_output.out)))
+
+(rule
+ (targets interp_process_run_large_output.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file native/process_run_large_output.march)
+       (source_tree ../stdlib))
+ (action
+  (with-stdout-to interp_process_run_large_output.out
+   (run %{exe:../bin/main.exe} native/process_run_large_output.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/process_run_large_output.expected interp_process_run_large_output.out)))
 
 ; ── Process spawning via posix_spawnp: an unexecutable command is an Err on
 ; ── both backends; capture, stdin, cwd/env and signal state are unchanged ──

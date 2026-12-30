@@ -371,6 +371,8 @@ git log is authoritative for exact commits.
 - **`Process.run` no longer hangs on a command that prints a lot.** In a compiled program, a command that printed
   more than about 64 KB made both processes wait for each other for good, and up to that size stderr was cut off
   at 16 KB. `Process.run_stream` had the same problem, and overflowed the stack at about 30,000 lines.
+- **`Process.run` captures stderr in an interpreted program too.** `Process.stderr` gave `""` there, and what the
+  command wrote appeared on the program's own stderr.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
