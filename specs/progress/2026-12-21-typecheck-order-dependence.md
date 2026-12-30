@@ -1,4 +1,12 @@
-# `[P2]` A library module's call into the entry module is not checked against its definition (2026-12-21)
+# A library module's call into the entry module was not checked against its definition (2026-12-21)
+
+**Fixed 2026-12-30** by the early-use check
+(`specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md`): a call to
+`Entry.f` from a library module is remembered and compared with `f`'s definition when the
+entry is checked. `entry_referenced` is refused at the call. `module_cycle` was refused
+already; its error is now at the wrong call instead of at the definition of `inc`.
+
+The original entry:
 
 Found by the E2 audit, `specs/plans/audits/2026-12-21-typecheck-order-audit.md` (root cause 4).
 Root causes 1–3 of that audit were fixed by A9
