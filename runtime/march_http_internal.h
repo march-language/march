@@ -208,7 +208,10 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
  * call); resp->scratch_used carries forward so iovecs from multiple pipelined
  * responses share the TLS scratch buffer without overlap.
  * Use the batch pattern: init bresp once, call clear_no_free + this per req,
- * accumulate iovecs into batch_iov[], then writev the entire batch at once. */
+ * accumulate iovecs into batch_iov[], then writev the entire batch at once.
+ * alt_svc: an Alt-Svc value to send unless [headers] has one of its own (a
+ * string that lives as long as the process), or NULL. */
 void march_populate_response_ka(march_response_t *resp,
                                  int64_t status, void *headers,
-                                 void *body, int keep_alive, int head_only);
+                                 void *body, int keep_alive, int head_only,
+                                 const char *alt_svc);

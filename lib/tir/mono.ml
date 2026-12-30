@@ -194,8 +194,15 @@ let rec default_residual_tvars : Tir.ty -> Tir.ty = function
   | Tir.TPtr t         -> Tir.TPtr (default_residual_tvars t)
   | t                  -> t
 
-let default_residual_in_subst (s : ty_subst) : ty_subst =
-  List.map (fun (n, t) -> (n, default_residual_tvars t)) s
+(** [records]: the variables that stand for a record ([record_tvars]).  One of
+    those is not dangling when its own type is a variable: it is a record whose
+    fields are known only at run time, so it stays erased.  Called a [String],
+    it would be released as one, leaking the fields it holds. *)
+let default_residual_in_subst ?(records = []) (s : ty_subst) : ty_subst =
+  List.map (fun (n, t) ->
+      match t with
+      | Tir.TVar _ when List.mem n records -> (n, Tir.TVar "_")
+      | _ -> (n, default_residual_tvars t)) s
 
 let subst_var (s : ty_subst) (v : Tir.var) : Tir.var =
   { v with Tir.v_ty = subst_ty s v.Tir.v_ty }
@@ -813,6 +820,43 @@ let fn_find (fn_table : (string, Tir.fn_def) Hashtbl.t) (name : string)
 
 let fn_mem (fn_table : (string, Tir.fn_def) Hashtbl.t) (name : string) : bool =
   Hashtbl.mem fn_table name || (pruned_lookup name; false)
+
+(** [record_tvars]'s answers so far, by function; cleared by [monomorphize]. *)
+let record_tvars_memo : (string, string list) Hashtbl.t = Hashtbl.create 64
+
+(** The type variables of [fn] that stand for a record: a value of that type
+    has a field read by name or updated, here or in a function it is passed
+    to.  Recursion is cut by answering "none so far", so a cycle of functions
+    is judged by the uses outside the call that closes it. *)
+let rec record_tvars (fn_table : (string, Tir.fn_def) Hashtbl.t)
+    (fn : Tir.fn_def) : string list =
+  match Hashtbl.find_opt record_tvars_memo fn.Tir.fn_name with
+  | Some ns -> ns
+  | None ->
+    Hashtbl.replace record_tvars_memo fn.Tir.fn_name [];
+    let add acc = function
+      | Tir.AVar { Tir.v_ty = Tir.TVar n; _ } when n <> "_" -> SSet.add n acc
+      | _ -> acc in
+    let uses acc = function
+      | Tir.EField (a, name) when not (Tir_names.is_fv_field name) -> add acc a
+      | Tir.EUpdate (a, _) -> add acc a
+      | Tir.EApp (f, args) ->
+        (match Hashtbl.find_opt fn_table f.Tir.v_name with
+         | None -> acc
+         | Some callee ->
+           (match record_tvars fn_table callee with
+            | [] -> acc
+            | ns ->
+              let rec go acc (ps : Tir.var list) args = match ps, args with
+                | { Tir.v_ty = Tir.TVar n; _ } :: ps, a :: args ->
+                  go (if List.mem n ns then add acc a else acc) ps args
+                | _ :: ps, _ :: args -> go acc ps args
+                | _ -> acc in
+              go acc callee.Tir.fn_params args))
+      | _ -> acc in
+    let ns = SSet.elements (Policy_dce.fold_expr uses SSet.empty fn.Tir.fn_body) in
+    Hashtbl.replace record_tvars_memo fn.Tir.fn_name ns;
+    ns
 
 (** Ensure any function referenced as a value (atom) is enqueued for emission. *)
 let ensure_atom_fns fn_table done_set worklist atoms =
@@ -1518,7 +1562,8 @@ let rec rewrite_calls
           would otherwise mint a DISTINCT `$V_<n>` variant per call site — the
           bare-`None` link failure and the 512-specialization mono-limit blowup
           (each dangling id counts as a new specialization of the same fn). *)
-       let subst = default_residual_in_subst (build_subst orig_fn arg_tys) in
+       let subst = default_residual_in_subst
+           ~records:(record_tvars fn_table orig_fn) (build_subst orig_fn arg_tys) in
        let ret_extra = ret_only_subst ~orig_fn ~f_var subst in
        let subst = subst @ ret_extra in
        let self_spec =
@@ -1913,6 +1958,7 @@ let refine_field_types (body : Tir.expr) : Tir.expr =
 let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0)
     ?(context_types = []) (m : Tir.tir_module) : Tir.tir_module =
   pruned_names := pruned;
+  Hashtbl.reset record_tvars_memo;
   tripwire_caller := "<seed>";
   (* Fresh collision-dispatch state per compilation (REPL / test driver reuse
      the process); populated by [try_collision_dispatch] during rewrite. *)

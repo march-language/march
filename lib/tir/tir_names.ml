@@ -1097,6 +1097,27 @@ let is_drop_fn (name : string) : bool =
   String.length name >= String.length p
   && String.sub name 0 (String.length p) = p
 
+(** Name prefix of the in-place record updates [Drop] synthesizes:
+    [__upd$<record>$$<field>$<field>(base, value, value)].  It takes over
+    [base] and the values and answers the updated record: [base]'s own cell
+    when that was its last reference, a copy otherwise. *)
+let update_fn_prefix = "__upd$"
+
+let is_update_fn (name : string) : bool =
+  String.starts_with ~prefix:update_fn_prefix name
+
+(** The [base] parameter of an update function.  Reserved so that the
+    allocation contracts can tell the copy it makes of a SHARED base from an
+    update written in the program: like the fresh cell of an [EReuse], the
+    copy is the fallback, not the cost of the update. *)
+let update_base_prefix = "$updbase"
+
+(** Two operations the LLVM backend emits inline, and that only an update
+    function contains: [is the count of this record 1?], and [store this value
+    in the field of this name]. *)
+let rc_unique_op = "__rc_is_unique"
+let record_store_op = "__record_store"
+
 (** The function a `~dl"..."` literal was moved to by the desugarer
     ([Desugar.dl_literal_call], which writes the same prefix): private, no
     parameters, its body `Datalog.of_string_exn` of a literal text.  Its

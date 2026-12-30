@@ -936,34 +936,79 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
     in
     emit_chain branches branch_lbls
   end else if is_string_case then begin
-    (* String pattern matching: emit if-else chain with march_string_eq.
-       Each arm's literal is an immortal per-site string
-       ([intern_string_site]), not a fresh [march_string_lit]: the pattern
-       literal is not a TIR value, so no Perceus op ever releases it, and a
-       fresh rc=1 cell leaked once per comparison (every arm tried, on every
-       evaluation).  march_string_eq borrows both operands. *)
-    let rec emit_chain brs lbls =
-      match brs, lbls with
-      | [], [] -> Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" default_lbl)
-      | br :: rest_brs, lbl :: rest_lbls ->
-        let next_lbl = Llvm_ctx.fresh_block ctx "str_next" in
-        let s = String.sub br.Tir.br_tag 1 (String.length br.Tir.br_tag - 2) in
+    (* A switch on the byte length, then a compare with each literal of that
+       length, in arm order.  A literal is a pattern, not a TIR value: short
+       ones are compared as integer constants, so an arm costs no call and
+       needs no string of its own.  Only the native runtime keeps a string's
+       bytes in its cell; the WASM one's cell points at them (with the length
+       at the same offset), so there every compare is a runtime call. *)
+    let lits = List.map2 (fun br lbl ->
+        (String.sub br.Tir.br_tag 1 (String.length br.Tir.br_tag - 2), lbl))
+        branches branch_lbls in
+    let lengths = List.sort_uniq compare (List.map (fun (s, _) -> String.length s) lits) in
+    let groups = List.map (fun n -> (n, Llvm_ctx.fresh_block ctx "str_len")) lengths in
+    let p = Llvm_ctx.coerce ctx scrut_ty scrut_val "ptr" in
+    let field off =
+      let r = Llvm_ctx.fresh ctx "sp" in
+      Llvm_ctx.emit ctx (Printf.sprintf "%s = getelementptr i8, ptr %s, i64 %d" r p off);
+      r in
+    let len_p = field 16 in
+    let len = Llvm_ctx.fresh ctx "slen" in
+    Llvm_ctx.emit ctx (Printf.sprintf "%s = load i64, ptr %s, align 8" len len_p);
+    Llvm_ctx.emit_term ctx (Printf.sprintf "switch i64 %s, label %%%s [ %s ]" len default_lbl
+        (String.concat " " (List.map (fun (n, l) ->
+             Printf.sprintf "i64 %d, label %%%s" n l) groups)));
+    (* i1: the string, already known to be as long as [s], is [s]. *)
+    let equals s =
+      let n = String.length s in
+      if n > 32 || not ctx.Llvm_ctx.native_rt then begin
         let (gname, cell) = Llvm_ctx.intern_string_site ctx s in
         let slit = Llvm_ctx.fresh ctx "sl" in
         Llvm_ctx.emit ctx (Printf.sprintf
                     "%s = call ptr @march_string_lit_static(ptr %s, i64 %d, ptr %s)"
-                    slit gname (String.length s) cell);
+                    slit gname n cell);
         let eq = Llvm_ctx.fresh ctx "seq" in
         Llvm_ctx.emit ctx (Printf.sprintf "%s = call i64 @march_string_eq(ptr %s, ptr %s)"
-                    eq scrut_val slit);
+                    eq p slit);
         let cmp = Llvm_ctx.fresh ctx "cmp" in
         Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp ne i64 %s, 0" cmp eq);
-        Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s" cmp lbl next_lbl);
-        Llvm_ctx.emit_label ctx next_lbl;
-        emit_chain rest_brs rest_lbls
-      | _ -> ()
-    in
-    emit_chain branches branch_lbls
+        cmp
+      end else begin
+        (* Every target is little-endian. *)
+        let rec go off acc =
+          let left = n - off in
+          if left = 0 then acc
+          else begin
+            let (w, bits, const) =
+              if left >= 8 then (8, "i64", Int64.to_string (String.get_int64_le s off))
+              else if left >= 4 then (4, "i32", Int32.to_string (String.get_int32_le s off))
+              else if left >= 2 then (2, "i16", string_of_int (String.get_int16_le s off))
+              else (1, "i8", string_of_int (String.get_int8 s off)) in
+            let q = field (24 + off) in
+            let v = Llvm_ctx.fresh ctx "sw" in
+            Llvm_ctx.emit ctx (Printf.sprintf "%s = load %s, ptr %s, align 1" v bits q);
+            let c = Llvm_ctx.fresh ctx "cmp" in
+            Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp eq %s %s, %s" c bits v const);
+            let acc = match acc with
+              | None -> c
+              | Some a ->
+                let b = Llvm_ctx.fresh ctx "cmp" in
+                Llvm_ctx.emit ctx (Printf.sprintf "%s = and i1 %s, %s" b a c);
+                b in
+            go (off + w) (Some acc)
+          end in
+        Option.value (go 0 None) ~default:"true"
+      end in
+    List.iter (fun (n, group_lbl) ->
+        Llvm_ctx.emit_label ctx group_lbl;
+        List.iter (fun (s, lbl) ->
+            let next_lbl = Llvm_ctx.fresh_block ctx "str_next" in
+            let cmp = equals s in
+            Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s" cmp lbl next_lbl);
+            Llvm_ctx.emit_label ctx next_lbl)
+          (List.filter (fun (s, _) -> String.length s = n) lits);
+        Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" default_lbl))
+      groups
   end else begin
     (* Detect boolean case: all branch tags are "true"/"false" — emit br i1 *)
     let is_bool_tag t = t = "true" || t = "True" || t = "false" || t = "False" in

@@ -15,9 +15,15 @@ descriptor): `specs/progress/2026-12-27-conn-metadata-on-handle.md`.
 
 Slice 6 (HTTP/3) has begun: `specs/plans/2026-12-28-quic-slice6-http3.md`. Its first part, the protocol
 engine, is done: `specs/progress/2026-12-28-h3-connection-engine.md`. So is the second, `HttpServer.http3()`:
-`specs/progress/2026-12-28-http3-hosting.md`. Left: Alt-Svc, the HTTP/2 end-to-end suite over HTTP/3, h3spec, and a
-browser on a public host.
+`specs/progress/2026-12-28-http3-hosting.md`. And the third, except for its last check, a browser on a public host
+(forgepm, later): `specs/progress/2026-12-28-http3-alt-svc.md`.
 
-HTTP/3 is QUIC's first use (owner, 2026-12-27), so slice 6 comes before slice 4.
+HTTP/3 is QUIC's first use (owner, 2026-12-27), so slice 6 came before slice 4 (several threads for a port, and larger
+batches for the kernel), which is done for HTTP/3: `specs/progress/2026-12-29-quic-shards-and-speed.md`.
+
+Left:
+
+- the browser on a public host, which ends slice 6;
+- more than one shard for `Quic`: its server has one driver, so one core does all its transport work.
 
 Done when slices 1 to 6 of the plan have landed. Slice 7 is Bastion's.

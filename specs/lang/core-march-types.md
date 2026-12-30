@@ -203,6 +203,7 @@ type constraint_ =
   | CInterface of string * ty   -- t must implement the named interface (via env.impls)
   | CADTBound of string * ty    -- t must be a constructor of the named ADT (bounded type params, §2.1b)
   | CTNatBound of ty            -- t must be a type-level Nat (bounded type params, §2.1b)
+  | CField of ty * string * ty  -- a record with this field at this type, whatever else it has (T-Update, P-Record)
 ```
 
 and the scheme type (`typecheck.ml:139–141`): `Poly of int list * constraint_
@@ -1079,11 +1080,12 @@ that already existed; see the rule itself, just above the note after
              one field per (name, sub-pattern) pair)
            ──────────────────────────────────────────────────────────────
            Γ ⊢ PatRecord [(f₁,p₁)…(fₖ,pₖ)] : TRecord (sort [(f₁,τ₁)…(fₖ,τₖ)]) ⊣ Γ, Γ₁, …, Γₖ
-           -- fallback when `expected` doesn't resolve to a record at all
-           --   (e.g. an unannotated `let` pattern, or a bare record pattern
-           --   used directly as a function parameter — that grammar position
-           --   has no annotation slot, so the parameter's type has no source
-           --   but the pattern itself): the ORIGINAL rule, unchanged.  The
+           -- when `expected` is an unbound TVar (an unannotated parameter,
+           --   a bare record pattern used as one, or an erased record), the
+           --   pattern raises `CField(τ, fᵢ, τᵢ)` for each field, as
+           --   (T-Update) does, and has type τ: the field list stays open
+           -- fallback when there is no `expected` at all: the ORIGINAL rule,
+           --   unchanged.  The
            --   pattern's type is a FRESH, CLOSED `TRecord` built purely from
            --   the fields the pattern mentions, sorted by name (same
            --   sort-by-name convention as T-Record's literal typing, §2).
@@ -1167,18 +1169,12 @@ type-annotated bindings (a `let`'s type ascription, or two annotated function
 parameters matched together in one `match`) where one element is destructured
 by a partial record pattern.
 
-Two positions still hit the "expected unknown" fallback, and so remain
-closed to exactly the fields the pattern names, because neither has an
-independent expected type to give the pattern: a `let` pattern (the binding
-IS what establishes the type, so no typed context precedes it to drive from) and a
-bare pattern used directly as a function parameter (that grammar position,
-`fn_param: p = pattern { FPPat p }`, parser.mly, has no annotation slot, so
-the desugared match's scrutinee, `EVar __argN`, has only a fresh
-unconstrained type variable into (P-Record) as `expected`, which
-`expand_record` cannot resolve to anything). The latter is why the
-motivating `fn area({ w, h })`-shaped case only reopens when the record
-parameter is instead given a name and an annotation, and destructured by an
-explicit `match` in the body: `fn f(r : {w:Int, h:Int}) do match r do {w:w} -> w end end`.
+A bare pattern used directly as a function parameter (`fn_param: p = pattern
+{ FPPat p }`, parser.mly) has no annotation slot, so the desugared match's
+scrutinee, `EVar __argN`, gives (P-Record) a fresh type variable as `expected`.
+Since 2026-12-28 the pattern then raises `CField` constraints on it, so
+`fn area({ w: w, h: h })` takes any record with those two fields. Before, the
+pattern was closed there.
 
 `instantiate_ctor` (typecheck.ml:2387) is called from BOTH T-Con (§2, expression
 side) and P-Con (pattern side): the same fresh-vars-per-type-param instantiation
@@ -1284,12 +1280,21 @@ sides go through `instantiate_ctor` against the same `ctor_info`.
            --   (the `TVar _` branch just below, next bullet) — e.g. a base
            --   produced by a fully polymorphic stdlib builtin like
            --   `record_from_list`.
-           -- τ_b is an unbound TVar (erased base, expand_record returns
-           --   None) ⇒ NOT an error here: builds a PARTIAL TRecord constraint
-           --   out of the update list's OWN field names and unifies τ_b
-           --   against it, deferring the "does this field actually exist"
-           --   question to runtime (see core-march.md §4.2.1 for the
-           --   interpreter/compiled convergence on that runtime check)        typecheck.ml:3883–3891
+           -- τ_b is an unbound TVar (a parameter, or an erased base;
+           --   expand_record returns None) ⇒ NOT an error here: raises
+           --   `CField(τ_b, gᵢ, υᵢ)` for each update and leaves τ_b a
+           --   variable ([need_field], typecheck_unify.ml).  The constraints
+           --   wait in `env.pending_fields`.  [settle_fields] checks one as
+           --   soon as its record is known (an absent field or another type
+           --   is an error at the use that raised it), generalization puts
+           --   the rest into the scheme, and each instantiation raises them
+           --   on the caller's type.  While τ_b stays a variable, (T-Field)
+           --   on `gᵢ` gives υᵢ instead of a fresh variable.  A base that is
+           --   never known (`record_from_list`) leaves "does this field
+           --   actually exist" to runtime (core-march.md §4.2.1).
+           --   Until 2026-12-28 this arm unified τ_b with the CLOSED record
+           --   `{g₁:υ₁…}`: wrong for an erased base, whose other fields
+           --   compiled code then dropped or read by the wrong offset.
            -- τ_b resolves to neither a TRecord-like type nor a TVar (some
            --   other concrete non-record type) ⇒ "I can only use `{ … with
            --   … }` on a record, but this expression has type `<τ_b>`."       typecheck.ml:3892–3897
@@ -5062,9 +5067,9 @@ typechecker that this document exists to pin down, not bugs:
    (typecheck.ml:2679), so two `TRecord`s are compared fieldwise by plain list
    equality (`unify`'s `TRecord` case, typecheck.ml:2125–2137) rather than a
    set/row comparison: `{ y: 2, x: 1 }` and `{ x: 1, y: 2 }` are the identical
-   type. There is no row-polymorphism: a record's exact field set must be known
-   (or the base type is an unconstrained `TVar`, in which case field checks are
-   deferred entirely (the `EField`/`ERecordUpdate` `TVar` branches, §2 above).
+   type. There are no row variables: a record type lists its exact field set.
+   When a base's type is still a `TVar`, an update or a pattern raises `CField`
+   constraints on it (§2 above), and a bare `EField` read is not checked.
 6. **`ERecordUpdate` rejects an absent field STATICALLY, for a concrete base
    type**: this is the type-side part of `core-march.md` §4.2.1's
    interpreter/compiled divergence adjudication. The runtime "no field ... in

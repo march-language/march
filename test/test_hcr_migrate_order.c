@@ -67,6 +67,7 @@ static int g_pass = 0, g_fail = 0;
 static _Atomic int g_gate_open;
 static _Atomic long g_gate_entered;   /* handlers that reached the gate's wait */
 static _Atomic uint32_t g_probe_epoch;
+static _Atomic long g_holds_taken;    /* MSG_HOLDs handled */
 static void *g_child;
 static void *new_actor_fwd(uint32_t slot);
 static void send_fwd(void *actor, void *msg);
@@ -90,7 +91,7 @@ static int control_msg(void *msg) {
         while (!atomic_load(&g_gate_open)) march_sched_yield();
         return 1;
     }
-    if (msg == MSG_HOLD)    { march_epoch_hold();    return 1; }
+    if (msg == MSG_HOLD)    { march_epoch_hold(); atomic_fetch_add(&g_holds_taken, 1); return 1; }
     if (msg == MSG_RELEASE) { march_epoch_release(); return 1; }
     if (msg == MSG_NESTED)  { (void)march_actor_recv(); return 1; }
     if (msg == MSG_SPAWN)   {
@@ -176,6 +177,16 @@ static void gate(void *actor) {
     send(actor, MSG_GATE);
     long end = now_ms() + 5000;
     while (atomic_load(&g_gate_entered) == before && now_ms() < end) march_sched_yield();
+}
+/* Take a hold in [actor], and only return once it HAS it, as gate() does.
+ * After a fixed 20 ms, a busy macOS runner had not run the actor yet: the
+ * activation's soft deadline then advanced it before the hold (CI job
+ * 162179493474, four failures in test_held_proc_defers_marker). */
+static void hold(void *actor) {
+    long before = atomic_load(&g_holds_taken);
+    send(actor, MSG_HOLD);
+    long end = now_ms() + 5000;
+    while (atomic_load(&g_holds_taken) == before && now_ms() < end) march_sched_yield();
 }
 static void *new_actor_fwd(uint32_t slot) { return new_actor(slot); }
 static void send_fwd(void *actor, void *msg) { send(actor, msg); }
@@ -431,8 +442,7 @@ static void test_held_proc_defers_marker(void) {
     atomic_store(&g_gate_open, 1);
     march_hcr_counters c0; march_hcr_counters_get(&c0);
     void *a = new_actor(SLOT_HOLD);
-    send(a, MSG_HOLD);                        /* the actor takes a hold */
-    sleep_ms(20);
+    hold(a);                            /* the actor takes a hold */
     uint32_t old_e = march_epoch_current();
     CHECK(activate_ex(SLOT_HOLD, (void *)v2_dispatch, migrate_v1_v2, 1,
                       NULL, 30, 0) > 0, "message-type-changing activation published");
@@ -443,12 +453,14 @@ static void test_held_proc_defers_marker(void) {
     sleep_ms(150);                                   /* past the soft deadline */
     CHECK(atomic_load(&g_migrations) == 0,
           "held: no advance at the marker, nor at the soft deadline");
+    wait_until(&g_v1_handled, 4, 5000);
     CHECK(atomic_load(&g_v1_handled) == 4, "held: old messages keep running on v1");
     /* A sender at the new epoch (main is unpinned: it stamps current). */
     atomic_store(&g_v2_new_format, 1);
     send(a, MSG_INC2);
-    sleep_ms(50);
     march_hcr_counters c1; march_hcr_counters_get(&c1);
+    for (long end = now_ms() + 5000; c1.deferred == c0.deferred && now_ms() < end;
+         march_hcr_counters_get(&c1)) march_sched_yield();
     CHECK(c1.deferred - c0.deferred == 1,
           "a newer-format message to a held actor is deferred, not dispatched");
     CHECK(atomic_load(&g_v1_mismatch) == 0, "v1 never saw the new-format message");
@@ -508,8 +520,7 @@ static void test_migrate_msg_converts(void) {
     /* An old sender: a proc still pinned to the old epoch.  A second actor
      * held so that it never advances stands in for it. */
     void *sender = new_actor(SLOT_HOLD);
-    send(sender, MSG_HOLD);
-    sleep_ms(20);
+    hold(sender);
     CHECK(activate_ex(SLOT_CONVERT, (void *)v2_dispatch, migrate_v1_v2, 1,
                       migrate_msg_inc, 0, 0) > 0, "activation with a migrate_msg");
     atomic_store(&g_v2_new_format, 1);
@@ -640,8 +651,7 @@ static void test_migrate_msg_chains(void) {
     uint32_t e0 = march_epoch_current();
     /* The old sender, as in test_migrate_msg_converts: held at e0. */
     void *sender = new_actor(SLOT_HOLD);
-    send(sender, MSG_HOLD);
-    sleep_ms(20);
+    hold(sender);
     int e1 = activate_ex(SLOT_CHAIN, (void *)v2_dispatch, migrate_v1_v2, 1,
                          migrate_msg_12, 0, 0);
     int e2 = activate_ex(SLOT_CHAIN, (void *)v3_dispatch, migrate_v2_v2, 1,
@@ -752,8 +762,7 @@ static void test_hard_deadline_kills(void) {
     atomic_store(&g_gate_open, 1);
     march_hcr_counters c0; march_hcr_counters_get(&c0);
     void *a = new_actor(SLOT_HARD);
-    send(a, MSG_HOLD);                         /* held for ever: never advances */
-    sleep_ms(20);
+    hold(a);                             /* held for ever: never advances */
     uint32_t old_e = march_epoch_current();
     /* The soft/hard gap is the window the "left alone" check must land in.
      * It was 20/80: on a loaded macOS runner the yield loop below came back
@@ -817,7 +826,7 @@ static void test_hard_deadline_cancels_tasks(void) {
     int64_t cancelled0 = march_tasks_cancelled();
     /* An actor to activate on, held so the old epoch stays pinned. */
     void *a = new_actor(SLOT_TASKS);
-    send(a, MSG_HOLD);
+    hold(a);
     /* The old task: pinned to the epoch current NOW. */
     void *old_task = march_task_spawn_thunk(&g_busy_thunk);
     /* Until it has run at all, not a fixed 20 ms: a loaded macOS runner
@@ -908,8 +917,7 @@ static void test_spawn_hold_precedes_marker(void) {
     reset();
     atomic_store(&g_gate_open, 1);
     void *parent = new_actor(SLOT_SPAWNER);
-    send(parent, MSG_HOLD);
-    sleep_ms(20);
+    hold(parent);
     uint32_t old_e = march_epoch_current();
     CHECK(activate(SLOT_SPAWNER, (void *)v2_dispatch, 0) > 0, "activation published");
     uint32_t new_e = march_epoch_current();
@@ -954,8 +962,7 @@ static void test_dead_held_actor_releases_pin(void) {
     reset();
     atomic_store(&g_gate_open, 1);
     void *a = new_actor(SLOT_DEATH);
-    send(a, MSG_HOLD); send(a, MSG_HOLD);           /* two parked endpoints' worth */
-    sleep_ms(20);
+    hold(a); hold(a);                               /* two parked endpoints' worth */
     uint32_t old_e = march_epoch_current();
     CHECK(activate(SLOT_DEATH, (void *)v2_dispatch, 0) > 0, "activation published");
     sleep_ms(50);

@@ -49,12 +49,15 @@ test/native/json_encode_value.march
 test/native/json_number_shortest.march
 test/native/record_erased_field_repr.march
 test/native/record_from_list_update.march
+test/native/record_update_unknown.march
 test/native/bytes_typeid_base64_sha.march
 test/native/bytes_u8_bridge.march
 test/native/simd_fma_fuzz.march
 test/native/array_sort_by.march
 test/native/ring_buf_ops.march
 test/native/from_json_colliding_name.march
+test/native/record_update_in_place.march
+test/native/string_match_lengths.march
 "
 ISLANDS="test/wasm/island.march test/wasm/counter.march test/wasm/deep.march test/wasm/msg.march"
 REJECT=$(ls test/wasm/reject/*.march)

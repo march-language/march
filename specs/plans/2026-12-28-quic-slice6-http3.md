@@ -14,11 +14,13 @@ Each leaves main working.
    UDP socket and a QUIC endpoint, and `HttpServer.http3()` turns it on. Hosting cannot be tried without the API,
    a certificate and a way to stop, so these came with it: `http3()`, the compile error without OpenSSL 3.5, the
    refusals at `listen` (no `tls`, the thread-pool server), the first and a renewed certificate, graceful stop.
-3. **Reaching it.** Alt-Svc; the HTTP/2 end-to-end suite over HTTP/3; h3spec; a browser on a public host.
+3. **Reaching it.** Alt-Svc; the HTTP/2 end-to-end suite over HTTP/3; h3spec: done,
+   `specs/progress/2026-12-28-http3-alt-svc.md`. A browser on a public host: open.
 
 Slice 6 is done when a browser moves to HTTP/3 through Alt-Svc on a public host, the HTTP/2 end-to-end
 suite passes over HTTP/3, `peer_addr` and `scheme` are checked over it, and h3spec passes with any
-exception listed. The public host is still to be named.
+exception listed. The public host will be forgepm, later, on a name that does not go through its
+Cloudflare Tunnel: a DNS-only record, TCP and UDP 443 open, a real certificate, OpenSSL 3.5 or later.
 
 ## Part 1: decisions
 
@@ -41,9 +43,9 @@ exception listed. The public host is still to be named.
 
 - **A job belongs to a connection** (`march_mux_t`, `runtime/march_http_mux.h`), not to a TCP socket's state. HTTP/2 and
   HTTP/3 connections are both one, and share the code that starts handlers and takes answers back.
-- **One loop thread for HTTP/3**, with one UDP socket, one endpoint and no TCP listener. A client that changes its
-  address always reaches the endpoint that knows it, and QUIC work does not slow the TCP loops. The price is that
-  one core does all transport work until slice 4's shards; handlers run on the scheduler as before.
+- **Loop threads of its own for HTTP/3**, without a TCP listener, so that QUIC work does not slow the TCP loops.
+  At first one, with one UDP socket and one endpoint. Since slice 4 there are as many as TCP has, up to 8, on Linux
+  (`specs/progress/2026-12-29-quic-shards-and-speed.md`); handlers run on the scheduler as before.
 - **No heap of deadlines in the loop.** The engine already gives one earliest deadline for all its connections.
   HTTP/3's own timeouts are seconds long, so they are looked for over all connections, when the earliest is due and
   at most every 100 ms.

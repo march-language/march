@@ -297,9 +297,16 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    and its overflow call names a source-position string constant.
    `Msgpack.str_bytes$own0` inlines the header writer and is emitted in the
    program's unit, as every `$own` copy is, so that constant renumbers with
-   the edit.  No function was added to the unit. *)
-let provenance_dev_pins = [ "body", 1, 90; "string", 1, 85; "fn", 1, 4 ]
-let provenance_hot_reload_pins = [ "body", 1, 29; "string", 1, 60; "fn", 1, 62 ]
+   the edit.  No function was added to the unit.
+
+   Raised by five in the dev build (90 to 95, 85 to 90) and by three, five and
+   five in the hot-reload one on 2026-12-30, when a record update of a dying
+   base became a call of a synthesized `__upd$..` function
+   (specs/progress/2026-12-30-record-update-in-place.md).  Each is emitted in
+   the program's unit, and its copying branch names the record's shape
+   constant (`@.str694`), which renumbers with the edit. *)
+let provenance_dev_pins = [ "body", 1, 95; "string", 1, 90; "fn", 1, 4 ]
+let provenance_hot_reload_pins = [ "body", 1, 32; "string", 1, 65; "fn", 1, 67 ]
 
 let tests =
   [ Alcotest.test_case "provenance, dev build: only the program's unit changes" `Slow

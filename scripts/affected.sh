@@ -104,6 +104,10 @@ classify() {
     # ── the distributed explainer: generator, data, scripts and their tests ──
     examples/lab_app/*|scripts/gen-explainer-data.py|scripts/gen-authority-data.py|scripts/gen-ownership-data.py|scripts/render-explainer-fallbacks.js|scripts/check-explainer-budget.py|docs/_data/explainer.json|docs/_data/authority.json|docs/_data/ownership.json|docs/deploy-authority.md|docs/one-owner.md|docs/assets/explainer/*|docs/_includes/explainer.html|docs/protocol-to-cluster.md|test/explainer/*)
       add CHECKS scripts/check-docs.sh scripts/check-explainer.sh; reason "$f" "explainer data + doc-lint" ;;
+    specs/lang/errors/*)
+      # A `march --explain` page.  selfhost/codes.march lists which codes have one.
+      add CHECKS scripts/check-docs.sh; add SUITES errors; add DUNE @selfhost/runtest
+      reason "$f" "doc-lint, errors, selfhost (the generated code table)" ;;
     # ── docs and design records: lint only ───────────────────────────────
     *.md|docs/*|specs/progress/*|specs/todos/*|specs/plans/*|specs/impl/*|specs/features/*)
       add CHECKS scripts/check-docs.sh; reason "$f" "doc-lint" ;;
@@ -118,12 +122,29 @@ classify() {
     # ── front end: reaches every suite ───────────────────────────────────
     lib/lexer/*|lib/parser/*)
       # dep_grants parses a grant's scope text with the real parser.
+      # selfhost/test holds the March lexer, token filter, parser and parse errors equal to
+      # these; selfhost/gen checks that selfhost/parser_tables.march matches the grammar.
       add SUITES compiler eval codegen stdlib stdlib_march errors dep_grants $ALL_LSP
-      add CHECKS scripts/check-tree-sitter.sh; add ORACLES types ir
-      reason "$f" "front-end suites, dep_grants, tree-sitter, types+ir oracles" ;;
-    lib/ast/*|lib/desugar/*)
+      add CHECKS scripts/check-tree-sitter.sh; add ORACLES types ir; add DUNE @selfhost/runtest
+      reason "$f" "front-end suites, dep_grants, tree-sitter, types+ir oracles, selfhost" ;;
+    lib/ast/*)
+      # selfhost/test holds MarchAst's helpers equal to ast.ml's.
+      add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
+      add DUNE @selfhost/runtest
+      reason "$f" "front-end suites, types+ir oracles, selfhost" ;;
+    lib/desugar/*)
       add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
       reason "$f" "front-end suites, types+ir oracles" ;;
+    lib/wire/*)
+      # The AST wire format: the seam between the March frontend and the
+      # compiler.  selfhost/test compares both sides of it; lib/parser links it.
+      add SUITES compiler errors; add DUNE @selfhost/runtest
+      reason "$f" "compiler, errors, selfhost tests" ;;
+    selfhost/*)
+      # The frontend pieces written in March, the test that holds each equal
+      # to its OCaml module, and the generators (gen/).  forge-march links the
+      # formatter and the parser for `forge format`.
+      add DUNE @selfhost/runtest @forge/test/runtest; reason "$f" "selfhost tests, forge tests" ;;
     lib/fswalk/*)
       # The directory-walk cycle guard: every recursive walk (resolver,
       # refactor, bin, forge, LSP workspace index).
@@ -142,8 +163,9 @@ classify() {
       # pinned by test/errors/dl_rule_*.
       add SUITES compiler errors; reason "$f" "compiler, errors" ;;
     lib/errors/*)
-      add SUITES compiler errors test_reports $ALL_LSP; add ORACLES types
-      reason "$f" "compiler, errors, test_reports, lsp; types oracle" ;;
+      # selfhost/codes.march is generated from the code table, and selfhost/render.march is held equal to the renderer.
+      add SUITES compiler errors test_reports $ALL_LSP; add ORACLES types; add DUNE @selfhost/runtest
+      reason "$f" "compiler, errors, test_reports, lsp; types oracle; selfhost" ;;
 
     # ── back end ──────────────────────────────────────────────────────────
     lib/tir/*|lib/codegen/*)
@@ -181,21 +203,22 @@ classify() {
       # The HTTP server and TLS: h2spec (CI's h2spec job runs on these too),
       # then everything any runtime file selects (the runtime/* rule below).
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
-      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh scripts/http3-test.sh
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh scripts/http3-test.sh scripts/h3spec.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
-      reason "$f" "h2spec, h2 floods, http3, runtime suites" ;;
+      reason "$f" "h2spec, h2 floods, http3, h3spec, runtime suites" ;;
     runtime/march_h3_host.*|runtime/march_h3_ops.h)
       # HTTP/3 on the event loop.  Then the runtime/* rule below: the REPL links
       # march_h3_host.c as a stub.
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
-      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/http3-test.sh
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/http3-test.sh scripts/h3spec.sh
       note "http3: sanitizers not run (scripts/http3-test.sh --sanitize; CI's quic-march job runs them)"
-      reason "$f" "http3, runtime suites" ;;
-    test/h3/*|scripts/http3-test.sh)
-      add CHECKS scripts/http3-test.sh; reason "$f" "http3" ;;
-    runtime/march_quic_sock.*)
-      add CHECKS scripts/check-runtime-sources.sh scripts/quic-march-test.sh scripts/http3-test.sh
-      reason "$f" "quic-march, http3" ;;
+      reason "$f" "http3, h3spec, runtime suites" ;;
+    test/h3/*|scripts/http3-test.sh|scripts/h3spec.sh)
+      add CHECKS scripts/http3-test.sh scripts/h3spec.sh; reason "$f" "http3, h3spec" ;;
+    runtime/march_quic_sock.*|test/test_quic_sock.c)
+      add DUNE @test/runtest-quic-sock
+      add CHECKS scripts/check-runtime-sources.sh scripts/quic-march-test.sh scripts/http3-test.sh scripts/h3spec.sh
+      reason "$f" "quic sockets, quic-march, http3, h3spec" ;;
     runtime/march_quic.*)
       # March's Quic: its own programs, then what any runtime file selects (the
       # runtime/* rule below): the REPL links march_quic.c as a stub.
@@ -207,13 +230,13 @@ classify() {
       add CHECKS scripts/quic-march-test.sh; reason "$f" "quic-march" ;;
     runtime/march_quic_engine.*|test/test_quic_engine.c|test/test_quic_threads.c|test/fuzz_quic.c|scripts/fuzz-quic.sh)
       add DUNE @test/runtest-quic-engine
-      add CHECKS scripts/quic-march-test.sh scripts/http3-test.sh
+      add CHECKS scripts/quic-march-test.sh scripts/http3-test.sh scripts/h3spec.sh
       note "quic: sanitizers and libFuzzer not run (scripts/quic-tls-test.sh --engine --sanitize; scripts/fuzz-quic.sh)"
       reason "$f" "@test/runtest-quic-engine" ;;
     runtime/march_h3_conn.*|runtime/third_party/nghttp3/*|test/test_h3_conn.c)
       # Only a program that calls HttpServer.http3 links these.
       add DUNE @test/runtest-h3-conn
-      add CHECKS scripts/check-runtime-sources.sh scripts/http3-test.sh
+      add CHECKS scripts/check-runtime-sources.sh scripts/http3-test.sh scripts/h3spec.sh
       note "h3: sanitizers not run (scripts/quic-tls-test.sh --h3 --sanitize; CI's quic-tls job runs them)"
       reason "$f" "@test/runtest-h3-conn" ;;
     runtime/third_party/ngtcp2/*|test/test_quic_tls.c|test/quic_sim.*|scripts/quic-tls-test.sh)
@@ -291,7 +314,11 @@ classify() {
       add SUITES compiler codegen; reason "$f" "compiler, codegen" ;;
     lib/search/*|lib/query/*)
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
-    lib/format/*|lib/lint/*|lib/refactor/*)
+    lib/format/*)
+      # selfhost/format.march is held equal to it; forge format has both.
+      add SUITES compiler lsp; add DUNE @selfhost/runtest @forge/test/runtest
+      reason "$f" "compiler, lsp, selfhost and forge tests" ;;
+    lib/lint/*|lib/refactor/*)
       add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.
@@ -313,7 +340,7 @@ classify() {
     stdlib/*)
       case "$f" in
         stdlib/quic.march) add CHECKS scripts/quic-march-test.sh ;;
-        stdlib/http_server.march) add CHECKS scripts/http3-test.sh ;;
+        stdlib/http_server.march) add CHECKS scripts/http3-test.sh scripts/h3spec.sh ;;
       esac
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh

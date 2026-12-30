@@ -25,6 +25,7 @@ let known : (string * string) list = [
   "beta-adt-pre",    "Beta_adt: case-of-known-constructor before Perceus";
   "join-points-pre", "Join_points.run_pre: let-floating before Perceus";
   "simplify-pre",    "Simplify before Perceus";
+  "update-in-place", "Drop: `{ r with .. }` writes a dying record's own cell instead of copying it";
   "opt",             "the whole post-Perceus Opt fixed-point loop";
   "opt.join-points", "Opt loop: Join_points";
   "opt.known-call",  "Opt loop: Known_call";

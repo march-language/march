@@ -16911,6 +16911,38 @@ let test_parse_diag_codes () =
     Alcotest.(check int) "hint is the one note" 1 (List.length d.notes)
   | _ -> Alcotest.fail "expected exactly one diagnostic"
 
+(* The lexer's interpolation depth is a global.  A parse that stops inside
+   `${ ... }` must not leave it set for the next parse in the process: there
+   a stray `}` would close an interpolation that is not open, and the lexer
+   would read the code after it as string text. *)
+let test_parse_resets_interpolation_state () =
+  let stuck_at src =
+    match March_parser.Parse.module_ src with
+    | Error [d] -> (d.span.March_ast.Ast.start_line, d.span.March_ast.Ast.start_col)
+    | _ -> Alcotest.fail "expected exactly one diagnostic" in
+  let stray = "mod T do\n  fn f() do g(}) end\n  fn h() do \"a\" end\nend" in
+  let fresh = stuck_at stray in
+  ignore (March_parser.Parse.module_ "mod T do\n  fn f() do \"a ${ ) \" end\nend");
+  Alcotest.(check (pair int int)) "same position after a parse that failed inside ${" fresh (stuck_at stray);
+  Alcotest.(check (pair int int)) "at the stray brace" (2, 14) fresh
+
+(* Two soft keywords in a row: the filter read `loop` to decide about `on`,
+   put `on`'s position back, then read `(` to decide about `loop`, and the
+   lexer gave `(` the line and column where `on` ended. *)
+let test_soft_keywords_in_a_row_keep_positions () =
+  let starts src =
+    let lexbuf = Lexing.from_string src in
+    let next = March_parser.Token_filter.make March_lexer.Lexer.token in
+    let rec go acc =
+      let tok = next lexbuf in
+      let p = lexbuf.Lexing.lex_start_p in
+      let acc = (p.Lexing.pos_lnum, p.pos_cnum - p.pos_bol) :: acc in
+      if tok = March_parser.Parser.EOF then List.rev acc else go acc in
+    go [] in
+  let check = Alcotest.(check (list (pair int int))) in
+  check "on one line" [ (1, 0); (1, 3); (1, 7); (1, 8); (1, 9); (1, 10) ] (starts "on loop(x)");
+  check "over three lines" [ (1, 0); (2, 1); (3, 2); (3, 3); (3, 4); (3, 5) ] (starts "on\n loop\n  (x)")
+
 (* D3: every rendered diagnostic ends its headline with ` [slug]` (appended to
    the FIRST line only, so a fragment grep of the headline still matches), and
    the explain pointer appears once per run per code that has a page. *)
@@ -17632,6 +17664,45 @@ end|} in
   let m = parse_module src in
   Alcotest.(check bool) "negative float-literal match arms parse to a module" true
     (List.length m.March_ast.Ast.mod_decls >= 1)
+
+(* A `match` inside a call, on a later line of an arm's body.  The newline
+   before `foo(` runs the arm lookahead, which leaves `foo ( match y do` in
+   the filter's buffer; the filter then peeked the token after `match` and
+   put it back BEHIND the buffered `do`, so the parser got `match do y` and
+   rejected the program.  The value check matters as much as the parse: a
+   reordering that still parsed would evaluate something else.
+   specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md *)
+let test_match_in_call_on_arm_body_line () =
+  let env = eval_module {|mod Reorder do
+  fn foo(n) do n end
+  fn f(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        foo(match y do
+          1 -> baz + 1
+          _ -> baz + 2
+        end)
+      _ -> 2
+    end
+  end
+  fn g(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        baz
+        |> foo
+        foo(
+          match y do 1 -> baz + 5 | _ -> 0 end)
+      _ -> 2
+    end
+  end
+end|} in
+  let int v = match v with March_eval.Eval.VInt n -> n | _ -> Alcotest.fail "not an Int" in
+  Alcotest.(check int) "f(0, 1)" 11 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "f(0, 7)" 12 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 7 ]));
+  Alcotest.(check int) "f(3, 1)" 2 (int (call_fn env "f" [ March_eval.Eval.VInt 3; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "g(0, 1)" 15 (int (call_fn env "g" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]))
 
 (* Audit of simple_pattern (parser.mly ~1289-1308) against is_pattern_start:
    simple_pattern's id = soft_lower_name case accepts several keyword tokens
@@ -19885,7 +19956,7 @@ let test_let_record_destructure_unknown_field_rejected () =
 let test_record_field_mismatch_note_polarity () =
   let ctx = typecheck {|mod T do
   needs IO.Console
-    fn width({ w: w }) : Int do w end
+    fn width(r : { w : Int }) : Int do r.w end
     fn main() : Unit needs IO.Console do Authority.ignore(println(int_to_string(width({ w: 8, h: 9 })))) end
   end|} in
   let notes =
@@ -21581,6 +21652,85 @@ let launch_request_suite =
       Alcotest.test_case "main's needs clause is the grant" `Quick test_main_needs_is_the_grant;
       Alcotest.test_case "a scoped fn needs formats" `Quick test_scoped_fn_needs_formats ] )
 
+(* ── Fields of a record whose type is not known ───────────────────────────
+   `{ r with b: 5 }` and `{ b: x }` ask an unknown record for a field and leave
+   the rest of it open; the callers of a function that does so are checked.
+   specs/progress/2026-12-28-record-update-unknown-fields.md *)
+
+let unknown_record_tests =
+  let errors body =
+    (typecheck ("mod Test do\n" ^ body ^ "\nend")).March_errors.Errors.diagnostics
+    |> List.filter_map (fun (d : March_errors.Errors.diagnostic) ->
+        if d.severity = March_errors.Errors.Error then Some d.message else None) in
+  let ok name body = Alcotest.test_case name `Quick (fun () ->
+      Alcotest.(check (list string)) "no errors" [] (errors body)) in
+  let rejected name needle body = Alcotest.test_case name `Quick (fun () ->
+      match errors body with
+      | [ m ] when contains needle m -> ()
+      | es -> Alcotest.failf "expected one error with %S, got: %s" needle
+                (String.concat " | " es)) in
+  let set_b = "fn set_b(r, v : Int) do { r with b: v } end\n" in
+  let actor =
+    "actor Box do\n state { n : Int }\n init { n: 0 }\n\
+     on Bump() do\n h(state)\n end\n end\n" in
+  let cycle record =
+    "mod B do\n fn g(r, k) do\n let s = { r with x: 1 }\n s.x + A.f(k)\n end\n end\n\
+     mod A do\n fn f(k) do if k == 0 do 0 else B.g(" ^ record ^ ", k - 1) end end\n end" in
+  [ ok "the other fields of an updated record can be read"
+      "fn f(r) do\n let s = { r with b: 5 }\n s.a + s.b\n end";
+    ok "a caller's record may have more fields"
+      (set_b ^ "fn g() : Int do\n let s = set_b({ a: 1, b: 2 }, 3)\n s.a + s.b\n end");
+    ok "a pattern in a function takes any record with the field"
+      "fn f(r) do\n match r do\n { b: x } -> x\n end\n end\n\
+       fn g() : Int do f({ a: \"s\", b: 2 }) end";
+    ok "one function, two field types"
+      "fn set(r, v) do { r with b: v } end\n\
+       fn g() : Int do\n let s = set({ b: 1 }, 2)\n s.b\n end\n\
+       fn h() : String do\n let s = set({ b: \"x\" }, \"y\")\n s.b\n end";
+    ok "record_put with a new key gives a record that has it"
+      "fn f() : String do\n let r = record_put({ x: 1 }, \"a\", \"s\")\n r.a\n end";
+    rejected "a caller's record without the field" "does not have a field called `b`"
+      (set_b ^ "fn g() do set_b({ a: 1 }, 3) end");
+    rejected "a caller's field of another type" "expected `Int` but got `String`"
+      (set_b ^ "fn g() do set_b({ b: \"s\" }, 3) end");
+    rejected "a caller's value that is no record" "I need a record with a field `b`"
+      (set_b ^ "fn g() do set_b(3, 3) end");
+    rejected "two updates of one field at two types" "expected"
+      "fn f(r) do\n let s = { r with b: 5 }\n { s with b: \"x\" }\n end";
+    rejected "an updated field read at another type" "expected `String` but got `Int`"
+      "fn f(r) : String do\n let s = { r with b: 5 }\n s.b\n end";
+    rejected "a local function is not generic in a field of a record it captures"
+      "expected `Int` but got `String`"
+      "fn f(r) do\n let g = fn x -> { r with b: x }\n let p = g(1)\n g(\"s\")\n end";
+    ok "a type variable in the signature is asked for the field too"
+      "fn f(r : a) : a do { r with b: 5 } end\n\
+       fn p(r : a) : a do record_put(f(r), \"z\", 5) end\n\
+       fn g() : Int do\n let s = p({ a: 1, b: 2, z: 3 })\n s.a + s.b\n end";
+    rejected "a signature's type variable, a record without the field"
+      "does not have a field called `z`"
+      "fn p(r : a) : a do record_put(r, \"z\", 5) end\n\
+       fn g() do p({ x: 1 }) end";
+    rejected "record_put's result is not a record without the new field"
+      "but got `{ x : Int, z : Int }`"
+      "type P = { x : Int }\nfn f(p : P) : P do record_put(p, \"z\", 5) end";
+    rejected "record_put changes the type of the field it replaces"
+      "expected `Int` but got `String`"
+      "fn f() : Int do\n let r = record_put({ x: 1 }, \"x\", \"s\")\n r.x\n end";
+    (* Uses checked before the definition: a helper written below the actor that
+       calls it, and one member of a module cycle. *)
+    ok "an actor's helper written below it"
+      (actor ^ "fn h(s) do { s with n: s.n + 1 } end");
+    rejected "an actor's helper that needs a field the state lacks"
+      "does not have a field called `m`"
+      (actor ^ "fn h(s) do { s with m: 1 } end");
+    rejected "an actor's helper that changes a state field's type"
+      "expected `String` but got `Int`"
+      (actor ^ "fn h(s) do { s with n: \"x\" } end");
+    ok "module cycle, a record with the field" (cycle "{ x: 1, y: k }");
+    rejected "module cycle, a record without the field"
+      "does not have a field called `x`" (cycle "{ y: k }");
+  ]
+
 let compiler_suites =
   [
       launch_request_suite;
@@ -21899,6 +22049,8 @@ let compiler_suites =
         ] );
       ( "parser",
         [
+          Alcotest.test_case "a failed parse leaves no interpolation state" `Quick test_parse_resets_interpolation_state;
+          Alcotest.test_case "soft keywords in a row keep positions" `Quick test_soft_keywords_in_a_row_keep_positions;
           Alcotest.test_case "integer expr" `Quick test_parse_expr_int;
           Alcotest.test_case "atom expr" `Quick test_parse_expr_atom;
           Alcotest.test_case "pipe expr" `Quick test_parse_expr_pipe;
@@ -22883,6 +23035,7 @@ let compiler_suites =
       ( "token_filter_pattern_start", [
           Alcotest.test_case "FLOAT: newline-led float match arms parse"           `Quick test_float_literal_match_arm_parses;
           Alcotest.test_case "MINUS FLOAT: newline-led negative float arms parse"  `Quick test_negative_float_literal_match_arm_parses;
+        Alcotest.test_case "match in a call on a later arm-body line" `Quick test_match_in_call_on_arm_body_line;
           Alcotest.test_case "soft-keyword var pattern: newline-led arm parses"    `Quick test_soft_keyword_var_pattern_match_arm_parses;
         ] );
       ( "soft_keyword_names", [
@@ -23012,4 +23165,5 @@ let compiler_suites =
           Alcotest.test_case "fn pair -> match pair rewrite: no error"          `Quick test_curried_lambda_match_rewrite_ok;
           Alcotest.test_case "(pair) -> Int -> Int callback: no error"          `Quick test_curried_lambda_pair_then_arg_ok;
         ] );
+      ( "unknown_record_fields", unknown_record_tests );
   ]

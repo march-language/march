@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
+  build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
+  before. An experiment, off by default: see `selfhost/README.md`, "The seam".
+- **`forge outdated` says what holds a dependency back.** Under the table it names each
+  requirement that does not allow the newest release, whether a newer release of the package that
+  asks would, and the newest version that every requirement allows. It also lists what the next
+  `forge deps` would change, and dependencies installed against another package's requirement. A
+  pre-release no longer counts as the newest release unless you are on one.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -38,6 +46,10 @@ git log is authoritative for exact commits.
   they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
   --record` now keeps the calls in `forge.caps.lock`, and `forge add` and `forge deps` print the report when they
   refuse a change. See the [capability audit guide](docs/capability-audit.md#paths).
+- **A function that updates or destructures a record takes any record with those fields.** `fn set(r) do
+  { r with b: 5 } end` and `fn get({ b: x }) do x end` accept `{ a: 1, b: 2 }`; they used to accept only a record
+  with the field `b` and no other. A caller whose record lacks the field, or has it at another type, is an error at
+  the call.
 - **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
   tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
   is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
@@ -51,8 +63,10 @@ git log is authoritative for exact commits.
   names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
 - **`HttpServer.http3(server)` serves HTTP/3** on the UDP side of the server's own port, to the same plugs, beside
   HTTP/1.1 and HTTP/2. It needs `tls`, the event-loop server and OpenSSL 3.5 or later; with an older one, a program
-  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers do not find it by
-  themselves yet: the server does not send `Alt-Svc`.
+  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers find it through the
+  `Alt-Svc` header on the server's other answers; a handler that sets `alt-svc` itself decides instead.
+  On Linux it runs on as many threads as the TCP side (`MARCH_HTTP_EVLOOP_THREADS`), up to 8. A client keeps its
+  connection when its address changes, as when a phone goes from Wi-Fi to cellular.
 - **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
   instead of the system's.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
@@ -357,6 +371,19 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
+  leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
+  machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
+- **A compiled call to your own `compare`, `eq`, `show` or `hash` in another module could run the wrong function.**
+  If a library module defined one of these names (or a name an interface declares as a method), compiled code
+  called the interface's implementation for the argument's type instead, and gave a wrong answer with no error.
+  Calls to a nested module's function, or through an `import` or `alias`, had the same problem. The interpreter
+  was always right.
+- **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
+  goes to stderr. With nothing to run it prints `[]`.
+- **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
+- **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
+  it was given, so a server lost the memory of one uncompressed body per compressed response.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
   every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
   module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
@@ -405,10 +432,16 @@ git log is authoritative for exact commits.
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
   garbage number instead of `1.5`.
-- **Updating a record built by `record_from_list` or `record_put` keeps its other fields.** After
-  `let s = { r with b: 5 }`, a compiled program read another field for `s.b`, and `s.a` was refused with
-  "This record does not have a field called `a`".
-- **Reading a Float field of such a record no longer crashes a compiled program.**
+- **Updating a record whose fields are known only at run time works in compiled programs.** After
+  `let r = record_from_list([("a", 1), ("b", 7)])` and `let s = { r with b: 5 }`, a compiled program read `a` for
+  `s.b`, and `s.a` did not type-check. In a function or a lambda (`fn set(r) do { r with b: 5 } end`) the update also
+  dropped every other field, and a pattern such as `{ b: x }` bound the first field. The interpreter was right.
+  Reading a Float field of such a record no longer crashes.
+- **`record_put` with a literal key gives a record that has that field.** After `let s = record_put({ x: 1 }, "a", 5)`,
+  `s.x` was `5` in a compiled program, and `s.a` did not type-check.
+- **Records built by `record_from_list` and `record_put` are freed, with what they hold.** A compiled program kept a
+  reference to such a record at each field read, and never freed its Strings.
+- **The REPL prints a field of such a record.** `r.b` printed `15` for `7`, and an address for a String.
 - **Strings sort the same in a browser build as natively.** A String with a non-ASCII character sorted before `"a"`.
 - **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
   They now print as in a native program.
@@ -435,6 +468,32 @@ git log is authoritative for exact commits.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
   says it cannot read the file.
 
+- **Carets after two soft keywords in a row.** In code such as `on loop(x)` or `not not (x)`, the token after the
+  two words was reported where the first word ended, or on an earlier line, so a diagnostic could point at the
+  wrong place.
+- **The formatter accepts a bare carriage return.** A file with a `\r` that is not part of a `\r\n` pair was
+  left unformatted ("This is a formatter bug") by `march fmt` and `forge format`. The compiler reads it as a line
+  break, and the formatter now does too and writes a newline there. Inside a plain string it is kept.
+- **The formatter no longer refuses seven syntax forms.** `march fmt` and `forge format` left a
+  file unformatted ("This is a formatter bug") when it used a list comprehension, `spawn` with
+  arguments, an atom variant (`:ok`), `import A.{B, c}` with an upper-case name, one attribute
+  name with and without a payload, type-variable bounds (`fn f[a : Eq](...)`) or `type T a b` in
+  a `sig`. Each now prints as written. `spawn(Worker(a, b))` prints as `spawn(Worker, a, b)`
+  (the same program), and `type E = {}` no longer prints as `{  }`.
+- **`main` no longer dies at a few thousand levels of recursion.** A compiled program's `main` now has a stack
+  limit of 256 MiB (it was 1 MiB, the limit of every green thread), committed as it grows;
+  `MARCH_MAIN_STACK_MB` changes it. Tasks and actors keep 1 MiB. See "Stack size" in the parallelism chapter.
+
+- **A syntax error inside `${...}` no longer disturbs the next parse in the same process.** The lexer kept its
+  place inside a string interpolation in global state. A parse that stopped there left it set, so the next parse
+  (the next file in the language server, the next REPL input) read its first stray `}` as the end of an
+  interpolation and lexed the code after it as string text; the error was then reported lines away from the
+  brace. Every parse now starts from a clean lexer.
+
+- **A `match` inside a call, on a later line of a match arm, parses.** `foo(match y do ... end)`
+  written after another statement in an arm's body was rejected with a syntax error on the next
+  line: the parser's token filter handed on `match do y` in place of `match y do`. The same
+  mistake could reach a `choose` or a continuation line (`|> f`) in that position.
 - **An error names a record type only when the field types match.** A record with the same field names as a
   declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
   now shows the pattern's own type.
@@ -898,12 +957,17 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
 - **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
   compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
   waits for them before the link; `march check` runs them beside its capability check. What they
   print, the exit status and the binary are the same. On forgepm (4 cores) `forge build` after a
   one-line edit took 20.7 s instead of 25.2 s, with 1.4 times the peak memory.
   `MARCH_PROOF_OVERLAP=0` turns it off.
+- **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
+  whole record every time. `@[no_alloc]` now accepts such an update.
+- **A `match` on string literals is faster.** Compiled code switches on the length and compares the
+  bytes inline, where it called the runtime once per arm.
 - **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
@@ -911,6 +975,8 @@ git log is authoritative for exact commits.
   one-line edit takes about 4 seconds less, 15%. The optimiser no longer revisits functions it has finished, and
   a project that grants its dependencies capabilities no longer lowers the whole standard library only to drop
   most of it. The compiled programs are the same, byte for byte.
+- **Working out which arguments a function borrows is about three times faster**: 0.5 seconds less for every
+  build of a large application (forgepm, 4 cores), cold builds included. The compiled programs are the same.
 - **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
@@ -939,6 +1005,11 @@ git log is authoritative for exact commits.
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
+- **`forge format` runs in March.** `forge format` now formats with
+  a formatter written in March (`selfhost/format.march`, on the parser written in March), inside the
+  `forge-march` program. The output, the messages and the files left on disk are the same as before;
+  `FORGE_MARCH_BIN=off` runs the OCaml code. `march fmt` and the language server still use the OCaml
+  formatter.
 - **A project's dependencies are typechecked once.** A build of a project that has dependencies used to
   typecheck every dependency module again on each build. The compiler now keeps the result of that check and,
   from the third build on, typechecks only the project's own modules; what it accepts, rejects and prints is
@@ -1456,6 +1527,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The result of `record_put` with a new literal key must be used as a record that has the key.** Returning
+  `record_put(p, "z", 5)` as a `P` whose type has no field `z` is a type error now. Compiled code read the wrong
+  fields from such a record unless the new name sorted last.
 - **Channel wire names are plain.** The protocol events are `join`, `leave`, `reply`, `error` and `close` (they were `phx_join`, `phx_leave`, `phx_reply`, `phx_error` and `phx_close`), and the heartbeat is the event `heartbeat` on the topic `march` (it was the topic `phoenix`). A client written for the old names must be updated. These five event names and the topic `march` are reserved: a client `join` or `leave` never reaches `handle_in`.
 - **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, action)`, where the `SocketAction` is `SendMsgs(msgs)`, `StartChannel(handler, old_pid)` or `Forward(pid)`, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
 - **`Channel.channel_route` takes the handler: `channel_route(pattern, name, handler)`.** The handler is a value from the new `Channel.handler`; the two-argument form, whose handler name was never resolved to code, is gone. `Channel.route_handler` still returns the name, and `Channel.route_channel` the handler.

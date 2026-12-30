@@ -46,6 +46,8 @@ expect checks "scripts/http3-test.sh" -- runtime/march_h3_conn.c runtime/march_h
 expect checks "scripts/http3-test.sh" -- runtime/march_http_evloop.c
 expect checks "scripts/http3-test.sh" -- stdlib/http_server.march
 expect checks "scripts/http3-test.sh" -- test/h3/client.py scripts/http3-test.sh
+expect checks "scripts/h3spec.sh" -- runtime/march_h3_host.c runtime/march_h3_conn.c runtime/march_quic_engine.c
+expect checks "scripts/h3spec.sh" -- test/h3/server.march scripts/h3spec.sh
 expect suites "stdlib" -- runtime/march_h3_host.c
 expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_engine.c
 expect checks "scripts/quic-march-test.sh" -- test/quic/closing.march scripts/quic-march-test.sh
@@ -121,6 +123,18 @@ expect dune "@forge/test/runtest" -- lib/fswalk/fswalk.ml
 expect dune "@forge/test/runtest" -- forge/test/datalog/transcript.expected
 expect dune "@forge/test/runtest" -- stdlib/datalog.march
 expect suites "compiler" -- lib/fswalk/fswalk.ml
+expect dune "@selfhost/runtest" -- selfhost/lexer.march
+expect dune "@selfhost/runtest" -- lib/lexer/lexer.mll
+expect dune "@selfhost/runtest" -- lib/ast/ast.ml
+expect dune "@selfhost/runtest" -- lib/parser/parser.mly
+expect dune "@selfhost/runtest" -- selfhost/gen/gen_tables.ml
+expect dune "@selfhost/runtest" -- lib/wire/gen/gen_wire.ml
+expect dune "@selfhost/runtest" -- lib/parser/selfhost_frontend.ml
+expect dune "@selfhost/runtest" -- lib/format/format.ml
+expect dune "@selfhost/runtest" -- lib/errors/code.ml
+expect dune "@selfhost/runtest" -- specs/lang/errors/then_keyword.md
+expect dune "@forge/test/runtest" -- selfhost/format.march
+expect suites "!compiler" -- selfhost/test/test_selfhost.ml
 expect dune "@test/types-check" -- specs/lang/types/accept/t01_literals.march
 expect checks "specs/lang/refine/check_refine.sh" -- specs/lang/refine/reject/k01_precondition.march
 expect oracles "refine" -- specs/lang/refine/known-accepted.txt

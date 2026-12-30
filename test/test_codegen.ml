@@ -11209,6 +11209,64 @@ let write_march_source ~name src_text =
   close_out oc;
   (project_root, main_exe, src, tmp)
 
+(* [{ p with .. }] of a record that dies there writes its own cell
+   ([Drop.update_in_place]); the contract checker is the witness.  With the
+   pass off the same program is refused, so an acceptance is not vacuous. *)
+let test_record_update_in_place () =
+  let project_root, main_exe, src, _ = write_march_source ~name:"march_update_in_place"
+      {|mod InPlace do
+  type P = { x : Int, s : String }
+  @[no_alloc]
+  fn bump(p : P) : P do { p with x: p.x + 1 } end
+  fn main() : Unit do
+    let _ = bump({ x: 1, s: "q" })
+    ()
+  end
+end
+|} in
+  let emit env = read_cmd_output (Printf.sprintf "cd %s && %s %s --verify-tir --emit-llvm --opt 2 %s 2>&1"
+      (Filename.quote project_root) env (Filename.quote main_exe) (Filename.quote src)) in
+  let has needle s =
+    let n = String.length needle in
+    let rec go i = i + n <= String.length s && (String.sub s i n = needle || go (i + 1)) in go 0 in
+  let on = emit "" in
+  if has "[no_alloc]" on || has "verifier" on then Alcotest.failf "in-place update refused:\n%s" on;
+  let off = emit "MARCH_DISABLE_PASS=update-in-place" in
+  Alcotest.(check bool) "without the pass the update allocates" true
+    (has "a record update allocates" off)
+
+(* A string match switches on the length and compares short literals inline. *)
+let test_string_match_inline () =
+  let project_root, main_exe, src, _ = write_march_source ~name:"march_string_match"
+      {|mod StrMatch do
+  needs IO.Console
+  needs IO.Process
+  fn key(s : String) : Int do
+    match s do
+      "alpha" -> 1
+      "omega" -> 2
+      _ -> 0
+    end
+  end
+  fn main() : Unit do
+    println(int_to_string(key(String.join(Authority.must(Process.argv()), ""))))
+    ()
+  end
+end
+|} in
+  let out = read_cmd_output (Printf.sprintf "cd %s && %s --emit-llvm --opt 2 %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
+  let ll = Filename.remove_extension src ^ ".ll" in
+  if not (Sys.file_exists ll) then Alcotest.failf "march --emit-llvm wrote no %s\n%s" ll out;
+  let ir = read_file_contents ll in
+  let has needle =
+    let n = String.length needle in
+    let rec go i = i + n <= String.length ir && (String.sub ir i n = needle || go (i + 1)) in go 0 in
+  Alcotest.(check bool) "one switch, two literals of one length" true
+    (has "[ i64 5, label %str_len");
+  (* "alph" as a little-endian i32 *)
+  Alcotest.(check bool) "compared as a constant" true (has ", 1752198241")
+
 let test_browser_unscoped_launch_request () =
   let emit_ir ~target source =
     let project_root, main_exe, src, _ = write_march_source ~name:"march_browser_launch" source in
@@ -12384,6 +12442,134 @@ end
   | Some bin ->
     Alcotest.(check string) "module aliases use their lexical target"
       "29\n11\n11\n29" (read_cmd_output (Filename.quote bin))
+
+(* A library module's fn named like an interface method (`eq`, `compare`,
+   `show`, `hash`, or a user interface's method).  Compiled, a call from
+   another module, or through a nested module, an import or an alias, ran the
+   interface's impl for the argument's type instead: lowering found it by
+   stripping the module prefix.  Every line below is the user fn's own answer,
+   which no impl gives.
+   specs/progress/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md *)
+let library_method_name_files =
+  [ "meth_lib.march", {|mod MethLib do
+  fn compare(_a : Int, _b : Int) : Int do 42 end
+  fn eq(a : Int, b : Int) : Bool do a != b end
+  fn hash(_a : Int) : Int do 7 end
+  fn show(_x : a) : String do "mine" end
+  fn inside() : String do show(1) end
+  mod Sub do
+    fn eq(a : Int, b : Int) : Bool do a != b end
+    fn up() : String do show(2) end
+  end
+  fn nested() : Bool do Sub.eq(1, 2) end
+end
+|};
+    "meth_user.march", {|mod MethUser do
+  import MethLib
+  alias MethLib as M
+  interface Store(s) do
+    fn put : s -> Int -> Int
+  end
+  type Mem = Mem(Int)
+  impl Store(Mem) do
+    fn put(m, n) do match m do Mem(k) -> k + n end end
+  end
+  fn imported() : String do show(3) end
+  fn aliased() : String do M.show(4) end
+  fn alias_nested() : Bool do M.Sub.eq(1, 2) end
+end
+|};
+    "meth_put.march", {|mod MethPut do
+  fn put(_a : MethUser.Mem, n : Int) : Int do 1000 + n end
+end
+|};
+    (* The entry file has its own [MethBoth]; this file means the library's. *)
+    "meth_both.march", {|mod MethBoth do
+  fn eq(_a : Int, _b : Int) : Bool do true end
+end
+|};
+    "meth_both_user.march", {|mod MethBothUser do
+  fn f() : Bool do MethBoth.eq(1, 2) end
+end
+|} ]
+
+let library_method_name_main = {|mod Main do
+  needs IO.Console
+  alias MethLib as W
+  mod Inner do
+    mod Deep do
+      fn hash(_a : Int) : Int do 9 end
+    end
+    fn go() : Int do Deep.hash(1) end
+  end
+  mod MethBoth do
+    fn eq(_a : Int, _b : Int) : Bool do false end
+  end
+  fn main() needs IO.Console do
+    println(int_to_string(MethLib.compare(1, 2)))
+    println(int_to_string(1 |> MethLib.compare(2)))
+    println(bool_to_string(MethLib.eq(1, 2)))
+    println(int_to_string(MethLib.hash(1)))
+    println(MethLib.show(1) ++ MethLib.show([1]) ++ MethLib.inside())
+    println(bool_to_string(MethLib.nested()) ++ MethLib.Sub.up())
+    println(MethUser.imported() ++ MethUser.aliased() ++ bool_to_string(MethUser.alias_nested()))
+    println(W.show(1) ++ bool_to_string(W.Sub.eq(1, 2)))
+    println(int_to_string(put(MethUser.Mem(1), 2)) ++ " " ++ int_to_string(MethPut.put(MethUser.Mem(1), 2)))
+    println(int_to_string(Inner.go()))
+    println(bool_to_string(MethBoth.eq(1, 1)) ++ bool_to_string(MethBothUser.f()))
+    println([1, 2])
+  end
+end
+|}
+
+let library_method_name_expected =
+  "42\n42\ntrue\n7\nmineminemine\ntruemine\nminemine\
+   true\nminetrue\n3 1002\n9\nfalsetrue\n[1, 2]"
+
+let test_library_fn_named_like_method () =
+  let project_root, main_exe, src, tmp =
+    write_march_source ~name:"march_library_method_name" library_method_name_main in
+  let lib_dir = Filename.concat tmp "lib" in
+  Unix.mkdir lib_dir 0o755;
+  List.iter (fun (file, source) ->
+      let out = open_out (Filename.concat lib_dir file) in
+      Fun.protect ~finally:(fun () -> close_out out) (fun () -> output_string out source))
+    library_method_name_files;
+  let cmd_prefix = Printf.sprintf "cd %s && MARCH_LIB_PATH=%s "
+      (Filename.quote project_root) (Filename.quote lib_dir) in
+  Alcotest.(check string) "interpreted" library_method_name_expected
+    (read_cmd_output (Printf.sprintf "%s%s %s 2>&1" cmd_prefix
+                        (Filename.quote main_exe) (Filename.quote src)));
+  List.iter (fun (what, extra_args) ->
+      let bin = Filename.concat tmp ("method_name_" ^ what) in
+      match compile_march_or_skip ~cmd_prefix ~extra_args ~main_exe ~bin ~src () with
+      | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+      | Some bin ->
+        Alcotest.(check string) ("compiled, " ^ what) library_method_name_expected
+          (read_cmd_output (Filename.quote bin)))
+    [ "dev", ""; "opt2", "--opt 2" ]
+
+(* The stdlib is not a library here: its modules have no span of their own
+   (the loader wraps each file), and going by that span renamed every one. *)
+let test_stdlib_fn_named_like_method_keeps_name () =
+  let project_root, main_exe, src, _ =
+    write_march_source ~name:"march_stdlib_method_name" {|mod Main do
+  needs IO.Console
+  fn main() needs IO.Console do
+    match VectorClock.compare(VectorClock.new(), VectorClock.new()) do
+      _ -> println("ok")
+    end
+  end
+end
+|} in
+  let log = read_cmd_output (Printf.sprintf "cd %s && %s --emit-llvm %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
+  let ll = Filename.remove_extension src ^ ".ll" in
+  Alcotest.(check bool) ("emitted: " ^ log) true (Sys.file_exists ll);
+  let defined = read_cmd_output (Printf.sprintf
+      "grep -oE '^define [^(]*@VectorClock\\.compare[^(]*' %s | sed 's/.*@//'"
+      (Filename.quote ll)) in
+  Alcotest.(check string) "the fn's symbol" "VectorClock.compare" defined
 
 let test_nested_module_parent_call_lib_path_compiled () =
   let (project_root, main_exe, src, tmp, lib_dir) =
@@ -24950,6 +25136,12 @@ let codegen_suites =
           Alcotest.test_case "qualified parent pfn is not shadowed by an inner fn" `Quick
             test_nested_module_qualified_parent_pfn_not_shadowed;
         ] );
+      ( "library_fn_named_like_method", [
+          Alcotest.test_case "a library fn named like an interface method is the one called" `Quick
+            test_library_fn_named_like_method;
+          Alcotest.test_case "a stdlib fn named like an interface method keeps its symbol" `Quick
+            test_stdlib_fn_named_like_method_keeps_name;
+        ] );
       ( "borrowed_field_owner_consumed", [
           Alcotest.test_case "borrowed field outlives its consumed owner (compiled, no leak)" `Quick
             test_borrowed_field_owner_consumed_compiled;
@@ -24987,6 +25179,10 @@ let codegen_suites =
             test_float_lit_no_wildcard_panics_compiled;
         ] );
       ( "string_literal_codegen", [
+          Alcotest.test_case "record update writes a dying record in place" `Quick
+            test_record_update_in_place;
+          Alcotest.test_case "string match: length switch, inline compares" `Quick
+            test_string_match_inline;
           Alcotest.test_case "compiled string literal as `++` operand does not leak per evaluation" `Quick
             test_string_literal_operand_no_leak_compiled;
           Alcotest.test_case "compiled String module-level let is computed once, not per reference" `Quick
