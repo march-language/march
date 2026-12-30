@@ -368,7 +368,6 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
-- **`forge cap coverage` finds the tests that reach a capability.** It reported 0% for every project.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
@@ -397,6 +396,7 @@ git log is authoritative for exact commits.
   - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
     already was without the hole. The message says what to write.
   - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **`forge cap coverage` finds the tests that reach a capability.** It reported 0% for every project.
 - **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
   was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
   attribute value no longer stops the injection.
