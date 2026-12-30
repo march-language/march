@@ -361,6 +361,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled call to your own `compare`, `eq`, `show` or `hash` in another module could run the wrong function.**
+  If a library module defined one of these names (or a name an interface declares as a method), compiled code
+  called the interface's implementation for the argument's type instead, and gave a wrong answer with no error.
+  Calls to a nested module's function, or through an `import` or `alias`, had the same problem. The interpreter
+  was always right.
 - **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
   goes to stderr. With nothing to run it prints `[]`.
 - **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
