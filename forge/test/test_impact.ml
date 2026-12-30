@@ -272,6 +272,21 @@ let test_types () =
       "Shop.text (lib/shop.march:"; "was  (a) -> a"; "now  (Int) -> Int";
       "New warnings:\n  Shop.show"; "now  Up | Down(Int) | Retry"; "used by  Shop.double" ]
 
+(* A function that takes any record with the fields it uses: the fields are
+   in its type, by name, whatever order the body uses them in. *)
+let test_fields () =
+  let d = fixed "fields"
+      "  fn mark(r) do { r with b: 1 } end\n  fn peek({ b: _, c: _ }) do 1 end"
+      "  fn mark(r) do { r with b: 1, c: 2 } end\n  fn peek({ c: _, b: _ }) do 1 end"
+      "  fn some(n : Int) : Int do\n    let r = Pack.mark({ a: n, b: 2 })\n    r.a\n  end\n\
+      \  fn all(n : Int) : Int do\n    let r = Pack.mark({ a: n, b: 2, c: 3 })\n    r.a\n  end\n\
+      \  fn look(n : Int) : Int do Pack.peek({ b: n, c: \"\" }) end" in
+  let t = impact d in
+  expect t
+    [ "exit 1"; "1 place in your code would stop compiling."; "Shop.some (lib/shop.march:";
+      "was  (a) -> a when a.b : Int"; "now  (a) -> a when a.b : Int, a.c : Int" ];
+  refuse t [ "  Shop.all (lib/shop.march:"; "a.b : b, a.c : c"; "a.b : c" ]
+
 let test_contract () =
   let d = fixed "contract"
       "  fn part(a : Int, b : {Int | _ != 0}) : Int do a / b end"
@@ -342,6 +357,7 @@ let () =
     [ ("forge impact",
        [ Alcotest.test_case "generated upgrades match a plain reference and the compiler" `Slow test_generated;
          Alcotest.test_case "types, constructors, fields and inferred types" `Quick test_types;
+         Alcotest.test_case "a function that needs one more field of a record" `Quick test_fields;
          Alcotest.test_case "a stronger contract breaks the caller that misses it" `Quick test_contract;
          Alcotest.test_case "comments, docs and layout are no change" `Quick test_quiet;
          Alcotest.test_case "values, impl methods and functions passed on" `Quick test_values;

@@ -160,6 +160,14 @@ val actor_msg_ctor_keys : ci_module:string -> string -> string -> string list
 (** [Some "<Actor>_Msg"] when the name is spelled `<Actor>.Msg` (scope not checked). *)
 val actor_msg_alias_target : string -> string option
 
+(** One [CField] constraint waiting for the record's type to be known. *)
+type field_need = {
+  need_rec : Typecheck_types.ty;
+  need_name : string;
+  need_ty : Typecheck_types.ty;
+  need_site : Typecheck_types.constraint_site option;
+}
+
 type env = {
   in_symbolic_predicate : bool;
   in_logical_predicate : bool;
@@ -176,6 +184,7 @@ type env = {
   errors : Typecheck_types.Err.ctx;
   pending_constraints :
     (Typecheck_types.constraint_ * Typecheck_types.constraint_site option) list ref;
+  pending_fields : field_need list ref;
   decl_sites : (string, Typecheck_types.Ast.span) Hashtbl.t;
   type_map :
     (Typecheck_types.Ast.span,
@@ -468,6 +477,10 @@ val generalize :
   Typecheck_types.ty ->
   Typecheck_types.scheme
 val inferred_scheme_ifaces : string list
+val unknown_record_var :
+  Typecheck_types.ty -> Typecheck_types.tvar ref option
+val unknown_record_fields :
+  env -> Typecheck_types.ty -> (string * Typecheck_types.ty) list
 val lift_pending_constraints :
   env -> int -> Typecheck_types.scheme -> Typecheck_types.scheme
 val instantiate :

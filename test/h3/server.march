@@ -4,6 +4,7 @@ mod H3Server do
   needs IO.Process
   needs IO.NetListen
   needs IO.Console
+  needs IO.FileRead
 
   fn env_str(name) do
     match Authority.must(Process.env(name)) do
@@ -49,6 +50,18 @@ mod H3Server do
       println("big")
       conn |> HttpServer.text(200, String.repeat("0123456789abcdef", 262144))
     "/boom" -> panic("boom")
+    "/hdr" ->
+      let v = match HttpServer.get_req_header(conn, "x-probe") do
+        Some(s) -> s
+        None -> "none"
+      end
+      conn |> HttpServer.put_resp_header("X-Answer", "yes") |> HttpServer.text(200, "hdr:" ++ v)
+    "/json" ->
+      HttpCompress.response(conn |> HttpServer.json(200, String.repeat("{\"id\":1,\"name\":\"march\"},", 100)))
+    -- a handler that names another port for HTTP/3 itself
+    "/alt" ->
+      conn |> HttpServer.put_resp_header("Alt-Svc", "h3=\":1\"") |> HttpServer.text(200, "alt")
+    "/page" -> conn |> HttpServer.html(200, "<title>" ++ HttpServer.http_version(conn) ++ "</title>")
     _ -> conn |> HttpServer.text(404, "nothing here")
     end
   end
@@ -62,16 +75,19 @@ mod H3Server do
       |> HttpServer.tls_wait_for_cert()
       |> HttpServer.tls_poll_interval(1)
       |> HttpServer.http2()
+      |> HttpServer.listener(env_int("H3_TLS2_PORT"), HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
+      |> HttpServer.listener(env_int("H3_CLEAR_PORT"), HttpServer.Cleartext, [HttpServer.Http1])
     end
   end
 
-  fn main() needs IO.NetListen, IO.Process, IO.Console do
+  fn main() needs IO.NetListen, IO.Process, IO.Console, IO.FileRead do
     Authority.must(HttpServer.new(env_int("H3_PORT"))
     |> configure()
     |> HttpServer.http3()
     |> HttpServer.idle_timeout(2)
     |> HttpServer.header_timeout(2)
     |> HttpServer.progress_timeout(2)
+    |> HttpServer.plug(HttpStatic.serve_with_prefix(env_str("H3_STATIC"), "/static"))
     |> HttpServer.plug(router)
     |> HttpServer.listen())
   end

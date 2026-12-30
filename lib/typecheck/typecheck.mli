@@ -125,6 +125,7 @@ type constraint_ =
   | CInterface of string * ty
   | CADTBound of string * ty
   | CTNatBound of ty
+  | CField of ty * string * ty
 type constraint_site = { cs_span : Ast.span; cs_name : string; }
 type scheme = Mono of ty | Poly of int list * constraint_ list * ty
 val _counter : int ref
@@ -272,6 +273,7 @@ type env = {
   lin : lin_entry list;
   errors : Err.ctx;
   pending_constraints : (constraint_ * constraint_site option) list ref;
+  pending_fields : Typecheck_env.field_need list ref;
   decl_sites : (string, Ast.span) Hashtbl.t;
   type_map : (Ast.span, ty) Hashtbl.t;
   vault_calls : (Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;

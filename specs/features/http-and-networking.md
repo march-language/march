@@ -199,8 +199,10 @@ Authority.must(HttpServer.new(443)
   event-loop server (`listen` refuses otherwise), a compiled build, and OpenSSL 3.5 or later where the program is
   compiled (a compile error otherwise). A loop thread of its own runs it (`runtime/march_h3_host.c`, with the engine
   `runtime/march_h3_conn.c`), and only a program that calls `http3` links QUIC. It takes the server's certificate,
-  also a renewed one, and its timeouts and `max_request_bytes`. There is no Alt-Svc yet, so a browser does not find
-  it by itself. If the UDP port cannot be opened, the server says so and goes on without HTTP/3.
+  also a renewed one, and its timeouts and `max_request_bytes`. Once the UDP port is open, answers over HTTP/1.1
+  and HTTP/2 on the server's own port carry `Alt-Svc: h3=":PORT"`, which is how a browser finds it; a handler's own
+  `alt-svc` header wins, and extra listeners send none. If the UDP port cannot be opened, the server says so and goes
+  on without HTTP/3.
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
 - **`http_version(conn)`**: `"HTTP/3"`, `"HTTP/2"` or `"HTTP/1.1"`.
 - **`peer_addr(conn)`**: the client's numeric IP. The server records it, the

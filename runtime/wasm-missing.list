@@ -53,7 +53,6 @@ march_clo_frame_enter
 march_csv_close
 march_csv_next_row
 march_csv_open
-march_decrc_local_freed
 march_deflate_decode
 march_deflate_encode
 march_delivery_failed_watch

@@ -59,6 +59,7 @@ static struct {
   mq_conn_t *fed[2];    /* what the last mq_feed returned */
   app *cl, *sv;         /* the connections under test */
   app *(*on_accept)(mq_conn_t *c);
+  int hold_accept;      /* the server's host is slow to accept */
 } net;
 
 static SSL_CTX *sctx, *cctx;
@@ -242,7 +243,7 @@ static void settle(void) {
   mq_path_t p;
   size_t n;
   mq_conn_t *c;
-  if (net.ep[SERVER])
+  if (net.ep[SERVER] && !net.hold_accept)
     while ((c = mq_accept(net.ep[SERVER])))
       MUST(net.on_accept(c));
   app *as[2] = {net.cl, net.sv};
@@ -1161,6 +1162,34 @@ static int case_closed_unaccepted(uint64_t seed) {
   return teardown();
 }
 
+/* A client that breaks a rule right after its handshake, before the host has
+ * accepted it: its next packet is answered by the close again, not by a
+ * stateless reset, which says the server has forgotten it (RFC 9000, 10.2). */
+static void forge_done(uint8_t *f, size_t n) { (void)n; f[0] = 0x1e; } /* HANDSHAKE_DONE, a server's to send */
+static int case_broken_unaccepted(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  net.hold_accept = 1;
+  dial_main();
+  RUN_UNTIL(the_client.connected && stats(SERVER).half_open == 0, 5000);
+  CHECK(the_client.connected && stats(SERVER).conns == 1);
+  forge = forge_done;
+  forge_packets(1);
+  forge = NULL;
+  RUN_UNTIL(the_client.closed, 1000);
+  CHECK(the_client.why == MQ_CLOSED_TRANSPORT && the_client.code == NGTCP2_PROTOCOL_VIOLATION);
+  CHECK(!mq_accept(net.ep[SERVER]));
+  long before = net.sent[SERVER];
+  for (int i = 0; i < 64 && net.sent[SERVER] == before; i++) { /* said again ever more rarely */
+    mq_path_t p = path_from(SERVER);
+    put(net.last[CLIENT], net.last_n[CLIENT], SERVER, &p, net.now);
+    step(net.now);
+  }
+  CHECK(net.sent[SERVER] > before && stats(SERVER).stateless_resets == 0 && stats(SERVER).conns == 1);
+  RUN_UNTIL(0, 5000);
+  CHECK(stats(SERVER).conns == 0);
+  return teardown();
+}
+
 /* Forged first packets: their keys come from the packet itself, so anyone can
  * seal one, from any address. */
 static int junk_kind;
@@ -1319,6 +1348,7 @@ static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases
   {"clock_behind", case_clock_behind, 2},
   {"fin_past_blocked", case_fin_past_blocked, 1},
   {"closed_unaccepted", case_closed_unaccepted, 1},
+  {"broken_unaccepted", case_broken_unaccepted, 2},
   {"forged_initials", case_forged_initials, 4},
   {"early_cap", case_early_cap, 1},
   {"windows", case_windows, 1},

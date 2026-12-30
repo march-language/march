@@ -96,6 +96,15 @@ let constraint_text names (c : T.constraint_) =
   | T.CInterface (i, t) -> i ^ "(" ^ ty t ^ ")"
   | T.CADTBound (a, t) -> a ^ "(" ^ ty t ^ ")"
   | T.CTNatBound t -> "Nat(" ^ ty t ^ ")"
+  | T.CField (r, field, t) ->
+    let r = ty r in
+    r ^ "." ^ field ^ " : " ^ ty t
+
+(* The fields a function needs of a record, by name: the order in which its
+   body uses them must not choose the names of their types. *)
+let by_field cs =
+  let key = function T.CField (_, field, _) -> field | _ -> "" in
+  List.stable_sort (fun a b -> String.compare (key a) (key b)) cs
 
 (* `(String, Int) -> Int`, and the type names it holds. *)
 let signature (fd : Ast.fn_def) (scheme : T.scheme) : string * string list =
@@ -123,7 +132,7 @@ let signature (fd : Ast.fn_def) (scheme : T.scheme) : string * string list =
   in
   let ps, ret = params written ty in
   let ret = shown fd.Ast.fn_ret_ty ret in
-  let bounds = List.sort_uniq String.compare (List.map (constraint_text names) constraints) in
+  let bounds = List.sort_uniq String.compare (List.map (constraint_text names) (by_field constraints)) in
   let needs =
     match fd.Ast.fn_needs with
     | None -> ""
@@ -132,7 +141,10 @@ let signature (fd : Ast.fn_def) (scheme : T.scheme) : string * string list =
   ( "(" ^ String.concat ", " ps ^ ") -> " ^ ret
     ^ (if bounds = [] then "" else " when " ^ String.concat ", " bounds)
     ^ needs,
-    List.sort_uniq String.compare (type_names [] ty) )
+    List.sort_uniq String.compare
+      (List.fold_left
+         (fun acc -> function T.CField (_, _, t) -> type_names acc t | _ -> acc)
+         (type_names [] ty) constraints) )
 
 let type_text (params : Ast.name list) (def : Ast.type_def) : string =
   let body =

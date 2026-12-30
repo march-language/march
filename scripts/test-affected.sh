@@ -46,6 +46,8 @@ expect checks "scripts/http3-test.sh" -- runtime/march_h3_conn.c runtime/march_h
 expect checks "scripts/http3-test.sh" -- runtime/march_http_evloop.c
 expect checks "scripts/http3-test.sh" -- stdlib/http_server.march
 expect checks "scripts/http3-test.sh" -- test/h3/client.py scripts/http3-test.sh
+expect checks "scripts/h3spec.sh" -- runtime/march_h3_host.c runtime/march_h3_conn.c runtime/march_quic_engine.c
+expect checks "scripts/h3spec.sh" -- test/h3/server.march scripts/h3spec.sh
 expect suites "stdlib" -- runtime/march_h3_host.c
 expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_engine.c
 expect checks "scripts/quic-march-test.sh" -- test/quic/closing.march scripts/quic-march-test.sh
