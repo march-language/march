@@ -48,7 +48,7 @@ mod ForgeProject do
 
   -- What the outside world says: $HOME, whether forge is offline, and the
   -- manifests whose warnings the caller has already printed.
-  type FpWorld = { home : Option(String), offline : Bool, warned : List(String) }
+  type FpWorld = { home : Option(String), offline : Bool, warned : List(String), check_deps : Option(String) }
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end

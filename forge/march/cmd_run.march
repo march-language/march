@@ -55,20 +55,17 @@ mod ForgeCmdRun do
     prefix ++ "march" ++ dump_flag ++ ffi_flags ++ " " ++ ForgeText.shell_quoted(entry) ++ args_flag
   end
 
-  pfn warn_loads(world : ForgeProject.FpWorld, printed : List(String), loads : List(ForgeBuildPaths.FbLoaded)) : List(String) do
-    match loads do
-      Nil -> printed
-      Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)
-    end
-  end
-
-  -- The prefix a run in project `proj` gets.
+  -- The prefix a run in project `proj` gets, once its dependencies are the ones forge.lock names.
   pfn prefix_of(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String),
                 proj : ForgeProject.FpProject) : Result(String, String) do
-    match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
-      (granted, loads) ->
-        let _ = warn_loads(world, printed, loads)
-        granted
+    match ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(false, proj)) do
+      Err(e) -> Err(e)
+      Ok(printed2) ->
+        match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
+          (granted, loads) ->
+            let _ = ForgeWarn.loads(world, printed2, loads)
+            granted
+        end
     end
   end
 

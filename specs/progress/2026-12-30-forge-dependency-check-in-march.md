@@ -9,7 +9,7 @@ hands over to `forge-march` at once, and no longer loads the project or hashes
 the packages in OCaml first.
 
 Two cases still start in OCaml: a registry package that has to be downloaded
-(exit 3, see `forge/march/README.md`), and a project with a `rules.dl`.
+(see `forge/march/README.md`), and a project with a `rules.dl`.
 
 ## A bug found in the OCaml hash
 

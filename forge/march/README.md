@@ -87,7 +87,7 @@ forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
-forge-march check [--deps-checked | --hand-back FILE]
+forge-march [--check-deps FILE] check
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
@@ -120,20 +120,27 @@ forge passes two things in the environment: `FORGE_OFFLINE=1` for
 `--offline`, and `FORGE_MARCH_WARNED`, the manifests whose unknown-key
 warnings it has already printed, so they are not printed twice.
 
-## `forge check`: one case is handed back
+## The dependency check, and the case it hands back
 
-`forge-march check` compares the dependencies with forge.lock itself. One case
-it cannot finish: a registry package that does not match, whose archive is not
-in the cache, has to be downloaded, and the registry client is started from
-OCaml. The program then changes nothing, writes the manifest warnings it has
-printed to the `--hand-back` file (so they are not printed twice), and exits
-with status 3. After that forge does the dependency check in OCaml and runs
-`forge-march check --deps-checked`. A project with a `rules.dl` takes this
-second way from the start, because the facts its rules read are collected in
-OCaml (`Cmd_check.through_program`).
+`forge-march --check-deps FILE COMMAND` compares the project's dependencies
+with forge.lock before `check`, `run`, `build`, `test`, `interactive` or
+`bench` (`ForgeDepsCheck.gate`). Without the option, forge has done it.
 
-`build`, `run`, `test`, `interactive` and `bench` still check the dependencies
-in OCaml before they start the program.
+One case the program cannot finish: a registry package that does not match,
+whose archive is not in the cache, has to be downloaded, and the registry
+client is started from OCaml. The program then changes nothing, writes the
+manifest warnings it has printed to FILE (so they are not printed twice), and
+exits with status 3. After that forge does the check in OCaml and runs the
+program again without the option (`March_program.run_checked`).
+
+forge does the check itself, before it starts the program, when something in
+between needs the dependencies or would report first:
+
+- a project with an `[[ffi]]` or `[[ffi.rust]]` section (`Cmd_build.before_handover`);
+- `forge build` for JavaScript (it installs npm packages) or without an entry file;
+- `forge check` with a `rules.dl` (`Cmd_check.through_program`);
+- `run --compiled FILE`, `query`, `install`, `facts` and `impact`, which are
+  still OCaml.
 
 ## `forge audit`: the compiler answers two questions
 
@@ -210,7 +217,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, seventeen cases:
+`forge/test/test_forge_march.ml`, eighteen cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -396,6 +403,10 @@ plain breadth-first walk.
     or commit that is gone; a forge.lock that is absent, not one, out of date,
     of the first format, or with another hash), online and offline, compared
     as in 10 with the whole package cache.
+18. The same check in front of `run`, `build` (dev, release, JavaScript),
+    `test`, `interactive` and `bench`: 16 setups, seven of them from 17, the
+    others with packages only the tests or development use, C code, a missing
+    entry and grants. Online and offline, and who does the check.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.

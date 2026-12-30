@@ -51,11 +51,8 @@ let run_here () =
     forge.toml that cannot be read. *)
 let prepare () =
   match Project.load_optional () with
-  | Error _ | Ok None -> Ok ""
-  | Ok (Some proj) ->
-    match Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release:false proj) proj with
-    | Error _ as error -> error
-    | Ok () -> Cmd_build.ffi_flags_full proj
+  | Error _ | Ok None -> Ok (March_program.Checked, "")
+  | Ok (Some proj) -> Cmd_build.before_handover proj
 
 let run () =
   match March_program.locate () with
@@ -63,7 +60,7 @@ let run () =
   | Some _ ->
     match prepare () with
     | Error e -> Error e
-    | Ok ffi_flags ->
-      match March_program.run_result ([ "interactive" ] @ (if ffi_flags = "" then [] else [ "--flags"; ffi_flags ])) with
+    | Ok (deps, ffi_flags) ->
+      match March_program.run_result ~deps ([ "interactive" ] @ (if ffi_flags = "" then [] else [ "--flags"; ffi_flags ])) with
       | Some r -> r
       | None -> run_here ()
