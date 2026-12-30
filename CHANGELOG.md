@@ -368,6 +368,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge ffi add-rust NAME` keeps a crate that is already there.** Run a second time, it replaced `src/lib.rs` with
+  the example. It also said to put `crate = "NAME"` in `forge.toml`, which `forge build` does not find: the path is
+  `native/NAME`. `--dir` can name a directory whose parents do not exist yet.
 - **`forge refactor move` no longer loses a declaration.** When the new file could not be written, for example in a
   directory that does not exist, the declaration was removed from its old file all the same.
 - **`forge search` finds functions in packages from the registry**, and sees added, updated and removed dependencies

@@ -77,6 +77,7 @@ mod ForgeMain do
                  | FmRelease(String)
                  | FmLint(Bool, Bool, String)
                  | FmCap(Bool, Option(String))
+                 | FmAddRust(String, String, String)
                  | FmSearch(List(String))
                  | FmProjectFacts(ForgeProjectFacts.PfAsk)
                  | FmRefine(ForgeCmdRefine.RnOptions, String)
@@ -563,6 +564,7 @@ mod ForgeMain do
       Cons("doc", Cons("--", rest)) -> FmDoc(rest)
       Cons("notebook-render", Cons(renderer, Cons("--output", Cons(o, Cons("--", Cons(input, Nil)))))) -> FmRender(renderer, Some(o), input)
       Cons("notebook-render", Cons(renderer, Cons("--", Cons(input, Nil)))) -> FmRender(renderer, None, input)
+      ["ffi-add-rust", "--dir", dir, "--march-path", march_path, "--", name] -> FmAddRust(name, dir, march_path)
       Cons("cap-query", Nil) -> FmCap(false, None)
       Cons("cap-query", Cons("--dir", Cons(dir, Nil))) -> FmCap(false, Some(dir))
       Cons("cap-coverage", Nil) -> FmCap(true, None)
@@ -760,6 +762,7 @@ mod ForgeMain do
         let env = outside()
         let status = ForgeCmdSearch.run(world, env.march_home, cwd, rest)
         if status == 0 do () else Authority.ignore(Process.exit(status)) end
+      FmAddRust(name, dir, march_path) -> finish(ForgeCmdFfi.add_rust(name, dir, march_path))
       FmCap(coverage, dir) ->
         let env = outside()
         finish_or_old(if coverage do ForgeCmdCap.coverage(world, env.march_home, cwd, dir) else ForgeCmdCap.query(world, env.march_home, cwd, dir) end)
@@ -843,6 +846,7 @@ mod ForgeMain do
         IO.warn("       forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE")
         IO.warn("       forge-march search SEARCH-OPTIONS")
         IO.warn("       forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...")
+        IO.warn("       forge-march ffi-add-rust --dir DIR --march-path PATH -- NAME")
         IO.warn("       forge-march (cap-query | cap-coverage) [--dir DIR]")
         IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march task TOOL.TASK -- ARGS...")

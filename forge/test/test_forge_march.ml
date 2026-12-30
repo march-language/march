@@ -5052,6 +5052,31 @@ let test_cap_agrees () =
   List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge ffi add-rust` ─────────────────────────────────────────────── *)
+
+let test_add_rust_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_add_rust" "" in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let mine = check_file "p/native/my-lib/src/lib.rs" "// mine\n" in
+  List.iter
+    (fun (tree, form, status, words) ->
+      let outcome bin =
+        fresh_outcome t ~setup:("mkdir p && " ^ tree) ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin)
+          ~inspect:"find . -type f | sort | while read -r f; do echo \"== $f\"; cat \"$f\"; done; find . -type d | sort" (forge ^ " ffi add-rust " ^ form) in
+      let ((s, out, err, left) as ocaml) = outcome "off" in
+      let where = Printf.sprintf "%s, `forge ffi add-rust %s`" tree form in
+      check_same_outcome where ocaml (outcome march_forge);
+      if s <> status then Alcotest.failf "%s: status %d" where s;
+      List.iter (fun w -> if not (has w (out ^ err ^ left)) then Alcotest.failf "%s: no %S in\n%s%s%s" where w out err left) words)
+    [ ("true", "my-lib", 0, [ "crate = \"native/my-lib\""; "lib   = \"my_lib\""; "name = \"my-lib\""; "march = { path = \"PATH/TO/march\" }" ]);
+      ("true", "x --march-path '../a b/march'", 0, [ "../a b/march" ]); ("true", "x --dir deep/er/", 0, [ "crate = \"deep/er/x\"" ]); ("true", "x --dir .", 0, [ "crate = \"./x\"" ]);
+      ("mkdir -p p/native/my-lib/src", "my-lib", 0, [ "scaffolded" ]);
+      (* What someone wrote stays. *)
+      (mine, "my-lib", 1, [ "native/my-lib/src/lib.rs already exists"; "// mine" ]); (check_file "p/native/my-lib/Cargo.toml" "mine", "my-lib", 1, [ "Cargo.toml already exists" ]);
+      ("echo x > p/native", "my-lib", 1, [ "could not create native/my-lib/src/bin" ]); ("mkdir -p p/native/x/src/lib.rs", "x", 1, [ "already exists" ]) ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -5101,5 +5126,6 @@ let () =
           Alcotest.test_case "forge refine asks, reports and edits the same from both" `Slow test_refine_agrees;
           Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree;
           Alcotest.test_case "forge impact gets the other version from a registry or a directory" `Slow test_impact_versions;
-          Alcotest.test_case "forge cap query and coverage print the same from both" `Slow test_cap_agrees ] in
+          Alcotest.test_case "forge cap query and coverage print the same from both" `Slow test_cap_agrees;
+          Alcotest.test_case "forge ffi add-rust writes the same crate from both" `Slow test_add_rust_agrees ] in
   Alcotest.run name [ ("port", cases) ]
