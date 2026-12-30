@@ -1,6 +1,8 @@
 # `Process.run` with more output than a pipe holds
 
-2026-12-30. Compiled programs only.
+2026-12-30.
+
+## Compiled programs
 
 `march_process_spawn_sync` (`runtime/march_runtime.c`) read up to 64 KiB of the child's
 stdout into a buffer on the stack, then up to 16 KiB of its stderr. A pipe holds about
@@ -17,6 +19,11 @@ grow. `Process.run_stream` uses the same function.
 With that fixed, `Process.run_stream` overflowed the stack at about 30,000 lines:
 `Seq.from_string_lines` called itself once for each line to drop the blank ones at the end.
 It works on the reversed list now, in constant stack.
+
+## Interpreted programs
+
+The interpreter did not capture stderr: the child wrote to the program's own, and
+`Process.stderr` gave "". It captures both now, in the same way.
 
 Found by `forge cap query --dir stdlib` in the March forge, whose compiler run prints 770 KB.
 
