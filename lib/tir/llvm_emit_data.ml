@@ -268,6 +268,34 @@ let emit_field ?(want_float = false) ~emit_atom ctx (obj_atom : Tir.atom) (field
            (llvm_ty ctx field_ty, coerce ctx sty fv (llvm_ty ctx field_ty)))
     end
 
+(** [Tir_names.rc_unique_op]: is this record's count 1?  An ACQUIRE load, for
+    the reason [Llvm_emit_alloc]'s [EReuse] gives: an in-place write must be
+    ordered after the last reads of a thread that dropped its reference.  An
+    immortal record's count is not 1, so it is copied. *)
+let emit_rc_unique ~emit_atom ctx (r : Tir.atom) : string * string =
+  let (_, rv) = emit_atom ctx r in
+  let rc = fresh ctx "rc" in
+  emit ctx (Printf.sprintf "%s = load atomic i64, ptr %s acquire, align 8" rc rv);
+  let u = fresh ctx "uniq" in
+  emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 1" u rc);
+  let z = fresh ctx "uniq" in
+  emit ctx (Printf.sprintf "%s = zext i1 %s to i64" z u);
+  ("i64", z)
+
+(** [Tir_names.record_store_op]: overwrite one field, at the slot type
+    [emit_update] stores it at.  Refcounts are the caller's business. *)
+let emit_record_store ~emit_atom ctx (r : Tir.atom) (field : string) (v : Tir.atom)
+  : string * string =
+  let r_ty = match r with Tir.AVar w -> w.Tir.v_ty | _ -> Tir.TVar "_" in
+  if get_record_fields ctx r_ty = [] then
+    failwith (Printf.sprintf "LLVM emit: in-place store to field %s of a record of unknown shape" field);
+  let (_, rv) = emit_atom ctx r in
+  let (idx, _) = field_index_for ctx r_ty field in
+  let (vty, vv) = emit_atom ctx v in
+  let sty = slot_ty_of_value_ty ctx vty in
+  emit_store_field ctx rv idx sty (coerce ctx vty vv sty);
+  ("ptr", "null")
+
 (** Body of the [EUpdate] arm (record update). *)
 let emit_update ~emit_atom ctx (base_atom : Tir.atom)
   (updates : (string * Tir.atom) list) : string * string =

@@ -1,9 +1,10 @@
 -- forge, in March.  The commands that have moved: `tree`, `why`, `licenses`,
--- `clean`, `version`, `init`, and `toolchain list`, `which`, `pin` and
--- `uninstall`; and the parts of `audit --why` and `facts` that answer from
--- facts.
+-- `clean`, `version`, `init`, `format`, and `toolchain list`, `which`, `pin`
+-- and `uninstall`; and the parts of `audit --why` and `facts` that answer
+-- from facts.
 --
--- Build it:  MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
+-- Build it:  MARCH_LIB_PATH=forge/march:selfhost march --compile -o forge-march forge/march/forge.march
+-- (selfhost/ holds the formatter and the parser `format` runs.)
 --
 -- OCaml forge still owns the command line (see forge/march/README.md), so
 -- this takes only the plain forms:
@@ -14,12 +15,14 @@
 --   forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 --   forge-march audit-why [--explain] FACTS_FILE
 --   forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
+--   forge-march outdated FACTS_FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
 --   forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 --   forge-march licenses [--json] [--strict]
 --   forge-march clean [--cas] [--all]
+--   forge-march format [--check | --stdin-file FILE]
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
@@ -55,6 +58,7 @@ mod ForgeMain do
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
+                 | FmFormat(Bool) | FmFormatStdin(String)
                  | FmCheck
                  | FmAudit(Bool, Bool, Bool)
                  | FmBuild(ForgeCmdBuild.FbOptions, String)
@@ -67,6 +71,7 @@ mod ForgeMain do
                  -- FmAuditPaths(record, gate, only, facts)
                  | FmAuditPaths(Bool, Bool, List(String), String)
                  | FmImpact(ForgeImpact.FiAsk, String, String, String)
+                 | FmOutdated(String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -331,12 +336,16 @@ mod ForgeMain do
       Cons("audit-narrow", Nil) -> FmAuditNarrow(false)
       Cons("audit-narrow", Cons("--apply", Nil)) -> FmAuditNarrow(true)
       Cons("impact", rest) -> impact_args(rest, false)
+      Cons("outdated", Cons(facts, Nil)) -> FmOutdated(facts)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
       Cons("licenses", rest) -> licenses_args(rest, false, false)
       Cons("clean", rest) -> clean_args(rest, false, false)
+      Cons("format", Nil) -> FmFormat(false)
+      Cons("format", Cons("--check", Nil)) -> FmFormat(true)
+      Cons("format", Cons("--stdin-file", Cons(file, Nil))) -> FmFormatStdin(file)
       Cons("version", rest) -> version_args(rest, false, None)
       Cons("init", Nil) -> FmInit
       Cons("new", rest) -> new_args(rest, "app", None)
@@ -402,6 +411,8 @@ mod ForgeMain do
       FmClean(cas, all) -> finish(ForgeCmdClean.run(world, cwd, cas, all))
       FmVersion(spec, tag) -> finish(ForgeCmdVersion.run(world, cwd, spec, tag))
       FmInit -> finish(ForgeCmdInit.run(cwd))
+      FmFormat(check) -> finish(ForgeCmdFormat.run(world, cwd, check))
+      FmFormatStdin(file) -> finish(ForgeCmdFormat.run_stdin(file))
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
       FmAudit(record, inferred, allow) ->
         match ForgeAudit.run(world, outside(), cwd, record, inferred, allow) do
@@ -446,6 +457,7 @@ mod ForgeMain do
           Ok(true) -> Authority.ignore(Process.exit(1))
           Err(m) -> finish(Err(m))
         end
+      FmOutdated(facts) -> finish(ForgeOutdated.run(world, cwd, facts))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -457,6 +469,7 @@ mod ForgeMain do
         IO.warn("       forge-march clean [--cas] [--all]")
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
+        IO.warn("       forge-march format [--check | --stdin-file FILE]")
         IO.warn("       forge-march [--check-deps FILE] check")
         IO.warn("       forge-march run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...    (after forge's preparation)")
         IO.warn("       forge-march compile -- FILE")
@@ -471,6 +484,7 @@ mod ForgeMain do
         IO.warn("       forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS")
+        IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")
