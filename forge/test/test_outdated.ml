@@ -459,11 +459,38 @@ let test_deps_warning () =
   reject (ok (run case "deps")) [ "warning"; "nearest" ];
   if List.assoc "depot" (locked case) <> "0.9.1" then Alcotest.fail "depot should be back at 0.9.1"
 
+(* `forge add` installs through `forge deps`, so what it adds can clash too.
+   The additions are path dependencies: `forge add NAME` from the registry
+   does not install yet (specs/todos/2026-12-30-forge-add-registry-star.md). *)
+let test_add_warning () =
+  let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
+  let case = installed [ ("depot", "~> 0.10") ] ~before:regs ~after:regs in
+  let library name asks =
+    mk (case ^ "/" ^ name) "forge.toml" (manifest name "0.3.0" asks);
+    mk (case ^ "/" ^ name) ("lib/" ^ name ^ ".march")
+      (Printf.sprintf "mod %s do\n  fn v() : Int do 1 end\nend\n" (String.capitalize_ascii name)) in
+  library "calm" [ ("depot", any "~> 0.10") ];
+  library "stuck" [ ("depot", any "0.9.1") ];
+  let add name = ok (run case (Printf.sprintf "add %s --path ../%s" name name)) in
+  (* An addition that the installed version suits says nothing. *)
+  let text = add "calm" in
+  expect text [ "added calm to [deps]"; "\ndone.\n" ];
+  reject text [ "warning"; "nearest" ];
+  (* This one asks for another depot: said once, and the addition is kept. *)
+  let text = add "stuck" in
+  expect text [ "added stuck to [deps]"; "\ndone.\n" ];
+  (match List.filter (String.starts_with ~prefix:"warning:") (String.split_on_char '\n' text) with
+   | [ l ] -> Alcotest.(check string) "the warning" "warning: depot 0.10.0 is installed, but stuck 0.3.0 asks for \"0.9.1\"" l
+   | ls -> Alcotest.failf "forge add should warn once, not %d times:\n%s" (List.length ls) text);
+  expect (read (case ^ "/shop/forge.toml")) [ "\nstuck = " ];
+  if List.assoc "depot" (locked case) <> "0.10.0" then Alcotest.fail "depot should stay at 0.10.0"
+
 let () =
   let quick n f = Alcotest.test_case n `Quick f in
   Alcotest.run "forge outdated"
     [ ("generated", [ quick "against a reference and forge deps" test_generated ]);
       ("fixed", [ quick "the text, and without forge-march" test_text; quick "path dependencies" test_other_sources;
                   quick "nothing to say" test_quiet; quick "a package that is not installed" test_not_installed;
-                  quick "the warning of forge deps" test_deps_warning ]) ];
+                  quick "the warning of forge deps" test_deps_warning;
+                  quick "the warning of forge add" test_add_warning ]) ];
   ()
