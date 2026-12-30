@@ -16,6 +16,7 @@
 --   forge-march audit-why [--explain] FACTS_FILE
 --   forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
 --   forge-march outdated FACTS_FILE
+--   forge-march deps-clashes
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
@@ -66,7 +67,7 @@ mod ForgeMain do
                  -- FmAuditPaths(record, gate, only, facts)
                  | FmAuditPaths(Bool, Bool, List(String), String)
                  | FmImpact(ForgeImpact.FiAsk, String, String, String)
-                 | FmOutdated(String)
+                 | FmOutdated(String) | FmClashes
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -332,6 +333,7 @@ mod ForgeMain do
       Cons("audit-narrow", Cons("--apply", Nil)) -> FmAuditNarrow(true)
       Cons("impact", rest) -> impact_args(rest, false)
       Cons("outdated", Cons(facts, Nil)) -> FmOutdated(facts)
+      Cons("deps-clashes", Nil) -> FmClashes
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
@@ -461,6 +463,7 @@ mod ForgeMain do
           Err(m) -> finish(Err(m))
         end
       FmOutdated(facts) -> finish(ForgeOutdated.run(world, cwd, facts))
+      FmClashes -> finish(ForgeOutdated.warn_clashes(world, cwd))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -488,6 +491,7 @@ mod ForgeMain do
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS")
         IO.warn("       forge-march outdated FACTS_FILE")
+        IO.warn("       forge-march deps-clashes")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")
