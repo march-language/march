@@ -94,7 +94,7 @@ one() {
     cp "$root/$src" "$dir/"
     case "$src" in
         # A program of several modules: the others are beside it.
-        test/entry_module/*) export MARCH_LIB_PATH="$root/$(dirname "$src")" ;;
+        test/entry_module/*) cp "$root/$(dirname "$src")"/*.march "$dir/"; export MARCH_LIB_PATH="$dir" ;;
     esac
     cd "$dir"
     case " $ISLANDS " in
