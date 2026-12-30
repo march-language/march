@@ -1776,6 +1776,14 @@ let make_world t =
         [deps.far]\npath = \"%s\"\n[deps.far2]\npath = \"%s\"\nbranhc = \"x\"\n"
        (Filename.concat t "far") (Filename.concat t "far"));
   mk "proj/sub/dir/keep" "";
+  (* A package with two versions in the cache, of which forge.lock names one,
+     with a dependency only that one has; and a version that is not there. *)
+  mk (deps ^ "two/old1/forge.toml") "[package]\nname = \"two\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n";
+  mk (deps ^ "two/new2/forge.toml") "[package]\nname = \"two\"\nversion = \"2.0.0\"\n[deps]\nmulti = \"2.0\"\n";
+  mk "locked/forge.toml" "[package]\nname = \"locked\"\n[deps]\ntwo = { git = \"u\", tag = \"v2\" }\nalpha = \"9.9\"\nlocal = { path = \"../local\" }\n";
+  mk "locked/forge.lock"
+    "[manifest_hash]\nvalue = \"x\"\n\n[[package]]\nname = \"two\"\nsource = \"git:u\"\ncommit = \"new2\"\nhash = \"x\"\n\n[[package]]\nname = \"multi\"\nversion = \"2.0\"\nsource = \"registry:forge\"\nhash = \"x\"\n\n\
+     [[package]]\nname = \"alpha\"\nversion = \"9.9\"\nsource = \"registry:forge\"\nhash = \"x\"\n";
   mk "local/forge.toml" "[package]\nname = \"local\"\nlicense = \"MIT OR \\\"x\\\" \\t caf\xc3\xa9\"\n[deps]\nalpha = \"1\"\napp = { path = \"../proj\" }\nsolo = \"1\"\n";
   (* Reached under two names, far and far2: its warning is printed once. *)
   mk "far/forge.toml" "[package]\nname = \"far\"\nhomepgae = \"x\"\n[deps]\nmissing = \"2\"\na-dependency-with-a-very-long-name = \"1\"\n";
@@ -1799,7 +1807,8 @@ let invocations t =
     ("proj", home ^ " FORGE_OFFLINE=1", "tree --cycles"); ("plain", home, "tree"); ("plain", home, "tree --cycles");
     ("plain", home, "why leaf"); ("plain", home, "why --explain nope"); ("local", home, "tree");
     ("local", home, "why --explain solo"); ("proj", home, "why --explain far"); ("proj", home, "why --explain nope");
-    ("empty", home, "tree"); ("empty", home, "why x"); ("badroot", home, "tree"); ("badroot", home, "why --explain x");
+    ("locked", home, "tree"); ("locked", home, "why multi"); ("locked", home, "why hidden"); ("locked", home, "why beta"); ("locked", home, "licenses"); ("locked", home, "licenses --json");
+    ("locked", home ^ " FORGE_OFFLINE=1", "tree"); ("empty", home, "tree"); ("empty", home, "why x"); ("badroot", home, "tree"); ("badroot", home, "why --explain x");
     ("brokenroot", home, "tree --cycles"); ("grantroot", home, "why a");
     (* `forge licenses`.  In proj: a version and a license, a blank license, none, a manifest that is
        not there or is rejected, a package that depends back on the project, and names longer than

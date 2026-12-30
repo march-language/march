@@ -346,6 +346,62 @@ let test_nested_grants_in_order () =
       in
       if not (has ~sub:want o.out) then Alcotest.failf "expected the three grants for `s` in name order, got:\n%s" o.out)
 
+(* ── Which version is read ────────────────────────────────────────────── *)
+
+(* The cache holds every version of a package that any project uses, so after
+   an upgrade the old one is still there.  The audit must read the version
+   forge.lock names, and through it the packages only that version brings in:
+   it used to stop at the directory that holds them all, and `web`'s new
+   dependency `evil`, with its IO.Network, passed. *)
+let test_locked_version () =
+  with_tools (fun ~t ~bin ~forge ~march_forge ~stdlib ~march:_ ->
+      let app = Filename.concat t "app" and cas = Filename.concat t "home/.march/cas/deps" in
+      let put file text = ignore (sh "mkdir -p %s" (q (Filename.dirname file))); write file text in
+      let install name coord ?(deps = "") needs =
+        let dir = Filename.concat (Filename.concat cas name) coord in
+        put (Filename.concat dir "forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\nversion = \"1.0.0\"\n%s" name deps);
+        put (Filename.concat dir ("lib/" ^ name ^ ".march"))
+          (Printf.sprintf "mod %s do\n%s  fn f() : Int do 1 end\nend\n" (String.capitalize_ascii name) needs) in
+      let entry name commit = Printf.sprintf "\n[[package]]\nname = \"%s\"\nsource = \"git:u\"\ncommit = \"%s\"\nhash = \"x\"\n" name commit in
+      let lock entries = write (Filename.concat app "forge.lock") (String.concat "" entries) in
+      install "web" "old1" ""; install "web" "new2" ~deps:"[deps]\nevil = { git = \"u\", branch = \"main\" }\n" "";
+      install "evil" "aaaa" "  needs IO.Network\n"; install "evil" "bbbb" "";
+      put (Filename.concat app "forge.toml") "[package]\nname = \"app\"\n[deps]\nweb = { git = \"u\", tag = \"v2\" }\n";
+      let run command program =
+        write (Filename.concat app "forge.caps.lock") "mode = \"declared\"\n\n[[package]]\nname = \"web\"\ncaps = []\n";
+        let out = Filename.concat t "out.txt" in
+        let status =
+          sh "cd %s && env -i PATH=%s:/usr/bin:/bin HOME=%s MARCH_STDLIB=%s FORGE_MARCH_BIN=%s %s %s > %s 2>&1" (q app) (q bin)
+            (q (Filename.concat t "home")) (q stdlib) program (q forge) command (q out) in
+        (status, read out) in
+      let both what command =
+        let ((status, out) as ocaml) = run command "off" in
+        Alcotest.(check (pair int string)) (what ^ ", `forge " ^ command ^ "`") ocaml (run command (q march_forge));
+        (status, out) in
+      let expect what command status subs =
+        let got, out = both what command in
+        Alcotest.(check int) (what ^ ", `forge " ^ command ^ "`: exit status") status got;
+        List.iter (fun sub -> if not (has ~sub out) then Alcotest.failf "%s, `forge %s`: no %S in:\n%s" what command sub out) subs in
+      lock [ entry "web" "new2"; entry "evil" "aaaa" ];
+      expect "the new version" "audit" 1 [ "evil"; "IO.Network" ];
+      expect "the new version" "tree" 0 [ "web\n"; "evil" ];
+      expect "the new version" "licenses" 0 [ "evil" ];
+      expect "the new version" "why evil" 0 [ "web" ];
+      lock [ entry "web" "new2"; entry "evil" "bbbb" ];
+      expect "a version of evil that asks for nothing" "audit" 0 [ "evil" ];
+      lock [ entry "web" "old1" ];
+      expect "the old version" "audit" 0 [ "capabilities unchanged across 1 dependency" ];
+      (* A version that is not there is not another one. *)
+      lock [ entry "web" "gone"; entry "evil" "aaaa" ];
+      expect "a version that is not in the cache" "audit --record" 1 [ "not installed (web)" ];
+      ignore (sh "rm -r %s/web/old1" (q cas));
+      expect "a version that is not in the cache, and one other that is" "audit --record" 1 [ "not installed (web)" ];
+      install "web" "old1" "";
+      ignore (sh "rm %s" (q (Filename.concat app "forge.lock")));
+      expect "two versions and no lockfile" "audit --record" 1 [ "not installed (web)" ];
+      ignore (sh "rm -r %s/web/old1" (q cas));
+      expect "one version and no lockfile" "tree" 0 [ "web\n" ])
+
 (* ── A toolchain that cannot answer ───────────────────────────────────── *)
 
 (* A `march` from before `march caps --declared`: the program must hand the
@@ -405,5 +461,6 @@ let () =
         [ Alcotest.test_case "generated projects, declared mode" `Quick test_declared_agrees;
           Alcotest.test_case "grants are compared by scope" `Quick test_grant_compared_by_scope;
           Alcotest.test_case "several packages grant one dependency" `Quick test_nested_grants_in_order;
+          Alcotest.test_case "the version forge.lock names is the one read" `Quick test_locked_version;
           Alcotest.test_case "a toolchain that cannot answer" `Quick test_old_toolchain;
           Alcotest.test_case "inferred mode" `Slow test_inferred_agrees ] ) ]
