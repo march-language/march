@@ -54,6 +54,11 @@ The proofs state what each operation returns as lemmas (`rotate_right_node`, `ro
 typechecked as ordinary code and needs an `Eq` on the tree type; `--check` hides that error for a
 stdlib file. Use `march --check --stdlib-source stdlib/<file>` to see it.
 
+The same hiding covered lemma calls whose argument held an `if` or a `/`
+(`lemma_argument_impure`; the proofs held, the calls were refused). Each such argument is now a
+ghost function (`window_kept`, `step_quotient`, `step_remainder`, `half` in `Decimal`), and a test
+in `reflect-stdlib-values` checks the six modules as the entry file.
+
 `OrderedMap`'s laws are `SortedSet`'s with a value beside each key.
 
 Not covered: the recursion of `tree_insert` and `tree_delete` themselves. They take the

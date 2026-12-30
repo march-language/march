@@ -1209,6 +1209,16 @@ mod BigInt do
     else () end
   end
 
+  -- The quotient limb and the remainder of one step, as calls: a lemma's
+  -- argument cannot hold a `/`.
+  ghost pfn step_quotient(d : Int, carry : Int, x : Int) : Int do
+    if d <= 0 do 0 else (carry * 10000 + x) / d end
+  end
+
+  ghost pfn step_remainder(d : Int, carry : Int, x : Int) : Int do
+    if d <= 0 do 0 else (carry * 10000 + x) % d end
+  end
+
   -- The remainder of a long division is below the divisor.
   @[lemma]
   pfn div_go_remainder(xs : List(Int), d : Int, carry : Int, acc : List(Int))
@@ -1218,7 +1228,7 @@ mod BigInt do
     if d > 0 && carry >= 0 && carry < d && limbs_ok(xs) do
       match xs do
       Nil -> ()
-      Cons(x, rest) -> div_go_remainder(rest, d, (carry * 10000 + x) % d, Cons((carry * 10000 + x) / d, acc))
+      Cons(x, rest) -> div_go_remainder(rest, d, step_remainder(d, carry, x), Cons(step_quotient(d, carry, x), acc))
       end
     else () end
   end
@@ -1238,7 +1248,7 @@ mod BigInt do
         div_step(d, carry, x, value_above(acc, 0))
         assert value_above(Cons((carry * 10000 + x) / d, acc), 0) == (carry * 10000 + x) / d + 10000 * value_above(acc, 0)
         assert value_onto(xs, v) == value_onto(rest, x + 10000 * v)
-        value_div_go(rest, d, (carry * 10000 + x) % d, Cons((carry * 10000 + x) / d, acc), x + 10000 * v)
+        value_div_go(rest, d, step_remainder(d, carry, x), Cons(step_quotient(d, carry, x), acc), x + 10000 * v)
       end
     else () end
   end

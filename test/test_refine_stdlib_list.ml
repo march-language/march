@@ -1229,6 +1229,18 @@ end
         let rows = stdlib_lemma_rows ~file:"value_laws.march" out in
         if not (List.mem ("trusted", "law_list_member") rows) then
           Alcotest.fail "List.member lost its manifest dependency when checking List directly");
+    (* The driver hides every diagnostic in a stdlib file from a program that
+       only uses it, so a lemma call the checker refuses is seen only when the
+       file is the entry (found 2026-12-30: an `if` and a `/` as arguments). *)
+    gated "the modules with whole-proof lemmas check without a lemma error as the entry" (fun () ->
+        let dir = Test_helpers.march_project_root () in
+        List.iter
+          (fun m ->
+            let out = U.run_in ~dir "--check --stdlib-source" ("stdlib/" ^ m ^ ".march") in
+            List.iter
+              (fun code -> if U.has_code out code then Alcotest.failf "%s.march: %s\n%s" m code out)
+              [ "lemma_argument_impure"; "invalid_lemma"; "invalid_reflect"; "refinement_violated"; "missing_impl" ])
+          [ "bigint"; "decimal"; "hamt"; "net_frame"; "ordered_map"; "sorted_set" ]);
     order_mutation "a singleton cannot drop its element"
       ~module_file:"list.march" ~lemma:"singleton_cons"
       ~target:"    Cons(x, Nil)"

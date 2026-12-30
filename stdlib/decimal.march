@@ -700,6 +700,9 @@ mod Decimal do
     end
   end
 
+  -- A lemma's argument has to be a call or plain arithmetic without `/`.
+  ghost pfn half(e : Int) : Int do e / 2 end
+
   @[lemma]
   pfn pow10_go_value(b : Int, e : Int, acc : Int)
     : {Unit | pow10_go(b, e, acc) == acc * pow_model(b, e)} do
@@ -707,14 +710,14 @@ mod Decimal do
     else if e == 1 do
       assert pow_model(b, 1) == b * pow_model(b, 0)
     else
-      pow_model_square(b, e / 2)
+      pow_model_square(b, half(e))
       if e % 2 == 1 do
-        pow10_go_value(b * b, e / 2, acc * b)
+        pow10_go_value(b * b, half(e), acc * b)
         assert e == 2 * (e / 2) + 1
         assert pow_model(b, e) == b * pow_model(b, 2 * (e / 2))
         assert (acc * b) * pow_model(b, 2 * (e / 2)) == acc * (b * pow_model(b, 2 * (e / 2)))
       else
-        pow10_go_value(b * b, e / 2, acc)
+        pow10_go_value(b * b, half(e), acc)
         assert e == 2 * (e / 2)
       end
     end end
