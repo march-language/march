@@ -55,9 +55,6 @@ mod ForgeMain do
   needs IO.Process
 
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
-  -- Where to write an error, the warnings printed, and what is to be done
-  -- about the packages a change brought in.
-  type FmFiles = { error : String, printed : String, verdict : String }
 
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
@@ -67,7 +64,7 @@ mod ForgeMain do
                  | FmNew(String, String, Option(String))
                  | FmCheck | FmOutdated
                  -- FmDeps(the file for an error, for the warnings printed), FmUpdate(package; none: all)
-                 | FmDeps(String, String) | FmDepsGated(Bool, FmFiles) | FmAdd(ForgeCmdAdd.FaAsk, FmFiles) | FmUpdate(Option(String), String, String)
+                 | FmDeps(String, String) | FmDepsGated(Bool) | FmAdd(ForgeCmdAdd.FaAsk) | FmUpdate(Option(String), String, String)
                  -- FmFix(options, the paths; none: the project)
                  | FmFix(ForgeCmdFix.FiOptions, List(String))
                  | FmAsk(ForgeCmdQuery.FqOptions, List(String))
@@ -92,7 +89,7 @@ mod ForgeMain do
                  | FmRun(Bool, Option(String), List(String))
                  | FmAuditWhy(Bool, String) | FmAuditNarrow(Bool)
                  -- FmAuditPaths(record, gate, only, facts)
-                 | FmAuditPaths(Bool, Bool, List(String), String)
+                 | FmAuditPaths(Bool, Bool, List(String), String) | FmAuditReport
                  | FmImpact(ForgeImpact.FiAsk, String, String, String)
                  | FmHeldBack(String)
                  | FmQuery(Bool, String, String, String)
@@ -280,23 +277,6 @@ mod ForgeMain do
     end
   end
 
-  -- The first line of the verdict file says what is to be done, the others
-  -- name the packages looked at (forge/lib/dep_change.ml reads it).
-  pfn finish_gated(files : FmFiles, printed : List(String), word : String, names : List(String), r : Result((), String)) : Unit do
-    Authority.ignore(File.write(files.verdict, string_join(Cons(word, names), "\n")))
-    finish_deps(files.error, files.printed, (printed, r))
-  end
-
-  pfn finish_verdict(files : FmFiles, printed : List(String), names : List(String), v : ForgeGate.GtVerdict) : Unit do
-    match v do
-      ForgeGate.GtKept -> finish_gated(files, printed, "kept", names, Ok(()))
-      ForgeGate.GtAccepted -> finish_gated(files, printed, "accepted", names, Ok(()))
-      ForgeGate.GtOld -> finish_gated(files, printed, "old", names, Ok(()))
-      ForgeGate.GtRefused(true, e) -> finish_gated(files, printed, "refused", names, Err(e))
-      ForgeGate.GtRefused(false, e) -> finish_gated(files, printed, "undo", names, Err(e))
-    end
-  end
-
   pfn build_env(o : ForgeCmdBuild.FbOptions) : ForgeCmdBuild.FbOptions do
     { o with pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: Authority.must(Process.env("MARCH_JS_INT_CHECK")) }
   end
@@ -370,6 +350,7 @@ mod ForgeMain do
       Cons("--record", rest) -> paths_args(rest, true, gate, picked)
       Cons("--gate", rest) -> paths_args(rest, record, true, picked)
       Cons("--only", Cons(p, rest)) -> paths_args(rest, record, gate, Cons(p, picked))
+      Cons("--project", Nil) -> FmAuditReport
       Cons(file, Nil) -> if string_starts_with(file, "-") do FmUsage else FmAuditPaths(record, gate, picked, file) end
       _ -> FmUsage
     end
@@ -546,8 +527,8 @@ mod ForgeMain do
       Cons("check", Nil) -> FmCheck
       Cons("outdated", Nil) -> FmOutdated
       Cons("deps", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmDeps(error, printed)
-      Cons("deps", Cons("--accept-caps", rest)) -> with_files(rest, fn f -> FmDepsGated(true, f))
-      Cons("deps", Cons("--gate", rest)) -> with_files(rest, fn f -> FmDepsGated(false, f))
+      Cons("deps", Cons("--accept-caps", rest)) -> if List.is_empty(rest) do FmDepsGated(true) else FmUsage end
+      Cons("deps", Cons("--gate", rest)) -> if List.is_empty(rest) do FmDepsGated(false) else FmUsage end
       Cons("add", rest) ->
         add_args(rest, { name: "", git: None, tag: None, branch: None, rev: None, path: None, dev: false, dev_only: false, tests: false, force: false, accept: false })
       Cons("deps-update", Cons("--name", Cons(name, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))))) -> FmUpdate(Some(name), error, printed)
@@ -595,14 +576,6 @@ mod ForgeMain do
     end
   end
 
-  pfn with_files(args : List(String), f : FmFiles -> FmCommand) : FmCommand do
-    match args do
-      Cons("--verdict-file", Cons(verdict, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil)))))) ->
-        f({ error: error, printed: printed, verdict: verdict })
-      _ -> FmUsage
-    end
-  end
-
   -- add [--git URL] [--tag T] [--branch B] [--rev R] [--path P] [--dev | --dev-only | --test] [--force] [--accept-caps] --name NAME FILES
   pfn add_args(args : List(String), a : ForgeCmdAdd.FaAsk) : FmCommand do
     match args do
@@ -616,8 +589,17 @@ mod ForgeMain do
       Cons("--test", rest) -> add_args(rest, { a with tests: true })
       Cons("--force", rest) -> add_args(rest, { a with force: true })
       Cons("--accept-caps", rest) -> add_args(rest, { a with accept: true })
-      Cons("--name", Cons(name, rest)) -> with_files(rest, fn f -> FmAdd({ a with name: name }, f))
+      Cons("--name", Cons(name, rest)) -> if List.is_empty(rest) do FmAdd({ a with name: name }) else FmUsage end
       _ -> FmUsage
+    end
+  end
+
+  -- Ok(false): the toolchain cannot answer.  forge takes over then.
+  pfn finish_or_old(r : Result(Bool, String)) : Unit do
+    match r do
+      Ok(true) -> ()
+      Ok(false) -> Authority.ignore(Process.exit(3))
+      Err(m) -> finish(Err(m))
     end
   end
 
@@ -687,7 +669,7 @@ mod ForgeMain do
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
       FmAudit(record, inferred, allow) ->
         match ForgeAudit.run(world, outside(), cwd, record, inferred, allow) do
-          Ok(ForgeAudit.FuDone(0)) -> ()
+          Ok(ForgeAudit.FuDone(0)) -> if record do ForgeDepChange.record(world, outside(), cwd, None, Nil) else () end
           Ok(ForgeAudit.FuDone(code)) -> Authority.ignore(Process.exit(code))
           Ok(ForgeAudit.FuOld) -> Authority.ignore(Process.exit(3))
           Err(m) -> finish(Err(m))
@@ -709,19 +691,8 @@ mod ForgeMain do
       FmDeps(error, printed) ->
         let env = outside()
         finish_deps(error, printed, ForgeCmdDeps.run(world, env.march_home, cwd))
-      FmDepsGated(accept, files) ->
-        match ForgeCmdDeps.run_gated(world, outside(), cwd, accept) do
-          (printed, Err(e)) -> finish_gated(files, printed, "unresolved", Nil, Err(e))
-          (printed, Ok((names, Err(e)))) -> finish_gated(files, printed, "undo", names, Err(e))
-          (printed, Ok((names, Ok(v)))) -> finish_verdict(files, printed, names, v)
-        end
-      FmAdd(ask, files) ->
-        match ForgeCmdAdd.run(world, outside(), cwd, ask) do
-          (printed, Err(e)) -> finish_gated(files, printed, "stopped", Nil, Err(e))
-          (printed, Ok(ForgeCmdAdd.FaUnresolved)) -> finish_gated(files, printed, "unresolved", Nil, Ok(()))
-          (printed, Ok(ForgeCmdAdd.FaUndo(e))) -> finish_gated(files, printed, "undo", Nil, Err(e))
-          (printed, Ok(ForgeCmdAdd.FaChecked(names, v))) -> finish_verdict(files, printed, names, v)
-        end
+      FmDepsGated(accept) -> finish_or_old(ForgeDepChange.deps(world, outside(), cwd, accept))
+      FmAdd(ask) -> finish_or_old(ForgeDepChange.add(world, outside(), cwd, ask))
       FmUpdate(name, error, printed) -> finish_deps(error, printed, ForgeCmdDeps.run_update(world, cwd, name))
       FmOutdated ->
         match ForgeCmdOutdated.run(world, outside(), cwd) do
@@ -817,6 +788,7 @@ mod ForgeMain do
       FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
       FmAuditNarrow(false) -> finish(ForgeNarrow.run(world, outside(), cwd))
       FmAuditNarrow(true) -> finish(ForgeNarrow.apply(world, outside(), cwd))
+      FmAuditReport -> finish(ForgeDepChange.report(world, outside(), cwd))
       FmAuditPaths(true, _, picked, file) -> finish(ForgePaths.record(cwd, file, picked))
       FmAuditPaths(false, gate, picked, file) -> finish(ForgePaths.run(cwd, file, gate, picked))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
@@ -843,8 +815,8 @@ mod ForgeMain do
         IO.warn("       forge-march compile -- FILE")
         IO.warn("       forge-march --client PATH outdated")
         IO.warn("       forge-march deps --printed-file FILE --error-file FILE")
-        IO.warn("       forge-march deps (--gate | --accept-caps) --verdict-file FILE --printed-file FILE --error-file FILE")
-        IO.warn("       forge-march add [OPTIONS] --name NAME --verdict-file FILE --printed-file FILE --error-file FILE")
+        IO.warn("       forge-march deps (--gate | --accept-caps)")
+        IO.warn("       forge-march add [OPTIONS] --name NAME")
         IO.warn("       forge-march deps-update [--name PACKAGE] --printed-file FILE --error-file FILE")
         IO.warn("       forge-march fix [--dry-run] [--contracts] [--only CODE]... -- PATH...")
         IO.warn("       forge-march [--check-deps] query [--release] [--target T] [--at PASS] [--json] -- ARGS...")
@@ -872,6 +844,7 @@ mod ForgeMain do
         IO.warn("       forge-march uninstall -- NAME | archives | update [-- NAME] | verify [-- NAME]")
         IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")
         IO.warn("       forge-march audit-narrow [--apply]")
+        IO.warn("       forge-march audit-paths --project")
         IO.warn("       forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS")

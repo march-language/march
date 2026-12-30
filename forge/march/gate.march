@@ -4,9 +4,7 @@
 -- changed ask for with forge.caps.lock.  A port of `gate_dependency_change`
 -- and what goes with it in forge/lib/cmd_audit.ml (see forge/march/README.md).
 --
--- This prints the changes and says what is to be done.  Putting the old files
--- back, showing which calls reach a new capability and recording the calls is
--- forge's part (forge/lib/dep_change.ml): it takes `march facts`.
+-- This prints the changes and says what is to be done; dep_change.march does it.
 mod ForgeGate do
   needs IO.Console
   needs IO.FileRead

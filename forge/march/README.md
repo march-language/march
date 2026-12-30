@@ -48,6 +48,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_outdated.march` | `forge/lib/cmd_outdated.ml`, `inferred_caps_of_tree` in `cmd_audit.ml` | `ForgeCmdOutdated`: `forge outdated`: the table: the newest version of each registry dependency, and what an upgrade would newly be allowed to do. The report under it is `outdated.march` |
 | `cmd_deps.march` | `forge/lib/cmd_deps.ml` | `ForgeCmdDeps`: `forge deps`, with `--offline`, and `deps update`: install path and git dependencies level by level, choose and install registry packages, write forge.lock |
 | `cmd_add.march` | `forge/lib/cmd_add.ml` | `ForgeCmdAdd`: `forge add`: the new line in forge.toml, then `forge deps` and the gate |
+| `dep_change.march` | `deps_with_gate` in `forge/lib/cmd_audit.ml`, the end of `cmd_add.ml`, `cmd_audit_paths.ml` | `ForgeDepChange`: `forge deps` and `forge add` from start to end: install, ask the gate, show or record the calls, put the files back; `forge audit --paths` and the calls of `forge audit --record` |
 | `gate.march` | `gate_dependency_change` and `update_baseline` in `forge/lib/cmd_audit.ml` | `ForgeGate`: what the packages a change brought in ask for, against forge.caps.lock |
 | `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check`: the dependency check, then one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `ffi.march` | `ffi_flags_full` and `ffi_query_flags` in `forge/lib/cmd_build.ml` | `ForgeFfi`: the compiler flags for a project's C files, link flags and Rust crates, and for those of the dependencies it names; it runs `cargo` |
@@ -106,6 +107,20 @@ forge-march why [--explain] [--] PACKAGE
 forge-march audit [--record] [--inferred] [--allow-unanalyzable]
 forge-march audit-narrow [--apply]
 forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
+forge-march --check-deps audit-paths --project
+forge-march --check-deps facts [--obligations | --actors | [--explain] --rules FILE -- GOAL]
+forge-march --check-deps facts [--explain] [--all] [--from FN] --why-cap CAPABILITY
+forge-march lint [--strict] [--all] --error-file FILE
+forge-march search SEARCH-OPTIONS
+forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...
+forge-march refine [OPTIONS] [-- FUNCTION]
+forge-march --check-deps run-compiled [--dump-phases] [--target T] [--file FILE] -- ARGS...
+forge-march --check-deps watch [--interval MS] [--clear] [--target T] -- ACTION
+forge-march --check-deps release-tag --bump KIND
+forge-march task TOOL.TASK -- ARGS...
+forge-march doc -- ARGS...
+forge-march notebook-render RENDERER [--output FILE] -- FILE
+forge-march notebook-serve --port PORT [--no-open] [-- FILE]
 forge-march audit-why [--explain] FACTS_FILE
 forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
 forge-march outdated FACTS_FILE
@@ -115,8 +130,8 @@ forge-march licenses [--json] [--strict]
 forge-march [--check-deps] check
 forge-march --client PATH outdated
 forge-march deps --printed-file FILE --error-file FILE
-forge-march deps (--gate | --accept-caps) --verdict-file FILE --printed-file FILE --error-file FILE
-forge-march add [OPTIONS] --name NAME --verdict-file FILE --printed-file FILE --error-file FILE
+forge-march deps (--gate | --accept-caps)
+forge-march add [OPTIONS] --name NAME
 forge-march deps-update [--name PACKAGE] --printed-file FILE --error-file FILE
 forge-march fix [--dry-run] [--contracts] [--only CODE]... -- [PATH]...
 forge-march [--check-deps] query [--release] [--target T] [--at PASS] [--json] -- ARGS...
@@ -195,33 +210,24 @@ environment: nothing it reads needs a key.
 The FFI step comes right after the check, in `ForgeFfi.prepare`: it reads the
 dependencies' manifests, so they must be the right ones.
 
-forge still does both itself for `forge impact` and `forge audit --paths`, which
-collect their facts in OCaml.
+forge still does both itself for `forge impact`, which collects its facts in OCaml.
 
-## `forge deps` and `forge add`: who puts the files back
+## `forge deps` and `forge add`: putting the files back
 
 Both install first, then compare what the new packages may do with
-forge.caps.lock (`ForgeGate`). When that is refused the old files come back. Two
-steps in between need the compiler's facts, which forge collects: showing which
-calls reach the new capability, and recording the calls of a change that is
-accepted. Both must happen while the new code is in place.
+forge.caps.lock (`ForgeGate`). `dep_change.march` does what follows:
 
-So the program does everything up to the verdict and writes that, with the names
-of the packages it looked at, to `--verdict-file`. forge does the rest
-(`forge/lib/dep_change.ml`):
+- a package asks for more: show which calls reach the new capability, then put
+  forge.lock (and forge.toml) back;
+- what one asks for cannot be worked out: put the files back;
+- the change is accepted (`--accept-caps`): record the calls in forge.caps.lock.
 
-| Verdict | Meaning | forge then |
-|---|---|---|
-| `kept` | nothing new is asked for | is done |
-| `accepted` | `--accept-caps`; forge.caps.lock is updated | records the calls |
-| `refused` | a package asks for more | shows the calls, puts the files back |
-| `undo` | what one asks for could not be worked out | puts the files back |
-| `old` | this toolchain has no `march caps --declared` | asks the question itself |
-| `unresolved` | the install failed | is done; the error was reported |
-| `stopped` | nothing was changed | is done |
+Showing and recording the calls takes the compiler's facts about the project with
+the new code in place, so the files go back last.
 
-The unknown-key warnings the program has printed go to `--printed-file`, so that
-they are not printed twice.
+A toolchain that has no `march caps --declared` cannot answer at all. The program
+asks that first, and ends with status 3 before it changes anything; forge then runs
+its OCaml code.
 
 ## `forge audit`: the compiler answers two questions
 
@@ -283,7 +289,10 @@ output.
 `forge-march facts` runs `march facts` on the project's files, adds which package
 each module is in, and runs the rules over the result (`project_facts.march`,
 `cmd_facts.march`). `facts-query`, `facts-check`, `facts-actors` and `facts-why` do
-the second part alone, for facts that are in a file already.
+the second part alone, for facts that are in a file already. `forge/test/test_facts.ml`
+is the reference: it generates projects from a model, requires the facts to equal
+the model and to sum to what `march caps` prints, and compares each `--why-cap`
+answer and each project rule with a plain walk over the graph.
 
 `forge check` runs a project's `rules.dl` after its own work, in the same program.
 

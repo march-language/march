@@ -17,6 +17,10 @@ mod ForgeProjectFacts do
   -- at the actors.
   type PfAsk = PfPrint(Bool) | PfGoal(Bool, String, String) | PfWhy(Bool, Bool, Option(String), String) | PfActors
 
+  -- How to collect.  `said`: the warnings that were printed, or None when all of
+  -- them were.  `grants`: compile under the grants of forge.toml.
+  type PfHow = { said : Option(List(String)), grants : Bool, obligations : Bool }
+
   -- A package: its name, its directory, and what its manifest asks for.
   type PfPackage = { name : String, dir : String, deps : List(String) }
 
@@ -158,20 +162,22 @@ mod ForgeProjectFacts do
     (rc, read(o), read(e))
   end
 
-  -- The facts as text: the schema line, then every fact, sorted.  `said`: the
-  -- warnings about the manifests have been printed.
-  pfn collect(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, said : Bool, tmp : String, obligations : Bool) : Result(String, String) do
+  -- The facts as text: the schema line, then every fact, sorted.
+  pfn collect(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, how : PfHow, tmp : String) : Result(String, String) do
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
-        let printed = if said do Nil else ForgeWarn.fresh(world, Nil, path, ws) end
+        let printed = match how.said do
+          Some(before) -> ForgeWarn.fresh(world, before, path, ws)
+          None -> Nil
+        end
         let? proj = loaded
         let? files = project_files(proj)
         let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(false, proj))
-        match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
+        match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, how.grants, proj) do
           (granted, loads) ->
-            let _ = if said do Nil else ForgeWarn.loads(world, printed2, loads) end
+            let _ = if how.said == None do Nil else ForgeWarn.loads(world, printed2, loads) end
             let? prefix = granted
-            let cmd = prefix ++ "march facts " ++ (if obligations do "--obligations " else "" end) ++ string_join(List.map(files, fn f -> ForgeText.shell_quoted(f)), " ")
+            let cmd = prefix ++ "march facts " ++ (if how.obligations do "--obligations " else "" end) ++ string_join(List.map(files, fn f -> ForgeText.shell_quoted(f)), " ")
             match capture(tmp, cmd) do
               (0, out, _) -> with_packages(packages(world, proj), List.filter(ForgeText.split_on(out, 10), fn l -> l != ""))
               (rc, _, err) ->
@@ -197,13 +203,13 @@ mod ForgeProjectFacts do
     Err("march facts printed no schema line. The project's compiler may predate `march facts`.")
   end
 
-  -- Collect, and give `f` the file they are in.
-  pfn with_file(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, said : Bool, obligations : Bool,
-                f : String -> Result((), String)) : Result((), String) do
+  doc "Collect the facts, and give `f` the file they are in."
+  fn with_file(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, how : PfHow,
+               f : String -> Result((), String) needs c) : Result((), String) needs c do
     match ForgeArchives.temp_dir() do
       None -> Err("no directory for temporary files")
       Some(tmp) ->
-        let done = match collect(world, march_home, cwd, said, tmp, obligations) do
+        let done = match collect(world, march_home, cwd, how, tmp) do
           Err(e) -> Err(e)
           Ok(text) ->
             let file = join(tmp, "project.facts")
@@ -224,15 +230,16 @@ mod ForgeProjectFacts do
 
   doc "`forge facts`."
   fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, ask : PfAsk) : Result((), String) do
+    let first = { said: Some(Nil), grants: true, obligations: false }
     match ask do
       PfPrint(obligations) ->
-        with_file(world, march_home, cwd, false, obligations, fn file ->
+        with_file(world, march_home, cwd, { first with obligations: obligations }, fn file ->
           Authority.ignore(IO.write(read(file)))
           Ok(()))
       PfGoal(explain, rules, goal) ->
-        with_file(world, march_home, cwd, false, reads_obligations(rules, goal), fn file -> ForgeCmdFacts.run_query(file, rules, goal, explain))
-      PfWhy(explain, all, from, cap) -> with_file(world, march_home, cwd, false, false, fn file -> ForgeCmdFacts.run_why_cap(file, cap, from, all, explain))
-      PfActors -> with_file(world, march_home, cwd, false, false, fn file -> ForgeCmdFacts.run_actors(file))
+        with_file(world, march_home, cwd, { first with obligations: reads_obligations(rules, goal) }, fn file -> ForgeCmdFacts.run_query(file, rules, goal, explain))
+      PfWhy(explain, all, from, cap) -> with_file(world, march_home, cwd, first, fn file -> ForgeCmdFacts.run_why_cap(file, cap, from, all, explain))
+      PfActors -> with_file(world, march_home, cwd, first, fn file -> ForgeCmdFacts.run_actors(file))
     end
   end
 
@@ -257,7 +264,7 @@ mod ForgeProjectFacts do
             Authority.ignore(IO.warn("error: " ++ e))
             Err("project rules failed (" ++ rules ++ ")")
         end
-      match with_file(world, march_home, cwd, true, reads_obligations(rules, ""), run_them) do
+      match with_file(world, march_home, cwd, { said: None, grants: true, obligations: reads_obligations(rules, "") }, run_them) do
         Ok(_) -> Ok(())
         Err(e) -> if string_starts_with(e, "project rules failed (") do Err(e) else Err("project rules not checked (" ++ rules ++ "): " ++ e) end
       end

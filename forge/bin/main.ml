@@ -1734,14 +1734,10 @@ let audit_cmd =
                  it (no `march caps --declared`, or a pin that is not
                  installed): then, and with no program, the OCaml audit. *)
               let flag on name = if on then [ name ] else [] in
-              let done_ status =
-                if status = 0 && r then Cmd_audit_paths.record ();
-                Ok status
-              in
               match March_program.run
                       ("audit" :: flag r "--record" @ flag inferred "--inferred"
                        @ flag allow_unanalyzable "--allow-unanalyzable") with
-              | Some status when status <> 3 -> done_ status
+              | Some status when status <> 3 -> Ok status
               | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()   (* no program: no calls either *)
               | Some _ ->
                 (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
