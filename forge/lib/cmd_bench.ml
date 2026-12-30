@@ -16,9 +16,10 @@ let matches ~filter name =
 
 (* [results] are (name, seconds, ok). *)
 let format_results results ~json =
-  if json then
+  if json && results = [] then "[]"
+  else if json then
     let item (n, s, ok) =
-      Printf.sprintf "  {\"name\": %S, \"seconds\": %.6f, \"ok\": %b}" n s ok
+      Printf.sprintf "  {\"name\": %s, \"seconds\": %.6f, \"ok\": %b}" (Json_text.quoted n) s ok
     in
     "[\n" ^ String.concat ",\n" (List.map item results) ^ "\n]"
   else
@@ -39,6 +40,21 @@ let discover root =
     |> List.sort compare
     |> List.map (fun f -> (bench_name f, Filename.concat dir f))
 
+(** [f ()], with stdout going to stderr when [json]: the compiler, cargo and
+    the benchmarks print there, and with `--json` only the report may. *)
+let aside ~json f =
+  if not json then f ()
+  else begin
+    flush stdout;
+    let saved = Unix.dup ~cloexec:true Unix.stdout in
+    Unix.dup2 Unix.stderr Unix.stdout;
+    Fun.protect f
+      ~finally:(fun () ->
+        flush stdout;
+        Unix.dup2 saved Unix.stdout;
+        Unix.close saved)
+  end
+
 let run_here ?(filter = "") ?(json = false) () =
   match Project.load () with
   | Error e -> Error e
@@ -46,10 +62,16 @@ let run_here ?(filter = "") ?(json = false) () =
     let benches =
       discover proj.Project.root |> List.filter (fun (n, _) -> matches ~filter n)
     in
-    if benches = [] then
-      (Printf.printf "no benchmarks found in bench/%s\n%!"
-         (if filter = "" then "" else Printf.sprintf " matching %S" filter); Ok ())
+    if benches = [] then begin
+      aside ~json (fun () ->
+        Printf.printf "no benchmarks found in bench/%s\n%!"
+          (if filter = "" then "" else Printf.sprintf " matching %S" filter));
+      if json then print_endline (format_results [] ~json);
+      Ok ()
+    end
     else begin
+      let measured =
+        aside ~json @@ fun () ->
       match Cmd_build.deps_preflight
               ~scope:(Cmd_build.build_scope ~release:false proj) proj with
       | Error e -> Error e
@@ -62,8 +84,8 @@ let run_here ?(filter = "") ?(json = false) () =
       let lib_path_env = Cmd_build.lib_path_env proj in
       let out_dir = Filename.concat proj.Project.root ".march/bench" in
       Project.mkdir_p out_dir;
-      let results =
-        List.map (fun (name, path) ->
+      Ok
+        (List.map (fun (name, path) ->
           let bin = Filename.concat out_dir name in
           Printf.eprintf "  compiling %s ...\n%!" name;
           let (crc, _, _) =
@@ -76,8 +98,11 @@ let run_here ?(filter = "") ?(json = false) () =
             let rrc = Sys.command (Filename.quote bin) in
             (name, Unix.gettimeofday () -. t0, rrc = 0)
           end)
-          benches
+          benches)
       in
+      match measured with
+      | Error e -> Error e
+      | Ok results ->
       print_string (format_results results ~json);
       print_newline ();
       if List.for_all (fun (_, _, ok) -> ok) results then Ok ()
@@ -87,7 +112,8 @@ let run_here ?(filter = "") ?(json = false) () =
 (** forge's part of a run the March program finishes (forge/march/cmd_bench.march):
     the dependency preflight and the FFI step, when there is a benchmark to
     run.  The program reports a forge.toml that cannot be read. *)
-let prepare ~filter () =
+let prepare ~filter ~json () =
+  aside ~json @@ fun () ->
   match Project.load () with
   | Error _ -> Ok ""
   | Ok proj ->
@@ -101,7 +127,7 @@ let run ?(filter = "") ?(json = false) () =
   match March_program.locate () with
   | None -> run_here ~filter ~json ()
   | Some _ ->
-    match prepare ~filter () with
+    match prepare ~filter ~json () with
     | Error e -> Error e
     | Ok ffi_flags ->
       match

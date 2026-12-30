@@ -29,6 +29,11 @@ git log is authoritative for exact commits.
 - **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
   in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
   background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
+- **`forge outdated` says what holds a dependency back.** Under the table it names each
+  requirement that does not allow the newest release, whether a newer release of the package that
+  asks would, and the newest version that every requirement allows. It also lists what the next
+  `forge deps` would change, and dependencies installed against another package's requirement. A
+  pre-release no longer counts as the newest release unless you are on one.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -369,6 +374,14 @@ git log is authoritative for exact commits.
   stderr could also hang the program. They now read all of both, as the interpreter does for stdout.
 - **`Seq.from_string_lines` overflowed the stack on long input** in compiled programs (40,000 lines is enough).
   `Process.run_stream` uses it.
+- **A compiled call to your own `compare`, `eq`, `show` or `hash` in another module could run the wrong function.**
+  If a library module defined one of these names (or a name an interface declares as a method), compiled code
+  called the interface's implementation for the argument's type instead, and gave a wrong answer with no error.
+  Calls to a nested module's function, or through an `import` or `alias`, had the same problem. The interpreter
+  was always right.
+- **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
+  goes to stderr. With nothing to run it prints `[]`.
+- **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
 - **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
   it was given, so a server lost the memory of one uncompressed body per compressed response.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
@@ -925,6 +938,8 @@ git log is authoritative for exact commits.
   one-line edit takes about 4 seconds less, 15%. The optimiser no longer revisits functions it has finished, and
   a project that grants its dependencies capabilities no longer lowers the whole standard library only to drop
   most of it. The compiled programs are the same, byte for byte.
+- **Working out which arguments a function borrows is about three times faster**: 0.5 seconds less for every
+  build of a large application (forgepm, 4 cores), cold builds included. The compiled programs are the same.
 - **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and

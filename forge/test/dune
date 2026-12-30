@@ -96,7 +96,7 @@
 (executable
  (name test_forge_march)
  (modules test_forge_march)
- (libraries march_forge alcotest unix str))
+ (libraries march_forge alcotest unix str yojson))
 
 (rule
  (alias runtest)
@@ -184,6 +184,24 @@
    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
      (run %{exe:test_impact.exe}))))))
+
+; test_outdated.ml: the report of `forge outdated` (forge/march/outdated.march)
+; against a plain reference and `forge deps`, on registries it generates. It runs
+; the real forge and forge-march, with a shell script for the registry client.
+(executable
+ (name test_outdated)
+ (modules test_outdated)
+ (libraries alcotest str unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+     (run %{exe:test_outdated.exe}))))))
 
 ; test_audit_narrow.ml: `forge audit --narrow` (forge/march/narrow.march over
 ; `march caps --reach`) against a plain reference and the real grant check, on

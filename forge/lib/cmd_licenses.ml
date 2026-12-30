@@ -20,9 +20,9 @@ let frozen_error ~drifted ~frozen = drifted && frozen
 let format rows ~json =
   if json then
     let item (n, v, l) =
-      Printf.sprintf "  {\"name\": %S, \"version\": %s, \"license\": %s}" n
-        (match v with Some x -> Printf.sprintf "%S" x | None -> "null")
-        (match license_str l with Some x -> Printf.sprintf "%S" x | None -> "null")
+      Printf.sprintf "  {\"name\": %s, \"version\": %s, \"license\": %s}" (Json_text.quoted n)
+        (match v with Some x -> Json_text.quoted x | None -> "null")
+        (match license_str l with Some x -> Json_text.quoted x | None -> "null")
     in
     "[\n" ^ String.concat ",\n" (List.map item rows) ^ "\n]"
   else

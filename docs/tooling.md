@@ -87,6 +87,7 @@ trying to do, and the table after it goes from a task to the command.
 | Understand what the compiler did to a function | `forge query fn Name`, `forge query origin`, `forge query why-miss` |
 | Find the function that makes `main` need a capability, or run your own rules over the call graph | `forge facts --why-cap IO.Network`, `forge facts --rules FILE GOAL` |
 | See which actors may wait for each other for good, and which messages nothing sends | `forge facts --actors` |
+| See which dependencies have a newer release, and what holds each one back | `forge outdated` |
 | See what an upgrade of a dependency would break | `forge impact` |
 | Add a dependency, or see what it would newly be allowed to do | `forge add`, `forge audit`, `forge outdated` |
 | Get refinement contracts proposed, or written | `forge refine --infer --diff`, `forge refine --infer --apply`; one function: `forge refine fn_name` |
@@ -1190,6 +1191,51 @@ forge cap run --allow-only IO.Console ./untrusted          # run untrusted code 
 
 ---
 
+## Outdated Dependencies
+
+`forge outdated` lists the registry dependencies that have a newer release, and says what keeps
+you from it. It changes nothing.
+
+```
+$ forge outdated
+NAME     CURRENT  STATUS
+bastion  0.8.0    OUTDATED -> 0.9.0
+                  caps: no new capabilities
+conduit  0.4.0    up to date
+depot    0.4.1    OUTDATED -> 0.9.1
+                  caps: no new capabilities
+
+2 dependencies are outdated.
+
+bastion 0.9.0 is held back:
+  forge.toml asks for "0.8.0"
+
+depot 0.9.1 is held back:
+  bastion 0.8.0 asks for "0.4.1"
+    bastion 0.9.0 does not allow it either: it asks for "0.4.1"
+  conduit 0.4.0 asks for "0.4.1"
+    there is no newer conduit
+```
+
+Here nothing you do to `forge.toml` lets `bastion`, `conduit` and `depot` 0.9.1 agree: their
+authors have to release first. When a newer release of a package would help, the line under it
+says `allows it`. A package you do not name yourself is shown with the way to it, as in
+`web 0.10.0 (shop -> site -> web)`.
+
+`forge deps` does not combine requirements. It goes by the one nearest to your project, so what
+`forge.toml` asks for always wins, even against a package that needs something else. Two parts of
+the report are about that:
+
+- **`forge deps` goes by forge.toml, and would now change** lists the dependencies named in
+  `forge.toml` that the next `forge deps` would move, and whose requirement that would go against.
+- **Installed against a requirement** lists the ones where that is so already. The build may
+  still work; the package's author did not promise it.
+
+A pre-release counts as newer only when you are on one. For what an upgrade would do to your code,
+use `forge impact`.
+
+---
+
 ## Upgrade Impact
 
 `forge impact NAME` shows what another version of a dependency would change for your project. It
@@ -1905,7 +1951,7 @@ Open `tools/gc-viewer.html` after running with `MARCH_TRACE_GC=1`:
 ```sh
 forge bench                   # run all benchmarks under bench/
 forge bench list_ops          # run only benchmarks whose name contains "list_ops"
-forge bench --json            # emit timings as JSON (for CI tracking)
+forge bench --json            # print only the timings, as JSON, on stdout (for CI tracking)
 ```
 
 Each `bench/*.march` file is a standalone benchmark program with a `main()` function. Benchmarks are compiled at `-O2` and timed.
