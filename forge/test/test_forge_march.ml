@@ -4857,6 +4857,67 @@ let test_refine_agrees () =
   List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) (seen @ errors);
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge facts` ────────────────────────────────────────────────────── *)
+
+(* The facts themselves, collected by both.  What the rules make of them is
+   test_facts.ml's. *)
+let facts_trees =
+  let all = String.concat " && " in
+  let package ?(kind = "lib") ?(rest = "") dir name = check_file (dir ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\ntype = \"%s\"\n%s" name kind rest) in
+  let source name body = Printf.sprintf "mod %s do\n%send\n" name body in
+  let calls name callee = source name (Printf.sprintf "  fn f(x : Int) : Int do %s end\n" callee) in
+  let cached name = "h/.march/cas/deps/" ^ name in
+  let deps =
+    all
+      [ package ~rest:"[deps]\na = { path = \"vendor/a\" }\nr = \"1.0.0\"\n[dev-deps]\nd = { path = \"../d\" }\n[test-deps]\nt = { path = \"../t\" }\n" "p" "p"; check_file "p/forge.lock" "[[package]]\nname = \"r\"\nversion = \"1.0.0\"\nsource = \"registry:forge\"\n";
+        check_file "p/lib/p.march" (calls "P" "A.f(x) + R.f(x)"); check_file "p/lib/deep/q.march" (calls "Q" "P.f(x)"); package ~rest:"[deps]\nb = { path = \"../../../b\" }\nr = \"1.0.0\"\ngone = \"1.0.0\"\n" "p/vendor/a" "a"; check_file "p/vendor/a/lib/a.march" (calls "A" "B.f(x)");
+        package "b" "b"; check_file "b/lib/b.march" (calls "B" "x"); package "d" "d"; check_file "d/lib/d.march" (calls "D" "x"); package "t" "t"; check_file "t/lib/t.march" (calls "T" "x"); package (cached "r/1.0.0") "r"; check_file (cached "r/1.0.0" ^ "/lib/r.march") (calls "R" "x") ] in
+  let io = source "P" "  needs IO.Console\n  fn main() do println(greet(\"a\\tb\\\\c\\n\")) end\n  pfn greet(s : String) : String do s ++ \"!\" end\n" in
+  [ ("a library", all [ package "p" "p"; check_file "p/lib/p.march" (calls "P" "x") ], [ "facts" ]); ("dependencies of dependencies", deps, [ "facts"; "facts --offline" ]); ("an app", all [ package ~kind:"app" "p" "p"; check_file "p/lib/p.march" io; check_file "p/lib/other.march" (calls "Other" "x") ], [ "facts" ]);
+    ("an entry outside lib/", all [ package ~kind:"app" ~rest:"entrypoint = \"src/m.march\"\n" "p" "p"; check_file "p/src/m.march" io; check_file "p/lib/zz.march" (calls "Zz" "x") ], [ "facts" ]); ("odd names", all [ package "p" "p"; check_file "p/lib/it's a.march" (calls "P" "x"); "ln -s . p/lib/loop" ], [ "facts" ]);
+    ("a file that does not typecheck", all [ package "p" "p"; check_file "p/lib/p.march" (calls "P" "\"no\"") ], [ "facts" ]); ("no files", all [ package "p" "p"; "mkdir p/lib" ], [ "facts" ]); ("no entry", all [ package ~kind:"app" "p" "p"; check_file "p/lib/q.march" (calls "Q" "x") ], [ "facts" ]);
+    ("a manifest that is broken", check_file "p/forge.toml" "[package\n", [ "facts" ]); ("unknown keys", all [ deps; "echo 'colour = 1' >> b/forge.toml; sed -i '2a shape = 2' p/forge.toml" ], [ "facts" ]); ("a grant that cannot be placed", all [ package ~rest:"[deps]\ngone = { path = \"../gone\", grant = [] }\n" "p" "p"; check_file "p/lib/p.march" (calls "P" "x") ], [ "facts" ]);
+    ("a changed package", all [ deps; "printf 'hash = \"sha256:00\"\\n' >> p/forge.lock" ], [ "facts --offline"; "facts" ]) ]
+
+let test_facts_agree () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_facts" "" in
+  let c = Filename.concat t "c" in
+  (* One compiler cache for every run, or each checks the stdlib anew. *)
+  let cache = Filename.quote (Filename.concat t "cache") in
+  let path = Printf.sprintf "HOME=%s MARCH_STDLIB=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "h")) (Filename.quote (resolve "MARCH_TEST_STDLIB_DIR")) (Filename.quote (Filename.concat c "bin")) in
+  let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
+  let outcome ?(march = real_march ()) ?(vars = "") ~tree form bin =
+    fresh_outcome t ~setup:(Printf.sprintf "mkdir -p h %s && ln -s %s h/.cache && " cache cache ^ march ^ " && " ^ tree) ~inspect:"true" ~dir:"p" ~env:(String.concat " " [ "FORGE_MARCH_BIN=" ^ bin; path; vars ]) (forge ^ " " ^ form) in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let ((status, out, _, _) as ocaml) = outcome ~tree form "off" in
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          check_same_outcome where ocaml (outcome ~tree form march_forge);
+          let must what = if not (has what out) then Alcotest.failf "%s: no `%s` in %s" where (String.escaped what) out in
+          if name = "dependencies of dependencies" then List.iter must [ "module_pkg\tA\ta"; "module_pkg\tP\tp"; "module_pkg\tR\tr"; "depends\ta\tb"; "depends\tp\td"; "pkg\tb" ];
+          if name = "a library" && status <> 0 then Alcotest.failf "%s: status %d" where status)
+        forms)
+    facts_trees;
+  let _, tree, _ = List.hd facts_trees in
+  let old = march_script [ "echo 'march: facts: no such file' >&2; exit 1" ] and silent = march_script [ "exit 0" ] in
+  List.iter (fun march -> check_same_outcome "a compiler without facts" (outcome ~march ~tree "facts" "off") (outcome ~march ~tree "facts" march_forge)) [ old; silent ];
+  (* `forge check` runs the rules after its own work, and says each warning once. *)
+  let _, tree, _ = List.nth facts_trees 9 in
+  let rules text = tree ^ " && " ^ check_file "p/rules.dl" text in
+  let check what tree status words =
+    let s, out, err, _ = outcome ~tree "check" march_forge in
+    if s <> status || List.exists (fun w -> not (has w (out ^ err))) words then Alcotest.failf "forge check, %s: status %d\n%s%s" what s out err;
+    let warned = List.length (List.filter (has "unknown key") (String.split_on_char '\n' err)) in
+    if warned <> 2 then Alcotest.failf "forge check, %s: %d warnings\n%s" what warned err in
+  check "rules that hold" (rules "violation(M) :- module(M, _), module_pkg(M, \"nobody\").\n") 0 [ "checked "; "project rules hold" ];
+  check "rules that do not" (rules "violation(M) :- module_pkg(M, \"p\").\n") 1 [ "checked "; "error: the project breaks its own rules"; "error: project rules failed (" ];
+  check "rules that are none" (rules "violation(\n") 1 [ "checked "; "error: project rules failed (" ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -4903,5 +4964,6 @@ let () =
           Alcotest.test_case "Ctrl-C ends forge watch while a program runs" `Slow test_watch_interrupt;
           Alcotest.test_case "forge lint reports the same from both" `Slow test_lint_agrees;
           Alcotest.test_case "forge search and forge refactor do the same from both" `Slow test_search_and_refactor_agree;
-          Alcotest.test_case "forge refine asks, reports and edits the same from both" `Slow test_refine_agrees ] in
+          Alcotest.test_case "forge refine asks, reports and edits the same from both" `Slow test_refine_agrees;
+          Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree ] in
   Alcotest.run name [ ("port", cases) ]

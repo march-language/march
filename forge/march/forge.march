@@ -80,6 +80,7 @@ mod ForgeMain do
                  | FmRelease(String)
                  | FmLint(Bool, Bool, String)
                  | FmSearch(List(String))
+                 | FmProjectFacts(ForgeProjectFacts.PfAsk)
                  | FmRefine(ForgeCmdRefine.RnOptions, String)
                  | FmRefactor(Bool, List(String))
                  | FmDoc(List(String))
@@ -99,6 +100,17 @@ mod ForgeMain do
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
 
   -- build [--release] [--hot-reload] [--dump-phases] [--target T] [--suffix S] [--flags FLAGS] --started MS --error-file FILE
+  -- facts [--explain] [--all] [--from FN] --why-cap CAPABILITY
+  pfn facts_args(args : List(String), explain : Bool, all : Bool, from : Option(String)) : FmCommand do
+    match args do
+      Cons("--explain", rest) -> facts_args(rest, true, all, from)
+      Cons("--all", rest) -> facts_args(rest, explain, true, from)
+      Cons("--from", Cons(f, rest)) -> facts_args(rest, explain, all, Some(f))
+      Cons("--why-cap", Cons(cap, Nil)) -> FmProjectFacts(ForgeProjectFacts.PfWhy(explain, all, from, cap))
+      _ -> FmUsage
+    end
+  end
+
   -- refine [--all] [--apply] [--postconditions] [--infer] [--diff] [--apply-public] [--allow-caller-violations] [--budget N] [-- FN]
   pfn refine_args(args : List(String), o : ForgeCmdRefine.RnOptions) : FmCommand do
     match args do
@@ -554,6 +566,12 @@ mod ForgeMain do
       Cons("release-tag", Cons("--bump", Cons(bump, Nil))) -> FmRelease(bump)
       Cons("refine", rest) ->
         refine_args(rest, { all: false, apply: false, postconditions: false, infer: false, diff: false, apply_public: false, allow_violations: false, budget: 200 })
+      Cons("facts", Nil) -> FmProjectFacts(ForgeProjectFacts.PfPrint(false))
+      Cons("facts", Cons("--obligations", Nil)) -> FmProjectFacts(ForgeProjectFacts.PfPrint(true))
+      Cons("facts", Cons("--actors", Nil)) -> FmProjectFacts(ForgeProjectFacts.PfActors)
+      Cons("facts", Cons("--explain", Cons("--rules", Cons(rules, Cons("--", Cons(goal, Nil)))))) -> FmProjectFacts(ForgeProjectFacts.PfGoal(true, rules, goal))
+      Cons("facts", Cons("--rules", Cons(rules, Cons("--", Cons(goal, Nil))))) -> FmProjectFacts(ForgeProjectFacts.PfGoal(false, rules, goal))
+      Cons("facts", rest) -> facts_args(rest, false, false, None)
       Cons("search", rest) -> FmSearch(rest)
       Cons("refactor", Cons("--dry-run", rest)) -> FmRefactor(true, rest)
       Cons("refactor", rest) -> FmRefactor(false, rest)
@@ -678,7 +696,16 @@ mod ForgeMain do
       FmRun(dump, file, rest) ->
         let home = ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME")))
         finish(ForgeCmdRun.run(world, home, Authority.must(Process.env("FORGE_MARCH_GRANT")), cwd, dump, file, rest))
-      FmCheck -> finish(ForgeCheck.run(world, outside(), cwd))
+      FmCheck ->
+        let env = outside()
+        match ForgeCheck.run(world, env, cwd) do
+          Err(m) -> finish(Err(m))
+          -- The dependencies are checked, and the warnings said, by now.
+          Ok(_) -> finish(ForgeProjectFacts.check_rules({ world with check_deps: false }, env.march_home, cwd))
+        end
+      FmProjectFacts(ask) ->
+        let env = outside()
+        finish(ForgeProjectFacts.run(world, env.march_home, cwd, ask))
       FmDeps(error, printed) ->
         let env = outside()
         finish_deps(error, printed, ForgeCmdDeps.run(world, env.march_home, cwd))
@@ -829,6 +856,8 @@ mod ForgeMain do
         IO.warn("       forge-march --check-deps watch [--interval MS] [--clear] [--target T] -- ACTION")
         IO.warn("       forge-march --check-deps release-tag --bump KIND")
         IO.warn("       forge-march refine [OPTIONS] [-- FUNCTION]")
+        IO.warn("       forge-march --check-deps facts [--obligations | --actors | [--explain] --rules FILE -- GOAL]")
+        IO.warn("       forge-march --check-deps facts [--explain] [--all] [--from FN] --why-cap CAPABILITY")
         IO.warn("       forge-march search SEARCH-OPTIONS")
         IO.warn("       forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...")
         IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")

@@ -32,6 +32,7 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain_install.march` | the network part of `forge/lib/toolchain.ml` | `ForgeToolchainInstall`: `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: find a release on GitHub, check its checksum, put it in place, make it the active one |
 | `cmd_archive.march` | `forge/lib/cmd_archive.ml` and the registry in `archive_store.ml` | `ForgeCmdArchive`: tools for every project: `forge install NAME@SOURCE`, `uninstall`, `archives`, `update`, `verify` |
 | `cmd_lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: read `.march-lint.toml`, find the files, have the compiler run the rules (`march lint`), report |
+| `project_facts.march` | the first half of `forge/lib/cmd_facts.ml`, the rules step of `cmd_check.ml` | `ForgeProjectFacts`: collect the project's facts (`march facts`, and which package each module is in) for `forge facts`, and run a project's rules.dl after `forge check` |
 | `cmd_refine.march` | `forge/lib/cmd_refine.ml` | `ForgeCmdRefine`: `forge refine`: ask the compiler for refinement types, report, have it write them (`march refine-edit`, `lib/refactor/refine_apply.ml`), and `--infer` over the whole project |
 | `cmd_search.march` | `forge/lib/cmd_search.ml` | `ForgeCmdSearch`: `forge search`: find the directories of the dependencies, have the compiler search them (`march search`, `lib/search/search_cli.ml`) |
 | `cmd_refactor.march` | `forge/lib/cmd_refactor.ml` | `ForgeCmdRefactor`: `forge refactor`: have the compiler change the files (`march refactor`, `lib/refactor/refactor_cli.ml`), report |
@@ -194,10 +195,8 @@ environment: nothing it reads needs a key.
 The FFI step comes right after the check, in `ForgeFfi.prepare`: it reads the
 dependencies' manifests, so they must be the right ones.
 
-forge does both itself for:
-
-- `forge check` with a `rules.dl` (`Cmd_check.through_program`);
-- `facts` and `impact`, which are still OCaml.
+forge still does both itself for `forge impact` and `forge audit --paths`, which
+collect their facts in OCaml.
 
 ## `forge deps` and `forge add`: who puts the files back
 
@@ -281,23 +280,16 @@ output.
 
 ## `forge facts`: the compiler's facts, rules in March
 
-`forge facts` is split the same way. OCaml forge runs `march facts` on the
-project's files (`lib/typecheck/typecheck_facts.ml` writes them from the
-tables the capability checks fill), adds `pkg`, `depends` and `module_pkg`
-lines, and writes the lot to a temporary file (`forge/lib/cmd_facts.ml`).
-`forge-march facts-query` and `facts-why` load the file with `facts.march`
-and run rules over it. `forge/test/test_facts.ml` is the reference: it
-generates projects from a model, requires the facts to equal the model and to
-sum to what `march caps` prints, and compares each `--why-cap` answer with a
-plain breadth-first walk.
+`forge-march facts` runs `march facts` on the project's files, adds which package
+each module is in, and runs the rules over the result (`project_facts.march`,
+`cmd_facts.march`). `facts-query`, `facts-check`, `facts-actors` and `facts-why` do
+the second part alone, for facts that are in a file already.
 
-`forge check` runs a project's `rules.dl` through `forge-march facts-check`
-(`violations` in `cmd_facts.march`): every relation named `violation` or
-`violation_...` must come out empty. The same test holds it to a plain walk.
+`forge check` runs a project's `rules.dl` after its own work, in the same program.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, 34 cases:
+`forge/test/test_forge_march.ml`, 35 cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -545,7 +537,12 @@ plain breadth-first walk.
 34. `forge refine`: 25 projects and 51 forms. The answers of the compiler are files
     in the project, so no solver is needed; the real compiler makes the edits.
 
-The cases take about 14 minutes one after another. The dune rules split them into
+35. `forge facts`: 12 projects, comparing the text of all facts, with the real
+    compiler and with two that have no `march facts`; and `forge check` with a
+    rules.dl that holds, that does not, and that cannot be read. What the rules
+    make of the facts is `forge/test/test_facts.ml`'s.
+
+The cases take about 15 minutes one after another. The dune rules split them into
 four parts (`MARCH_TEST_SHARD=K/4`) and run `forge-march` as dune built it;
 `dune build @forge/test/runtest-forge_march` runs just these.
 
