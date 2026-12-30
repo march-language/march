@@ -134,7 +134,7 @@ program's environment. It goes to the client on stdin today. Test that.
 
 | Round | Commands | New compiler command |
 |---|---|---|
-| 4a | `lint` | run the rules over files, one finding per line (`specs/todos/2026-12-27-forge-lint-in-march.md`) |
+| 4a | `lint` (**done**, `specs/progress/2026-12-30-forge-lint-in-march.md`) | `march lint`: run the rules over files, one finding per line |
 | 4b | `refactor` (`rename`, `move`, `replace`, `fix`, `bundle`) | return the edits; forge writes the files |
 | 4c | `search` | return the index, or answer the query |
 | 4d | `refine`, `ffi gen-c`, `ffi add-rust` | parse and splice for `refine`; D1 for `gen-c` |

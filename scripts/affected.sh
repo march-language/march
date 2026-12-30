@@ -292,7 +292,10 @@ classify() {
       add SUITES compiler codegen; reason "$f" "compiler, codegen" ;;
     lib/search/*|lib/query/*)
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
-    lib/format/*|lib/lint/*|lib/refactor/*)
+    lib/lint/*)
+      # `march lint`: forge/test/test_forge_march.ml runs `forge lint` through it.
+      add SUITES compiler lsp; add DUNE @forge/test/runtest; reason "$f" "compiler, lsp, forge tests" ;;
+    lib/format/*|lib/refactor/*)
       add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.

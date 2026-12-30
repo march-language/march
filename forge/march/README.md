@@ -31,6 +31,7 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `toolchain_install.march` | the network part of `forge/lib/toolchain.ml` | `ForgeToolchainInstall`: `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: find a release on GitHub, check its checksum, put it in place, make it the active one |
 | `cmd_archive.march` | `forge/lib/cmd_archive.ml` and the registry in `archive_store.ml` | `ForgeCmdArchive`: tools for every project: `forge install NAME@SOURCE`, `uninstall`, `archives`, `update`, `verify` |
+| `cmd_lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: read `.march-lint.toml`, find the files, have the compiler run the rules (`march lint`), report |
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
 | `cmd_release.march` | `forge/lib/cmd_release.ml` | `ForgeCmdRelease`: `forge release tag`: clean tree, build, tests, new version, tag |
 | `tasks.march` | `find_task` and `run_task` in `forge/lib/archive_store.ml`, `forge/lib/cmd_doc.ml` | `ForgeTasks`: `forge TOOL.TASK`: find the task in the project, its deps/ or an installed tool, work out its library path, run it; `forge doc` is march_doc's task |
@@ -531,6 +532,9 @@ plain breadth-first walk.
     forms of the first two; and 5 sessions of `forge watch`, each with changes to
     the sources one after another and a Ctrl-C at the end.
 31. Ctrl-C while the program that `forge watch` started is running.
+32. `forge lint`: 12 projects and 20 forms, with the real compiler and with one
+    that has no `march lint`: every severity, a config for every rule, configs
+    that are wrong, files that do not parse.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
@@ -650,8 +654,12 @@ before it prepares anything. `forge/test/test_affected.ml` tests it.
 `forge-march bench [--json] [--filter NAME] --error-file FILE`.
 It times a program with `System.monotonic_ns`; OCaml reads the wall clock.
 
-`forge lint` has not moved. It runs its rules over the compiler's syntax tree
-(`specs/todos/2026-12-27-forge-lint-in-march.md`).
+`forge lint` runs its rules over the compiler's syntax tree, so the compiler has
+a command for it: `march lint [--rule RULE=SEVERITY]... FILE...` prints
+`march-lint 1` and then one finding a line, with tabs between severity, file,
+line, column, rule and message (`findings_text` in `lib/lint/lint.ml`). A pinned
+toolchain from before that prints something else; the program then gives the
+error `old`, having printed nothing, and forge runs the rules it is linked with.
 
 ## What forge does around the program
 

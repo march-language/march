@@ -78,6 +78,7 @@ mod ForgeMain do
                  | FmCompiled(ForgeCmdBuild.FbOptions, Option(String), List(String))
                  | FmWatch(String, Int, Bool, Option(String))
                  | FmRelease(String)
+                 | FmLint(Bool, Bool, String)
                  | FmDoc(List(String))
                  | FmRender(String, Option(String), String)
                  | FmServe(Int, Bool, Option(String))
@@ -95,6 +96,16 @@ mod ForgeMain do
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
 
   -- build [--release] [--hot-reload] [--dump-phases] [--target T] [--suffix S] [--flags FLAGS] --started MS --error-file FILE
+  -- lint [--strict] [--all] --error-file FILE
+  pfn lint_args(args : List(String), strict : Bool, all : Bool) : FmCommand do
+    match args do
+      Cons("--strict", rest) -> lint_args(rest, true, all)
+      Cons("--all", rest) -> lint_args(rest, strict, true)
+      Cons("--error-file", Cons(f, Nil)) -> FmLint(strict, all, f)
+      _ -> FmUsage
+    end
+  end
+
   pfn plain_build() : ForgeCmdBuild.FbOptions do
     { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
       pmap_threshold: None, js_int_check: None }
@@ -517,6 +528,7 @@ mod ForgeMain do
       Cons("run-compiled", rest) -> compiled_args(rest, plain_build(), None)
       Cons("watch", rest) -> watch_args(rest, 300, false, None)
       Cons("release-tag", Cons("--bump", Cons(bump, Nil))) -> FmRelease(bump)
+      Cons("lint", rest) -> lint_args(rest, false, false)
       Cons("task", Cons(name, Cons("--", rest))) -> FmTask(name, rest)
       Cons("doc", Cons("--", rest)) -> FmDoc(rest)
       Cons("notebook-render", Cons(renderer, Cons("--output", Cons(o, Cons("--", Cons(input, Nil)))))) -> FmRender(renderer, Some(o), input)
@@ -704,6 +716,9 @@ mod ForgeMain do
                   pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None }
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
+      FmLint(strict, all, error_file) ->
+        let env = outside()
+        finish_to(error_file, ForgeCmdLint.run(world, env.march_home, cwd, strict, all))
       FmTask(name, rest) ->
         match ForgeTasks.run(world, task_env(), cwd, name, rest) do
           Ok(0) -> ()
@@ -766,6 +781,7 @@ mod ForgeMain do
         IO.warn("       forge-march --check-deps run-compiled [--dump-phases] [--target T] [--file FILE] -- ARGS...")
         IO.warn("       forge-march --check-deps watch [--interval MS] [--clear] [--target T] -- ACTION")
         IO.warn("       forge-march --check-deps release-tag --bump KIND")
+        IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march task TOOL.TASK -- ARGS...")
         IO.warn("       forge-march doc -- ARGS...")
         IO.warn("       forge-march notebook-render RENDERER [--output FILE] -- FILE")

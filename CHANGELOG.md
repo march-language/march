@@ -975,6 +975,8 @@ git log is authoritative for exact commits.
 - **`forge build` starts in March.** The lockfile and toolchain checks, the preprocessors and the npm packages of a
   JavaScript build run in `forge-march` now, and preprocessors run in the order of the file names on every machine.
   Tools' tasks (`forge TOOL.TASK`), `forge doc` and `forge notebook` run there too.
+- **`forge lint` uses the rules of the toolchain your project pins**, through a new command, `march lint FILE...`,
+  and runs in March. A file that does not parse is reported at the place where the parser stopped, not at line 1.
 - **`forge watch`, `forge release tag` and `forge run --compiled` run in March**, except for an app with a
   topology.toml. Ctrl-C ends `forge watch` also while a test or a program runs.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the

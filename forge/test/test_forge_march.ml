@@ -4651,6 +4651,53 @@ let test_watch_interrupt () =
     [ ("test", "echo '-- SLOW' > p/test/test_a.march"); ("run", "echo '-- SLOW' > p/lib/p.march") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge lint` ─────────────────────────────────────────────────────── *)
+
+let lint_trees =
+  let all = String.concat " && " in
+  let manifest = check_file "p/forge.toml" "[package]\nname = \"p\"\n" in
+  let config text = check_file "p/.march-lint.toml" text in
+  (* One finding of each severity at least, some on one line. *)
+  let bad = "mod Bad_name do\n  type T = A | B\n\n  fn camelName(x : Int) : Int do x end\n\n  fn f(x : Int) : Bool do\n    (x == 1) == true\n  end\n\n  pfn unused(a : Int, b : Int) : Int do a end\n\n  fn h(x : Int) : Int do panic(\"no\") end\nend\n" in
+  let some = all [ manifest; check_file "p/lib/bad.march" bad; check_file "p/lib/bad/deep.march" bad; check_file "p/test/test_a.march" bad; check_file "p/src/no.march" bad; check_file "p/lib/ok.march" (good "Ok") ] in
+  let forms = [ "lint"; "lint --all"; "lint --strict"; "lint --strict --all" ] in
+  [ ("findings", some, forms); ("nothing to find", all [ manifest; check_file "p/lib/p.march" (good "P") ], [ "lint"; "lint --all" ]); ("no files", manifest, [ "lint" ]); ("no files and a config", all [ manifest; config "[rules]\n\"naming/x\" = \"loud\"\n" ], [ "lint" ]);
+    ("a file that does not parse", all [ some; check_file "p/lib/a.march" "mod A do\n  fn (\nend\n" ], [ "lint" ]); ("odd file names", all [ manifest; check_file "p/lib/it's a.march" bad; "ln -s . p/lib/loop && ln -s nowhere p/lib/gone.march" ], [ "lint --all" ]);
+    ("rules", all [ some; config (String.concat "\n" ([ "[rules]" ] @ List.mapi (fun i r -> Printf.sprintf "%S = %S" r (List.nth [ "error"; "off"; "warning"; "hint" ] (i mod 4))) March_lint.Lint.all_rule_slugs)) ], forms);
+    ("rules that are not", all [ some; config "[rules]\n\"naming/fn-snake-case\" = \"loud\"\n\"no/such\" = \"error\"\nflag = true\nn = 3\nquo\\\"te = \"x\"\n" ], [ "lint" ]); ("rules with a bad value", all [ some; config "[rules]\n\"naming/fn-snake-case\" = \"loud\"\n\"no/such\" = \"error\"\nflag = true\noff = false\nn = 3\n[other]\nx = \"y\"\n" ], [ "lint" ]);
+    ("a config that is broken", all [ some; config "[rules\n" ], [ "lint" ]); ("a warning in forge.toml", all [ some; check_file "p/forge.toml" "[package]\nname = \"p\"\ncolour = 1\n" ], [ "lint" ]); ("a manifest that is broken", check_file "p/forge.toml" "[package\n", [ "lint" ]) ]
+
+let test_lint_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_lint" "" in
+  let c = Filename.concat t "c" in
+  let march = march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] in
+  (* A compiler from before `march lint` takes the word for a file. *)
+  let old = march_script [ "echo 'march: lint: no such file' >&2; exit 1" ] in
+  let path = Printf.sprintf "PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "bin")) in
+  let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
+  let seen = List.map (fun w -> (w, ref 0)) [ "error ["; "warning ["; "hint ["; "no issues found"; "parse/error" ] in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let outcome ?(march = march) bin = fresh_outcome t ~setup:(march ^ " && " ^ tree) ~inspect:"cat calls.log 2>/dev/null | cut -c1-10" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) (forge ^ " " ^ form) in
+          let ((s, out, e, _) as ocaml) = outcome "off" in
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let s2, out2, e2, calls = outcome march_forge in
+          let nothing = has "no .march files" out || has "TOML parse" e || has "forge.toml:1" e in
+          if (calls = "") <> nothing then Alcotest.failf "%s: the compiler was asked: %s" where calls;
+          check_same_outcome where ocaml (s2, out2, e2, "");
+          let s3, out3, e3, _ = outcome ~march:old march_forge in
+          check_same_outcome (where ^ ", with an old compiler") ocaml (s3, out3, e3, "");
+          List.iter (fun (w, n) -> if has w out then incr n) seen;
+          ignore (s : int))
+        forms)
+    lint_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 let () =
   Alcotest.run "forge_march"
     [ ( "port",
@@ -4684,4 +4731,5 @@ let () =
           Alcotest.test_case "what a build needs before its compile is prepared the same from both" `Slow test_prepare_agrees;
           Alcotest.test_case "a tool's tasks, forge doc and forge notebook run the same from both" `Slow test_tasks_agree;
           Alcotest.test_case "compiled runs, release tag and watch do the same from both" `Slow test_whole_agrees;
-          Alcotest.test_case "Ctrl-C ends forge watch while a program runs" `Slow test_watch_interrupt ] ) ]
+          Alcotest.test_case "Ctrl-C ends forge watch while a program runs" `Slow test_watch_interrupt;
+          Alcotest.test_case "forge lint reports the same from both" `Slow test_lint_agrees ] ) ]
