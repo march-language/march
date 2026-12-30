@@ -106,7 +106,7 @@ struct mq_endpoint {
     allowance strikes;                    /* connections that failed before their handshake was done */
     uint64_t cap_next;
     size_t buffered;
-    uint64_t retries, dropped, stateless_resets, ids_issued;
+    uint64_t retries, dropped, stateless_resets, ids_issued, elsewhere;
 };
 
 static void lock(mq_endpoint_t *ep)   { if (ep->cfg.lock) ep->cfg.lock(ep->cfg.ud); }
@@ -241,6 +241,18 @@ static void cid_remove(mq_conn_t *c, const uint8_t *p, size_t n) {
         free(e);
         return;
     }
+}
+
+/* The first byte of an ID we issue is its shard, under a mask made of the
+ * others: to those without the key it is as random as they are. */
+static uint8_t id_mask(const mq_endpoint_t *ep, const uint8_t *id) {
+    return (uint8_t)cid_hash(ep->cfg.id_key, id + 1, CID_LEN - 1);
+}
+/* A random ID that leads here.  -1: no randomness. */
+static int id_new(const mq_endpoint_t *ep, uint8_t *id) {
+    if (RAND_bytes(id, CID_LEN) != 1) return -1;
+    if (ep->cfg.shards > 1) id[0] = (uint8_t)(ep->cfg.shard ^ id_mask(ep, id));
+    return 0;
 }
 
 /* A stateless reset carries a random ID, so it is found by the token at its
@@ -439,7 +451,7 @@ static void on_rand(uint8_t *dest, size_t n, const ngtcp2_rand_ctx *ctx) {
 static int on_new_cid(ngtcp2_conn *q, ngtcp2_cid *cid, uint8_t *token, size_t len, void *ud) {
     (void)q;
     mq_conn_t *c = ud;
-    if (RAND_bytes(cid->data, (int)len) != 1) return FAILED;
+    if (len != CID_LEN || id_new(c->ep, cid->data) != 0) return FAILED;
     cid->datalen = len;
     if (ngtcp2_crypto_generate_stateless_reset_token(token, c->ep->cfg.secret, sizeof c->ep->cfg.secret, cid) != 0)
         return FAILED;
@@ -805,10 +817,15 @@ static void conn_settings(const mq_endpoint_t *ep, ngtcp2_settings *st, ngtcp2_t
     p->initial_max_streams_bidi = g->max_streams_bidi;
     p->initial_max_streams_uni = g->max_streams_uni;
     p->max_idle_timeout = g->idle_timeout;
+    /* The peer's IDs we hold.  Each move of a client takes a new one, and with
+     * the default, 2, a second move before the first is settled finds none: its
+     * packets are then dropped, those that bring new IDs among them, for good.
+     * 8 is all ngtcp2 has room for. */
+    p->active_connection_id_limit = 8;
 }
-static int random_cid(ngtcp2_cid *cid) {
+static int random_cid(const mq_endpoint_t *ep, ngtcp2_cid *cid) {
     cid->datalen = CID_LEN;
-    return RAND_bytes(cid->data, CID_LEN) == 1 ? 0 : -1;
+    return id_new(ep, cid->data);
 }
 /* [c] has its ngtcp2_conn and its SSL. */
 static int conn_tls(mq_conn_t *c) {
@@ -837,7 +854,7 @@ mq_conn_t *mq_connect(mq_endpoint_t *ep, SSL *ssl, const mq_path_t *path, uint64
     ngtcp2_cid dcid, scid;
     ngtcp2_path ng = to_ng(path);
     conn_settings(ep, &st, &p, now);
-    if (random_cid(&dcid) != 0 || random_cid(&scid) != 0 || cid_add(c, &scid) != 0 ||
+    if (random_cid(ep, &dcid) != 0 || random_cid(ep, &scid) != 0 || cid_add(c, &scid) != 0 ||
         ngtcp2_conn_client_new(&c->q, &dcid, &scid, &ng, NGTCP2_PROTO_VER_V1, callbacks(0), &st, &p, NULL, c) != 0 ||
         conn_tls(c) != 0) {
         conn_destroy(c);
@@ -939,7 +956,7 @@ static void send_retry(mq_endpoint_t *ep, const mq_path_t *path, const ngtcp2_pk
     uint8_t token[NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2], buf[MQ_MAX_DATAGRAM];
     ngtcp2_cid scid;
     ngtcp2_path ng = to_ng(path);
-    if (random_cid(&scid) != 0) return;
+    if (random_cid(ep, &scid) != 0) return;
     ngtcp2_ssize t = ngtcp2_crypto_generate_retry_token2(token, ep->cfg.secret, sizeof ep->cfg.secret, hd->version,
                                                          ng.remote.addr, ng.remote.addrlen, &scid, &hd->dcid, now);
     if (t < 0) return;
@@ -1003,7 +1020,7 @@ static mq_conn_t *feed_new(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn
         st.token = hd.token; st.tokenlen = hd.tokenlen; st.token_type = NGTCP2_TOKEN_TYPE_RETRY;
     }
     tp.stateless_reset_token_present = 1;
-    if (random_cid(&scid) != 0 ||
+    if (random_cid(ep, &scid) != 0 ||
         ngtcp2_crypto_generate_stateless_reset_token(tp.stateless_reset_token, ep->cfg.secret, sizeof ep->cfg.secret, &scid) != 0 ||
         cid_add(c, &scid) != 0 || cid_add(c, &hd.dcid) != 0 ||
         ngtcp2_conn_server_new(&c->q, &hd.scid, &scid, &ng, hd.version, callbacks(1), &st, &tp, NULL, c) != 0 ||
@@ -1048,6 +1065,16 @@ mq_conn_t *mq_feed(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn, const 
     }
     if (!c) {
         if (vc.version != 0) return feed_new(ep, path, ecn, p, n, now);
+        /* Only here: a client may not change its address before it has these
+         * short packets, and until then its packets all come to one shard. */
+        if (ep->cfg.shards > 1 && !(p[0] & 0x80) && vc.dcidlen == CID_LEN) {
+            unsigned owner = vc.dcid[0] ^ id_mask(ep, vc.dcid);
+            if (owner < ep->cfg.shards && owner != ep->cfg.shard) {
+                ep->elsewhere++;
+                ep->cfg.elsewhere(ep->cfg.ud, owner, path, ecn, p, n);
+                return NULL;
+            }
+        }
         if (ep->cfg.server_ctx && !(p[0] & 0x80)) send_stateless_reset(ep, path, &vc, n);
         return NULL;
     }
@@ -1150,7 +1177,7 @@ int mq_config_default(mq_config_t *g) {
     g->max_resets = 1000; g->max_paths = 32; g->flood_window = 30000 * MQ_MS;
     g->max_early = 64; g->early_hold = 100 * MQ_MS;
     g->handshake_timeout = 10000 * MQ_MS; g->idle_timeout = 30000 * MQ_MS; g->retry_timeout = 10000 * MQ_MS;
-    return RAND_bytes(g->secret, sizeof g->secret) == 1 ? 0 : -1;
+    return RAND_bytes(g->secret, sizeof g->secret) == 1 && RAND_bytes(g->id_key, sizeof g->id_key) == 1 ? 0 : -1;
 }
 
 int mq_client_hello(SSL *ssl, int *alert, void *arg) {
@@ -1187,11 +1214,12 @@ void mq_endpoint_free(mq_endpoint_t *ep) {
     free(ep->heap);
     free(ep->cids);
     OPENSSL_cleanse(ep->cfg.secret, sizeof ep->cfg.secret);
+    OPENSSL_cleanse(ep->cfg.id_key, sizeof ep->cfg.id_key);
     free(ep);
 }
 void mq_endpoint_stats(mq_endpoint_t *ep, mq_endpoint_stats_t *o) {
     lock(ep);
-    *o = (mq_endpoint_stats_t){ep->nconns, ep->half_open, ep->ncids, ep->nearly, ep->buffered, ep->ids_issued, ep->retries, ep->dropped, ep->stateless_resets};
+    *o = (mq_endpoint_stats_t){ep->nconns, ep->half_open, ep->ncids, ep->nearly, ep->buffered, ep->ids_issued, ep->retries, ep->dropped, ep->stateless_resets, ep->elsewhere};
     unlock(ep);
 }
 

@@ -438,6 +438,15 @@ let warned_paths () : string list =
     warned []
   |> List.sort_uniq compare
 
+(** The March program has printed these warnings: [text] holds two lines for
+    each, the manifest's path and the warning.  They are not printed again. *)
+let mark_warned (text : string) : unit =
+  let rec go = function
+    | path :: warning :: rest -> Hashtbl.replace warned (path ^ "\000" ^ warning) (); go rest
+    | _ -> ()
+  in
+  go (String.split_on_char '\n' text)
+
 let load_from root =
   let path = Filename.concat root "forge.toml" in
   let text = read_file path in

@@ -108,15 +108,38 @@ talk() { # SECONDS ARGS...
   fi
 }
 
+export MARCH_HTTP_EVLOOP_THREADS=4
+
+# A UDP port that is taken: not shared with whoever has it, and the rest starts.
+exec 4< <(exec "$python" -c '
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+s.bind(("0.0.0.0", int(sys.argv[1])))
+print("bound", flush=True)
+time.sleep(60)' "$port")
+holder=$!
+read -r _ <&4
+start
+wait_for "HTTP/3 on UDP port $port failed: Address already in use"
+wait_for "event-loop threads running"
+echo "ok a UDP port that is taken"
+kill "$srv" "$holder"; wait "$srv" || true; srv=
+exec 4<&-
+: >srv.err
+
 # It starts without a certificate, and answers once there is one.
 start
-wait_for "HTTP/3 on UDP port"
+# On Linux HTTP/3 has as many threads as TCP, up to 8; elsewhere it has one.
+if [ "$(uname -s)" = Linux ]; then threads="4 threads"; else threads="1 thread"; fi
+wait_for "HTTP/3 on UDP port $port ($threads)"
 sleep 0.5
 install_cert first
 sleep 2.5
 talk 15 cert "$port" first.pem
 talk 90 run "$port" first.pem
 talk 30 same "$port" first.pem
+talk 60 roam "$port" first.pem
 
 # A client that takes none of its answers.  Two are 8 MB, and over 4 MiB no
 # handler starts: the 58 requests that follow wait.

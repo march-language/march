@@ -65,6 +65,16 @@ typedef struct {
     uint32_t max_early;                           /* early ClientHello halves held */
     uint64_t early_hold;
     uint64_t handshake_timeout, idle_timeout, retry_timeout;
+    /* More than one endpoint on one address, each with its own socket (the
+     * kernel picks one by the client's address): this one is [shard] of
+     * [shards], and the IDs it issues say so, to those who have [id_key].  When
+     * a client changes its address, its packets may arrive at another endpoint;
+     * that one gives them to [elsewhere], for the host to feed to [owner].  All
+     * of them share [secret] and [id_key].  [shards] is at most 256; 0 or 1:
+     * alone.  mq_feed calls [elsewhere], with no lock held. */
+    unsigned shard, shards;
+    uint8_t  id_key[16];
+    void (*elsewhere)(void *ud, unsigned owner, const mq_path_t *path, uint8_t ecn, const uint8_t *p, size_t n);
     /* Optional; see "Locking" above. */
     void (*lock)(void *ud);
     void (*unlock)(void *ud);
@@ -73,7 +83,7 @@ typedef struct {
     void *ud;
 } mq_config_t;
 
-/* The defaults, and a random secret.  -1 if there is no randomness. */
+/* The defaults, and a random secret and id_key.  -1 if there is no randomness. */
 int mq_config_default(mq_config_t *cfg);
 
 mq_endpoint_t *mq_endpoint_new(const mq_config_t *cfg);   /* NULL: out of memory */
@@ -123,7 +133,7 @@ typedef struct {
     uint32_t early;               /* early ClientHello halves held */
     size_t   buffered;
     uint64_t ids_issued;
-    uint64_t retries, dropped, stateless_resets;
+    uint64_t retries, dropped, stateless_resets, elsewhere;
 } mq_endpoint_stats_t;
 void mq_endpoint_stats(mq_endpoint_t *ep, mq_endpoint_stats_t *out);
 

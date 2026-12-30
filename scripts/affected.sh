@@ -215,9 +215,10 @@ classify() {
       reason "$f" "http3, h3spec, runtime suites" ;;
     test/h3/*|scripts/http3-test.sh|scripts/h3spec.sh)
       add CHECKS scripts/http3-test.sh scripts/h3spec.sh; reason "$f" "http3, h3spec" ;;
-    runtime/march_quic_sock.*)
+    runtime/march_quic_sock.*|test/test_quic_sock.c)
+      add DUNE @test/runtest-quic-sock
       add CHECKS scripts/check-runtime-sources.sh scripts/quic-march-test.sh scripts/http3-test.sh scripts/h3spec.sh
-      reason "$f" "quic-march, http3, h3spec" ;;
+      reason "$f" "quic sockets, quic-march, http3, h3spec" ;;
     runtime/march_quic.*)
       # March's Quic: its own programs, then what any runtime file selects (the
       # runtime/* rule below): the REPL links march_quic.c as a stub.

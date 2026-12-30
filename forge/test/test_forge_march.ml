@@ -2482,7 +2482,7 @@ let test_check_agrees () =
       in
       let ((_, out, err, left) as ocaml) = outcome "off" in
       check_same_outcome (name ^ ", forge with the program") ocaml (outcome march_forge);
-      if check_no_deps name && not (List.mem name real_compiler) then begin
+      if not (List.mem name real_compiler) then begin
         incr alone;
         check_same_outcome (name ^ ", the program alone") ocaml (outcome ~run:march_forge "off")
       end;
@@ -2515,21 +2515,277 @@ let test_check_agrees () =
   if !ran_once < 8 then Alcotest.failf "only %d trees ran the compiler once for two checks" !ran_once;
   if !replayed < 3 then
     Alcotest.failf "only %d trees printed a stored warning again:\n%s" !replayed (String.concat "\n" (List.rev !shown));
-  if !alone < 12 then Alcotest.failf "only %d trees were compared with the program alone" !alone;
-  (* What forge passes on, and that the preflight's refusal stops it first. *)
+  if !alone < 18 then Alcotest.failf "only %d trees were compared with the program alone" !alone;
+  (* What forge passes on.  With rules of its own, a project is prepared by
+     forge first, and a refusal there stops it. *)
   let fake = Filename.concat t "fake" in
   write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
   ignore (sh t "chmod +x fake");
   let _, _, lib_tree = List.hd check_trees in
   let status, out, _, _ = fresh_outcome t ~setup:lib_tree ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
-  Alcotest.(check string) "forge check: what the program is given" "got: check\n" out;
+  let out = Str.global_replace (Str.regexp "/[^ \n]*/forge_warned[0-9a-f]+\\.txt") "FILE" out in
+  Alcotest.(check string) "forge check: what the program is given" "got: check --hand-back FILE\n" out;
   Alcotest.(check int) "forge check: the program's status" 7 status;
   let _, _, empty_tree = List.find (fun (name, _, _) -> name = "a library with no files") check_trees in
-  let status, out, err, _ = fresh_outcome t ~setup:empty_tree ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
-  Alcotest.(check string) "forge check with no files: the program is not run" "" out;
+  let status, out, err, _ = fresh_outcome t ~setup:(empty_tree ^ " && touch p/rules.dl") ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
+  Alcotest.(check string) "forge check with rules and no files: the program is not run" "" out;
   Alcotest.(check int) "forge check with no files: status" 1 status;
   if not (has "no .march files found" err) then Alcotest.failf "forge check with no files said: %s" err;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── The dependencies against forge.lock, before a check ──────────────── *)
+
+(* The hash of a package, on trees made to be awkward: links, a link that
+   leads nowhere and one back to its own directory, names in every order,
+   empty files and directories, files that are not text, files that cannot
+   count (`._x`, .git/, _build/). *)
+let hash_trees dir =
+  let st = Random.State.make [| 20261230 |] in
+  let names = [| "a"; "B"; "a.b"; "a-b"; "a b"; "_c"; "\xc3\xa9"; "z9"; "lib"; "src"; "x.march"; "forge.toml"; "forge.lock"; "._x"; "._"; ".hidden"; ".git"; ".march";
+                 "_build"; "node_modules"; ".DS_Store"; "it's"; "back\\slash"; "\"quoted\"" |] in
+  let contents = [| ""; "x"; "line\n"; "\000\001\255\254"; String.make 300 'a'; String.make 70000 'b'; String.init 256 Char.chr |] in
+  let pick a = a.(Random.State.int st (Array.length a)) in
+  let rec fill d depth =
+    for _ = 1 to 1 + Random.State.int st 6 do
+      let p = Filename.concat d (pick names) in
+      if not (try ignore (Unix.lstat p); true with Unix.Unix_error _ -> false) then
+        match Random.State.int st 12 with
+        | 0 -> Unix.symlink "nowhere" p
+        | 1 -> Unix.symlink "." p
+        | 2 -> Unix.symlink (pick names) p
+        | (3 | 4 | 5) when depth < 3 -> Unix.mkdir p 0o755; fill p (depth + 1)
+        | n -> write p (pick contents); if n = 11 then Unix.chmod p 0o755
+    done
+  in
+  List.init 200 (fun i ->
+      let d = Filename.concat dir (Printf.sprintf "t%d" i) in
+      Unix.mkdir d 0o755;
+      if i > 0 then fill d 0;
+      d)
+
+let checksums =
+  let hex = String.concat "" (List.init 8 (fun _ -> "0123abcf")) in
+  [ hex; "sha256:" ^ hex; "  sha256:" ^ hex ^ "\n"; String.uppercase_ascii hex; "SHA256:" ^ hex; "sha256:"; ""; "sha256"; hex ^ "0"; String.sub hex 0 63;
+    String.sub hex 0 63 ^ "g"; "sha256:sha256:" ^ hex; String.sub hex 0 62 ^ "\xc3\xa9"; "../../" ^ String.sub hex 0 58; "sha256: " ^ hex ]
+
+let test_package_hash_agrees () =
+  let module P = March_forge.Resolver_cas_package in
+  let t = Filename.temp_dir "forge_march_hash" "" in
+  let dir = Filename.concat t "trees" in
+  Unix.mkdir dir 0o755;
+  let trees = hash_trees dir @ [ Filename.concat dir "gone" ] in
+  let lines = List.map (fun s -> "      " ^ March_forge.Json_text.quoted s) in
+  let src = Filename.concat t "ask.march" in
+  write src
+    (Printf.sprintf
+       {|mod Ask do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  pfn trees() : List(String) do
+    [
+%s
+    ]
+  end
+  fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+    List.each(trees(), fn d ->
+      println(ForgeDepsCheck.hash_directory(d, false) ++ " " ++ ForgeDepsCheck.hash_directory(d, true) ++ " " ++ int_to_string(List.length(ForgeDepsCheck.collect_files(d, false)))))
+    List.each([
+%s
+    ], fn c ->
+      match ForgeDepsCheck.hex_of_checksum(c) do
+        Some(h) -> println("hex " ++ h)
+        None -> println("no checksum")
+      end)
+  end
+end
+|}
+       (String.concat ",\n" (lines trees)) (String.concat ",\n" (lines checksums)));
+  let bin = compile ~name:"ask" src in
+  let out = Filename.concat t "out.txt" in
+  Alcotest.(check int) "the March program ran" 0 (Sys.command (Printf.sprintf "%s > %s" (Filename.quote bin) (Filename.quote out)));
+  let march = String.split_on_char '\n' (String.trim (read out)) in
+  let ocaml =
+    List.map (fun d -> Printf.sprintf "%s %s %d" (P.hash_directory d) (P.hash_directory ~appledouble:true d) (List.length (P.collect_files d))) trees
+    @ List.map (fun c -> match March_forge.Tarball_cache.hex_of_checksum c with Some h -> "hex " ^ h | None -> "no checksum") checksums in
+  List.iteri (fun i (d, (a, b)) -> Alcotest.(check string) (Printf.sprintf "answer %d, %S" i d) a b)
+    (List.combine (trees @ checksums) (List.combine ocaml march));
+  let distinct = List.length (List.sort_uniq compare ocaml) in
+  if distinct < 150 then Alcotest.failf "only %d different answers" distinct;
+  (* A link that leads nowhere counts as an empty file, and what comes after
+     it in the directory is still hashed. *)
+  let d = Filename.concat t "dangling" in
+  Unix.mkdir d 0o755;
+  List.iter (fun i -> write (Filename.concat d (Printf.sprintf "f%d" i)) "1") [ 1; 2; 3; 4; 5; 6; 7; 8 ];
+  Unix.symlink "nowhere" (Filename.concat d "link");
+  Alcotest.(check int) "every file beside a dangling link counts" 9 (List.length (P.collect_files d));
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* What the scenarios are made of, built once in [fx]: package `g`, a git
+   repository, whose manifest names `h`, another; package `r`, a registry
+   archive; and `m`, an archive with macOS's `._NAME` files. *)
+type fixtures = { fx : string; g_commit : string; g_hash : string; h_commit : string; h_hash : string; r_sum : string; r_hash : string;
+                  m_sum : string; m_hash : string; m_whole : string; junk_sum : string }
+
+let make_fixtures t =
+  let module P = March_forge.Resolver_cas_package in
+  let fx = Filename.concat t "fx" in
+  let ok cmd = if sh t "{ %s; } > fx.txt 2>&1" cmd <> 0 then Alcotest.failf "fixture: %s\n%s" cmd (read (Filename.concat t "fx.txt")) in
+  let q = Filename.quote in
+  let lib ?(rest = "") name = Printf.sprintf "[package]\nname = \"%s\"\nversion = \"1.0.0\"\ntype = \"lib\"\n%s" name rest in
+  let package name rest = Printf.sprintf "%s && %s" (check_file ("fx/" ^ name ^ "/forge.toml") (lib ~rest name))
+      (check_file (Printf.sprintf "fx/%s/lib/%s.march" name name) (good (String.capitalize_ascii name))) in
+  let commit name = Printf.sprintf "(cd fx/%s && export %s && git init -q && git add . && git commit -q -m one)" name git_env in
+  ok (package "h" "" ^ " && " ^ commit "h");
+  ok (package "g" (Printf.sprintf "shape = 1\n[deps]\nh = { git = \"%s/h\", branch = \"main\" }\n" fx) ^ " && " ^ commit "g");
+  ok (package "r" "colour = 2\n" ^ " && " ^ package "m" "" ^ " && echo meta > fx/m/lib/._m.march");
+  ok "printf junk > fx/junk";
+  ok "tar czf fx/r.tar.gz -C fx r && tar czf fx/m.tar.gz -C fx m";
+  let line cmd = let ic = Unix.open_process_in cmd in let l = input_line ic in ignore (Unix.close_process_in ic); l in
+  let head name = line (Printf.sprintf "git -C %s rev-parse HEAD" (q (Filename.concat fx name))) in
+  let at = Filename.concat fx in
+  { fx; g_commit = head "g"; g_hash = P.hash_directory (at "g"); h_commit = head "h"; h_hash = P.hash_directory (at "h");
+    r_sum = March_forge.Tarball_cache.sha256_file (at "r.tar.gz"); r_hash = P.hash_directory (at "r");
+    m_sum = March_forge.Tarball_cache.sha256_file (at "m.tar.gz"); m_hash = P.hash_directory (at "m");
+    m_whole = P.hash_directory ~appledouble:true (at "m"); junk_sum = March_forge.Tarball_cache.sha256_file (at "junk") }
+
+(* The scenarios: name, script.  Each starts from project `p`, which uses
+   `g` and `r`, both installed as forge.lock says. *)
+let deps_scenarios f =
+  let cas = "home/.march/cas" in
+  let g = Printf.sprintf "%s/deps/g/%s" cas f.g_commit and h = Printf.sprintf "%s/deps/h/%s" cas f.h_commit and r = cas ^ "/deps/r/1.0.0" in
+  let tar sum = Printf.sprintf "%s/tarballs/%s.tar.gz" cas sum in
+  let entry ?version ?commit ?checksum name source hash =
+    let opt k = Option.fold ~none:"" ~some:(Printf.sprintf "%s = \"%s\"\n" k) in
+    Printf.sprintf "\n[[package]]\nname   = \"%s\"\n%ssource = \"%s\"\n%shash   = \"%s\"\n%s" name (opt "version" version) source (opt "commit" commit) hash (opt "checksum" checksum) in
+  let e_g ?(commit = f.g_commit) ?(url = f.fx ^ "/g") ?(hash = f.g_hash) () = entry ~commit "g" ("git:" ^ url) hash in
+  let e_h ?(hash = f.h_hash) () = entry ~commit:f.h_commit "h" ("git:" ^ f.fx ^ "/h") hash in
+  let e_r ?(hash = f.r_hash) () = entry ~version:"1.0.0" ~checksum:f.r_sum "r" "registry:forge" hash in
+  let manifest = Printf.sprintf "[package]\nname = \"p\"\ntype = \"lib\"\nodd = 3\n[deps]\ng = { git = \"%s/g\", branch = \"main\" }\nr = \"1.0.0\"\n" f.fx in
+  let lock ?(format = "2") ?(toml = manifest) entries =
+    check_file "p/forge.lock"
+      (Printf.sprintf "[lockfile]\nversion = %s\n\n[manifest_hash]\nvalue = \"%s\"\n%s" format (March_forge.Resolver_lockfile.compute_manifest_hash toml) (String.concat "" entries)) in
+  let usual = [ e_g (); e_h (); e_r () ] in
+  let all = String.concat " && " in
+  let install name dest = Printf.sprintf "mkdir -p %s && cp -a %s/%s/. %s && rm -rf %s/.git" dest f.fx name dest dest in
+  let base =
+    all [ check_file "p/forge.toml" manifest; check_file "p/lib/p.march" (good "P"); lock usual; install "g" g; install "h" h; install "r" r;
+          Printf.sprintf "mkdir -p %s/tarballs tmp && cp %s/r.tar.gz %s" cas f.fx (tar f.r_sum); stand_in () ] in
+  let only_m hash = 
+    let toml = "[package]\nname = \"p\"\ntype = \"lib\"\n[deps]\nm = \"1.0.0\"\n" in
+    all [ check_file "p/forge.toml" toml; lock ~toml [ entry ~version:"1.0.0" ~checksum:f.m_sum "m" "registry:forge" hash ];
+          Printf.sprintf "cp %s/m.tar.gz %s" f.fx (tar f.m_sum) ] in
+  let m = cas ^ "/deps/m/1.0.0" in
+  let spoil file = Printf.sprintf "echo changed >> %s" file in
+  (* A `march` whose --compile (of the registry client) leaves a client that
+     answers one download with the archive of `r`, from the disk. *)
+  let client =
+    let script = Printf.sprintf "#!/bin/sh\ncase $FORGE_ACTION in\nselfcheck) exit 0;;\nfetch) cp %s/r.tar.gz \"$FORGE_OUT\";;\n*) exit 1;;\nesac\n" f.fx in
+    Printf.sprintf "%s && chmod +x client && sed -i '3i if [ \"$1\" = --compile ]; then cp %s/../c/client \"$3\"; exit 0; fi' bin/march" (check_file "client" script) f.fx in
+  let toml_with deps = "[package]\nname = \"p\"\ntype = \"lib\"\n[deps]\n" ^ deps in
+  base,
+  [ ("everything as locked", "true");
+    ("a changed file in the git package", spoil (g ^ "/lib/g.march"));
+    ("a file added to the git package", spoil (g ^ "/lib/new.march"));
+    ("a file taken from the git package", "rm " ^ g ^ "/lib/g.march");
+    ("a git package that is an empty directory", Printf.sprintf "rm -rf %s && mkdir %s" g g);
+    ("a file that does not count", spoil (g ^ "/forge.lock") ^ " && " ^ spoil (g ^ "/lib/._g.march"));
+    ("a package of a package changed", spoil (h ^ "/lib/h.march"));
+    ("the manifest of a git package changed, hiding a changed package", Printf.sprintf "%s && %s" (spoil (h ^ "/lib/h.march")) (check_file (g ^ "/forge.toml") "[package]\nname = \"g\"\ntype = \"lib\"\n"));
+    ("a changed file in the registry package", spoil (r ^ "/lib/r.march"));
+    ("both packages changed", spoil (g ^ "/lib/g.march") ^ " && " ^ spoil (r ^ "/lib/r.march"));
+    ("the repository is gone", all [ spoil (g ^ "/lib/g.march"); lock [ e_g ~url:(f.fx ^ "/gone") (); e_h (); e_r () ] ]);
+    ("the commit is gone", all [ Printf.sprintf "mv %s %s/deps/g/%s" g cas (String.make 40 'a'); spoil (Printf.sprintf "%s/deps/g/%s/forge.toml" cas (String.make 40 'a')); lock [ e_g ~commit:(String.make 40 'a') (); e_h (); e_r () ] ]);
+    ("forge.lock has another hash for the git package", lock [ e_g ~hash:("sha256:" ^ String.make 64 '0') (); e_h (); e_r () ]);
+    ("forge.lock has another hash for both", lock [ e_g ~hash:"sha256:1" (); e_h (); e_r ~hash:"sha256:2" () ]);
+    ("one error and one repair", all [ spoil (r ^ "/lib/r.march"); lock [ e_g ~hash:"sha256:1" (); e_h (); e_r () ] ]);
+    ("a changed registry package with no archive", spoil (r ^ "/lib/r.march") ^ " && rm " ^ tar f.r_sum);
+    ("a changed registry package with a corrupt archive", spoil (r ^ "/lib/r.march") ^ " && " ^ spoil (tar f.r_sum));
+    ("both changed, and no archive", all [ spoil (g ^ "/lib/g.march"); spoil (r ^ "/lib/r.march"); "rm " ^ tar f.r_sum ]);
+    ("a changed registry package, downloaded again", all [ spoil (r ^ "/lib/r.march"); "rm " ^ tar f.r_sum; client ]);
+    ("both changed, and one downloaded", all [ spoil (g ^ "/lib/g.march"); spoil (r ^ "/lib/r.march"); "rm " ^ tar f.r_sum; client ]);
+    ("rules of its own, and a missing package", all [ "rm -rf " ^ g; check_file "p/rules.dl" "violation(X) :- calls(X, X).\n" ]);
+    ("a registry package with no checksum", all [ spoil (r ^ "/lib/r.march"); lock [ e_g (); e_h (); entry ~version:"1.0.0" "r" "registry:forge" f.r_hash ] ]);
+    ("an archive that is not an archive", all [ spoil (r ^ "/lib/r.march"); Printf.sprintf "printf junk > %s" (tar (f.junk_sum));
+                                                 lock [ e_g (); e_h (); entry ~version:"1.0.0" ~checksum:f.junk_sum "r" "registry:forge" f.r_hash ] ]);
+    ("the git package is missing", "rm -rf " ^ g);
+    ("the registry package is missing", "rm -rf " ^ r);
+    ("the registry package and its archive are missing", Printf.sprintf "rm -rf %s %s" r (tar f.r_sum));
+    ("the registry package is missing and its archive is corrupt", Printf.sprintf "rm -rf %s && %s" r (spoil (tar f.r_sum)));
+    ("the registry package is missing and its archive holds something else", all [ "rm -rf " ^ r; lock [ e_g (); e_h (); e_r ~hash:"sha256:3" () ] ]);
+    ("the registry package is missing and its archive is not one", all [ "rm -rf " ^ r; Printf.sprintf "printf junk > %s" (tar (f.junk_sum));
+                                                 lock [ e_g (); e_h (); entry ~version:"1.0.0" ~checksum:f.junk_sum "r" "registry:forge" f.r_hash ] ]);
+    ("no forge.lock", "rm p/forge.lock");
+    ("no forge.lock and only a path package", all [ "rm p/forge.lock"; check_file "p/forge.toml" (toml_with "d = { path = \"../d\" }\n"); check_file "d/forge.toml" "[package]\nname = \"d\"\ntype = \"lib\"\n"; check_file "d/lib/d.march" (good "D") ]);
+    ("a path package that is not there", check_file "p/forge.toml" (toml_with "d = { path = \"../d\" }\n"));
+    ("no packages", check_file "p/forge.toml" (toml_with ""));
+    ("a forge.lock that is forge.toml", "cp p/forge.toml p/forge.lock");
+    ("an empty forge.lock", ": > p/forge.lock");
+    ("forge.toml changed since", "echo '# more' >> p/forge.toml");
+    ("no hash recorded", lock [ e_g ~hash:"" (); e_h ~hash:"pending:x" (); e_r () ]);
+    ("one hash not recorded", lock [ e_g (); e_h (); e_r ~hash:"pending:" () ]);
+    ("a lockfile of the first format", lock ~format:"1" [ e_g (); e_h (); e_r ~hash:"sha256:9" () ]);
+    ("the packages are not locked", lock [ e_h () ]);
+    ("not locked, two versions there", all [ lock [ e_h (); e_g () ]; Printf.sprintf "cp -a %s %s/deps/r/0.9.0 && mkdir %s/deps/r/.tmp && touch %s/deps/r/file" r cas cas cas ]);
+    ("not locked, none there", all [ lock [ e_g (); e_h () ]; Printf.sprintf "rm -rf %s/deps/r" cas ]);
+    ("a git package with no commit", lock [ entry "g" ("git:" ^ f.fx ^ "/g") f.g_hash; entry ~commit:"" "h" "git:x" f.h_hash; e_r () ]);
+    ("a package from somewhere else", all [ spoil (g ^ "/lib/g.march"); lock [ entry ~commit:f.g_commit "g" "svn:x" f.g_hash; e_h (); e_r () ] ]);
+    ("a name with underscores that is missing", check_file "p/forge.toml" (toml_with "my_long_name = \"1.0.0\"\n") ^ " && " ^ lock [ entry ~version:"2.0.0" "my_long_name" "registry:forge" "sha256:1" ]);
+    ("macOS files in the archive, the hash of today", only_m f.m_hash);
+    ("macOS files in the tree, the hash of an old forge", all [ only_m f.m_whole; install "m" m ]);
+    ("macOS files in the archive only, the hash of an old forge", all [ only_m f.m_whole; install "m" m; "rm " ^ m ^ "/lib/._m.march" ]) ]
+
+let test_deps_check_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_deps" "" in
+  let f = make_fixtures t in
+  let c = Filename.concat t "c" in
+  let base, scenarios = deps_scenarios f in
+  let env =
+    Printf.sprintf "HOME=%s MARCH_HOME=%s TMPDIR=%s FORGE_REGISTRY=http://127.0.0.1:9 PATH=%s:\"$PATH\" %s" (Filename.quote (Filename.concat c "home"))
+      (Filename.quote (Filename.concat c "mhome")) (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) git_env in
+  (* What is left of the cache, with every file's content, and whether
+     anything of the work stays behind. *)
+  let inspect =
+    "echo calls:; cat calls.log; echo cache:; find home/.march/cas -name .git -prune -o -print | sort | grep -v registry-client; \
+     find home/.march/cas/deps home/.march/cas/tarballs -name .git -prune -o -type f -print | sort | xargs sha256sum; echo tmp:; ls -A tmp; ls p/.forge/check-cache" in
+  let downloaded = ref 0 and repaired = ref 0 and refused = ref 0 and handed_back = ref 0 and said = ref 0 and quiet = ref 0 in
+  let has needle text =
+    let n = String.length needle and m = String.length text in
+    let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+    at 0 in
+  let mask (s, o, e, l) =
+    (* The names of the registry client's temporary files. *)
+    let names text = Str.global_replace (Str.regexp "\\(forge_registry_\\|\\.tmp-\\)[-0-9a-f]+") "\\1TMP" text in
+    (s, mask_times o, names e, names l) in
+  List.iter
+    (fun (name, script) ->
+      List.iter
+        (fun flag ->
+          let where = Printf.sprintf "%s, `forge%s check`" name flag in
+          let setup = base ^ " && " ^ script in
+          let outcome env2 cmd = mask (fresh_outcome t ~setup ~inspect ~dir:"p" ~env:(env ^ " " ^ env2) cmd) in
+          let ((status, _, err, _) as ocaml) = outcome "FORGE_MARCH_BIN=off" (forge ^ flag ^ " check") in
+          check_same_outcome (where ^ ", forge with the program") ocaml (outcome ("FORGE_MARCH_BIN=" ^ march_forge) (forge ^ flag ^ " check"));
+          let ((alone, _, _, _) as program) = outcome (if flag = "" then "" else "FORGE_OFFLINE=1") (march_forge ^ " check") in
+          if alone = 3 then incr handed_back
+          else if name <> "rules of its own, and a missing package" then check_same_outcome (where ^ ", the program alone") ocaml program;
+          if has "replaced it with" err then incr repaired;
+          if status = 0 && alone = 3 then incr downloaded;
+          if has "offline:" err then incr said;
+          if status <> 0 then incr refused;
+          if status = 0 && not (has "note:" err || has "error:" err || has "warning: offline" err) then incr quiet)
+        [ ""; " --offline" ])
+    scenarios;
+  Alcotest.(check int) "only a download is handed back" 5 !handed_back;
+  Alcotest.(check int) "a download that works, then the check" 2 !downloaded;
+  if !repaired < 8 then Alcotest.failf "only %d runs repaired a package" !repaired;
+  if !refused < 25 then Alcotest.failf "only %d runs refused one" !refused;
+  if !said < 25 then Alcotest.failf "only %d runs said something about being offline" !said;
+  if !quiet < 15 then Alcotest.failf "only %d runs had nothing to say" !quiet;
+  ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
 (* ── `forge run` (interpreted) and `forge compile` ────────────────────── *)
 
@@ -3214,4 +3470,6 @@ let () =
           Alcotest.test_case "forge run and forge compile do the same from both" `Slow test_run_agrees;
           Alcotest.test_case "forge build compiles, checks and fails the same from both" `Slow test_build_agrees;
           Alcotest.test_case "forge test and forge interactive do the same from both" `Slow test_test_agrees;
-          Alcotest.test_case "forge bench compiles, runs and reports the same from both" `Slow test_bench_agrees ] ) ]
+          Alcotest.test_case "forge bench compiles, runs and reports the same from both" `Slow test_bench_agrees;
+          Alcotest.test_case "the hash of a package is the same from both" `Slow test_package_hash_agrees;
+          Alcotest.test_case "forge check compares, repairs and refuses dependencies the same from both" `Slow test_deps_check_agrees ] ) ]
