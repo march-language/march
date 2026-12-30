@@ -1,0 +1,13 @@
+-- EXPECT-ERROR: `add1` takes `Int` here
+-- The wrong argument of an early call is pointed at, not the definition.
+mod T do
+  needs IO.Console
+  actor Box do
+    state { n : Int }
+    init { n: 1 }
+    on Bump() do { n: add1(state.n == 1) } end
+  end
+  fn add1(x) do let _ = x + 1 
+    3 end
+  fn main() needs IO.Console do Authority.must(println("x")) end
+end

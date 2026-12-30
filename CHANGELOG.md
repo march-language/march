@@ -497,6 +497,13 @@ git log is authoritative for exact commits.
 - **An error names a record type only when the field types match.** A record with the same field names as a
   declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
   now shows the pattern's own type.
+- **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
+  `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
+  native code added 1 to the string's address. The same went for a function used above its definition from an actor,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, a nested module, or a library module that
+  calls into the program's entry module. The error is at the wrong
+  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
