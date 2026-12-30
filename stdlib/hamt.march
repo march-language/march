@@ -233,7 +233,11 @@ mod Hamt do
 
   -- get: look up key in the trie; returns Some(value) or None.
   @[no_warn_recursion]
-  pfn hamt_get(node, key, h, eq, level) do
+  -- `7 - level` falls at every step.  A trie has at most seven levels (a hash
+  -- picks a slot at levels 0 to 6), so the test for a deeper branch never
+  -- fires; it is what shows the checker that the walk ends.
+  @[decreases(7 - level)]
+  pfn hamt_get(node, key, h, eq, level : Int) do
     match node do
     HEmpty -> None
     HLeaf(lh, lk, lv) -> do
@@ -247,7 +251,7 @@ mod Hamt do
     end
     HBranch(bitmap, children) -> do
       let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
+      if level < 7 && bitmap_has(bitmap, slot) do
         let idx = bitmap_rank(bitmap, slot)
         let child = List.nth(children, idx)
         hamt_get(child, key, h, eq, level + 1)
@@ -348,7 +352,9 @@ mod Hamt do
 
   -- remove: delete key from the trie.
   @[no_warn_recursion]
-  pfn hamt_remove(node, key, h, eq, level) do
+  -- The metric is the one of `hamt_get`.
+  @[decreases(7 - level)]
+  pfn hamt_remove(node, key, h, eq, level : Int) do
     match node do
     HEmpty -> HEmpty
     HLeaf(lh, lk, lv) -> do
@@ -372,7 +378,7 @@ mod Hamt do
     end
     HBranch(bitmap, children) -> do
       let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
+      if level < 7 && bitmap_has(bitmap, slot) do
         let idx = bitmap_rank(bitmap, slot)
         let child = List.nth(children, idx)
         let new_child = hamt_remove(child, key, h, eq, level + 1)

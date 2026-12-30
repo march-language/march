@@ -2442,6 +2442,28 @@ let tuple_adt (n : int) : string =
   end;
   adt
 
+(* Function values in lemmas ([Fn_value]): the datatype [$Fn(a, b)] of the
+   functions from [a] to [b].  Its one constructor is never written or
+   matched; it is there because a datatype needs one.  [Reflect_state]'s
+   [apply_sym] is the only symbol that says anything about a value of it, and
+   that symbol has no definition, so what the constructor holds means
+   nothing. *)
+let fn_adt () : string =
+  let adt = Reflect_state.fn_adt_name in
+  if not (Hashtbl.mem adt_ctors adt) then begin
+    let ctor = "$mkfn" in
+    adt_ctors_replace adt [ ctor ];
+    Hashtbl.replace adt_arity adt 2;
+    set_ctor_fields adt ctor [ Smt.SInt ];
+    Hashtbl.replace ctor_param_fields ctor [ Other ]
+  end;
+  adt
+
+(* The walk is in a lemma that takes a function, so a function-typed binder
+   has the sort above.  Off everywhere else: in program code a function value
+   may be impure, and a variable that holds one has no sort. *)
+let fn_sorts : bool ref = ref false
+
 (* The SMT sort a measure sees for a constructor field: Int/Bool concrete, ANY
    registered ADT (self or another — so cross-ADT measure calls are well-sorted,
    M-c) its datatype sort, everything else (type params, unmodelled types) the
@@ -2464,6 +2486,7 @@ let rec instance_sort_of_ty (t : A.ty) : Smt.sort =
      2026-11-04-stdlib-lemma-sweep-s3): before, it was `Elem`, so a
      tuple-typed parameter in a predicate was declared Int. *)
   | A.TyTuple (_ :: _ :: _ as ts) -> Smt.SData (tuple_adt (List.length ts), List.map instance_sort_of_ty ts)
+  | A.TyArrow (a, b) when !fn_sorts -> Smt.SData (fn_adt (), [ instance_sort_of_ty a; instance_sort_of_ty b ])
   | A.TyCon ({ A.txt; _ }, args) when Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) txt) ->
     let adt = adt_sort_name ~arity:(List.length args) txt in
     let n = try Hashtbl.find adt_arity adt with Not_found -> 0 in
@@ -2503,6 +2526,7 @@ let sort_of_tc_ty (t : March_typecheck.Typecheck.ty) : Smt.sort option =
     | T.TCon ("Bool", []) -> Smt.SBool
     | T.TCon ("String", []) -> Smt.sdata str_sort
     | T.TCon ("Float", []) -> Smt.SFloat
+    | T.TArrow (a, b) when !fn_sorts -> Smt.SData (fn_adt (), [ inst a; inst b ])
     | T.TTuple (_ :: _ :: _ as ts) -> Smt.SData (tuple_adt (List.length ts), List.map inst ts)
     | T.TCon (n, args)
       when Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) (March_typecheck.Typecheck_nominal.refine_name n)) ->
@@ -2522,6 +2546,7 @@ let sort_of_tc_ty (t : March_typecheck.Typecheck.ty) : Smt.sort option =
   | T.TCon ("String", []) -> Some (Smt.sdata str_sort)
   (* A tuple value: the tuple datatype at its components' sorts. *)
   | T.TTuple (_ :: _ :: _) as ty -> Some (inst ty)
+  | T.TArrow _ as ty when !fn_sorts -> Some (inst ty)
   (* No `Set(t)` -> `SSet` arm: a March `Set` VALUE is a datatype here (the
      stdlib's `type Set(a) = …`), and the SMT set sort is only ever the
      result of a set measure over it (`elts(s)`, `keys(m)`), never the sort

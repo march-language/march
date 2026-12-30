@@ -871,7 +871,7 @@ mod OrderedMap do
                  (height(l) == hl || height(r) == hr)
               do rebalanced(balance(make_node(l, k, v, r)), height(l), height(r)) else true end} do
     make_node_is(l, k, v, r)
-    balance_restores_avl(l, k, v, r, if height(l) > height(r) do height(l) + 1 else height(r) + 1 end)
+    balance_restores_avl(l, k, v, r, height(make_node(l, k, v, r)))
   end
 
   @[lemma]
@@ -1006,5 +1006,125 @@ mod OrderedMap do
     avl_parts(l, k, v, r, h)
     balance_step(l2, k, v, r, height(l), height(r))
     balance_step(l, k, v, r2, height(l), height(r))
+  end
+
+  -- The whole operations, for any comparator: nothing about `cmp` matters to
+  -- the shape of the tree.
+  @[lemma]
+  pfn tree_insert_avl(t : Tree(k, v), cmp : k -> k -> Int, key : k, val : v)
+    : {Unit | if tree_avl(t)
+              do tree_avl(tree_insert(t, cmp, key, val)) && height(tree_insert(t, cmp, key, val)) >= height(t) &&
+                 height(tree_insert(t, cmp, key, val)) <= height(t) + 1
+              else true end} do
+    match t do
+    Leaf -> ()
+    Node(l, k, v, r, h) ->
+      tree_insert_avl(l, cmp, key, val)
+      tree_insert_avl(r, cmp, key, val)
+      avl_parts(l, k, v, r, h)
+      insert_step_avl(l, k, v, r, h, tree_insert(l, cmp, key, val), tree_insert(r, cmp, key, val))
+      make_node_avl(l, key, val, r)
+    end
+  end
+
+  -- One level of `tree_delete`, as equations.
+  @[lemma]
+  pfn tree_delete_step(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int, cmp : k -> k -> Int, key : k)
+    : {Unit | (if cmp(key, k) < 0
+               do tree_delete(Node(l, k, v, r, h), cmp, key) == balance(make_node(tree_delete(l, cmp, key), k, v, r)) else true end) &&
+              (if cmp(key, k) > 0
+               do tree_delete(Node(l, k, v, r, h), cmp, key) == balance(make_node(l, k, v, tree_delete(r, cmp, key))) else true end) &&
+              (if cmp(key, k) == 0 && tree_min(r) == None
+               do tree_delete(Node(l, k, v, r, h), cmp, key) == l else true end)} do () end
+
+  @[lemma]
+  pfn tree_delete_root_step(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int, cmp : k -> k -> Int, key : k, rk : k, rv : v)
+    : {Unit | if cmp(key, k) == 0 && tree_min(r) == Some((rk, rv))
+              do tree_delete(Node(l, k, v, r, h), cmp, key) == balance(make_node(l, rk, rv, tree_delete_min(r))) else true end} do () end
+
+  @[lemma]
+  pfn tree_delete_node_avl(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int, cmp : k -> k -> Int, key : k)
+    : {Unit | if tree_avl(Node(l, k, v, r, h)) && cmp(key, k) != 0 &&
+                 tree_avl(tree_delete(l, cmp, key)) && tree_avl(tree_delete(r, cmp, key)) &&
+                 height(tree_delete(l, cmp, key)) <= height(l) && height(tree_delete(l, cmp, key)) >= height(l) - 1 &&
+                 height(tree_delete(r, cmp, key)) <= height(r) && height(tree_delete(r, cmp, key)) >= height(r) - 1
+              do tree_avl(tree_delete(Node(l, k, v, r, h), cmp, key)) &&
+                 height(tree_delete(Node(l, k, v, r, h), cmp, key)) <= h &&
+                 height(tree_delete(Node(l, k, v, r, h), cmp, key)) >= h - 1
+              else true end} do
+    tree_delete_step(l, k, v, r, h, cmp, key)
+    delete_step_avl(l, k, v, r, h, tree_delete(l, cmp, key), tree_delete(r, cmp, key))
+  end
+
+  -- The key is at the root and nothing is to its right: the left side is left.
+  @[lemma]
+  pfn delete_root_alone_avl(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int)
+    : {Unit | if tree_avl(Node(l, k, v, r, h)) && tree_min(r) == None
+              do tree_avl(l) && height(l) <= h && height(l) >= h - 1 else true end} do
+    avl_parts(l, k, v, r, h)
+    tree_min_none(r)
+    avl_height_positive(r)
+    avl_height_positive(l)
+  end
+
+  @[lemma]
+  pfn tree_delete_alone_avl(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int, cmp : k -> k -> Int, key : k)
+    : {Unit | if tree_avl(Node(l, k, v, r, h)) && cmp(key, k) == 0 && tree_min(r) == None
+              do tree_avl(tree_delete(Node(l, k, v, r, h), cmp, key)) &&
+                 height(tree_delete(Node(l, k, v, r, h), cmp, key)) <= h &&
+                 height(tree_delete(Node(l, k, v, r, h), cmp, key)) >= h - 1
+              else true end} do
+    tree_delete_step(l, k, v, r, h, cmp, key)
+    delete_root_alone_avl(l, k, v, r, h)
+  end
+
+  @[lemma]
+  pfn tree_delete_root_avl(l : Tree(k, v), k : k, v : v, r : Tree(k, v), h : Int, cmp : k -> k -> Int, key : k, rk : k, rv : v)
+    : {Unit | if tree_avl(Node(l, k, v, r, h)) && cmp(key, k) == 0 && tree_min(r) == Some((rk, rv))
+              do tree_avl(tree_delete(Node(l, k, v, r, h), cmp, key)) &&
+                 height(tree_delete(Node(l, k, v, r, h), cmp, key)) <= h &&
+                 height(tree_delete(Node(l, k, v, r, h), cmp, key)) >= h - 1
+              else true end} do
+    tree_min_none(r)
+    tree_delete_root_step(l, k, v, r, h, cmp, key, rk, rv)
+    delete_root_avl(l, k, v, r, h, rk, rv)
+  end
+
+  -- The halves of the smallest entry, with a default for an empty tree.
+  ghost pfn key_or(least : Option((k, v)), other : k) : k do
+    match least do
+    None -> other
+    Some((k, _)) -> k
+    end
+  end
+
+  ghost pfn value_or(least : Option((k, v)), other : v) : v do
+    match least do
+    None -> other
+    Some((_, v)) -> v
+    end
+  end
+
+  @[lemma]
+  pfn least_halves(least : Option((k, v)), k : k, v : v)
+    : {Unit | least == None || least == Some((key_or(least, k), value_or(least, v)))} do () end
+
+  @[lemma]
+  pfn tree_delete_avl(t : Tree(k, v), cmp : k -> k -> Int, key : k)
+    : {Unit | if tree_avl(t)
+              do tree_avl(tree_delete(t, cmp, key)) && height(tree_delete(t, cmp, key)) <= height(t) &&
+                 height(tree_delete(t, cmp, key)) >= height(t) - 1
+              else true end} do
+    match t do
+    Leaf -> ()
+    Node(l, k, v, r, h) ->
+      tree_delete_avl(l, cmp, key)
+      tree_delete_avl(r, cmp, key)
+      avl_parts(l, k, v, r, h)
+      tree_delete_node_avl(l, k, v, r, h, cmp, key)
+      least_halves(tree_min(r), k, v)
+      tree_delete_alone_avl(l, k, v, r, h, cmp, key)
+      tree_delete_root_avl(l, k, v, r, h, cmp, key, key_or(tree_min(r), k), value_or(tree_min(r), v))
+    end
   end
 end

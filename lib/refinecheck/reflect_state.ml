@@ -134,6 +134,13 @@ let instances : (string, Smt.sort list * Smt.sort) Hashtbl.t = Hashtbl.create 64
     with signature [(T0, T0) -> Bool]. *)
 let eq_sym = "|r:eq|"
 
+(** Function values in lemmas ([Fn_value]): the datatype of a function and the
+    symbol that applies one.  [apply(f, x)] is uninterpreted: a proof gets
+    congruence and nothing else. *)
+let fn_adt_name = "$Fn"
+
+let apply_sym = "|r:apply|"
+
 (** §2.3 (D9): one logic symbol per Float operator in a reflected body.
 
     Until 2026-11-15 each was declared opaque (`declare-fun`), so a proof got
@@ -514,7 +521,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -536,6 +543,10 @@ let sig_of (f : string) : fsig option =
     Some { fs_sym = f; fs_name = f; fs_params = List.init (List.assoc f bit_syms) (fun _ -> Smt.SInt); fs_ret = Smt.SInt; fs_nvars = 0 }
   else if f = eq_sym then
     Some { fs_sym = eq_sym; fs_name = "=="; fs_params = [ Smt.SParam 0; Smt.SParam 0 ]; fs_ret = Smt.SBool; fs_nvars = 1 }
+  else if f = apply_sym then
+    Some
+      { fs_sym = f; fs_name = "a function"; fs_params = [ Smt.SData (fn_adt_name, [ Smt.SParam 0; Smt.SParam 1 ]); Smt.SParam 0 ];
+        fs_ret = Smt.SParam 1; fs_nvars = 2 }
   else
     match float_sig f with
     | Some (ps, r) -> Some { fs_sym = f; fs_name = f; fs_params = ps; fs_ret = r; fs_nvars = 0 }
