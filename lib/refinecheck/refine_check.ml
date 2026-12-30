@@ -10867,6 +10867,9 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      (H1/H2): strengthen the old-record parameter before G5 lifts it. *)
   let m = Hcr_baseline.strengthen m in
   let m = Refine_anon.lift m in
+  (* What the coverage audit reads: it matches a refinement with its source by
+     the predicate's text, which the next step changes. *)
+  let audit_decls = m.A.mod_decls in
   (* A lemma that takes a function: each call of it, as an application the
      logic can read ([Fn_value]). *)
   let m =
@@ -12291,7 +12294,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   match audit with
   | None -> ()
   | Some sink ->
-    let post_sites = Refine_audit.sites m.A.mod_decls in
+    let post_sites = Refine_audit.sites audit_decls in
     let dropped =
       match pre_desugar_decls with
       | None -> []

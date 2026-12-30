@@ -54,3 +54,19 @@ code does not check).
 ## Not done
 
 See `specs/todos/2026-12-30-lemmas-over-functions-limits.md`.
+
+## Found by the full refinement suite, fixed in the same PR
+
+- **A false claim proved.** A program function that takes a function has a definition "for any
+  function", and the calls in its body were resolved for that definition by source position. The
+  check of the body itself read the same entries, so
+  `need0(len_map(xs, f) - len_map(xs, f))` proved, although `f` may count or print. Such a call is
+  now marked `Reflect_state.definition_only` and resolves only while a definition is built
+  (`fn_sorts`). Test: `reflect-fn-lemma`, "a program function that takes a function", with the RED
+  control `MARCH_REFLECT_PERTURB=fn-definition-sites`.
+- **The coverage audit called five enforced theorems unenforced.** It matches a refinement with its
+  source by text, and the `$apply` rewrite changes the text. It now reads the declarations from
+  before the rewrite.
+- **Every program was checked twice.** `Hamt`'s walks tested `level < 7 && bitmap_has(..)`; the pass
+  that decides a metric before the logic exists dropped the whole condition. `level` now has a test
+  of its own.

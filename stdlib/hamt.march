@@ -250,12 +250,19 @@ mod Hamt do
       else None end
     end
     HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if level < 7 && bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
-        let child = List.nth(children, idx)
-        hamt_get(child, key, h, eq, level + 1)
-      else None end
+      -- On its own, not joined to the next test with `&&`: the metric is then
+      -- decided before the logic has any function in it, and the check of a
+      -- program does not have to start again.
+      if level >= 7 do None
+      else do
+        let slot = hash_slot(h, level)
+        if bitmap_has(bitmap, slot) do
+          let idx = bitmap_rank(bitmap, slot)
+          let child = List.nth(children, idx)
+          hamt_get(child, key, h, eq, level + 1)
+        else None end
+      end
+      end
     end
     end
   end
@@ -377,31 +384,35 @@ mod Hamt do
       end
     end
     HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if level < 7 && bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
-        let child = List.nth(children, idx)
-        let new_child = hamt_remove(child, key, h, eq, level + 1)
-        match new_child do
-        HEmpty -> do
-          let new_bm = bitmap_clear(bitmap, slot)
-          let new_children = list_delete_at(children, idx)
-          match new_children do
-          Nil -> HEmpty
-          Cons(sole, Nil) ->
-            -- If the sole child is a leaf or collision, inline it up
-            match sole do
-            HLeaf(_, _, _) -> sole
-            HCollision(_, _) -> sole
+      if level >= 7 do node
+      else do
+        let slot = hash_slot(h, level)
+        if bitmap_has(bitmap, slot) do
+          let idx = bitmap_rank(bitmap, slot)
+          let child = List.nth(children, idx)
+          let new_child = hamt_remove(child, key, h, eq, level + 1)
+          match new_child do
+          HEmpty -> do
+            let new_bm = bitmap_clear(bitmap, slot)
+            let new_children = list_delete_at(children, idx)
+            match new_children do
+            Nil -> HEmpty
+            Cons(sole, Nil) ->
+              -- If the sole child is a leaf or collision, inline it up
+              match sole do
+              HLeaf(_, _, _) -> sole
+              HCollision(_, _) -> sole
+              _ -> HBranch(new_bm, new_children)
+              end
             _ -> HBranch(new_bm, new_children)
             end
-          _ -> HBranch(new_bm, new_children)
           end
-        end
-        _ ->
-          HBranch(bitmap, list_replace_at(children, idx, new_child))
-        end
-      else node end
+          _ ->
+            HBranch(bitmap, list_replace_at(children, idx, new_child))
+          end
+        else node end
+      end
+      end
     end
     end
   end

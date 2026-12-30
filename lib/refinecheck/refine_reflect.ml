@@ -3679,6 +3679,9 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
     else
     match sym_of.(v) with
     | Some sym when Hashtbl.mem RS.syms sym && not (Hashtbl.mem axiom_tier sym) ->
+      if Hashtbl.mem generic_units v && not (Hashtbl.mem Fn_value.lemma_calls sp)
+         && not (spec_perturb "fn-definition-sites") then
+        Hashtbl.replace RS.definition_only sp ();
       if Hashtbl.mem hidden_units v then
         Hashtbl.replace RS.hidden_call_sym sp (sym, g.RT.units.(v).RT.u_name)
       else Hashtbl.replace RS.call_sym sp sym

@@ -653,12 +653,12 @@ let order_mutation name ~module_file ~target ~replacement ~lemma =
 let impl_mutation_tests =
   [ order_mutation "Sort: an insertion that puts a smaller element second breaks the order proof"
       ~module_file:"sort.march" ~lemma:"insert_sorted_step"
-      ~target:"if strictly_before(cmp, x, h) do Cons(x, sorted)"
-      ~replacement:"if strictly_before(cmp, x, h) do Cons(h, Cons(x, t))";
-    order_mutation "Sort: an insertion that loses the element at the end breaks the permutation proof"
+      ~target:"      if strictly_before(cmp, x, h) do Cons(x, sorted)"
+      ~replacement:"      if strictly_before(cmp, x, h) do Cons(h, Cons(x, t))";
+    order_mutation "Sort: an insertion that loses the rest of the list breaks the permutation proof"
       ~module_file:"sort.march" ~lemma:"insert_sorted_multiset"
-      ~target:"    Nil -> Cons(x, Nil)\n    Cons(h, t) -> do\n      if strictly_before"
-      ~replacement:"    Nil -> Nil\n    Cons(h, t) -> do\n      if strictly_before";
+      ~target:"      if strictly_before(cmp, x, h) do Cons(x, sorted)"
+      ~replacement:"      if strictly_before(cmp, x, h) do Cons(x, t)";
     order_mutation "OrderedMap: an insertion that does not rebalance breaks the AVL proof"
       ~module_file:"ordered_map.march" ~lemma:"tree_insert_avl"
       ~target:"          balance(make_node(l, k, v2, tree_insert(r, cmp, key, val)))"

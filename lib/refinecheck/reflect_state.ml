@@ -61,6 +61,19 @@ let syms : (string, fsig) Hashtbl.t = Hashtbl.create 64
     of every channel: predicates, path conditions, `let` facts, subjects. *)
 let call_sym : (March_ast.Ast.span, string) Hashtbl.t = Hashtbl.create 256
 
+(** The walk is in a lemma that takes a function, or the definition of a
+    function is being built "for any function": a function-typed value is a
+    term, and stands for a pure function.  Off everywhere else: in program
+    code a function value may print or read a clock, and a variable that
+    holds one has no sort. *)
+let fn_sorts : bool ref = ref false
+
+(** The call sites, in the body of a program function, of a function defined
+    for any function.  They have a meaning only while [fn_sorts] is on, for
+    the body's own definition.  The check of the body itself is about the
+    program that runs, where two such calls need not agree. *)
+let definition_only : (March_ast.Ast.span, unit) Hashtbl.t = Hashtbl.create 16
+
 (** `reveal f` (todo 2026-11-06-proof-reveal-and-local-fuel): the call sites
     of an [@[opaque]] function that would otherwise be reflected, with its
     symbol and display name.  Filled only when the program has a `reveal`
@@ -116,6 +129,7 @@ let args_at (sp : March_ast.Ast.span) (args : March_ast.Ast.expr list) : March_a
 let resolve_site ?args (sp : March_ast.Ast.span) : string option =
   match args with
   | Some args when Hashtbl.mem site_args sp && args_at sp args = [] -> None
+  | _ when Hashtbl.mem definition_only sp && not !fn_sorts -> None
   | _ ->
     match Hashtbl.find_opt call_sym sp with
     | Some s -> Some s
@@ -515,6 +529,7 @@ let reset () =
   Hashtbl.reset syms;
   Hashtbl.reset call_sym;
   Hashtbl.reset hidden_call_sym;
+  Hashtbl.reset definition_only;
   Hashtbl.reset site_args;
   Hashtbl.reset site_args_of;
   Hashtbl.reset instances;

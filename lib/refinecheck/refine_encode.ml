@@ -2459,10 +2459,8 @@ let fn_adt () : string =
   end;
   adt
 
-(* The walk is in a lemma that takes a function, so a function-typed binder
-   has the sort above.  Off everywhere else: in program code a function value
-   may be impure, and a variable that holds one has no sort. *)
-let fn_sorts : bool ref = ref false
+(* On where a function-typed binder has the sort above. *)
+let fn_sorts : bool ref = Reflect_state.fn_sorts
 
 (* The SMT sort a measure sees for a constructor field: Int/Bool concrete, ANY
    registered ADT (self or another — so cross-ADT measure calls are well-sorted,

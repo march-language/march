@@ -189,6 +189,41 @@ let tests =
         U.not_proved out ~line:7 ~callee:"need_eq";
         (* Not even after a lemma that says so of pure functions. *)
         U.not_proved out ~line:16 ~callee:"need_eq");
+    gated "a program function that takes a function: its own calls have no meaning (RED: fn-definition-sites)"
+      (fun () ->
+        (* `len_map` and `ap` are defined "for any function".  The functions
+           below them are too, and their bodies are read twice: once as a
+           definition, where a call has a meaning, and once as the program
+           that runs, where `f` may print or count and two calls differ. *)
+        let src =
+          {|mod T do
+  fn len_map(xs : List(Int), f : Int -> Int) : Int do List.length(List.map(xs, f)) end
+  fn ap(f : Int -> Int, x : Int) : Int do f(x) end
+  fn twice(f : Int -> Int, x : Int) : Int do ap(f, x) + ap(f, x) end
+  fn need0(x : {Int | _ == 0}) : Int do x end
+  fn need_same(x : Int, y : {Int | _ == x}) : Int do x end
+  fn r1(xs : List(Int), f : Int -> Int) : Int do need0(len_map(xs, f) - len_map(xs, f)) end
+  fn r2(f : Int -> Int) : Int do need_same(ap(f, 1), ap(f, 1)) end
+  fn r3(f : Int -> Int) : Int do if ap(f, 1) == 0 do need0(ap(f, 1)) else 0 end end
+  fn r4(f : Int -> Int) : Int do
+    let a = ap(f, 1)
+    let b = ap(f, 1)
+    need_same(a, b)
+  end
+  fn r5(f : Int -> Int) : Int do
+    fn inner(n : Int) : Int do need_same(ap(f, n), ap(f, n)) end
+    inner(1)
+  end
+  fn r6(f : Int -> Int) : Int do need_same(twice(f, 1), twice(f, 1)) end
+end
+|}
+        in
+        let lines_of = [ (7, "need0"); (8, "need_same"); (9, "need0"); (13, "need_same"); (16, "need_same"); (19, "need_same") ] in
+        let out = run src in
+        List.iter (fun (line, callee) -> U.not_proved out ~line ~callee) lines_of;
+        let red = run ~env:"MARCH_REFLECT_PERTURB=fn-definition-sites" src in
+        U.expect red ~line:7 ~callee:"need0" "proved";
+        U.expect red ~line:8 ~callee:"need_same" "proved");
     gated "nothing but congruence is known of a function parameter" (fun () ->
         let out = Lazy.force soundness_out in
         lemma_ok out "ap1_same";
