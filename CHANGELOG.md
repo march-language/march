@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Laws for frame replay protection, `BigInt` products and the ordered trees.**
+  `NetFrame.window_accept_exact` and `window_refuses_replay`: a sealed frame's number is accepted
+  once, and accepting one never refuses another still in the window. `BigInt.to_integer_mul`: a
+  product is exact. `SortedSet` and `OrderedMap`: rebalancing keeps the tree balanced, the stored
+  heights right, and the elements and their order unchanged.
 - **`forge outdated` says what holds a dependency back.** Under the table it names each
   requirement that does not allow the newest release, whether a newer release of the package that
   asks would, and the newest version that every requirement allows. It also lists what the next
@@ -923,7 +928,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
-- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
+-- **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
+  helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
+  benchmark at `--opt 2`).
+ **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
 - **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a

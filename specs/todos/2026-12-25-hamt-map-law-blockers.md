@@ -46,3 +46,7 @@ list and one-branch laws are proved. The law about the whole trie is not. In ord
    parameter refined by `_ < len(acc) + i`. The cause was not investigated.
 9. **`int_popcount` has no step for a negative value**, so the popcount laws carry `b < 0 ||`.
    A bitmap is never negative; nothing states that as a type.
+
+**2026-12-30:** `Map`, `Set` and `HashMap` now call `Hamt`'s bitmap and list helpers, so the laws
+proved here cover all four. Lookup on its own is proved outside March by
+`scripts/check-map-lookup.py`; insertion and removal are not.

@@ -102,84 +102,7 @@ mod Map do
 
   -- ── Low-level bit helpers (duplicated from Hamt for self-containedness) ───
 
-  pfn hash_slot(h, level) do
-    int_and(int_shr(h, level * 5), 31)
-  end
-
-  pfn bitmap_has(bitmap, idx) do
-    int_and(int_shr(bitmap, idx), 1) == 1
-  end
-
-  pfn bitmap_rank(bitmap, idx) do
-    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))
-  end
-
-  pfn bitmap_set(bitmap, idx) do
-    int_or(bitmap, int_shl(1, idx))
-  end
-
-  pfn bitmap_clear(bitmap, idx) do
-    int_and(bitmap, int_not(int_shl(1, idx)))
-  end
-
   -- ── Dense-list helpers ─────────────────────────────────────────────────────
-
-  pfn list_insert_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst) + 1} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc) + 1} do
-      if i == 0 do rev_onto(acc, Cons(elem, xs))
-      else match xs do
-        Nil        -> rev_onto(acc, Cons(elem, Nil))
-        Cons(h, t) -> go(t, i - 1, Cons(h, acc))
-        end end
-    end
-    go(lst, idx, Nil)
-  end
-
-  pfn list_replace_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst)} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc)} do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, Cons(elem, t))
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
-    end
-    go(lst, idx, Nil)
-  end
-
-  pfn list_delete_at(lst : List(a), idx : Int)
-    : {List(a) | !(0 <= idx && idx < len(lst)) || len(_) == len(lst) - 1} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a))
-      : {List(a) | !(0 <= i && i < len(xs)) || len(_) == len(xs) + len(acc) - 1} do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, t)
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
-    end
-    go(lst, idx, Nil)
-  end
 
   pfn list_nth_safe(lst, n) do
     match lst do
@@ -268,9 +191,9 @@ mod Map do
     end
     HCollision(ch, pairs) -> coll_find(lookup_bucket(ch, h, pairs), key, eq)
     HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
+      let slot = Hamt.hash_slot(h, level)
+      if Hamt.bitmap_has(bitmap, slot) do
+        let idx = Hamt.bitmap_rank(bitmap, slot)
         let child = list_nth_safe(children, idx)
         node_get(child, key, h, eq, level + 1)
       else None end
@@ -283,21 +206,21 @@ mod Map do
       match slots do
       Nil -> node
       Cons(s, rest) ->
-        apply_slots(HBranch(bitmap_set(0, s), Cons(node, Nil)), rest)
+        apply_slots(HBranch(Hamt.bitmap_set(0, s), Cons(node, Nil)), rest)
       end
     end
     fn go(lvl, slots_acc) do
       if lvl > 6 do
         apply_slots(HCollision(h1, Cons((k1, v1), Cons((k2, v2), Nil))), slots_acc)
       else do
-        let s1 = hash_slot(h1, lvl)
-        let s2 = hash_slot(h2, lvl)
+        let s1 = Hamt.hash_slot(h1, lvl)
+        let s2 = Hamt.hash_slot(h2, lvl)
         if s1 == s2 do
           go(lvl + 1, Cons(s1, slots_acc))
         else do
           let leaf1 = HLeaf(h1, k1, v1)
           let leaf2 = HLeaf(h2, k2, v2)
-          let bm = bitmap_set(bitmap_set(0, s1), s2)
+          let bm = Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2)
           let base_node =
             if s1 < s2 do HBranch(bm, Cons(leaf1, Cons(leaf2, Nil)))
             else HBranch(bm, Cons(leaf2, Cons(leaf1, Nil))) end
@@ -336,15 +259,15 @@ mod Map do
       end
     end
     HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
+      let slot = Hamt.hash_slot(h, level)
+      if Hamt.bitmap_has(bitmap, slot) do
+        let idx = Hamt.bitmap_rank(bitmap, slot)
         let child = list_nth_safe(children, idx)
         let new_child = node_insert(child, key, val, h, eq, level + 1)
-        HBranch(bitmap, list_replace_at(children, idx, new_child))
+        HBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))
       else do
-        let idx = bitmap_rank(bitmap, slot)
-        HBranch(bitmap_set(bitmap, slot), list_insert_at(children, idx, HLeaf(h, key, val)))
+        let idx = Hamt.bitmap_rank(bitmap, slot)
+        HBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, idx, HLeaf(h, key, val)))
       end end
     end
     end
@@ -373,15 +296,15 @@ mod Map do
       end
     end
     HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
+      let slot = Hamt.hash_slot(h, level)
+      if Hamt.bitmap_has(bitmap, slot) do
+        let idx = Hamt.bitmap_rank(bitmap, slot)
         let child = list_nth_safe(children, idx)
         let new_child = node_remove(child, key, h, eq, level + 1)
         match new_child do
         HEmpty -> do
-          let new_bm = bitmap_clear(bitmap, slot)
-          let new_children = list_delete_at(children, idx)
+          let new_bm = Hamt.bitmap_clear(bitmap, slot)
+          let new_children = Hamt.list_delete_at(children, idx)
           match new_children do
           Nil -> HEmpty
           Cons(sole, Nil) ->
@@ -394,7 +317,7 @@ mod Map do
           end
         end
         _ ->
-          HBranch(bitmap, list_replace_at(children, idx, new_child))
+          HBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))
         end
       else node end
     end

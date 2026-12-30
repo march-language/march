@@ -187,40 +187,38 @@ mod BigInt do
   -- so it gave no measurable speedup at any size up to ~480 digits. See the
   -- multi-limb multiplication tests in test/stdlib/test_bigint.march.)
   pfn mul_digits(a : List(Int), b : List(Int)) : List(Int) do
-    fn go(ys : List(Int), shift : Int, acc : List(Int)) : List(Int) do
-      match ys do
-      Nil -> acc
-      Cons(y, rest) -> do
-        let partial = shift_left(mul_digit(a, y), shift)
-        go(rest, shift + 1, add_digits(acc, partial))
-      end
-      end
+    mul_onto(a, b, 0, Nil)
+  end
+
+  -- Add `a * ys * base^shift` to `acc`, one limb of `ys` at a time.
+  pfn mul_onto(a : List(Int), ys : List(Int), shift : Int, acc : List(Int)) : List(Int) do
+    match ys do
+    Nil -> acc
+    Cons(y, rest) -> mul_onto(a, rest, shift + 1, add_digits(acc, shift_left(mul_digit(a, y), shift)))
     end
-    go(b, 0, Nil)
+  end
+
+  -- Long division by the single limb `d`: `xs` is the rest of the dividend,
+  -- most significant limb first, `carry` the remainder so far, and `acc` the
+  -- quotient so far, least significant limb first.
+  pfn div_go(xs : List(Int), d : Int, carry : Int, acc : List(Int)) : (List(Int), Int) do
+    match xs do
+    Nil -> (acc, carry)
+    Cons(x, rest) ->
+      -- `div_digit` has refused d <= 0; the test shows the checker that the
+      -- division is safe.
+      if d <= 0 do (acc, carry)
+      else div_go(rest, d, (carry * 10000 + x) % d, Cons((carry * 10000 + x) / d, acc)) end
+    end
   end
 
   -- Divide digit list `a` by single limb `d`. Returns (quotient, remainder).
   pfn div_digit(a : List(Int), d : Int) : (List(Int), Int) do
-    fn rev(xs, acc) do
-      match xs do
-      Nil -> acc
-      Cons(h, t) -> rev(t, Cons(h, acc))
-      end
+    if d <= 0 do panic("BigInt: division by a limb that is not positive")
+    else
+      let (q, rem) = div_go(rev_onto(a, Nil), d, 0, Nil)
+      (normalize(q), rem)
     end
-    fn go(xs : List(Int), carry : Int, acc : List(Int)) : (List(Int), Int) do
-      match xs do
-      Nil -> (rev(acc, Nil), carry)
-      Cons(x, rest) -> do
-        let cur = carry * base() + x
-        let q = cur / d
-        let new_carry = cur - q * d
-        go(rest, new_carry, Cons(q, acc))
-      end
-      end
-    end
-    let reversed_a = reverse(a)
-    let (q_msb_first, rem) = go(reversed_a, 0, Nil)
-    (normalize(reverse(q_msb_first)), rem)
   end
 
   -- Divide magnitude `a` by magnitude `b` (b non-zero, any number of limbs).
@@ -1132,4 +1130,152 @@ mod BigInt do
     end
   end
 
+  -- ---- Products and quotients of digit lists ----
+
+  ghost pfn limb_pow(n : Int) : Int do if n <= 0 do 1 else 10000 * limb_pow(n - 1) end end
+
+  @[lemma]
+  pfn value_shift_left(a : List(Int), n : Int)
+    : {Unit | value_above(shift_left(a, n), 0) == value_above(a, 0) * limb_pow(n)} do
+    if n <= 0 do ()
+    else
+      value_shift_left(Cons(0, a), n - 1)
+      assert value_above(Cons(0, a), 0) == 10000 * value_above(a, 0)
+      assert (10000 * value_above(a, 0)) * limb_pow(n - 1) == value_above(a, 0) * (10000 * limb_pow(n - 1))
+    end
+  end
+
+  -- One step of the schoolbook product, as plain integers: `c` is the sum so
+  -- far, `y` the next limb and `rest` the value of the limbs after it.
+  @[lemma]
+  pfn mul_step(c : Int, a : Int, y : Int, rest : Int, p : Int, c2 : Int, ys : Int, p2 : Int)
+    : {Unit | if c2 == c + (a * y) * p && ys == y + 10000 * rest && p2 == 10000 * p
+              do c2 + a * (rest * p2) == c + a * (ys * p) else true end} do
+    assert (y + 10000 * rest) * p == y * p + rest * (10000 * p)
+    assert a * (y * p + rest * (10000 * p)) == a * (y * p) + a * (rest * (10000 * p))
+    assert (a * y) * p == a * (y * p)
+  end
+
+  @[lemma]
+  pfn value_shifted_limb(a : List(Int), y : Int, shift : Int)
+    : {Unit | value_above(shift_left(mul_digit(a, y), shift), 0) == (value_above(a, 0) * y) * limb_pow(shift)} do
+    value_shift_left(mul_digit(a, y), shift)
+    value_mul_digit(a, y)
+  end
+
+  @[lemma]
+  pfn value_mul_onto(a : List(Int), ys : List(Int), shift : Int, acc : List(Int))
+    : {Unit | if shift >= 0 do
+                value_above(mul_onto(a, ys, shift, acc), 0)
+                == value_above(acc, 0) + value_above(a, 0) * (value_above(ys, 0) * limb_pow(shift))
+              else true end} do
+    if shift >= 0 do
+      match ys do
+      Nil -> ()
+      Cons(y, rest) ->
+        value_shifted_limb(a, y, shift)
+        value_add_digits(acc, shift_left(mul_digit(a, y), shift))
+        assert limb_pow(shift + 1) == 10000 * limb_pow(shift)
+        assert value_above(ys, 0) == y + 10000 * value_above(rest, 0)
+        assert mul_onto(a, ys, shift, acc) == mul_onto(a, rest, shift + 1, add_digits(acc, shift_left(mul_digit(a, y), shift)))
+        mul_step(value_above(acc, 0), value_above(a, 0), y, value_above(rest, 0), limb_pow(shift),
+                 value_above(add_digits(acc, shift_left(mul_digit(a, y), shift)), 0), value_above(ys, 0), limb_pow(shift + 1))
+        value_mul_onto(a, rest, shift + 1, add_digits(acc, shift_left(mul_digit(a, y), shift)))
+      end
+    else () end
+  end
+
+  @[lemma]
+  pfn value_mul_digits(a : List(Int), b : List(Int))
+    : {Unit | value_above(mul_digits(a, b), 0) == value_above(a, 0) * value_above(b, 0)} do
+    value_mul_onto(a, b, 0, Nil)
+    assert limb_pow(0) == 1
+  end
+
+  ghost pfn quotient_of(p : (List(Int), Int)) : List(Int) do match p do (q, _) -> q end end
+  ghost pfn remainder_of(p : (List(Int), Int)) : Int do match p do (_, r) -> r end end
+
+  -- One step of the long division, as plain integers: `q` and `r` are the
+  -- next quotient limb and remainder, `v` the quotient so far.
+  @[lemma]
+  pfn div_step(d : Int, carry : Int, x : Int, v : Int)
+    : {Unit | if d > 0 && carry >= 0 && x >= 0 do
+                ((carry * 10000 + x) / d + 10000 * v) * d + (carry * 10000 + x) % d == x + 10000 * (v * d + carry) &&
+                (carry * 10000 + x) % d >= 0 && (carry * 10000 + x) % d < d
+              else true end} do
+    if d > 0 && carry >= 0 && x >= 0 do
+      assert carry * 10000 + x == ((carry * 10000 + x) / d) * d + (carry * 10000 + x) % d
+      assert ((carry * 10000 + x) / d + 10000 * v) * d == ((carry * 10000 + x) / d) * d + 10000 * (v * d)
+    else () end
+  end
+
+  -- The remainder of a long division is below the divisor.
+  @[lemma]
+  pfn div_go_remainder(xs : List(Int), d : Int, carry : Int, acc : List(Int))
+    : {Unit | if d > 0 && carry >= 0 && carry < d && limbs_ok(xs) do
+                remainder_of(div_go(xs, d, carry, acc)) >= 0 && remainder_of(div_go(xs, d, carry, acc)) < d
+              else true end} do
+    if d > 0 && carry >= 0 && carry < d && limbs_ok(xs) do
+      match xs do
+      Nil -> ()
+      Cons(x, rest) -> div_go_remainder(rest, d, (carry * 10000 + x) % d, Cons((carry * 10000 + x) / d, acc))
+      end
+    else () end
+  end
+
+  ghost pfn quotient_times(p : (List(Int), Int), d : Int) : Int do
+    match p do (q, r) -> value_above(q, 0) * d + r end
+  end
+
+  @[lemma]
+  pfn value_div_go(xs : List(Int), d : Int, carry : Int, acc : List(Int), v : Int)
+    : {Unit | if d > 0 && carry >= 0 && carry < d && limbs_ok(xs) && v == value_above(acc, 0) * d + carry
+              do quotient_times(div_go(xs, d, carry, acc), d) == value_onto(xs, v) else true end} do
+    if d > 0 && carry >= 0 && carry < d && limbs_ok(xs) && v == value_above(acc, 0) * d + carry do
+      match xs do
+      Nil -> ()
+      Cons(x, rest) ->
+        div_step(d, carry, x, value_above(acc, 0))
+        assert value_above(Cons((carry * 10000 + x) / d, acc), 0) == (carry * 10000 + x) / d + 10000 * value_above(acc, 0)
+        assert value_onto(xs, v) == value_onto(rest, x + 10000 * v)
+        value_div_go(rest, d, (carry * 10000 + x) % d, Cons((carry * 10000 + x) / d, acc), x + 10000 * v)
+      end
+    else () end
+  end
+
+  @[lemma]
+  pfn value_div_digit(a : List(Int), d : Int)
+    : {Unit | if d > 0 && limbs_ok(a) do
+                value_above(a, 0) == value_above(quotient_of(div_digit(a, d)), 0) * d + remainder_of(div_digit(a, d)) &&
+                remainder_of(div_digit(a, d)) >= 0 && remainder_of(div_digit(a, d)) < d
+              else true end} do
+    if d > 0 && limbs_ok(a) do
+      limbs_rev_onto(a, Nil)
+      value_div_go(rev_onto(a, Nil), d, 0, Nil, 0)
+      div_go_remainder(rev_onto(a, Nil), d, 0, Nil)
+      value_onto_rev(a, Nil, 0)
+      value_normalize(quotient_of(div_go(rev_onto(a, Nil), d, 0, Nil)))
+    else () end
+  end
+
+  doc "`mul` is exact: the product stands for the product of the two integers."
+  @[lemma]
+  fn to_integer_mul(a : BigInt, b : BigInt) : {Unit | to_integer(mul(a, b)) == to_integer(a) * to_integer(b)} do
+    match a do
+    BigInt(sa, da) ->
+      match b do
+      BigInt(sb, db) ->
+        value_mul_digits(da, db)
+        mul_signs(value_above(da, 0), value_above(db, 0))
+        match mul_digits(da, db) do
+        Nil -> if sa do (if sb do () else () end) else (if sb do () else () end) end
+        Cons(h, t) -> if sa do (if sb do () else () end) else (if sb do () else () end) end
+        end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn mul_signs(x : Int, y : Int)
+    : {Unit | (0 - x) * y == 0 - x * y && x * (0 - y) == 0 - x * y && (0 - x) * (0 - y) == x * y} do () end
 end
