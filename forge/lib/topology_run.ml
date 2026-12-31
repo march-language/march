@@ -240,7 +240,9 @@ let start_processes ?env ?(hot_reload = false) ?pubkey ?(extra_env = []) ?log
       (Ok []) (builds_of t)
   in
   let slots = slots_of t in
-  let ports = Procs.free_ports (List.length slots) in
+  (* With a control plane each process also listens [control_port_offset]
+     above its port: no other process may be given that one. *)
+  let ports = Procs.free_ports ?also:(Option.map (fun _ -> control_port_offset) t.Topology.control) (List.length slots) in
   let secret = Sys.getenv_opt "MARCH_CLUSTER_SECRET" |> Option.value ~default:("forge-run-" ^ proj.Project.name) in
   let log = match log with
     | Some l -> l

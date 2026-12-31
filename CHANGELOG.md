@@ -387,6 +387,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
+  listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
   capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
   derived capabilities are unavailable, as they do for a program that does not typecheck.
