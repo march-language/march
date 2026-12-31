@@ -56,7 +56,7 @@ run. `attr` is the attribute-value escaper, which also escapes the backtick.
 
 | Lemma | Guarantee | A slip it catches |
 |---|---|---|
-| `escapes_sound` | a string the checker accepts holds exactly `esc_bytes` of the input's bytes | a checker that accepts `&gt;` for `<`, or ignores trailing output |
+| `escapes_sound` | a string the checker accepts holds exactly `esc_bytes` of the input's bytes | a checker that accepts `&gt;` for `<`, or a byte that does not match |
 | `escapes_complete` | the checker accepts every correct output, so a right answer never goes to the fallback | a wrong width for `&quot;` |
 | `esc_in_grammar` | escaped text is plain text and six character references, nothing else: every `&` starts one | a backtick left alone in an attribute value |
 | `grammar_has_no_markup`, `esc_has_no_markup` | no `<`, `>`, `"` or `'` (no backtick in an attribute value): the text cannot open a tag or close a quoted attribute | an apostrophe left alone |
@@ -146,8 +146,8 @@ other five contexts (CSS, JS) have no specification yet:
 
 | Input | Before | After |
 |---|---|---|
-| 54 bytes, nothing to escape | 0.22 µs | 0.19 µs |
-| 54 bytes, 9 to escape | 0.33 µs | 0.77 µs |
+| 54 bytes, nothing to escape | 0.23 µs | 0.19 µs |
+| 54 bytes, 9 to escape | 0.32 µs | 0.77 µs |
 | 6.8 kB, one byte in six to escape | 9 µs | 61 µs |
 | 1.7 MB, the same mix | 3.6 ms | 18 ms |
 

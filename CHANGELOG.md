@@ -32,7 +32,7 @@ git log is authoritative for exact commits.
   refinement checker proves what that check means (`stdlib/html.march`, "Proved escaping").
   The result is the same string as before. A string with nothing to escape is returned without
   copying (about 15% faster); one with something to escape pays for the check (a 54-byte
-  string 0.77 µs, was 0.33 µs; a 6.8 kB one 61 µs, was 9 µs). `~H` templates use the runtime's
+  string 0.77 µs, was 0.32 µs; a 6.8 kB one 61 µs, was 9 µs). `~H` templates use the runtime's
   escapers, which are not proved. Five of them (element content, attribute value, URL
   component, URL path, whole URL) now have a proved specification in the same file and are
   tested against it (`test/native/h_escape_proved_spec.march`). For a whole URL the

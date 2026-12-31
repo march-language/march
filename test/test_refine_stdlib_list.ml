@@ -931,10 +931,10 @@ let html_escape_tests =
       ~module_file:"html.march" ~lemma:"escapes_sound"
       ~target:"    else if b == 60 do at4(o, j, 38, 108, 116, 59)"
       ~replacement:"    else if b == 60 do at4(o, j, 38, 103, 116, 59)";
-    order_mutation "Html.escape: a checker that ignores trailing output breaks escapes_sound"
+    order_mutation "Html.escape: a checker that accepts a byte that does not match breaks escapes_sound"
       ~module_file:"html.march" ~lemma:"escapes_sound"
-      ~target:"    else if i >= string_byte_length(s) do j == string_byte_length(o)"
-      ~replacement:"    else if i >= string_byte_length(s) do j <= string_byte_length(o)";
+      ~target:"      if esc_here(attr, b, o, j) do escapes_at(attr, s, i + 1, o, j + esc_width(attr, b)) else false end"
+      ~replacement:"      if esc_here(attr, b, o, j) do escapes_at(attr, s, i + 1, o, j + esc_width(attr, b)) else true end";
     order_mutation "Html.escape: an apostrophe left alone breaks esc_has_no_markup"
       ~module_file:"html.march" ~lemma:"esc_has_no_markup"
       ~target:"    else if b == 39 do Cons(38, Cons(35, Cons(51, Cons(57, Cons(59, rest)))))"
