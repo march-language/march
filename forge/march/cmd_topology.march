@@ -117,6 +117,29 @@ mod ForgeCmdTopology do
     end
   end
 
+  doc """
+  What a build and a run do first.  With a topology.toml in the project, check
+  it, write the digest, and give the compiler's flags for it; without one, "".
+  `overlay` counts when the project has a file for it.
+  """
+  fn gate(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, proj : ForgeProject.FpProject, overlay : Option(String)) : Result(String, String) do
+    let flags = " --topology " ++ quoted(ForgeTopologyCheck.digest_file(proj.root))
+    if !exists(join(proj.root, "topology.toml")) do Ok("")
+    else if world.topology_checked do Ok(flags)
+    else
+      let over = match overlay do
+        Some(name) -> if exists(overlay_file(proj.root, name)) do Some(name) else None end
+        None -> None
+      end
+      match ForgeTopologyCheck.index(march_home, cwd, proj.root) do
+        None -> Err("the compiler could not list what the project declares (march topology-index)")
+        Some(index) ->
+          let? _ = check(index, proj, over)
+          Ok(flags)
+      end
+    end end
+  end
+
   -- ── What the compiler derives ─────────────────────────────────────────
 
   -- The compiler's messages go to forge's own stderr, its answer to a file.

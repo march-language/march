@@ -1045,7 +1045,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
-- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`. They print and write the same as before.
+- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
+  `forge build` and `forge run FILE` start with. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).

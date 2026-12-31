@@ -1192,7 +1192,7 @@ let driver =
     match names do
       Nil -> ()
       Cons(name, rest) ->
-        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
+        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: false, topology_checked: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
         out("cache [" ++ show_pairs(coords) ++ "] offline " ++ yes(offline) ++ " strict " ++ yes(strict) ++ " " ++ name ++ ": "
             ++ opt(ForgeProject.cache_dir(world, coords, strict, name)))
         cache_case(home, coords, offline, strict, rest)
@@ -1546,7 +1546,7 @@ let driver =
   end
 
   fn bp_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, topology_checked: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("bp " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -1583,7 +1583,7 @@ let driver =
   end
 
   fn key_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, topology_checked: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("key " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -1688,7 +1688,7 @@ let calls =
       interp_cases
   @ List.map
       (fun (target, release, dump, pin, pmap, int_check, hcr, flags) ->
-        Printf.sprintf "    flags_case({ release: %b, hot_reload: false, dump_phases: %b, target: %s, suffix: \"\", flags: %s, after: \"\", protocols: None, frozen: false, started: 0, pmap_threshold: %s, js_int_check: %s }, %b, %s)" release dump
+        Printf.sprintf "    flags_case({ release: %b, hot_reload: false, dump_phases: %b, target: %s, suffix: \"\", flags: %s, after: \"\", protocols: None, frozen: false, started: 0, pmap_threshold: %s, js_int_check: %s, overlay: None, pools: None }, %b, %s)" release dump
           (march_option target) (march_string flags) (march_option pmap) (march_option int_check) pin
           (match hcr with None -> "None" | Some (a, b) -> Printf.sprintf "Some((%s, %s))" (march_string a) (march_string b)))
       flag_cases
@@ -3146,9 +3146,16 @@ let starts_with prefix s = String.length s >= String.length prefix && String.sub
 (* A `march` made of [lines], which first writes down its call.  As for
    `forge check`, what is compared is forge's part, and a real run costs
    seconds: only the trees named "the real ..." use the compiler. *)
+(* What the sources declare for a topology.toml is always the real compiler's
+   answer, and not in the log: OCaml forge parses them itself.  With a file
+   `old` beside bin/ the compiler is too old to know. *)
+let sources_line () =
+  Printf.sprintf "case \"$1\" in topology-index) [ ! -f \"$(dirname \"$0\")/../old\" ] || { echo \"march: $1: no such file\" >&2; exit 1; }; exec %s \"$@\";; esac"
+    (Filename.quote (resolve "MARCH_TEST_BIN"))
+
 let march_script lines =
   Printf.sprintf "mkdir -p bin && printf '%%s\\n' '#!/bin/sh' %s > bin/march && chmod +x bin/march"
-    (String.concat " " (List.map Filename.quote (call_line :: lines)))
+    (String.concat " " (List.map Filename.quote (sources_line () :: call_line :: lines)))
 
 (* For `run`: a program that prints its arguments, reads a line, writes to
    stderr and exits with [status]. *)
@@ -4649,6 +4656,10 @@ let prepare_trees =
   let js = "[js_deps]\npreact = \"^10.0.0\"\n\"@a/b\" = \"1.2\"\n" in
   let requires v = Printf.sprintf "march = \"%s\"\n" v in
   let gone = "rm -f p/lib/p.march" in
+  let topology rest start =
+    all [ usual ~rest (); check_file "p/lib/p.march" "mod P do\n  fn start() do () end\nend\n"; check_file "p/topology.toml" (Printf.sprintf "[pool.idle]\n[pool.edge]\nstart = \"%s\"\n" start) ] in
+  let topology_forms =
+    [ "$F build; cat .forge/topology.json"; "$F build --release"; "$F run --compiled"; "$F run lib/p.march"; "$F run --compiled lib/p.march; cat .forge/topology.json"; "$F run lib/none.march"; "$F run --target js"; "cd lib && $F build"; "$F check" ] in
   [ ("a lockfile that is up to date", all [ usual (); lock () ], [ "$F build --frozen"; "$F build" ]); ("a lockfile that is not", all [ usual (); lock ~fresh:false () ], [ "$F build --frozen"; "$F build"; "$F check" ]);
     ("no lockfile", usual (), [ "$F build --frozen" ]);
     ("a toolchain that will do", all [ usual ~rest:(requires "~> 1.2") (); has "v1.3.0"; pinned ], [ "$F build"; "$F run"; "$F run --compiled"; "$F run lib/p.march" ]); ("one that will not", all [ usual ~rest:(requires "~> 2.0") (); has "v1.3.0"; pinned ], [ "$F build"; "$F build --release" ]);
@@ -4669,7 +4680,9 @@ let prepare_trees =
     ("a package.json that cannot be written", all [ usual ~rest:js (); "mkdir p/package.json" ], [ "$F build --target js" ]); ("npm packages of a library", all [ app ~rest:("type = \"lib\"\n" ^ js) (); check_file "p/lib/p.march" (good "P") ], [ "$F build --target js" ]);
     ("protocols", all [ usual (); check_file "p/lib/q.march" "@[endpoints]\n"; check_file "p/.forge/protocols/B b.json" "{}"; check_file "p/.forge/protocols/A.json" "{}"; check_file "p/.forge/protocols/no.txt" "" ], [ "$F build"; "$F run --compiled"; "$F query fn main" ]);
     ("protocols, for the first time", all [ app (); check_file "p/lib/p.march" "-- @[endpoints]\n" ], [ "$F build" ]); ("kept protocols, and none declared", all [ usual (); check_file "p/.forge/protocols/A.json" "{}" ], [ "$F build" ]);
-    ("a topology", all [ usual (); check_file "p/lib/p.march" "mod P do\n  fn start() do () end\nend\n"; check_file "p/topology.toml" "[pool.edge]\nstart = \"P.start\"\n" ], [ "$F build"; "$F run --compiled" ]); ("a topology that is wrong", all [ usual (); check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\ncolour = 1\n" ], [ "$F build --frozen" ]);
+    ("a topology", topology "colour = 1\n" "P.start", topology_forms); ("a topology that is wrong", topology "" "P.gone", topology_forms); ("a topology that cannot be read", all [ usual (); check_file "p/topology.toml" "[pool.edge]\nstart = 1\ncolour = 1\n" ], [ "$F build --frozen"; "$F run lib/p.march" ]);
+    ("a topology and an old compiler", all [ "touch old"; topology "" "P.start" ], topology_forms); ("a wrong one and an old compiler", all [ "touch old"; topology "" "P.gone" ], topology_forms);
+    ("a topology and a toolchain that has to be installed", all [ topology "" "P.start"; pinned ], [ "$F build"; "$F run lib/p.march" ]); ("a topology of a library", all [ topology "type = \"lib\"\n" "P.start" ], [ "$F build" ]);
     ("the entry is missing, and so is a dependency", all [ usual ~rest:"[deps]\nd = \"1.0.0\"\n" (); gone; check_file "p/lib/q.march" (good "Q") ], [ "$F --offline build" ]) ]
 
 let test_prepare_agrees () =
@@ -4680,7 +4693,7 @@ let test_prepare_agrees () =
   let q = Filename.quote in
   let path = Printf.sprintf "F=%s TMPDIR=%s MARCH_HOME=%s PATH=%s:\"$PATH\"" forge (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "bin")) in
   let inspect =
-    "sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g; s/forge-toolchain-[A-Za-z0-9]*/TMP/g'; find p mh tmp -path '*/.march/cas' -prune -o -print | sort; \
+    "sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g; s/forge-toolchain-[A-Za-z0-9]*/TMP/g; s#tmp/forge-run-[0-9a-f]*#RUN#; s#tmp/tmp[.][A-Za-z0-9]*/forge-run#RUN#'; find p mh tmp -path '*/.march/cas' -prune -o -print | sort; \
      for f in p/package.json $(find p/.forge/generated -type f 2>/dev/null | tr ' ' '?' | sort); do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done" in
   let seen = Hashtbl.create 16 in
   let note what found = if found then Hashtbl.replace seen what (1 + Option.value ~default:0 (Hashtbl.find_opt seen what)) in
@@ -4706,9 +4719,9 @@ let test_prepare_agrees () =
     [ ("worked", 40); ("failed", 18); ("installed", 5); ("offline", 4); ("preprocessed", 10); ("npm", 5); ("npm kept", 2); ("baselines", 2); ("topology", 2); ("drift", 2); ("frozen", 1) ];
   (* What only a deploy passes. *)
   let _, _, _, left =
-    fresh_outcome t ~setup:(prepare_base t ^ " && mkdir -p p/lib && printf '[package]\\nname = \"p\"\\n' > p/forge.toml && echo '-- @[endpoints]' > p/lib/p.march") ~inspect ~dir:"p" ~env:path
-      (march_forge ^ " build --suffix -edge --flags ' --first' --protocol-flags ' --second' --after-flags ' --third' --started 0 --error-file error") in
-  if not (has "--first --second --third" left && has "/p-edge" left) || has "--emit-protocols" left then Alcotest.failf "a build for a deploy: %s" left;
+    fresh_outcome t ~setup:(prepare_base t ^ " && mkdir -p p/lib && printf '[package]\\nname = \"p\"\\n' > p/forge.toml && echo '-- @[endpoints]' > p/lib/p.march && echo '[pool.a]' > p/topology.toml && echo '[pool.b]' > p/topology.prod.toml") ~inspect:(inspect ^ "; cat p/.forge/topology.json") ~dir:"p" ~env:path
+      (march_forge ^ " build --suffix -edge --topology-env prod --topology-pools a,b --protocol-flags ' --second' --after-flags ' --third' --started 0 --error-file error") in
+  if not (has "/.forge/topology.json --topology-pools a,b --second --third" left && has "\"env\": \"prod\"" left && has "/p-edge" left) || has "--emit-protocols" left then Alcotest.failf "a build for a deploy: %s" left;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
 (* ── Tasks of a tool, `forge doc` and `forge notebook` ────────────────── *)
@@ -4823,7 +4836,8 @@ let whole_trees =
     ("a library", "p", manifest "type = \"lib\"\n", "", both); ("a manifest that is broken", "p", check_file "p/forge.toml" "[package\n", "", both @ [ "watch"; "release tag" ]); ("a dependency that is missing", "p", manifest "[deps]\nd = { path = \"../d\", grant = [] }\n", "", both);
     ("a clean tree", "p", git, "", [ "release tag"; "release tag --bump minor"; "release tag --bump 4.5.6"; "release tag --bump nonsense" ]); ("a tree with a change", "p", all [ git; "echo >> p/lib/p.march" ], "", [ "release tag" ]); ("a tree with a staged change", "p", all [ git; "echo >> p/lib/p.march"; "git -C p add lib/p.march" ], "", [ "release tag" ]);
     ("a warning in forge.toml", "p", all [ manifest "colour = 1\n"; git ], "", [ "release tag" ]); ("a build that fails", "p", all [ "echo '-- NOBUILD' > p/lib/p.march"; git ], "", [ "release tag" ]); ("a test that fails", "p", all [ "echo '-- FAIL' > p/test/test_a.march"; git ], "", [ "release tag" ]); ("a tag that is there", "p", all [ git; "git -C p tag v0.1.1" ], "", [ "release tag" ]);
-    ("a topology", "p", all [ check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\n"; git ], "", [ "release tag" ]) ]
+    ("a topology", "p", all [ check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\n"; git ], "", [ "release tag" ]); ("a topology that is right", "p", all [ check_file "p/topology.toml" "[pool.edge]\n"; git ], "", [ "release tag" ]);
+    ("a topology and an old compiler", "p", all [ "touch old"; check_file "p/topology.toml" "[pool.edge]\n"; git ], "", [ "release tag" ]) ]
 
 (* Start `forge watch`, make the changes, one after each time it is done, and
    press Ctrl-C.  Gives its status and what it printed. *)
@@ -4896,7 +4910,8 @@ let test_whole_agrees () =
       Alcotest.(check (pair string string)) where ocaml (session ~tree march_forge args changes))
     [ ("", "true", [ edit "lib/p.march"; "true"; "echo '-- FAIL' > lib/q.march"; "echo '-- NOBUILD' > lib/p.march"; "rm lib/q.march" ]); ("test", "true", [ edit "test/test_a.march"; edit "test/test_a.march"; "mv test/test_a.march test/b_test.march" ]);
       ("run --clear", "true", [ "mkdir -p src/deep && echo > src/deep/a.march"; "echo '-- FAIL' > lib/p.march" ]); ("build --target js", old ^ " p/lib/p.march", [ old ^ " lib/p.march; touch lib/p.march"; edit "forge.toml" ]);
-      ("test", "echo 'colour = 1' >> p/forge.toml", [ edit "lib/p.march" ]) ];
+      ("test", "echo 'colour = 1' >> p/forge.toml", [ edit "lib/p.march" ]);
+      ("", "echo '[pool.edge]' > p/topology.toml", [ edit "lib/p.march"; "echo '[pool.edge' > topology.toml; " ^ edit "lib/p.march" ]) ];
   (* A change that matters to nobody, and Ctrl-C while a test runs. *)
   let _, quiet = session march_forge "" [ "true" ] in
   if List.length (List.filter (has "running build") (String.split_on_char '\n' quiet)) <> 1 then Alcotest.failf "forge watch built without a change: %s" quiet;
@@ -4969,7 +4984,7 @@ let test_lint_agrees () =
 let real_march () = march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ]
 
 (* A compiler from before a command takes its name for a file. *)
-let old_march = march_script [ "echo \"march: $1: no such file\" >&2; exit 1" ]
+let old_march = "touch old && " ^ march_script [ "echo \"march: $1: no such file\" >&2; exit 1" ]
 
 let search_trees =
   let all = String.concat " && " in
@@ -5581,8 +5596,7 @@ let topology_march answer =
     | `Untyped -> ({|{"module":null}|}, "march-topology-derived 1\n", 1)
     | `Silent -> ("", "", 4) in
   march_script
-    [ Printf.sprintf "case \"$1\" in topology-index) exec %s \"$@\";; esac" (Filename.quote (resolve "MARCH_TEST_BIN"));
-      "echo \"march: a word about $2\" >&2";
+    [ "echo \"march: a word about $2\" >&2";
       Printf.sprintf "case \"$3\" in --topology-derived) printf '%%s' %s;; *) printf '%%s' %s;; esac" (Filename.quote lines) (Filename.quote json);
       Printf.sprintf "exit %d" status ]
 
@@ -5613,7 +5627,7 @@ let test_topology_commands_agree () =
   let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
   let path = Printf.sprintf "TMPDIR=%s MARCH_HOME=%s MARCH_STDLIB=%s MARCH_RUNTIME_DIR=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (resolve "MARCH_TEST_RUNTIME_DIR")) (q (Filename.concat c "bin")) in
   (* calls.log says how the compiler was asked, which differs on purpose. *)
-  let inspect = "rm -f calls.log; ls tmp; for f in $(find . -name '*.json' -o -name '*.sh' -o -name '*.service' -o -name ran | grep -v '^./bin' | sort); do echo \"== $f\"; cat \"$f\"; done; find . -name mh -prune -o -print | sort" in
+  let inspect = "rm -f calls.log old; ls tmp; for f in $(find . -name '*.json' -o -name '*.sh' -o -name '*.service' -o -name ran | grep -v '^./bin' | sort); do echo \"== $f\"; cat \"$f\"; done; find . -name mh -prune -o -print | sort" in
   let outcome ?(old = false) ~march ~tree ~dir ~form bin =
     fresh_outcome t ~setup:("mkdir -p tmp mh && " ^ (if old then old_march else march) ^ " && " ^ tree) ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) (forge ^ " topology " ^ form) in
   let seen = List.map (fun w -> (w, ref 0)) [ "topology ok: 1 role, 2 pools"; "\"source\": \"compiler\""; "\"source\": \"names\""; "wrote files/"; "mine\n{"; "ufw allow 443/tcp"; "\"IO.FileRead(\\\"/a\\\\\\\\b\\\")\"" ] in

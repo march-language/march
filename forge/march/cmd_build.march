@@ -3,7 +3,7 @@
 -- A port of `build` in forge/lib/cmd_build.ml and what it uses (see
 -- forge/march/README.md).  forge/test/test_forge_march.ml holds the two
 -- equal.  forge's OCaml code first looks for zig (for another platform) and
--- checks topology.toml, and gives this program the compiler flags for it.
+-- prints the closing line.
 mod ForgeCmdBuild do
   needs IO.Console
   needs IO.FileRead
@@ -18,7 +18,8 @@ mod ForgeCmdBuild do
   -- `pmap_threshold` and `js_int_check` are MARCH_PMAP_THRESHOLD and
   -- MARCH_JS_INT_CHECK.
   type FbOptions = { release : Bool, hot_reload : Bool, dump_phases : Bool, target : Option(String), suffix : String, flags : String,
-                     after : String, protocols : Option(String), frozen : Bool, started : Int, pmap_threshold : Option(String), js_int_check : Option(String) }
+                     after : String, protocols : Option(String), frozen : Bool, started : Int, pmap_threshold : Option(String), js_int_check : Option(String),
+                     overlay : Option(String), pools : Option(String) }
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
@@ -469,6 +470,15 @@ mod ForgeCmdBuild do
     end
   end
 
+  pfn topology_flags(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions, proj : ForgeProject.FpProject) : Result(String, String) do
+    let? flags = ForgeCmdTopology.gate(world, env.march_home, cwd, proj, o.overlay)
+    match (flags, o.pools) do
+      ("", _) -> Ok("")
+      (_, Some(ps)) -> Ok(flags ++ " --topology-pools " ++ ForgeText.shell_quoted(ps))
+      _ -> Ok(flags)
+    end
+  end
+
   doc """
   `forge build` in the project `cwd` is in.  forge prints
   the closing line (`built: ...`), and the error when this gives one.
@@ -481,6 +491,7 @@ mod ForgeCmdBuild do
           Err(e) -> Err(e)
           Ok(proj) ->
             let? _ = cross_compiler(o.target)
+            let? topology = topology_flags(world, env, cwd, o, proj)
             let? _ = ForgePrepare.ready(env.march_home, cwd, o.frozen, proj)
             Authority.ignore(Dir.mkdir_p(build_dir(proj.root, o)))
             ForgePrepare.preprocess(proj)
@@ -493,7 +504,7 @@ mod ForgeCmdBuild do
               (_, Err(_)) -> false
             end
             if files == Nil && !has_entry do Err("no .march files found in " ++ join(proj.root, "lib"))
-            else built(world, env, cwd, o, printed, proj, files) end
+            else built(world, env, cwd, { o with flags: topology ++ o.flags }, printed, proj, files) end
         end
     end
   end

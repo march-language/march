@@ -626,8 +626,7 @@ the other.
 
 `forge run` with no `--compiled` runs the entry, or one named file, through
 the interpreter. forge's OCaml code keeps what comes first: it decides what
-kind of run this is (a topology app and `--compiled` stay in OCaml whole),
-checks the topology, sets `MARCH_GRANT` for `--grant`, and for a run inside
+kind of run this is (running a topology app stays in OCaml), sets `MARCH_GRANT` for `--grant`, and for a run inside
 a project installs the toolchain when it is missing
 (`Cmd_run.prepare_interpreted`). It then runs
 `forge-march --check-deps run [--dump-phases] [--file FILE] -- ARGS...`,
@@ -639,16 +638,15 @@ flags, the library path and the grants, and runs the interpreter with its own st
 
 ## `forge build`
 
-`Cmd_build.build` looks for zig (for a Linux target) and checks topology.toml,
-which needs the compiler's parser. It then runs
+`Cmd_build.build` looks for zig (for a Linux target). It then runs
 
     forge-march --check-deps build [--release] [--hot-reload] [--dump-phases] [--frozen]
-                      [--target T] [--suffix S] [--flags FLAGS] [--protocol-flags FLAGS]
-                      [--after-flags FLAGS] --started MS --error-file FILE
+                      [--target T] [--suffix S] [--topology-env NAME] [--topology-pools POOLS]
+                      [--protocol-flags FLAGS] [--after-flags FLAGS] --started MS --error-file FILE
 
-`--flags` names the topology for the compiler. A deploy also passes its own
-protocol baselines (`--protocol-flags`) and flags to go last (`--after-flags`).
-The program checks the lockfile and the toolchain, runs the preprocessors,
+A deploy passes the environment and the pools of the build, its own protocol
+baselines (`--protocol-flags`) and flags to go last (`--after-flags`).
+The program checks topology.toml (`ForgeCmdTopology.gate`), the lockfile and the toolchain, runs the preprocessors,
 checks the dependencies, does the FFI step, installs the npm packages (for
 JavaScript), works out the library path and the output's name, compiles the entry into a staging
 directory while it checks every other file, prints the summary, and builds
@@ -664,9 +662,9 @@ code's message does not say why.
 
 ## `forge watch`, `forge release tag` and `forge run --compiled`
 
-They build, test and run in one process, so nothing starts forge again. An app
-with a topology.toml still uses the OCaml code: its build begins with a check
-that has not moved.
+They build, test and run in one process, so nothing starts forge again. `forge
+watch run` on an app with a topology.toml still uses the OCaml code, as `forge
+run` does.
 
 `File.mtime` counts whole seconds. For a file written less than three seconds
 ago the watch also keeps its hash, so two edits within one second are two changes.
@@ -719,6 +717,11 @@ place (`Topology.index_text`). `export` and `gen` also ask `march --topology
 DIGEST --topology-derived FILE` for the capabilities each pool's code needs. A
 plugin's exit status is the command's, so the program cannot use status 3 for "this
 compiler cannot say". It writes into the file `--old-file` names instead.
+
+A build and `forge run FILE` check the topology first, too. An older toolchain
+has no `march topology-index`. forge finds that out with `march topology-index
+--probe`, does the check itself, and puts `--topology-checked` in front of the
+command. It does this only for a project with a topology.toml.
 
 Nodes hash `.forge/topology.json`, so its bytes must not change. `json_text.march`
 follows OCaml's `Format`: a margin of 78, counted in characters.
