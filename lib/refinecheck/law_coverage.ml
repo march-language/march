@@ -351,7 +351,7 @@ let report_lines ?(strength = fun _ -> None) (es : entry list) : string list =
               (match laws e with [] -> "" | ls -> "  (" ^ String.concat ", " ls ^ ")")
             :: under e)
           impl_es
-      @ List.map (fun e -> row "higher-order (no laws possible yet)" e []) ho
+      @ List.map (fun e -> row "higher-order (no law)" e []) ho
       @ List.map (fun e -> row "not reflected" e []) (pick (fun e -> match e.e_status with Not_reflected _ -> true | _ -> false)))
     modules
 

@@ -1,0 +1,27 @@
+-- A module from another file that calls back into the entry module.
+mod Helper do
+  alias Entry as E
+  use Entry.{shout}
+
+  fn id(x : Int) : Int do x + 1000 end
+
+  -- The parameter is named like the entry's fn; the call is still the fn's.
+  fn param(id : Int) : Int do Entry.id(id) end
+  -- So is this module's own fn.
+  fn both(n : Int) : Int do Entry.id(n) + id(n) end
+  fn aliased(n : Int) : Int do E.id(n) end
+  fn imported(s : String) : String do shout(s) end
+  fn as_value(xs : List(Int)) : List(Int) do List.map(xs, Entry.twice) end
+  fn defaults(n : Int) : Int do Entry.add(n) + Entry.add(n, 5) end
+  fn even(n : Int) : Bool do
+    if n == 0 do true else Entry.odd(n - 1) end
+  end
+
+  mod Deep do
+    fn id(x : Int) : Int do x + 5000 end
+    fn let_bound(n : Int) : Int do
+      let id = n
+      Entry.id(id)
+    end
+  end
+end

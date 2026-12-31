@@ -779,6 +779,7 @@ window.marchModuleIndex = {
    "file": "hash_map.march",
    "unavailable": null,
    "uses": [
+    "Hamt",
     "List",
     "Option"
    ]
@@ -987,6 +988,7 @@ window.marchModuleIndex = {
    "file": "map.march",
    "unavailable": null,
    "uses": [
+    "Hamt",
     "List"
    ]
   },
@@ -1555,6 +1557,7 @@ window.marchModuleIndex = {
    "file": "set.march",
    "unavailable": null,
    "uses": [
+    "Hamt",
     "List"
    ]
   },
