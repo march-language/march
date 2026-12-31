@@ -374,6 +374,7 @@ let maybe_precompile_stdlib ?content_hash jit_ctx ~stdlib_decls
       | Some h -> h
       | None -> stdlib_content_hash stdlib_decls in
     (* A cold cache checks the stdlib here, after the program's own check. *)
+    March_ast.Json_dispatch.isolated @@ fun () ->
     March_typecheck.Typecheck_nominal.isolated (fun () ->
         March_jit.Repl_jit.precompile_stdlib jit
           ~content_hash ~stdlib_decls ~type_map)

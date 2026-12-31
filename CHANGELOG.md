@@ -614,6 +614,8 @@ git log is authoritative for exact commits.
 - A compiled program that declares its own type named `CsvRow` no longer crashes in `Csv`'s
   readers. The user's type changed the layout compiled code expected of the stdlib's.
 
+- The first `march --jit` run after installing a new compiler no longer panics with "this call was not resolved by the
+  compiler" on `Node.schema_of`, `Node.send` and the other typed remote-message calls.
 - The first `march --jit` run after installing a new compiler no longer mistakes a user type
   named like a builtin (`type Option = ...`) for the builtin.
 
