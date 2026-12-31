@@ -4828,6 +4828,7 @@ let whole_trees =
 (* Start `forge watch`, make the changes, one after each time it is done, and
    press Ctrl-C.  Gives its status and what it printed. *)
 let watch_session c ~env args changes =
+  let forge = resolve "MARCH_TEST_FORGE_BIN" in
   let p = Filename.concat c "p" in
   let log = Filename.concat c "watch.txt" in
   let forge = resolve "MARCH_TEST_FORGE_BIN" in

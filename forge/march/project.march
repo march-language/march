@@ -390,7 +390,7 @@ mod ForgeProject do
     else if name == "hot-reload.env" do Some(["name", "ssh_host", "socket", "public_key"])
     else if name == "contracts" do Some(["no_alloc"])
     else if name == "refine" do Some(["rlimit"])
-    else if starts(name, "archive.task.") do Some(["command", "module", "doc"])
+    else if starts(name, "archive.task.") do Some(["command", "module", "doc", "compile"])
     else if starts(name, "patch.") do Some(dep_table_keys())
     else if starts(name, "deps.") || starts(name, "dev-deps.") || starts(name, "dev-only-deps.") || starts(name, "test-deps.") do
       Some(Cons("grant", dep_table_keys()))
