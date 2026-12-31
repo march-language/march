@@ -1,0 +1,7 @@
+-- EXPECT-ERROR: `Main.base` can't be used here, because another `base` is in scope and hides it.
+-- Only a public fn can be named through the entry module where a local hides it.
+mod Main do
+  let base = 40
+  fn f(base : Int) : Int do Main.base + base end
+  fn main() : Int do f(1) end
+end

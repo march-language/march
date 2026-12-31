@@ -42,6 +42,9 @@ git log is authoritative for exact commits.
   asks would, and the newest version that every requirement allows. It also lists what the next
   `forge deps` would change, and dependencies installed against another package's requirement. A
   pre-release no longer counts as the newest release unless you are on one.
+- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
+  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
+  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -384,6 +387,14 @@ git log is authoritative for exact commits.
   authority requested`. They now read the version `forge.lock` names, and so do `forge tree`, `forge why`
   and `forge licenses`. Run `forge audit` once after updating forge.
 
+- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
+  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
+  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
+  and refinement contracts are checked through such a call.
+- **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
+  `f` it silently called that one, and where a parameter was named `f` it was a type error.
+- **A local recursive function named like its nested module's own function calls itself.** It
+  called the module's function instead.
 - **`Process.run` no longer hangs on a command that prints a lot.** In a compiled program, a command that printed
   more than about 64 KB made both processes wait for each other for good, and up to that size stderr was cut off
   at 16 KB. `Process.run_stream` had the same problem, and overflowed the stack at about 30,000 lines.
@@ -450,6 +461,10 @@ git log is authoritative for exact commits.
   They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
 - **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
   names the function, points at the call, and says why it cannot work and what to do instead.
+- **forge no longer shows `GITHUB_TOKEN`.** With the variable set, `forge toolchain install`, `forge upgrade` and
+  `forge toolchain list --remote` put the token on `curl`'s command line, and printed that command when the
+  request failed, so it could end up in a CI log. `install.sh` had it on the command line too. If a log of
+  yours holds `error: command failed: curl ... Authorization: Bearer`, replace that token.
 - **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
@@ -990,6 +1005,12 @@ git log is authoritative for exact commits.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).
+- **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
+  compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
+  waits for them before the link; `march check` runs them beside its capability check. What they
+  print, the exit status and the binary are the same. On forgepm (4 cores) `forge build` after a
+  one-line edit took 20.7 s instead of 25.2 s, with 1.4 times the peak memory.
+  `MARCH_PROOF_OVERLAP=0` turns it off.
 - **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
   whole record every time. `@[no_alloc]` now accepts such an update.
 - **A `match` on string literals is faster.** Compiled code switches on the length and compares the

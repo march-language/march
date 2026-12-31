@@ -10915,6 +10915,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   Hashtbl.reset annotated_acc_facts;
   stdlib_source_files := stdlib_files;
   let mod_name = m.A.mod_name.A.txt in
+  March_ast.Entry_module.name := mod_name;
   (* Each gate answers "is the alias still safe?"; a `false` is a WITHDRAWAL,
      and the withdrawal is what a `cap verified` diagnostic must be able to
      name.  The boolean stored is exactly the gate's own answer — this records

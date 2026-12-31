@@ -784,6 +784,18 @@ jobs:
           #   skip rows (unreflectable-subject 35 -> 38); attributed the
           #   same way.
           #
+          #   RAISED 2026-12-30, 81 -> 100, deliberately: this step checks
+          #   list.march as the ENTRY module, and `List.nth(..)` in another
+          #   stdlib module now resolves to the entry's own `nth`
+          #   (specs/progress/2026-12-30-library-call-into-the-entry-module.md).
+          #   Before, those calls raised no obligation at all in THIS run.
+          #   They raise 29 now, all `List.nth` / `List.last` preconditions
+          #   (precondition count 255 -> 284), all skipped: the callers index
+          #   by a computed value. Five older skips became proofs (udp 3,
+          #   ml_dsa 1, net_kernel 1), so skips go 76 -> 100 and proofs
+          #   540 -> 545. No proof was lost. Attributed by diffing
+          #   --refine-report-sites=all against the parent commit.
+          #
           #   Lower is better — this bound
           #   may only ever be revised DOWN. This is the check that is
           #   actually sensitive to the pass checking less than it used to:
@@ -803,7 +815,7 @@ jobs:
           #   guard_discharges.march, whose `user code` slice is 1 proved /
           #   0 violated / 0 skipped (measured 2026-07-29). Higher is better
           #   — this bound may only ever be revised UP.
-          baseline=81
+          baseline=100
           proved_floor=1
           floor_fixture=specs/lang/types/accept/t118_refine_length_guard_discharges.march
           dune build bin/main.exe
