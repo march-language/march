@@ -99,8 +99,9 @@ in force. So no function in `Authority`'s check path takes a function.
 - No existing function moved and no panic site changed line: the new functions are at the end of
   the module.
 
-**Same answers.** `test/stdlib/test_authority.march`, the `authority` suite (78 tests, which
-compare the March policy with the C twin) and the `cap_conformance` suite (495 tests) pass.
+**Same answers.** `test/stdlib/test_authority.march`, the `authority` suite (78 tests; its
+differential test compares the March policy with the compiler's static checks in `lib/caps`) and
+the `cap_conformance` suite (495 tests) pass.
 
 **Cost.** Compiled with `--opt 2`, median of nine runs on an idle four-core container:
 
