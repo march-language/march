@@ -1,0 +1,14 @@
+-- EXPECT-ERROR: Module `Shapes` does not export `aera`. Did you mean `Shapes.area`?
+mod Main do
+  -- A misspelled function of a module of the same file (or of a library) was
+  -- reported as ``Unknown module `Shapes` ``.
+  needs IO.Console
+
+  mod Shapes do
+    fn area(w : Int, h : Int) : Int do w * h end
+  end
+
+  fn main() needs IO.Console do
+    println(int_to_string(Shapes.aera(2, 3)))
+  end
+end
