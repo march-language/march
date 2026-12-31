@@ -114,7 +114,11 @@ let count name w =
 let compiles w =
   List.length (List.filter (( = ) "compile") (String.split_on_char '\n' (read w.calls)))
 
-let idle w = wait_for ~timeout:120. (fun () -> count "building" w = 0)
+(* The background compile runs under nice, so on a busy machine it can take many
+   times what it takes alone.  This only bounds a compile that never ends. *)
+let compile_timeout = 900.
+
+let idle w = wait_for ~timeout:compile_timeout (fun () -> count "building" w = 0)
 
 let check_run what ~compiled ~out r =
   Alcotest.(check string) (what ^ ": stdout") out r.out;
@@ -168,8 +172,7 @@ let test_one_compile_at_a_time () =
   let w = world () in
   ignore (run ~mode:"off" w "x");
   Alcotest.(check (list string)) "off keeps nothing" [] (entries w);
-  ignore (run w "x");
-  ignore (idle w);
+  ignore (run ~mode:"wait" w "x");
   let dir = List.hd (entries w) in
   let building = Filename.concat dir "building" in
   Sys.remove (Filename.concat dir "program");
@@ -181,7 +184,7 @@ let test_one_compile_at_a_time () =
   Unix.utimes building long_ago long_ago;
   ignore (run w "x");
   Alcotest.(check bool) "a stale claim is taken over" true
-    (wait_for ~timeout:120. (fun () -> count "program" w = 1))
+    (wait_for ~timeout:compile_timeout (fun () -> count "program" w = 1))
 
 let test_a_task_must_ask () =
   let w = world () in
