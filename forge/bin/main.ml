@@ -104,8 +104,8 @@ let () =
         else []
       in
       (match Archive_store.find_task cmd with
-       | Some (task_file, lib_paths) ->
-         exit (Archive_store.run_task task_file lib_paths args)
+       | Some { Archive_store.task_file; lib_paths; compile } ->
+         exit (Archive_store.run_task ~compile task_file lib_paths args)
        | None ->
          let ns = String.sub cmd 0 (String.index cmd '.') in
          Printf.eprintf "error: unknown command '%s'\n%!" cmd;

@@ -400,13 +400,16 @@ mod Sort do
       [(0, "z"), (1, "x"), (1, "y")]
   """
   fn insertion_sort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
-    fn go(lst : List(a), acc : List(a)) : List(a) do
-      match lst do
-      Nil        -> acc
-      Cons(h, t) -> go(t, insert_sorted(h, acc, cmp))
-      end
+    insert_all(xs, Nil, cmp)
+  end
+
+  -- `insertion_sort_by`'s loop.  At the top level so the laws at the end of
+  -- the module can name it.
+  pfn insert_all(lst : List(a), acc : List(a), cmp : a -> a -> Bool) : List(a) do
+    match lst do
+    Nil        -> acc
+    Cons(h, t) -> insert_all(t, insert_sorted(h, acc, cmp), cmp)
     end
-    go(xs, Nil)
   end
 
   -- ---- Timsort ----
@@ -808,4 +811,107 @@ mod Sort do
     else timsort_by(xs, cmp) end
   end
 
+  -- ---- Laws of the insertion sort ----
+  --
+  -- `cmp` is any total, pure function: nothing is assumed about it.  A
+  -- comparator that contradicts itself still gives a list these laws hold
+  -- for, because `strictly_before` asks it both ways.
+
+  -- No element is strictly before the one ahead of it.
+  ghost fn in_order(xs : List(a), cmp : a -> a -> Bool) : Bool do
+    match xs do
+    Nil -> true
+    Cons(h, t) ->
+      match t do
+      Nil -> true
+      Cons(h2, _) -> !strictly_before(cmp, h2, h) && in_order(t, cmp)
+      end
+    end
+  end
+
+  -- One step of each function, as an equation.
+  @[lemma]
+  pfn strictly_before_one_way(x : a, y : a, cmp : a -> a -> Bool)
+    : {Unit | if strictly_before(cmp, x, y) do !strictly_before(cmp, y, x) else true end} do () end
+
+  @[lemma]
+  pfn insert_sorted_step(x : a, h : a, t : List(a), cmp : a -> a -> Bool)
+    : {Unit | insert_sorted(x, Cons(h, t), cmp)
+              == (if strictly_before(cmp, x, h) do Cons(x, Cons(h, t)) else Cons(h, insert_sorted(x, t, cmp)) end)} do () end
+
+  @[lemma]
+  pfn in_order_step(h : a, h2 : a, t : List(a), cmp : a -> a -> Bool)
+    : {Unit | in_order(Cons(h, Cons(h2, t)), cmp) == (!strictly_before(cmp, h2, h) && in_order(Cons(h2, t), cmp))} do () end
+
+  @[lemma]
+  pfn insert_sorted_in_order(x : a, xs : List(a), cmp : a -> a -> Bool)
+    : {Unit | if in_order(xs, cmp) do in_order(insert_sorted(x, xs, cmp), cmp) else true end} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      insert_sorted_in_order(x, t, cmp)
+      strictly_before_one_way(x, h, cmp)
+      insert_sorted_step(x, h, t, cmp)
+      in_order_step(x, h, t, cmp)
+      match t do
+      Nil -> in_order_step(h, x, Nil, cmp)
+      Cons(h2, t2) ->
+        in_order_step(h, h2, t2, cmp)
+        insert_sorted_step(x, h2, t2, cmp)
+        in_order_step(h, x, t, cmp)
+        in_order_step(h, h2, insert_sorted(x, t2, cmp), cmp)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn insert_all_in_order(xs : List(a), acc : List(a), cmp : a -> a -> Bool)
+    : {Unit | if in_order(acc, cmp) do in_order(insert_all(xs, acc, cmp), cmp) else true end} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      insert_sorted_in_order(h, acc, cmp)
+      insert_all_in_order(t, insert_sorted(h, acc, cmp), cmp)
+    end
+  end
+
+  doc """
+  The result of `insertion_sort_by` is in order for any comparator: no element
+  is strictly before the one ahead of it.
+  """
+  @[lemma]
+  fn insertion_sort_in_order(xs : List(a), cmp : a -> a -> Bool)
+    : {Unit | in_order(insertion_sort_by(xs, cmp), cmp)} do
+    insert_all_in_order(xs, Nil, cmp)
+  end
+
+  @[lemma]
+  pfn insert_sorted_multiset(x : a, xs : List(a), cmp : a -> a -> Bool)
+    : {Unit | multiset(insert_sorted(x, xs, cmp)) == multiset_add(multiset(xs), x)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> insert_sorted_multiset(x, t, cmp)
+    end
+  end
+
+  @[lemma]
+  pfn insert_all_multiset(xs : List(a), acc : List(a), cmp : a -> a -> Bool)
+    : {Unit | multiset(insert_all(xs, acc, cmp)) == multiset_sum(multiset(xs), multiset(acc))} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      insert_sorted_multiset(h, acc, cmp)
+      insert_all_multiset(t, insert_sorted(h, acc, cmp), cmp)
+    end
+  end
+
+  doc """
+  `insertion_sort_by` returns the elements it was given, each as often as it
+  was there, for any comparator.
+  """
+  @[lemma]
+  fn insertion_sort_keeps_elements(xs : List(a), cmp : a -> a -> Bool)
+    : {Unit | multiset(insertion_sort_by(xs, cmp)) == multiset(xs)} do
+    insert_all_multiset(xs, Nil, cmp)
+  end
 end

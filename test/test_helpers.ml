@@ -1615,11 +1615,13 @@ let eval_with_http_client src =
   eval_with_stdlib [string_decl; uri_decl; http_decl; transport_decl; client_decl] src
 
 let sort_decl     = lazy (load_stdlib_file_for_test "sort.march")
+(* Map, Set and HashMap call Hamt's bitmap and list helpers. *)
+let hamt_decl = lazy (load_stdlib_file_for_test "hamt.march")
 let hash_map_decl = lazy (load_stdlib_file_for_test "hash_map.march")
 let enum_decl     = lazy (load_stdlib_file_for_test "enum.march")
 
 let eval_with_sort src    = eval_with_stdlib [Lazy.force sort_decl] src
-let eval_with_enum src    = eval_with_stdlib [Lazy.force sort_decl; Lazy.force hash_map_decl; Lazy.force enum_decl] src
+let eval_with_enum src    = eval_with_stdlib [Lazy.force sort_decl; Lazy.force hamt_decl; Lazy.force hash_map_decl; Lazy.force enum_decl] src
 
 (** Build a March Cons-list from an OCaml int list. *)
 let[@warning "-32"] rec make_vlist = function
@@ -1721,13 +1723,12 @@ let eval_with_dir src =
   eval_with_stdlib (load_dir_stdlib ()) src
 
 let map_decl = lazy (load_stdlib_file_for_test "map.march")
-let eval_with_map src = eval_with_stdlib [Lazy.force map_decl] src
+let eval_with_map src = eval_with_stdlib [Lazy.force hamt_decl; Lazy.force map_decl] src
 
 (** Lower a module that includes the Map stdlib to TIR (for compiled-path smoke tests). *)
 let lower_map_typed src =
-  let map_m = Lazy.force map_decl in
   let m = parse_and_desugar src in
-  let m = { m with March_ast.Ast.mod_decls = [map_m] @ m.March_ast.Ast.mod_decls } in
+  let m = { m with March_ast.Ast.mod_decls = [Lazy.force hamt_decl; Lazy.force map_decl] @ m.March_ast.Ast.mod_decls } in
   let (_, type_map) = March_typecheck.Typecheck.check_module m in
   March_tir.Lower.lower_module ~type_map m
 
@@ -1740,7 +1741,7 @@ let vsome = function
   | _ -> failwith "expected Some"
 
 let set_decl = lazy (load_stdlib_file_for_test "set.march")
-let eval_with_set src = eval_with_stdlib [Lazy.force set_decl] src
+let eval_with_set src = eval_with_stdlib [Lazy.force hamt_decl; Lazy.force set_decl] src
 
 let array_decl = lazy (load_stdlib_file_for_test "array.march")
 let eval_with_array src = eval_with_stdlib [Lazy.force array_decl] src
@@ -2313,7 +2314,6 @@ let call_eval_builtin name args =
   | None -> Alcotest.fail (Printf.sprintf "builtin %s not found" name)
 
 let list_decl_df = lazy (load_stdlib_file_for_test "list.march")
-let hamt_decl    = lazy (load_stdlib_file_for_test "hamt.march")
 let map_decl_df  = lazy (load_stdlib_file_for_test "map.march")
 let stats_decl   = lazy (load_stdlib_file_for_test "stats.march")
 let df_decl      = lazy (load_stdlib_file_for_test "dataframe.march")

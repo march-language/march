@@ -1225,6 +1225,22 @@ let _library_shadows : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
 let _entry_builtin_shadows : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
 let _builtin_shadows : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
 
+(** The entry module's fns by qualified name (`Entry.f`): the TIR name each is
+    defined under, and whether another module that shares the entry's name
+    (the stdlib's `List` under a user `mod List`) has a member of that name.
+
+    A reference keeps the qualified spelling in a module from another file,
+    and in the entry file where the bare name means something else
+    ([Desugar.strip_entry_self_qual]).  TIR defines the entry's fns bare, so
+    [resolve_use_alias] maps the reference to the definition.  The bare name
+    could be captured there (by a local, or by the module's own fn of that
+    name), so a fn referenced this way is defined under its own name
+    (`f$u`), through [_entry_builtin_shadows]. *)
+let _entry_members : (string, string * bool) Hashtbl.t = Hashtbl.create 16
+
+(** The entry module's name ([Lower.lower_module]'s [m]). *)
+let _entry_module : string ref = ref ""
+
 (** The source file of the entry module ([Lower.lower_module]'s [m]), which
     decides whether a top-level declaration sees [_entry_builtin_shadows]. *)
 let _entry_file : string ref = ref ""
@@ -1317,7 +1333,7 @@ let with_scope_locals (names : string list) (f : unit -> 'a) : 'a =
 let is_local_binding (name : string) : bool =
   Hashtbl.mem _fn_param_types name || Hashtbl.mem _scope_locals name
 
-let resolve_use_alias (env : env) (name : string) : string =
+let resolve_alias (env : env) (name : string) : string =
   (* Generated code's spelling of a builtin ([Ast.unshadowable_builtins]):
      the builtin itself, whatever the program declares under the bare name. *)
   match List.assoc_opt name March_ast.Ast.unshadowable_builtins with
@@ -1407,6 +1423,19 @@ let resolve_use_alias (env : env) (name : string) : string =
          (* The fn may be defined under its own name (see [_builtin_shadows]). *)
          Option.value ~default:q (Hashtbl.find_opt !_builtin_shadows q)
        | None -> name)
+
+(** The TIR name of the entry-module fn that the qualified [name] means in
+    the code being lowered, if it means one.  Outside the entry file, a
+    module that shares the entry's name keeps its own members. *)
+let entry_member (name : string) : string option =
+  match Hashtbl.find_opt _entry_members name with
+  | Some (target, shared) when !_in_entry_file || not shared -> Some target
+  | _ -> None
+
+(** The TIR name that the source name [name] refers to in [env]'s module. *)
+let resolve_use_alias (env : env) (name : string) : string =
+  let resolved = resolve_alias env name in
+  Option.value ~default:resolved (entry_member resolved)
 
 (* ── Qualified module lowering (refs) ──────────────────────────── *)
 
@@ -1549,6 +1578,7 @@ let names_user_fn (env : env) (name : string) : bool =
   in
   (Hashtbl.length !_builtin_shadows > 0
    && (below env.mod_prefix || through_alias ()))
+  || entry_member (resolve_alias env name) <> None
   || find_module_import env.current_module_aliases name <> None
 
 (** Resolve an interface method call if possible.

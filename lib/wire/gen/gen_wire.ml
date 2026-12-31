@@ -26,14 +26,27 @@ type t = Prim of string | Ref of string | List of t | Option of t | Tuple of t l
 
 type def = Variant of (string * t list) list | Record of (string * t) list
 
+(* The parts of the tuple type [c].  OCaml 5.4 changed what [Ptyp_tuple] holds
+   (each part got an optional label), so matching on it compiles on one side of
+   5.4 only.  The iterator visits the parts in order on both.  It drops a
+   label, but ast.ml cannot have one while OCaml 5.3 is supported. *)
+let tuple_parts (c : Parsetree.core_type) : Parsetree.core_type list =
+  let parts = ref [] in
+  let it =
+    { Ast_iterator.default_iterator with
+      typ = (fun _ part -> parts := part :: !parts);
+      attributes = (fun _ _ -> ()) }
+  in
+  Ast_iterator.default_iterator.typ it c;
+  List.rev !parts
+
 let rec of_core (c : Parsetree.core_type) : t =
   match c.ptyp_desc with
   | Ptyp_constr ({ txt = Lident ("string" | "int" | "float" | "bool" as p); _ }, []) -> Prim p
   | Ptyp_constr ({ txt = Lident "list"; _ }, [ a ]) -> List (of_core a)
   | Ptyp_constr ({ txt = Lident "option"; _ }, [ a ]) -> Option (of_core a)
   | Ptyp_constr ({ txt = Lident n; _ }, []) -> Ref n
-  | Ptyp_tuple parts ->
-    Tuple (List.map (fun (label, a) -> if label <> None then failwith "gen_wire: a labelled tuple"; of_core a) parts)
+  | Ptyp_tuple _ -> Tuple (List.map of_core (tuple_parts c))
   | _ -> failwith "gen_wire: a type expression this generator does not know"
 
 (* Types that never reach a parsed module. *)

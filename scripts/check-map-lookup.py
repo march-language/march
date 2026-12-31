@@ -24,7 +24,7 @@ def load(path, stdlib=False):
     doc = json.loads(subprocess.check_output(args + ["--emit-core-ast", path], text=True))
     require(doc["format_version"] == 3 and doc["verdict"] == "accept", doc["diagnostics"])
     decls = doc["module"]["decls"]
-    if stdlib:
+    if stdlib and Path(path).name == "map.march":
         variants = {d["name"]["txt"]: {v["name"]["txt"]: len(v["args"])
                     for v in d["def"]["variants"]} for d in decls if d["kind"] == "DType"}
         require(variants["Map"] == {"HamtMap": 1} and variants["HEntry"] ==
@@ -38,6 +38,15 @@ def load(path, stdlib=False):
             require(name not in functions, f"ambiguous definition of {name}")
             functions[name] = fn["clauses"]
     return functions
+
+
+# Map calls these helpers of Hamt. Their bodies are read from Hamt's source and
+# run under the names Map calls them by.
+SHARED = ("hash_slot", "bitmap_has", "bitmap_rank")
+
+
+def with_shared(functions, hamt):
+    return {**functions, **{f"Hamt.{name}": hamt[name] for name in SHARED}}
 
 
 def word(n):
@@ -295,8 +304,8 @@ def bitmap(r, i):
     here = eq(bit("bitmap", i), "#b1")
     rank = count("bitmap", i)
     r.goals.extend([
-        eq(r.call("bitmap_has", "bitmap", slot), here),
-        eq(r.call("bitmap_rank", "bitmap", slot), rank),
+        eq(r.call("Hamt.bitmap_has", "bitmap", slot), here),
+        eq(r.call("Hamt.bitmap_rank", "bitmap", slot), rank),
         app("=>", here, app("bvult", rank, count("bitmap", 32))),
     ])
 
@@ -340,7 +349,8 @@ def branch(r):
         r.goals.extend([eq(key, "q"), eq(h, HASH), eq(level, app("bvadd", "level", ONE))])
         return app("contents", entry[1])
 
-    r.rules.update(bitmap_has=has, bitmap_rank=rank, list_nth_safe=select, node_get=child)
+    r.rules.update({"Hamt.bitmap_has": has, "Hamt.bitmap_rank": rank,
+                    "list_nth_safe": select, "node_get": child})
     result = r.body("node_get", ("HBranch", "bitmap", ("children",)), "q", HASH, eq, "level")
     # Soundness: a hit has an actual binding in an occupied child.
     # Completeness: an arbitrary child binding for q must be returned.
@@ -395,14 +405,34 @@ CONTROLS = [
      "integer comparator"),
     ("coll_find", "else coll_find(rest, key, eq) end", "else None end", "collision first match"),
     ("list_nth_safe", "list_nth_safe(t, n - 1)", "list_nth_safe(t, n)", "dense child induction"),
-    ("hash_slot", "int_shr(h, level * 5)", "int_shr(h, level * 4)", "branch depth 1"),
-    ("bitmap_rank", "int_shl(1, idx) - 1", "int_shl(1, idx) - 0", "bitmap slot 0"),
     ("node_get", "node_get(child, key, h, eq, level + 1)",
      "node_get(child, key, h, eq, level)", "branch depth 0"),
 ]
 
 
-def controls(source, functions):
+# The same for the helpers in Hamt.
+HAMT_CONTROLS = [
+    ("hash_slot", "int_shr(h, level * 5)", "int_shr(h, level * 4)", "branch depth 1"),
+    ("bitmap_rank", "int_shl(1, idx) - 1", "int_shl(1, idx) - 0", "bitmap slot 0"),
+]
+
+
+def broken_hamt(source):
+    text = source.read_text()
+    for name, old, new, _ in HAMT_CONTROLS:
+        require(text.count(old) == 1, f"expected one mutation site in {name}")
+        text = text.replace(old, new)
+    # Hamt's own laws, all at the end of the module, already reject the
+    # broken bodies. Drop them so the independent check gets to see one.
+    laws = text.index("  @[lemma]")
+    text = text[:laws] + "end\n"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / source.name
+        path.write_text(text)
+        return load(path, stdlib=True)
+
+
+def controls(source, functions, hamt_source):
     text = source.read_text()
     for name, old, new, _ in CONTROLS:
         require(text.count(old) == 1, f"expected one mutation site in {name}")
@@ -423,7 +453,7 @@ def controls(source, functions):
                 len(errors) == len(roots) and all(d["code"] == "lemma_unproved" for d in errors)
                 and {d["message"] for d in errors} == expected, errors)
         # Remove only those three proof declarations in this temporary
-        # copy. Require an accepted, typed AST for all nine counterexamples.
+        # copy. Require an accepted, typed AST for every counterexample.
         for name in roots:
             start = text.index(f"  @[lemma]\n  @[symbolic]\n  fn {name}(")
             end = text.index("do () end", start) + len("do () end")
@@ -434,6 +464,9 @@ def controls(source, functions):
     failures = {}
     for name, _, _, claim in CONTROLS:
         failures[f"{name} / {claim}"] = proofs({**functions, name: changed[name]})[claim]
+    changed = broken_hamt(hamt_source)
+    for name, _, _, claim in HAMT_CONTROLS:
+        failures[f"Hamt.{name} / {claim}"] = proofs({**functions, f"Hamt.{name}": changed[name]})[claim]
     verify(failures, expected="sat")
     print(f"Map.get: found {len(failures)} mutation counterexamples.")
 
@@ -443,13 +476,14 @@ def main():
     parser.add_argument("--mutations", action="store_true", help="also require counterexamples for broken code")
     args = parser.parse_args()
     source = ROOT / "stdlib/map.march"
-    functions = load(source, stdlib=True)
+    hamt_source = ROOT / "stdlib/hamt.march"
+    functions = with_shared(load(source, stdlib=True), load(hamt_source, stdlib=True))
     functions["before"] = load(ROOT / "test/refine/quantifiers/hamt_collision.march")["before"]
     obligations = proofs(functions)
     verify(obligations)
     print(f"Map.get: proved {len(obligations)} obligations.")
     if args.mutations:
-        controls(source, functions)
+        controls(source, functions, hamt_source)
 
 
 if __name__ == "__main__":
