@@ -39,9 +39,10 @@ mod ForgeCmdInteractive do
             match loaded do
               Err(e) -> Err(e)
               Ok(proj) ->
+                let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(false, proj))
                 match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
                   (granted, loads) ->
-                    let _ = ForgeCheck.warn_loads(world, printed, loads)
+                    let _ = ForgeCheck.warn_loads(world, printed2, loads)
                     match granted do
                       Err(e) -> Err(e)
                       Ok(prefix) ->
