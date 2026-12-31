@@ -5,24 +5,24 @@
 `MARCH_FRONTEND` runs the March frontend as a separate program for each parse.
 This experiment calls it as a function instead. With `MARCH_FRONTEND` naming a
 `.so`, `lib/inproc` opens the library and `Parse.module_` calls it. Everything
-else about the seam is the same, including the wire text.
+else about the seam is the same, except that a tree crosses as bytes, not as wire text.
 
 ```bash
-selfhost/inproc/build.sh OUT ~/.cache/march/libmarch_runtime_<hash>.so
+lib/inproc/build.sh OUT
 MARCH_FRONTEND=OUT/libfront.so march app.march
-_build/default/selfhost/inproc/bench.exe OUT/libfront.so time FILE...
+_build/default/lib/inproc/bench/bench.exe OUT/libfront.so time FILE...
 ```
 
 ## Can the March runtime live in an OCaml process?
 
-Yes. The parser is plain compiled code and needs no scheduler. Each call runs
-on a new thread with a 1 GiB lazily mapped stack, joined before the call
-returns. No March thread is alive between calls, so the compiler can still
-fork.
+Yes. The parser is plain compiled code and needs no scheduler. The calls run
+on one thread, kept between them, with a 1 GiB lazily mapped stack. A forked
+child does not have that thread and starts its own.
 
 | Check | Result |
 |---|---|
 | 3201 `.march` files in the repo, against the OCaml parser | same tree or diagnostic on all (3116 trees, 85 diagnostics) |
+| 4000 damaged copies of them | same tree (651) or diagnostic (3349) on all |
 | `march --emit-llvm` on 24 programs of `bench/`, both frontends | same output and IR |
 | fork after a call, then a call in child and parent | works |
 | 4 domains calling at once | right answers |
@@ -32,25 +32,41 @@ fork.
 
 ## Is it fast enough?
 
-Milliseconds for one parse, median. "mimalloc" is the runtime library built
-with the allocator that compiled programs use; the REPL's library uses malloc.
+Milliseconds for one parse, median. "First" is the first working version.
 
-| File | OCaml | March, malloc | March, mimalloc |
+| File | OCaml | March, first | March, now |
 |---|---|---|---|
-| `stdlib/option.march`, 8.5 KB | 0.4 | 3.7 | 3.0 |
-| `stdlib/list.march`, 77 KB | 5.2 | 48 | 36 |
-| `selfhost/parser.march`, 132 KB | 12 | 110 | 72 |
-| all 150 files of `stdlib/`, 4.2 MB | 230 | 2310 | 1750 |
+| `stdlib/option.march`, 8.5 KB | 0.4 | 3.7 | 1.1 |
+| `stdlib/list.march`, 77 KB | 5 | 48 | 14 |
+| `selfhost/parser.march`, 132 KB | 12 to 16 | 110 | 29 |
+| all 150 files of `stdlib/`, 4.2 MB | 230 | 2310 | 670 |
 
-`march --check` of a small program: 1.28 s with the OCaml frontend, 1.58 s in
-process, 1.60 s with a program per parse (warm cache, source edited each time).
-With an empty cache, where the whole stdlib is parsed: 6.2, 9.9 and 10.8 s.
+So it went from about ten times slower than OCaml to about three. What the
+time was, on `parser.march`:
 
-So it is fast enough for an editor on ordinary files, and 6 to 10 times slower
-than OCaml. Avoiding the process saves little in a command-line build. Of the
-March time, about half is parsing. The rest is writing the wire text and
-reading it back, which a reader that walks the March tree in memory would
-remove.
+- **The hand-over of the tree** (about 30 ms of wire text, written and read).
+  The March writer now calls C functions that append to one buffer
+  (`lib/inproc/wire_buf.c`), and OCaml reads the bytes
+  (`March_wire.Ast_bytes`). Both sides are generated from `lib/ast/ast.ml`.
+- **The runtime library.** `build.sh` links the runtime into the library, with
+  the allocator compiled programs use and direct access to thread-local
+  variables, instead of using the REPL's.
+- **A new thread for each call** (about 10 ms): cold stack, cold heap.
+- **The lexer and the token filter** made about ten cells a token to pass
+  answers between their layers. Now the lexer's state is its last token, an
+  error is a token too, and each layer hands on one state.
+- **The parser** went through seven functions for an expression with no
+  operator, and compared each function's name with every earlier one's.
+
+The last two also speed up every March tool that parses.
+
+`march --check` of a small program, warm cache: about 1.35 s with the OCaml
+frontend and 1.42 in process. With an empty cache, where the whole stdlib is
+parsed: 6.4 and 7.0 s (it was 9.9).
+
+Where the rest goes: taking and freeing heap cells (the largest part), and
+drop code that reads some record fields by name at run time
+(`specs/todos/2026-12-31-drop-reads-record-fields-by-name.md`).
 
 ## Does it stay healthy?
 
@@ -66,7 +82,6 @@ calling method.
    `build.sh` edits the emitted IR by hand.
 2. A panic that returns to the caller. A language server cannot die with it.
 3. The leak above fixed.
-4. A cheaper hand-over of the tree than wire text.
-5. macOS, the language server and the full suites with the switch on: none was
+4. macOS, the language server and the full suites with the switch on: none was
    tried.
-6. The bootstrap question: the OCaml parser still builds the March one.
+5. The bootstrap question: the OCaml parser still builds the March one.

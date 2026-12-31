@@ -89,7 +89,10 @@ mod MarchParser do
 
   @[no_warn_recursion]
   pfn peek2(p : ParseState) : Tok do
-    peek(advance(p))
+    match p.toks do
+      Cons(_, Cons(t, _)) -> t.tok
+      _ -> TkEof
+    end
   end
 
   @[no_warn_recursion]
@@ -1678,117 +1681,89 @@ mod MarchParser do
     pipe_loop(p, l, p1)
   end
 
+  -- The binary operators, loosest first: `||` 1, `&&` 2, comparisons 3,
+  -- `+` and its like 4, `*` and its like 5.  0 is no operator.
   @[no_warn_recursion]
-  pfn or_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
-    match peek(p) do
-      TkOr ->
-        let? (b, p1) = expr_and(advance(p))
-        or_loop(p0, binop("||", a, b, p0, p1), p1)
-      _ -> Ok((a, p))
+  pfn op_level(t : Tok) : Int do
+    match t do
+      TkOr -> 1
+      TkAnd -> 2
+      TkEqeq -> 3
+      TkNeq -> 3
+      TkLt -> 3
+      TkGt -> 3
+      TkLeq -> 3
+      TkGeq -> 3
+      TkPlus -> 4
+      TkMinus -> 4
+      TkPlusplus -> 4
+      TkPlusdot -> 4
+      TkMinusdot -> 4
+      TkStar -> 5
+      TkSlash -> 5
+      TkPercent -> 5
+      TkStardot -> 5
+      TkSlashdot -> 5
+      _ -> 0
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn op_name(t : Tok) : String do
+    match t do
+      TkOr -> "||"
+      TkAnd -> "&&"
+      TkEqeq -> "=="
+      TkNeq -> "!="
+      TkLt -> "<"
+      TkGt -> ">"
+      TkLeq -> "<="
+      TkGeq -> ">="
+      TkPlus -> "+"
+      TkMinus -> "-"
+      TkPlusplus -> "++"
+      TkPlusdot -> "+."
+      TkMinusdot -> "-."
+      TkStar -> "*"
+      TkSlash -> "/"
+      TkPercent -> "%"
+      TkStardot -> "*."
+      _ -> "/."
+    end
+  end
+
+  -- An operand and the operators after it of level `min` and up.  One
+  -- function for the five levels: most expressions have no operator, and
+  -- then the operand's answer is handed back as it is.
+  @[no_warn_recursion]
+  pfn binary(p : ParseState, min : Int) do
+    match expr_unary(p) do
+      Err(e) -> Err(e)
+      Ok((a, p1)) -> binary_loop(p, a, p1, min, 5)
+    end
+  end
+
+  -- `a` starts at `p0` and ends at `p`.  Comparisons do not chain, so after
+  -- one only a looser operator goes on: `a == b == c` is rejected.
+  @[no_warn_recursion]
+  pfn binary_loop(p0 : ParseState, a : AstExpr, p : ParseState, min : Int, max : Int) do
+    let t = peek(p)
+    let level = op_level(t)
+    if level < min || level > max || level == 0 do Ok((a, p))
+    else
+      let? (b, p1) = binary(advance(p), level + 1)
+      binary_loop(p0, binop(op_name(t), a, b, p0, p1), p1, min, if level == 3 do 2 else level end)
     end
   end
 
   @[no_warn_recursion]
   pfn expr_or(p : ParseState) do
-    let? (a, p1) = expr_and(p)
-    or_loop(p, a, p1)
-  end
-
-  @[no_warn_recursion]
-  pfn and_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
-    match peek(p) do
-      TkAnd ->
-        let? (b, p1) = expr_cmp(advance(p))
-        and_loop(p0, binop("&&", a, b, p0, p1), p1)
-      _ -> Ok((a, p))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn expr_and(p : ParseState) do
-    let? (a, p1) = expr_cmp(p)
-    and_loop(p, a, p1)
-  end
-
-  @[no_warn_recursion]
-  pfn cmp_op(t : Tok) : Option(String) do
-    match t do
-      TkEqeq -> Some("==")
-      TkNeq -> Some("!=")
-      TkLt -> Some("<")
-      TkGt -> Some(">")
-      TkLeq -> Some("<=")
-      TkGeq -> Some(">=")
-      _ -> None
-    end
-  end
-
-  -- Comparisons do not chain: `a == b == c` is rejected.
-  @[no_warn_recursion]
-  pfn expr_cmp(p : ParseState) do
-    let? (a, p1) = expr_add(p)
-    match cmp_op(peek(p1)) do
-      Some(op) ->
-        let? (b, p2) = expr_add(advance(p1))
-        Ok((binop(op, a, b, p, p2), p2))
-      None -> Ok((a, p1))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn add_op(t : Tok) : Option(String) do
-    match t do
-      TkPlus -> Some("+")
-      TkMinus -> Some("-")
-      TkPlusplus -> Some("++")
-      TkPlusdot -> Some("+.")
-      TkMinusdot -> Some("-.")
-      _ -> None
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn add_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
-    match add_op(peek(p)) do
-      Some(op) ->
-        let? (b, p1) = expr_mul(advance(p))
-        add_loop(p0, binop(op, a, b, p0, p1), p1)
-      None -> Ok((a, p))
-    end
+    binary(p, 1)
   end
 
   @[no_warn_recursion]
   pfn expr_add(p : ParseState) do
-    let? (a, p1) = expr_mul(p)
-    add_loop(p, a, p1)
-  end
-
-  @[no_warn_recursion]
-  pfn mul_op(t : Tok) : Option(String) do
-    match t do
-      TkStar -> Some("*")
-      TkSlash -> Some("/")
-      TkPercent -> Some("%")
-      TkStardot -> Some("*.")
-      TkSlashdot -> Some("/.")
-      _ -> None
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn mul_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
-    match mul_op(peek(p)) do
-      Some(op) ->
-        let? (b, p1) = expr_unary(advance(p))
-        mul_loop(p0, binop(op, a, b, p0, p1), p1)
-      None -> Ok((a, p))
-    end
-  end
-
-  @[no_warn_recursion]
-  pfn expr_mul(p : ParseState) do
-    let? (a, p1) = expr_unary(p)
-    mul_loop(p, a, p1)
+    binary(p, 4)
   end
 
   @[no_warn_recursion]
@@ -1814,18 +1789,26 @@ mod MarchParser do
   -- One call at most: `f(a)(b)` and `f(a).b` are not in the grammar.
   @[no_warn_recursion]
   pfn expr_app(p : ParseState) do
-    match (peek(p), peek2(p)) do
-      (TkUpperIdent(c), TkLparen) ->
-        let? (args, p1) = call_args(advance(p))
-        Ok((ECon(mk(c, p, p1), args, span(p, p1)), p1))
-      _ ->
-        let? (f, p1) = expr_field(p)
-        match peek(p1) do
+    match peek(p) do
+      TkUpperIdent(c) ->
+        match peek2(p) do
           TkLparen ->
-            let? (args, p2) = call_args(p1)
-            Ok((EApp(f, args, span(p, p2)), p2))
-          _ -> Ok((f, p1))
+            let? (args, p1) = call_args(advance(p))
+            Ok((ECon(mk(c, p, p1), args, span(p, p1)), p1))
+          _ -> expr_call(p)
         end
+      _ -> expr_call(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_call(p : ParseState) do
+    let? (f, p1) = expr_field(p)
+    match peek(p1) do
+      TkLparen ->
+        let? (args, p2) = call_args(p1)
+        Ok((EApp(f, args, span(p, p2)), p2))
+      _ -> Ok((f, p1))
     end
   end
 
@@ -2470,7 +2453,7 @@ mod MarchParser do
   -- first such name (`apart`), but only once it has grouped every clause,
   -- so a `needs` mismatch anywhere comes first.
   @[no_warn_recursion]
-  pfn group_go(ds : List(AstDecl), acc : List(AstDecl), seen : List((String, Int)), apart : Option(ParseGroupError))
+  pfn group_go(ds : List(AstDecl), acc : List(AstDecl), seen : Map(String, Int), apart : Option(ParseGroupError))
       : Result(List(AstDecl), ParseGroupError) do
     match ds do
       Nil ->
@@ -2486,15 +2469,15 @@ mod MarchParser do
                                 "Write the bound on one clause, or the same bound on each.", sb.start_line, sb.start_col))
           ParseGroup(ret, nd, clauses, rest1, None) ->
             let d = DFn(regroup(def, ret, nd, clauses), sp)
-            match List.filter(seen, fn s -> match s do (n, _) -> n == name end) do
-              Cons((_, first_line), _) ->
+            match Map.get(seen, name, Map.str_cmp) do
+              Some(first_line) ->
                 let e = ParseGroupError(
                   "clauses of `" ++ name ++ "` must be adjacent; earlier clauses at line " ++ int_to_string(first_line)
                     ++ " would be silently unreachable",
                   "Move the clauses next to each other:\nfn " ++ name ++ "(...) do ... end\nfn " ++ name ++ "(...) do ... end",
                   sp.start_line, sp.start_col)
                 group_go(rest1, Cons(d, acc), seen, if Option.is_some(apart) do apart else Some(e) end)
-              Nil -> group_go(rest1, Cons(d, acc), Cons((name, sp.start_line), seen), apart)
+              None -> group_go(rest1, Cons(d, acc), Map.insert(seen, name, sp.start_line, Map.str_cmp), apart)
             end
         end
       Cons(d, rest) -> group_go(rest, Cons(d, acc), seen, apart)
@@ -2503,7 +2486,7 @@ mod MarchParser do
 
   @[no_warn_recursion]
   pfn group_fn_clauses(ds : List(AstDecl)) : Result(List(AstDecl), ParseGroupError) do
-    group_go(ds, Nil, Nil, None)
+    group_go(ds, Nil, Map.empty(), None)
   end
 
   -- ---- Types ----

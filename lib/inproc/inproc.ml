@@ -1,14 +1,13 @@
 (* EXPERIMENT: the March frontend (selfhost/) called inside this process.
 
    With MARCH_FRONTEND naming a shared library (`....so`, built by
-   selfhost/inproc/build.sh) instead of a program, [Parse.module_] calls the
-   March parser as a function: no process, no files.  The answer is the same
-   wire text the program prints.
+   lib/inproc/build.sh) instead of a program, [Parse.module_] calls the March
+   parser as a function: no process, no files.  A tree comes back as bytes
+   ([March_wire.Ast_bytes]); a diagnostic as the wire text the program prints.
 
-   Each call runs on a new thread with a large, lazily mapped stack, joined
-   before the call returns.  So deep input has room, and no March thread is
-   alive when the compiler forks (bin/proof_overlap.ml).  A March panic ends
-   the whole process.
+   The calls run on one thread that is kept between them, with a large, lazily
+   mapped stack, so deep input has room.  A forked child starts its own.  A
+   March panic ends the whole process.
 
    See specs/2026-12-31-march-parser-in-process.md for what was measured. *)
 

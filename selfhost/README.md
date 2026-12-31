@@ -143,7 +143,7 @@ The OCaml filter is a closure over a dozen mutable variables: a context
 stack, three stacks of pending depths, a lookahead queue, a stack of match
 states, and the flags of the parenthesis guard. In March they are one
 record, `FilterState`, and every function takes a state and gives the next
-one. `MarchFilter.next(st)` gives one token and the state after it.
+one. `MarchFilter.next(st)` gives the state whose `cur` is the next token.
 
 The port is 515 lines against 398 lines of OCaml for `make` (comments and
 blank lines left out on both sides). Record update (`{ st with ... }`) keeps

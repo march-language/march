@@ -76,9 +76,10 @@ let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : 
     else run_program exe ~filename src
   in
       let verdict, rest = split_line answer in
-      let body, _ = split_line rest in
+      let body, _ = if verdict = "bytes" then ("", "") else split_line rest in
       try
         match verdict with
+        | "bytes" -> Ok (March_wire.Ast_bytes.read_module answer (String.length "bytes\n"))
         | "ok" -> Ok (March_wire.Ast_wire.read_module body)
         | "error" ->
           let d = March_wire.Diag_wire.read body in

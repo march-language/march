@@ -1,5 +1,5 @@
 (* EXPERIMENT: measure the March frontend called in this process.
-   bench LIBFRONT.so MODE ARGS   (see selfhost/inproc/build.sh) *)
+   bench LIBFRONT.so MODE ARGS   (see lib/inproc/build.sh) *)
 let read p = In_channel.with_open_bin p In_channel.input_all
 let lib = Sys.argv.(1)
 let answer name src = March_inproc.Inproc.call ~lib ~filename:name src
@@ -8,6 +8,7 @@ type r = Tree of March_ast.Ast.module_ | Diag of March_errors.Errors.diagnostic
 
 let decode s =
   let i = String.index s '\n' in
+  if String.sub s 0 i = "bytes" then Tree (March_wire.Ast_bytes.read_module s (i + 1)) else
   let body = String.sub s (i + 1) (String.index_from s (i + 1) '\n' - i - 1) in
   match String.sub s 0 i with
   | "ok" -> Tree (March_wire.Ast_wire.read_module body)
