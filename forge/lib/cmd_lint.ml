@@ -6,12 +6,7 @@ module Lint = March_lint.Lint
 (* Config loading (.march-lint.toml)                                  *)
 (* ------------------------------------------------------------------ *)
 
-let parse_rule_severity = function
-  | "error"   -> Some Lint.RSError
-  | "warning" -> Some Lint.RSWarning
-  | "hint"    -> Some Lint.RSHint
-  | "off"     -> Some Lint.RSOff
-  | _         -> None
+let parse_rule_severity = Lint.rule_severity_of_string
 
 (** Load .march-lint.toml from [path], merging with defaults.
     Unknown severity strings are silently ignored. *)
@@ -78,10 +73,7 @@ let collect_march_files dir =
 (* Output formatting                                                   *)
 (* ------------------------------------------------------------------ *)
 
-let severity_label = function
-  | Lint.Error   -> "error"
-  | Lint.Warning -> "warning"
-  | Lint.Hint    -> "hint"
+let severity_label = Lint.severity_name
 
 (** Format one diagnostic as a human-readable line. *)
 let format_diag (d : Lint.diagnostic) =
@@ -97,7 +89,7 @@ let format_diag (d : Lint.diagnostic) =
 (* Main run function                                                   *)
 (* ------------------------------------------------------------------ *)
 
-let run ?(strict = false) ?(all = false) () =
+let run_here ~strict ~all () =
   match Project.load () with
   | Error msg -> Error msg
   | Ok proj ->
@@ -181,3 +173,15 @@ let run ?(strict = false) ?(all = false) () =
       then Error "lint found errors"
       else Ok ()
     end
+
+(* The March program does it when there is one (forge/march/cmd_lint.march).
+   The rules are the compiler's, `march lint`; the program writes `old` as its
+   error for a toolchain that has no such command. *)
+let old = "old"
+
+let run ?(strict = false) ?(all = false) () =
+  let flag on name = if on then [ name ] else [] in
+  match March_program.run_result ([ "lint" ] @ flag strict "--strict" @ flag all "--all") with
+  | Some (Error e) when e <> old -> Error e
+  | Some (Ok ()) -> Ok ()
+  | None | Some (Error _) -> run_here ~strict ~all ()

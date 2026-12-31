@@ -879,7 +879,8 @@ let test_walks_stop_at_symlink_cycles () =
     (List.map (fun r -> Filename.concat dir r) (within (fun () -> Resolver_cas_package.collect_files dir)))
     [ "foo.march" ];
   acyclic "Archive_store.walk_dirs" (within (fun () -> Archive_store.walk_dirs [] dir)) [ "sub_dir" ];
-  acyclic "Cmd_search.collect_dirs" (within (fun () -> Cmd_search.collect_dirs [] dir)) [ "sub_dir" ];
+  acyclic "Cmd_search.dep_source_dirs"
+    (within (fun () -> Cmd_search.dep_source_dirs ~root:dir [ ("d", Project.PathDep dir) ])) [ "sub_dir" ];
   Unix.mkdir (Filename.concat dir "src") 0o755;
   Unix.symlink ".." (Filename.concat dir "src/up");
   (* Walked from src/: `up` reaches the project root, which is not on that

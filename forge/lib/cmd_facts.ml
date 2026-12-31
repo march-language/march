@@ -10,6 +10,10 @@
                                               messages and actors nothing uses
     v}
 
+    The March program does all of it when there is one
+    (forge/march/project_facts.march). What is here collects the facts for
+    `forge impact` and `forge audit --paths`, and prints them without the program.
+
     The facts are [march facts] on the files [forge check] checks, with the
     project's library path, plus what only forge knows:
 
@@ -154,9 +158,17 @@ let collect ?(obligations = false) ?(grants = true) () : (string, string) result
             Error
               "march facts printed no schema line. The project's compiler may predate `march facts`."
 
-(** `forge facts`. *)
-let print ?(obligations = false) () : (unit, string) result =
-  Result.map print_string (collect ~obligations ())
+(* `forge facts ARGS` in the March program, which checks the dependencies and
+   collects the facts itself; [here] without the program. *)
+let through_program (args : string list) (here : unit -> (int, string) result) : (int, string) result =
+  match March_program.run_checked (March_program.Unchecked { quiet = false }) ("facts" :: args) with
+  | Some status -> Ok status
+  | None -> here ()
+
+(** `forge facts`. Returns the exit code. *)
+let print ?(obligations = false) () : (int, string) result =
+  through_program (if obligations then [ "--obligations" ] else []) (fun () ->
+      Result.map (fun text -> print_string text; 0) (collect ~obligations ()))
 
 (* Do these rules read [obligation]?  Its facts cost a z3 run, so they are
    collected on demand, and rules that read them without having them would find
@@ -198,25 +210,25 @@ let query ?(explain = false) ~(rules : string) ~(goal : string) () : (int, strin
   else
     (* Before the project is left for the temporary file's directory. *)
     let rules = try Unix.realpath rules with _ -> rules in
-    with_facts_file ~obligations:(reads_obligations ~goal rules) (fun file ->
-        run_program ([ "facts-query" ] @ (if explain then [ "--explain" ] else []) @ [ file; rules; goal ]))
+    let explain = if explain then [ "--explain" ] else [] in
+    through_program (explain @ [ "--rules"; rules; "--"; goal ]) (fun () ->
+        with_facts_file ~obligations:(reads_obligations ~goal rules) (fun file ->
+            run_program ([ "facts-query" ] @ explain @ [ file; rules; goal ])))
 
 (** `forge facts --why-cap CAP`.  Returns the exit code. *)
 let why_cap ?(explain = false) ?(all = false) ?from ~(cap : string) () : (int, string) result =
   match Cmd_audit.why_capability ~flag:"--why-cap" cap with
   | Error e -> Error e
   | Ok asked ->
-    with_facts_file (fun file ->
-        run_program
-          ([ "facts-why" ]
-           @ (if explain then [ "--explain" ] else [])
-           @ (if all then [ "--all" ] else [])
-           @ (match from with Some f -> [ "--from"; f ] | None -> [])
-           @ [ file; asked ]))
+    let options =
+      (if explain then [ "--explain" ] else []) @ (if all then [ "--all" ] else [])
+      @ (match from with Some f -> [ "--from"; f ] | None -> []) in
+    through_program (options @ [ "--why-cap"; asked ]) (fun () ->
+        with_facts_file (fun file -> run_program ([ "facts-why" ] @ options @ [ file; asked ])))
 
 (** `forge facts --actors`.  Returns the exit code. *)
 let actors () : (int, string) result =
-  with_facts_file (fun file -> run_program [ "facts-actors"; file ])
+  through_program [ "--actors" ] (fun () -> with_facts_file (fun file -> run_program [ "facts-actors"; file ]))
 
 (** The project rules [forge check] runs, when the project has them. *)
 let rules_file (proj : Project.project) : string option =

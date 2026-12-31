@@ -5,6 +5,7 @@
     lib/refactor. *)
 
 module Refactor = March_refactor.Refactor
+module Refactor_cli = March_refactor.Refactor_cli
 
 let with_root f =
   match Project.load () with
@@ -26,37 +27,33 @@ let print_outcome ~dry_run (o : Refactor.outcome) =
       (if dry_run then "would be changed" else "changed")
       (if dry_run then " (dry run — nothing written)" else "")
 
-let rename ~old_name ~new_name ~kind ~pattern ~dry_run () =
-  with_root (fun root ->
-      let o =
-        if pattern then
-          Refactor.rename_pattern ~root ~regex:old_name ~replacement:new_name ~kind ~dry_run
-        else
-          Refactor.rename_symbol ~root ~old_name ~new_name ~kind ~dry_run
-      in
-      print_outcome ~dry_run o; Ok ())
+(* The March program does it when there is one (forge/march/cmd_refactor.march);
+   it ends with 3, having changed nothing, when the project's toolchain has no
+   `march refactor`. *)
+let go ~dry_run args request =
+  match March_program.run ([ "refactor" ] @ (if dry_run then [ "--dry-run" ] else []) @ args) with
+  | Some 0 -> Ok ()
+  | None | Some 3 ->
+    with_root (fun root ->
+        Result.map (print_outcome ~dry_run) (Refactor_cli.run ~root ~dry_run (request root)))
+  | Some status -> exit status
 
-let fix ~dry_run () =
-  with_root (fun root ->
-      let o = Refactor.fix_project ~root ~dry_run in
-      print_outcome ~dry_run o; Ok ())
+let rename ~old_name ~new_name ~kind ~pattern ~dry_run () =
+  go ~dry_run
+    ([ "rename"; old_name; new_name; "--kind"; kind ] @ if pattern then [ "--pattern" ] else [])
+    (fun _ -> Refactor_cli.Rename { old_name; new_name; kind; pattern })
+
+let fix ~dry_run () = go ~dry_run [ "fix" ] (fun _ -> Refactor_cli.Fix)
 
 let move ~decl ~dest ~dry_run () =
-  with_root (fun root ->
-      let dest = if Filename.is_relative dest then Filename.concat root dest else dest in
-      match Refactor.move_decl ~root ~decl_name:decl ~dest ~dry_run with
-      | Ok o -> print_outcome ~dry_run o; Ok ()
-      | Error e -> Error e)
+  go ~dry_run [ "move"; decl; dest ]
+    (fun root ->
+       Refactor_cli.Move { decl; dest = (if Filename.is_relative dest then Filename.concat root dest else dest) })
 
 let replace ~pat ~tmpl ~dry_run () =
-  with_root (fun root ->
-      match Refactor.replace_project ~root ~pat ~tmpl ~dry_run with
-      | Ok o -> print_outcome ~dry_run o; Ok ()
-      | Error e -> Error e)
+  go ~dry_run [ "replace"; pat; tmpl ] (fun _ -> Refactor_cli.Replace { pat; tmpl })
 
 let bundle ~fn_name ~record ~dry_run () =
-  with_root (fun root ->
-      let record_name = if record = "" then None else Some record in
-      match Refactor.bundle_fn ~root ~fn_name ?record_name ~dry_run () with
-      | Ok o -> print_outcome ~dry_run o; Ok ()
-      | Error e -> Error e)
+  go ~dry_run
+    ([ "bundle"; fn_name ] @ if record = "" then [] else [ "--record"; record ])
+    (fun _ -> Refactor_cli.Bundle { fn_name; record = (if record = "" then None else Some record) })

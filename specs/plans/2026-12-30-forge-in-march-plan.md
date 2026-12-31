@@ -75,6 +75,15 @@ no difference when it works. Recommendation: do phases 1 to 5, then decide.
 also makes `--help` and shell completions. Recommendation: keep it until the
 last phase. Moving it earlier changes help text for no gain.
 
+**D4. Who may read the stored API key?** `forge login` keeps the key in the macOS
+Keychain, in an entry whose access rule names the `forge` binary alone, so that
+any other program that asks for it makes macOS ask the user
+(`forge/lib/credential_store.ml`). `forge-march` is another program. To move
+`login`, `logout`, `publish` or `retire`, either it gets access too, which lets
+one more program read the key, or it asks `forge` for each request that needs
+the key. Recommendation: leave these four in OCaml. They are 576 lines, change
+rarely, and nobody sees a difference.
+
 ## 4. Phases
 
 A "round" is one pull request. Sizes are OCaml lines to port, without tests.
@@ -119,8 +128,8 @@ message from both.
 | 3d | `add` and the capability gate of `add` and `deps` | (**done**, `specs/progress/2026-12-30-forge-add-in-march.md`) |
 | 3d2 | `toolchain install`, `use`, `list --remote`, `upgrade` | (**done**, `specs/progress/2026-12-30-forge-toolchain-install-and-archives-in-march.md`). Installing one before a build came later, with the start of `build`. `install <project>` (`cmd_install.ml`) is not a command: nothing calls that module. |
 | 3e | the archive commands | (**done**, same note). Running a tool's task, `doc` and `notebook` followed (**done**, `specs/progress/2026-12-30-forge-tasks-doc-and-notebook-in-march.md`). |
-| 3f | `login`, `logout` | Hidden password input and the macOS Keychain. |
-| 3g | `publish`, `retire`, `audit --release` | `publish` compares public APIs, see D1. |
+| 3f | `login`, `logout` | See D4: not started. |
+| 3g | `publish`, `retire`, `audit --release` | They read the stored key, see D4. `publish` compares public APIs, see D1. |
 
 The registry client stays a separate program. It needs OpenSSL, and
 `forge-march` is shipped as one file that needs nothing installed.
@@ -134,10 +143,10 @@ program's environment. It goes to the client on stdin today. Test that.
 
 | Round | Commands | New compiler command |
 |---|---|---|
-| 4a | `lint` | run the rules over files, one finding per line (`specs/todos/2026-12-27-forge-lint-in-march.md`) |
-| 4b | `refactor` (`rename`, `move`, `replace`, `fix`, `bundle`) | return the edits; forge writes the files |
-| 4c | `search` | return the index, or answer the query |
-| 4d | `refine`, `ffi gen-c`, `ffi add-rust` | parse and splice for `refine`; D1 for `gen-c` |
+| 4a | `lint` (**done**, `specs/progress/2026-12-30-forge-lint-in-march.md`) | `march lint`: run the rules over files, one finding per line |
+| 4b | `refactor` (`rename`, `move`, `replace`, `fix`, `bundle`; **done**, `specs/progress/2026-12-30-forge-search-and-refactor-in-march.md`) | `march refactor`: change the files, one line for each |
+| 4c | `search` (**done**, same note) | `march search`: answer the query, over the directories forge names |
+| 4d | `refine` (**done**, `specs/progress/2026-12-30-forge-refine-in-march.md`), `ffi gen-c`, `ffi add-rust` | `march refine-edit`: write a proposal into a file; D1 for `gen-c` |
 
 The FFI build step (native sources and Rust crates) moved out of
 `cmd_build.ml` early (**done**, `specs/progress/2026-12-30-forge-ffi-step-in-march.md`),

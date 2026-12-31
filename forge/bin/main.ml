@@ -1428,7 +1428,7 @@ let facts_cmd =
     | None, None ->
       if goal <> None || from <> None || all || explain then
         fail "a goal, --from, --all and --explain need --rules or --why-cap"
-      else handle (Cmd_facts.print ~obligations ())
+      else finish (Cmd_facts.print ~obligations ())
     end
   in
   Cmd.v (Cmd.info "facts"
