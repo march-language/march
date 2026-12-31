@@ -1,0 +1,56 @@
+corpus	scenario	run	opt	status	total_ms	front_ms	tir_ms	back_ms	cpu_ms	post_opt_ms	driver	step	rc	start_ms	rss_kb	stamps	layer
+forgepm	edit_body	1	default	miss	23651	10673	6820	5605	27737	608	forge-build	compile	0	149	1214656	parse=1;desugar=1;resolve-imports=469;stdlib-load=599;infer=5367;refine=10474;div-overflow=10483;panic-surface=10484;typecheck=10673;lower=11973;dce-pre-mono=12095;mono=12329;fusion=12523;defun=12716;perceus=14214;drop=14412;escape=14502;opt=16885;alloc-contract=16909;unwind=16973;cas-hash=17493;hash-tables=17506;llvm-emit=20292;object-store(5/8)=20423;emit-skip(5/8)=20423;clang-units=22928;clang=23098	hit
+forgepm	edit_body	1		ok	15802				15739		forge-build	check	0	209	842064		hit
+forgepm	edit_body	1	default	ok	23857						forge-build	total	0	0			
+forgepm	edit_sig	1	default	miss	23703	10269	6244	6463	30868	477	forge-build	compile	0	203	1245472	parse=0;desugar=1;resolve-imports=507;stdlib-load=652;infer=4960;refine=10084;div-overflow=10094;panic-surface=10095;typecheck=10269;lower=11522;dce-pre-mono=11645;mono=11856;fusion=12035;defun=12181;perceus=13717;drop=13922;escape=14030;opt=16036;alloc-contract=16051;unwind=16095;cas-hash=16513;hash-tables=16521;llvm-emit=20566;object-store(5/8)=20654;emit-skip(0/8)=20654;clang-units=22761;clang=22976	hit
+forgepm	edit_sig	1		ok	19990				19810		forge-build	check	0	252	841624		hit
+forgepm	edit_sig	1	default	ok	23974						forge-build	total	0	0			
+forgepm	edit_type	1	default	miss	27903	11162	8413	7710	40944	631	forge-build	compile	0	144	1243304	parse=1;desugar=1;resolve-imports=661;stdlib-load=828;infer=4796;refine=10905;div-overflow=10917;panic-surface=10918;typecheck=11162;lower=12938;dce-pre-mono=13108;mono=13398;fusion=13655;defun=13872;perceus=15748;drop=16053;escape=16204;opt=18944;alloc-contract=18966;unwind=19025;cas-hash=19575;hash-tables=19588;llvm-emit=23566;object-store(0/8)=23617;emit-skip(0/8)=23617;clang-units=27121;clang=27285	hit
+forgepm	edit_type	1		ok	17622				17580		forge-build	check	0	222	844760		hit
+forgepm	edit_type	1	default	ok	28108						forge-build	total	0	0			
+forgepm	noop	1	default	src-hit	206				205		forge-build	compile	0	146	202476		
+forgepm	noop	1	default	ok	409						forge-build	total	0	0			
+forgepm	edit_body	2	default	miss	23780	12295	6779	4163	27601	471	forge-build	compile	0	134	1214832	parse=1;desugar=1;resolve-imports=468;stdlib-load=596;infer=5007;refine=12030;div-overflow=12043;panic-surface=12044;typecheck=12295;lower=13957;dce-pre-mono=14086;mono=14353;fusion=14578;defun=14724;perceus=16308;drop=16520;escape=16614;opt=18603;alloc-contract=18618;unwind=18660;cas-hash=19074;hash-tables=19082;llvm-emit=21220;object-store(5/8)=21363;emit-skip(5/8)=21363;clang-units=23068;clang=23237	hit
+forgepm	edit_body	2		ok	17165				17157		forge-build	check	0	189	841744		hit
+forgepm	edit_body	2	default	ok	23966						forge-build	total	0	0			
+forgepm	edit_sig	2	default	miss	20188	10032	5732	3881	23976	451	forge-build	compile	0	157	1215076	parse=1;desugar=1;resolve-imports=454;stdlib-load=577;infer=4207;refine=9861;div-overflow=9870;panic-surface=9870;typecheck=10032;lower=11235;dce-pre-mono=11351;mono=11551;fusion=11716;defun=11848;perceus=13213;drop=13402;escape=13486;opt=15313;alloc-contract=15328;unwind=15366;cas-hash=15764;hash-tables=15774;llvm-emit=17835;object-store(5/8)=17951;emit-skip(5/8)=17951;clang-units=19489;clang=19645	hit
+forgepm	edit_sig	2		ok	15082				15025		forge-build	check	0	189	841292		hit
+forgepm	edit_sig	2	default	ok	20403						forge-build	total	0	0			
+forgepm	edit_type	2	default	miss	22524	9029	5992	6909	34053	462	forge-build	compile	0	138	1243708	parse=1;desugar=1;resolve-imports=503;stdlib-load=623;infer=4190;refine=8851;div-overflow=8859;panic-surface=8860;typecheck=9029;lower=10280;dce-pre-mono=10404;mono=10621;fusion=10805;defun=10949;perceus=12347;drop=12543;escape=12632;opt=14559;alloc-contract=14573;unwind=14614;cas-hash=15021;hash-tables=15030;llvm-emit=18449;object-store(0/8)=18499;emit-skip(0/8)=18499;clang-units=21764;clang=21930	hit
+forgepm	edit_type	2		ok	15596				15572		forge-build	check	0	181	841776		hit
+forgepm	edit_type	2	default	ok	22718						forge-build	total	0	0			
+forgepm	noop	2	default	src-hit	206				205		forge-build	compile	0	139	202216		
+forgepm	noop	2	default	ok	406						forge-build	total	0	0			
+forgepm	edit_body	3	default	miss	21296	9651	6175	4963	25278	444	forge-build	compile	0	153	1215968	parse=1;desugar=1;resolve-imports=482;stdlib-load=609;infer=4375;refine=9460;div-overflow=9470;panic-surface=9471;typecheck=9651;lower=10903;dce-pre-mono=11065;mono=11317;fusion=11487;defun=11628;perceus=13194;drop=13389;escape=13482;opt=15382;alloc-contract=15397;unwind=15432;cas-hash=15826;hash-tables=15834;llvm-emit=18146;object-store(5/8)=18264;emit-skip(5/8)=18264;clang-units=20615;clang=20789	hit
+forgepm	edit_body	3		ok	16490				16467		forge-build	check	0	221	841980		hit
+forgepm	edit_body	3	default	ok	21508						forge-build	total	0	0			
+forgepm	edit_sig	3	default	miss	19929	9460	5951	3997	23745	456	forge-build	compile	0	134	1215008	parse=0;desugar=1;resolve-imports=448;stdlib-load=572;infer=4353;refine=9282;div-overflow=9291;panic-surface=9291;typecheck=9460;lower=10705;dce-pre-mono=10823;mono=11025;fusion=11192;defun=11329;perceus=12777;drop=12980;escape=13071;opt=14955;alloc-contract=14969;unwind=15011;cas-hash=15411;hash-tables=15420;llvm-emit=17483;object-store(5/8)=17644;emit-skip(5/8)=17644;clang-units=19250;clang=19408	hit
+forgepm	edit_sig	3		ok	15686				15647		forge-build	check	0	172	841376		hit
+forgepm	edit_sig	3	default	ok	20118						forge-build	total	0	0			
+forgepm	edit_type	3	default	miss	22569	9103	6003	6858	34762	470	forge-build	compile	0	144	1259664	parse=1;desugar=1;resolve-imports=446;stdlib-load=571;infer=4229;refine=8928;div-overflow=8936;panic-surface=8937;typecheck=9103;lower=10326;dce-pre-mono=10449;mono=10648;fusion=10820;defun=10960;perceus=12409;drop=12601;escape=12689;opt=14636;alloc-contract=14651;unwind=14695;cas-hash=15106;hash-tables=15115;llvm-emit=18341;object-store(0/8)=18393;emit-skip(0/8)=18393;clang-units=21774;clang=21964	hit
+forgepm	edit_type	3		ok	15461				15375		forge-build	check	0	188	841716		hit
+forgepm	edit_type	3	default	ok	22763						forge-build	total	0	0			
+forgepm	noop	3	default	src-hit	207				205		forge-build	compile	0	146	202200		
+forgepm	noop	3	default	ok	404						forge-build	total	0	0			
+forgepm	edit_body	4	default	miss	26414	12299	8440	5165	31368	636	forge-build	compile	0	137	1214792	parse=0;desugar=1;resolve-imports=528;stdlib-load=743;infer=5134;refine=12042;div-overflow=12055;panic-surface=12055;typecheck=12299;lower=14039;dce-pre-mono=14205;mono=14502;fusion=14764;defun=14966;perceus=17067;drop=17366;escape=17507;opt=20103;alloc-contract=20124;unwind=20181;cas-hash=20739;hash-tables=20750;llvm-emit=23394;object-store(5/8)=23543;emit-skip(5/8)=23543;clang-units=25712;clang=25904	hit
+forgepm	edit_body	4		ok	21301				21281		forge-build	check	0	180	841908		hit
+forgepm	edit_body	4	default	ok	26613						forge-build	total	0	0			
+forgepm	edit_sig	4	default	miss	24318	13226	6049	4473	28514	456	forge-build	compile	0	172	1215228	parse=1;desugar=1;resolve-imports=694;stdlib-load=870;infer=6264;refine=13054;div-overflow=13062;panic-surface=13063;typecheck=13226;lower=14488;dce-pre-mono=14607;mono=14813;fusion=14987;defun=15124;perceus=16550;drop=16821;escape=16920;opt=18819;alloc-contract=18834;unwind=18874;cas-hash=19275;hash-tables=19283;llvm-emit=21525;object-store(5/8)=21650;emit-skip(5/8)=21650;clang-units=23540;clang=23748	hit
+forgepm	edit_sig	4		ok	18722				18690		forge-build	check	0	232	841440		hit
+forgepm	edit_sig	4	default	ok	24551						forge-build	total	0	0			
+forgepm	edit_type	4	default	miss	22720	9531	5938	6700	34378	443	forge-build	compile	0	156	1243564	parse=1;desugar=1;resolve-imports=451;stdlib-load=574;infer=4230;refine=9283;div-overflow=9294;panic-surface=9295;typecheck=9531;lower=10838;dce-pre-mono=10955;mono=11153;fusion=11320;defun=11454;perceus=12876;drop=13067;escape=13158;opt=15026;alloc-contract=15040;unwind=15069;cas-hash=15469;hash-tables=15477;llvm-emit=18791;object-store(0/8)=18840;emit-skip(0/8)=18840;clang-units=21967;clang=22169	hit
+forgepm	edit_type	4		ok	15860				15789		forge-build	check	0	196	841924		hit
+forgepm	edit_type	4	default	ok	22926						forge-build	total	0	0			
+forgepm	noop	4	default	src-hit	224				223		forge-build	compile	0	132	202192		
+forgepm	noop	4	default	ok	400						forge-build	total	0	0			
+forgepm	edit_body	5	default	miss	19453	9058	5841	4052	23304	446	forge-build	compile	0	135	1214848	parse=1;desugar=1;resolve-imports=455;stdlib-load=577;infer=4201;refine=8888;div-overflow=8896;panic-surface=8897;typecheck=9058;lower=10289;dce-pre-mono=10407;mono=10611;fusion=10782;defun=10919;perceus=12299;drop=12488;escape=12576;opt=14453;alloc-contract=14466;unwind=14500;cas-hash=14899;hash-tables=14907;llvm-emit=17038;object-store(5/8)=17153;emit-skip(5/8)=17153;clang-units=18750;clang=18951	hit
+forgepm	edit_body	5		ok	15677				15655		forge-build	check	0	192	841872		hit
+forgepm	edit_body	5	default	ok	19638						forge-build	total	0	0			
+forgepm	edit_sig	5	default	miss	20141	9095	6101	4470	24475	457	forge-build	compile	0	133	1215068	parse=1;desugar=1;resolve-imports=468;stdlib-load=596;infer=4210;refine=8917;div-overflow=8926;panic-surface=8927;typecheck=9095;lower=10323;dce-pre-mono=10439;mono=10640;fusion=10812;defun=10951;perceus=12380;drop=12571;escape=12663;opt=14739;alloc-contract=14753;unwind=14790;cas-hash=15196;hash-tables=15204;llvm-emit=17432;object-store(5/8)=17553;emit-skip(5/8)=17553;clang-units=19497;clang=19666	hit
+forgepm	edit_sig	5		ok	15339				15304		forge-build	check	0	186	841404		hit
+forgepm	edit_sig	5	default	ok	20323						forge-build	total	0	0			
+forgepm	edit_type	5	default	miss	24971	9886	7245	7251	37907	482	forge-build	compile	0	133	1243564	parse=1;desugar=1;resolve-imports=690;stdlib-load=870;infer=4837;refine=9709;div-overflow=9717;panic-surface=9718;typecheck=9886;lower=11123;dce-pre-mono=11240;mono=11440;fusion=11607;defun=11744;perceus=13728;drop=14021;escape=14156;opt=16649;alloc-contract=16665;unwind=16708;cas-hash=17131;hash-tables=17139;llvm-emit=20344;object-store(0/8)=20397;emit-skip(0/8)=20397;clang-units=24214;clang=24382	hit
+forgepm	edit_type	5		ok	15289				15264		forge-build	check	0	180	841888		hit
+forgepm	edit_type	5	default	ok	25151						forge-build	total	0	0			
+forgepm	noop	5	default	src-hit	220				218		forge-build	compile	0	143	202064		
+forgepm	noop	5	default	ok	420						forge-build	total	0	0			

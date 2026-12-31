@@ -989,10 +989,17 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
+  compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
+  waits for them before the link; `march check` runs them beside its capability check. What they
+  print, the exit status and the binary are the same. On forgepm (4 cores) `forge build` after a
+  one-line edit took 20.7 s instead of 25.2 s, with 1.4 times the peak memory.
+  `MARCH_PROOF_OVERLAP=0` turns it off.
 - **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
   whole record every time. `@[no_alloc]` now accepts such an update.
 - **A `match` on string literals is faster.** Compiled code switches on the length and compares the
-  bytes inline, where it called the runtime once per arm.- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
+  bytes inline, where it called the runtime once per arm.
+- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
 - **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a
