@@ -4831,7 +4831,6 @@ let watch_session c ~env args changes =
   let forge = resolve "MARCH_TEST_FORGE_BIN" in
   let p = Filename.concat c "p" in
   let log = Filename.concat c "watch.txt" in
-  let forge = resolve "MARCH_TEST_FORGE_BIN" in
   let fd = Unix.openfile log [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
   let pid =
     match Unix.fork () with
