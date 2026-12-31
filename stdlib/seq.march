@@ -456,19 +456,14 @@ mod Seq do
       []
   """
   fn from_string_lines(s) do
-    let lines = string_split(s, "\n")
-    fn strip_trailing_empty(xs) do
+    -- The last line is first in the reversed list, so this takes no stack.
+    fn without_empty(xs) do
       match xs do
-      Nil -> Nil
-      Cons(h, t) -> do
-        match strip_trailing_empty(t) do
-        Nil -> if h == "" do Nil else Cons(h, Nil) end
-        rest -> Cons(h, rest)
-        end
-      end
+      Cons("", t) -> without_empty(t)
+      _ -> xs
       end
     end
-    from_list(strip_trailing_empty(lines))
+    from_list(rev(without_empty(rev(string_split(s, "\n")))))
   end
 
   doc """

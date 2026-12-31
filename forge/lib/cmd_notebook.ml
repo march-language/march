@@ -38,7 +38,8 @@ let find_march () =
 
 (** Return (task_file, lib_paths) for the scroll.serve archive task, or None. *)
 let find_scroll_task () =
-  Archive_store.find_task "scroll.serve"
+  Option.map (fun t -> Archive_store.(t.task_file, t.lib_paths))
+    (Archive_store.find_task "scroll.serve")
 
 (* ------------------------------------------------------------------ *)
 (* Write embedded March source to a temp file                          *)
