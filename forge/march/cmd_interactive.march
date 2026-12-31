@@ -37,7 +37,7 @@ mod ForgeCmdInteractive do
             match loaded do
               Err(e) -> Err(e)
               Ok(proj) ->
-                let? prepared = ForgeFfi.prepare(world, cwd, printed, ForgeBuildPaths.build_scope(false, proj), proj)
+                let? prepared = ForgeFfi.prepare(world, cwd, printed, None, ForgeBuildPaths.build_scope(false, proj), proj)
                 let printed2 = Tuple.first(prepared)
                 match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
                   (granted, loads) ->
