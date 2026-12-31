@@ -245,6 +245,7 @@ scripts/determinism-oracle.sh [--corpus small|all] [--split UNITS] [--self-test]
 scripts/units-oracle.sh [--units "2 4 module provenance auto"] [--corpus bench|native|all] [--stability]  # MARCH_UNITS split vs MARCH_UNITS=1: same exit status and stdout (`auto`: the dev default, unset); --stability: provenance units keep their functions after an edit
 scripts/units-emit-oracle.sh [--units "4 module"] [--emit-jobs N]  # MARCH_UNITS units emitted in parallel vs serially: every unit file byte-identical
 scripts/backend-oracle.sh baseline|check <dir> [--corpus bench|native|all] [--modes "dev units ..."]  # two compilers: same clang command lines (MARCH_ECHO_CC), cache behaviour and program output, per build mode
+scripts/proof-overlap-oracle.sh [--corpus errors|native|refine|all] [--only REGEX]  # one compiler, proofs first vs beside code generation: same text, exit status and IR
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;
@@ -379,6 +380,14 @@ in `lib/typecheck/` must be classified in `test/test_typecheck_layer.ml` (layer 
 or neither), or the `typecheck-layer` group of the `compiler` suite fails.
 `rm -rf ~/.march/cas/tclayers-v1/` or `forge clean --cas` empties the store.
 
+**Proofs beside code generation.** On 4 or more CPUs a `--compile` forks after inference: the child
+proves and prints the front end's diagnostics, the parent lowers and emits, and they join before the
+link (`bin/proof_overlap.ml`, `specs/features/proof-overlap.md`; `march check` does the same with its
+capability check). `MARCH_PROOF_OVERLAP=0` turns it off; `--timings` proves first unless it is `1`.
+**When you write a file a user or a later build can see, or read a proof result after inference, in
+`compile` or `Stage_backend`:** call `Proof_overlap.join ()` before the write, or add the reader's
+switch to `refine_skip_stdlib_bodies`. The parent's tables of proof results are empty.
+
 **Example (test_conduit_app):**
 ```bash
 cd /Users/80197052/code/march && \
@@ -422,6 +431,7 @@ forge audit --narrow                      # the least authority each dependency 
 
 ```
 bin/main.ml                 compiler entry point (parse→desugar→typecheck→eval)
+bin/proof_overlap.ml        the proofs in a forked child beside lowering and emission: held output, join, cancel
 bin/stage_backend.ml        the back-end stage of `compile`: LLVM emission, the clang commands, the link
 lib/ast/ast.ml              AST types (span, expr, pattern, decl, …)
 lib/lexer/lexer.mll         ocamllex lexer
@@ -467,7 +477,7 @@ stdlib/                     150 March stdlib modules (list, map, enum, sort, cry
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march),
-                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `format`, `compile`, `toolchain list|which|pin|uninstall`, `audit` (audit.march; it asks `march caps --declared` and `--grant-diff`, lib/caps/declared_caps.ml, and is held equal by test_audit_march.ml), and `check`, `build`, `test`, `interactive`, `bench` and the interpreted `run` (each after a first part that stays in OCaml: the dependency preflight, the toolchain install, the FFI build) as a program (forge.march, built to forge/bin/forge-march,
+                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `format`, `compile`, `toolchain`, `upgrade`, the archive commands (`install`, `uninstall`, `archives`, `update`, `verify`), `fix`, `query`, `outdated`, `deps`, `add`, `audit` (audit.march; it asks `march caps --declared` and `--grant-diff`, lib/caps/declared_caps.ml, and is held equal by test_audit_march.ml), and `check`, `build`, `test`, `interactive`, `bench` and the interpreted `run` (each after a first part that stays in OCaml: the toolchain install, the preprocessors, the topology check) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
                              OCaml module by forge/test/test_forge_march.ml. `forge audit --narrow` (narrow.march over `march caps --reach`; test_audit_narrow.ml) `forge audit --paths` (paths.march over `forge facts`; test_audit_paths.ml) `forge impact` (impact.march over `march facts --api --diagnostics`: lib/driver/api_facts.ml; test_impact.ml), the report of `forge outdated` (outdated.march; test_outdated.ml) and `forge audit --why` are answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`

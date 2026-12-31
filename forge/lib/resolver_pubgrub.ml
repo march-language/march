@@ -349,7 +349,9 @@ let solve registry ~root_deps ~overrides =
          match assignment with
          | Decided v -> (pkg, v) :: acc
          | Derived _ -> acc  (* undecided — should not happen if solver ran fully *)
-       ) state.assignments [] in
+       ) state.assignments []
+       (* By name: the table's own order would reach forge.lock. *)
+       |> List.sort (fun (a, _) (b, _) -> String.compare a b) in
      Ok solution
    with
    | Failed err -> Error err

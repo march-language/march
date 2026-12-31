@@ -1,0 +1,441 @@
+-- ForgeCmdOutdated: `forge outdated`: which packages from the registry have a
+-- newer release, and what the newer one would ask for.
+--
+-- A port of forge/lib/cmd_outdated.ml (see forge/march/README.md).  forge
+-- refuses offline mode and compiles the registry client before it starts this.
+mod ForgeCmdOutdated do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  type FoStatus = FoUpToDate | FoOutdated(String) | FoNotVersioned | FoUnknown(String)
+
+  -- FoRow(name, the version there is now, status, the line about capabilities)
+  type FoRow = FoRow(String, String, FoStatus, Option(String))
+
+  -- FoOld: the toolchain cannot say what a package declares, and nothing was
+  -- printed.
+  type FoOutcome = FoDone | FoOld
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn newer(a : String, b : String) : Bool do
+    match (ForgeVersion.parse(a), ForgeVersion.parse(b)) do
+      (Ok(x), Ok(y)) -> ForgeVersion.order(x, y) > 0
+      _ -> false
+    end
+  end
+
+  pfn is_version(s : String) : Bool do
+    match ForgeVersion.parse(s) do
+      Ok(_) -> true
+      Err(_) -> false
+    end
+  end
+
+  pfn is_pre(s : String) : Bool do
+    match ForgeVersion.parse(s) do
+      Ok(v) -> !is_nil(v.pre)
+      Err(_) -> false
+    end
+  end
+
+  doc """
+  The newest of these versions that is not retired and reads as a version.  A
+  pre-release only when `pre` is set or there is nothing else: no ordinary
+  requirement selects one.
+  """
+  fn pick_latest(pre : Bool, versions : List(ForgeRegistry.FrVersion)) : Option(String) do
+    let live = List.map(List.filter(versions, fn v -> !v.retired && is_version(v.version)), fn v -> v.version)
+    let stable = List.filter(live, fn v -> !is_pre(v))
+    let names = if pre || is_nil(stable) do live else stable end
+    List.fold_left(names, None, fn (best, v) ->
+      match best do
+        None -> Some(v)
+        Some(b) -> if newer(v, b) do Some(v) else best end
+      end)
+  end
+
+  pfn classify(current : String, versions : List(ForgeRegistry.FrVersion)) : FoStatus do
+    match pick_latest(is_pre(current), versions) do
+      None -> FoUnknown("no comparable versions in registry metadata")
+      Some(latest) -> if newer(latest, current) do FoOutdated(latest) else FoUpToDate end
+    end
+  end
+
+  -- ── What the newer release asks for ───────────────────────────────────
+
+  -- What the whole command works with.
+  type FoCtx = { audit : ForgeAudit.FuCtx, client : ForgeRegistry.FrClient, dir : String, inferred : Bool, proj : ForgeProject.FpProject,
+                 baseline : List((String, List(String))) }
+
+  -- FoTree(package, version, where that release is unpacked or why it is not)
+  type FoTree = FoTree(String, String, Result(String, String))
+
+  -- What has been done so far: warnings printed, the registry's answers and
+  -- the releases unpacked, so that nothing is asked for twice.
+  type FoState = { printed : List(String), found : List((String, List(ForgeRegistry.FrVersion))), trees : List(FoTree) }
+
+  pfn assoc(pairs : List((String, List(String))), key : String) : Option(List(String)) do
+    match pairs do
+      Nil -> None
+      Cons((k, v), rest) -> if k == key do Some(v) else assoc(rest, key) end
+    end
+  end
+
+  -- The reviewed set of `name` in forge.caps.lock, or else what the installed
+  -- copy has.
+  pfn current_caps(ctx : FoCtx, printed : List(String), name : String) : (Option(List(String)), List(String)) do
+    match assoc(ctx.baseline, name) do
+      Some(caps) -> (Some(caps), printed)
+      None ->
+        let audit = ctx.audit
+        match ForgeAudit.collect({ audit with wanted: Some([name]) }, ctx.inferred, ctx.proj, printed) do
+          (Ok(Some(c)), printed2) ->
+            match c.found do
+              Cons(d, Nil) -> if d.dc_installed do (Some(d.dc_caps), printed2) else (None, printed2) end
+              _ -> (None, printed2)
+            end
+          (_, printed2) -> (None, printed2)
+        end
+    end
+  end
+
+  pfn first_line(text : String) : String do
+    match ForgeText.split_on(ForgeToml.trim(text), 10) do
+      Cons(l, _) -> l
+      Nil -> ""
+    end
+  end
+
+  pfn caps_of_tree(ctx : FoCtx, printed : List(String), tree : String) : (Result(List(String), String), List(String)) do
+    if ctx.inferred do ForgeAudit.inferred_caps_of_tree(ctx.audit, printed, tree)
+    else
+      match ForgeAudit.declared_of(ctx.audit.prefix, [tree]) do
+        Some(Cons(caps, _)) -> (Ok(caps), printed)
+        _ -> (Err("the March toolchain could not read its `needs` declarations"), printed)
+      end
+    end
+  end
+
+  -- The release, downloaded if need be and extracted beside our other files.
+  pfn unpack(ctx : FoCtx, name : String, version : String, versions : List(ForgeRegistry.FrVersion)) : Result(String, String) do
+    match List.filter(versions, fn v -> v.version == version) do
+      Nil -> Err("release not in registry metadata")
+      Cons(v, _) ->
+        let? tarball = ForgeRegistry.archive(ctx.audit.world, ctx.client, ctx.dir, ForgeRegistry.FrRelease(name, version, v.checksum))
+        let tree = join(ctx.dir, name ++ "-" ++ version)
+        if ForgeArchives.extract(tarball, tree) do Ok(tree) else Err("could not extract the release tarball") end
+    end
+  end
+
+  pfn tree_of(trees : List(FoTree), name : String, version : String) : Option(Result(String, String)) do
+    match trees do
+      Nil -> None
+      Cons(FoTree(n, v, r), rest) -> if n == name && v == version do Some(r) else tree_of(rest, name, version) end
+    end
+  end
+
+  -- `unpack`, once for each release.
+  pfn release_tree(ctx : FoCtx, st : FoState, name : String, version : String, versions : List(ForgeRegistry.FrVersion)) : (Result(String, String), FoState) do
+    match tree_of(st.trees, name, version) do
+      Some(r) -> (r, st)
+      None ->
+        let r = unpack(ctx, name, version, versions)
+        (r, { st with trees: Cons(FoTree(name, version, r), st.trees) })
+    end
+  end
+
+  pfn gained(before : List(String), after : List(String)) : String do
+    match List.filter(after, fn c -> !List.any(before, fn b -> b == c)) do
+      Nil -> "caps: no new capabilities"
+      more ->
+        "caps: asks for NEW capabilities: " ++ string_join(more, ", ")
+        ++ " -- `forge audit` will fail after this upgrade until it is reviewed and recorded"
+    end
+  end
+
+  pfn caps_line(ctx : FoCtx, st : FoState, name : String, latest : String, versions : List(ForgeRegistry.FrVersion)) : (String, FoState) do
+    match current_caps(ctx, st.printed, name) do
+      (None, printed) -> ("caps: not compared (current set unknown; run `forge audit`)", { st with printed: printed })
+      (Some(before), printed) ->
+        match release_tree(ctx, { st with printed: printed }, name, latest, versions) do
+          (Err(e), st2) -> ("caps: unknown (" ++ e ++ ")", st2)
+          (Ok(tree), st2) ->
+            match caps_of_tree(ctx, st2.printed, tree) do
+              (Err(e), printed2) -> ("caps: unknown (" ++ first_line(e) ++ ")", { st2 with printed: printed2 })
+              (Ok(after), printed2) -> (gained(before, after), { st2 with printed: printed2 })
+            end
+        end
+    end
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────
+
+  pfn short_commit(e : ForgeLockfile.FkEntry) : String do
+    match e.commit do
+      Some(c) -> if len(c) >= 7 do string_slice(c, 0, 7) else c end
+      None -> "-"
+    end
+  end
+
+  -- The registry's answer about `name`; one with versions in it is kept.
+  pfn versions_of(ctx : FoCtx, st : FoState, name : String) : (Result(List(ForgeRegistry.FrVersion), String), FoState) do
+    match ForgeRegistry.versions_of(ctx.client, ctx.dir, st.found, name) do
+      Err(why) -> (Err(why), st)
+      Ok(Nil) -> (Ok(Nil), st)
+      Ok(vs) -> (Ok(vs), { st with found: Cons((name, vs), st.found) })
+    end
+  end
+
+  pfn row(ctx : FoCtx, st : FoState, e : ForgeLockfile.FkEntry) : (FoRow, FoState) do
+    match e.version do
+      None -> (FoRow(e.name, short_commit(e), FoNotVersioned, None), st)
+      Some(current) ->
+        match versions_of(ctx, st, e.name) do
+          (Err(why), st2) -> (FoRow(e.name, current, FoUnknown(why), None), st2)
+          (Ok(versions), st2) ->
+            match classify(current, versions) do
+              FoOutdated(latest) ->
+                match caps_line(ctx, st2, e.name, latest, versions) do
+                  (line, st3) -> (FoRow(e.name, current, FoOutdated(latest), Some(line)), st3)
+                end
+              status -> (FoRow(e.name, current, status, None), st2)
+            end
+        end
+    end
+  end
+
+  pfn rows(ctx : FoCtx, st : FoState, entries : List(ForgeLockfile.FkEntry), acc : List(FoRow)) : (List(FoRow), FoState) do
+    match entries do
+      Nil -> (List.reverse(acc), st)
+      Cons(e, rest) ->
+        match row(ctx, st, e) do
+          (r, st2) -> rows(ctx, st2, rest, Cons(r, acc))
+        end
+    end
+  end
+
+  pfn spaces(n : Int, acc : String) : String do if n <= 0 do acc else spaces(n - 1, acc ++ " ") end end
+
+  pfn pad(s : String, width : Int) : String do s ++ spaces(width - len(s), "") end
+
+  pfn widest(xs : List(String), least : Int) : Int do
+    List.fold_left(xs, least, fn (m, s) -> if len(s) > m do len(s) else m end)
+  end
+
+  pfn status_text(st : FoStatus) : String do
+    match st do
+      FoUpToDate -> "up to date"
+      FoOutdated(v) -> "OUTDATED -> " ++ v
+      FoNotVersioned -> "git/path (not version-tracked)"
+      FoUnknown(why) -> "unknown (" ++ why ++ ")"
+    end
+  end
+
+  pfn row_name(r : FoRow) : String do
+    match r do
+      FoRow(name, _, _, _) -> name
+    end
+  end
+
+  pfn row_current(r : FoRow) : String do
+    match r do
+      FoRow(_, current, _, _) -> current
+    end
+  end
+
+  doc "The table: a line for each entry of forge.lock, and what a newer release would newly ask for under it."
+  fn table_lines(table : List(FoRow)) : List(String) do
+    let name_w = widest(List.map(table, fn r -> row_name(r)), 4)
+    let cur_w = widest(List.map(table, fn r -> row_current(r)), 7)
+    let lines = List.flat_map(table, fn r ->
+      match r do
+        FoRow(name, current, st, caps) ->
+          let line = pad(name, name_w) ++ "  " ++ pad(current, cur_w) ++ "  " ++ status_text(st)
+          match caps do
+            None -> [line]
+            Some(c) -> [line, spaces(name_w + cur_w + 2, "") ++ "  " ++ c]
+          end
+      end)
+    Cons(pad("NAME", name_w) ++ "  " ++ pad("CURRENT", cur_w) ++ "  STATUS", lines)
+  end
+
+  -- ── What the report under the table needs ─────────────────────────────
+
+  pfn status_of(table : List(FoRow), name : String) : Option(FoStatus) do
+    match table do
+      Nil -> None
+      Cons(FoRow(n, _, st, _), rest) -> if n == name do Some(st) else status_of(rest, name) end
+    end
+  end
+
+  pfn outdated(table : List(FoRow), name : String) : Bool do
+    match status_of(table, name) do
+      Some(FoOutdated(_)) -> true
+      _ -> false
+    end
+  end
+
+  -- Does the installed `name` depend on an outdated package?
+  pfn asks_for_outdated(ctx : FoCtx, st : FoState, table : List(FoRow), name : String) : (Bool, FoState) do
+    match ForgeProject.cache_dir(ctx.audit.world, ctx.audit.coords, true, name) do
+      None -> (false, st)
+      Some(dir) ->
+        match ForgeProject.load_from_dir(dir) do
+          (path, ws, loaded) ->
+            let st2 = { st with printed: ForgeWarn.fresh(ctx.audit.world, st.printed, path, ws) }
+            match loaded do
+              Ok(p) -> (List.any(p.deps, fn d -> outdated(table, Tuple.first(d))), st2)
+              Err(_) -> (false, st2)
+            end
+        end
+    end
+  end
+
+  pfn released(ctx : FoCtx, st : FoState, name : String) : (List(ForgeRegistry.FrVersion), FoState) do
+    match versions_of(ctx, st, name) do
+      (Ok(vs), st2) -> (vs, st2)
+      (Err(_), st2) -> (Nil, st2)
+    end
+  end
+
+  -- What the registry said about one entry.  Its newest release is unpacked
+  -- when the package itself asks for an outdated one: no other can matter.
+  pfn facts_of(ctx : FoCtx, st : FoState, table : List(FoRow), name : String, version : String, f : ForgeOutdated.FoFacts) : (ForgeOutdated.FoFacts, FoState) do
+    let f1 = { f with locked: List.append(f.locked, [(name, version)]) }
+    match status_of(table, name) do
+      None -> (f1, st)
+      Some(FoUnknown(_)) -> ({ f1 with unknown: List.append(f1.unknown, [name]) }, st)
+      Some(status) ->
+        match released(ctx, st, name) do
+          (vs, st2) ->
+            let live = List.map(List.filter(vs, fn v -> !v.retired), fn v -> (name, v.version))
+            let f2 = { f1 with releases: List.append(f1.releases, live) }
+            match status do
+              FoOutdated(latest) ->
+                let f3 = { f2 with outdated: List.append(f2.outdated, [(name, latest)]) }
+                match asks_for_outdated(ctx, st2, table, name) do
+                  (false, st3) -> (f3, st3)
+                  (true, st3) ->
+                    match release_tree(ctx, st3, name, latest, vs) do
+                      (Ok(dir), st4) -> ({ f3 with next: List.append(f3.next, [(name, latest, dir)]) }, st4)
+                      (Err(_), st4) -> (f3, st4)
+                    end
+                end
+              _ -> (f2, st2)
+            end
+        end
+    end
+  end
+
+  pfn facts(ctx : FoCtx, st : FoState, table : List(FoRow), entries : List(ForgeLockfile.FkEntry), f : ForgeOutdated.FoFacts) : ForgeOutdated.FoFacts do
+    match entries do
+      Nil -> f
+      Cons(e, rest) ->
+        match e.version do
+          None -> facts(ctx, st, table, rest, f)
+          Some(v) ->
+            match facts_of(ctx, st, table, e.name, v, f) do
+              (f2, st2) -> facts(ctx, st2, table, rest, f2)
+            end
+        end
+    end
+  end
+
+  pfn versioned(entries : List(ForgeLockfile.FkEntry)) : List(String) do
+    List.flat_map(entries, fn e ->
+      match e.version do
+        Some(_) -> [e.name]
+        None -> Nil
+      end)
+  end
+
+  pfn compare_all(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, prefix : String, printed : List(String),
+                  proj : ForgeProject.FpProject, entries : List(ForgeLockfile.FkEntry)) : Result(FoOutcome, String) do
+    let path = match world.client do
+      ForgeProject.FpClient(p) -> p
+      _ -> ""
+    end
+    match ForgeArchives.temp_dir() do
+      None -> Err("no directory for temporary files")
+      Some(dir) ->
+        let client = ForgeRegistry.client_at(world, path)
+        let recorded = match read(join(proj.root, "forge.caps.lock")) do
+          Some(text) -> text
+          None -> ""
+        end
+        let audit = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix, coords: ForgeProject.dep_coords(entries), wanted: None }
+        let ctx = { audit: audit, client: client, dir: dir, inferred: ForgeAudit.baseline_mode(recorded) == Some(true), proj: proj,
+                    baseline: ForgeAudit.read_baseline(recorded) }
+        let asked = versioned(entries)
+        let start = { printed: printed, found: ForgeRegistry.look_up_all(client, dir, ForgeAudit.sort_uniq(asked)), trees: Nil }
+        let done = match rows(ctx, start, entries, Nil) do
+          (table, st) ->
+            List.each(table_lines(table), fn l -> out(l))
+            if is_nil(asked) do
+              out("\nAll registry dependencies are up to date.")
+              Ok(())
+            else
+              let none = { locked: Nil, releases: Nil, outdated: Nil, next: Nil, unknown: Nil }
+              ForgeOutdated.report(world, proj, audit.coords, facts(ctx, st, table, entries, none))
+            end
+        end
+        ForgeArchives.rm_rf(dir)
+        match done do
+          Ok(_) -> Ok(FoDone)
+          Err(e) -> Err(e)
+        end
+    end
+  end
+
+  doc "`forge outdated` in the project `cwd` is in."
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String) : Result(FoOutcome, String) do
+    let toolchain = match env.march_home do
+      None -> Ok("")
+      Some(home) -> ForgeBuildPaths.path_prefix(home, cwd)
+    end
+    let ready = match toolchain do
+      Err(_) -> None
+      Ok(prefix) ->
+        match ForgeAudit.declared_of(prefix, Nil) do
+          Some(_) -> Some(prefix)
+          None -> None
+        end
+    end
+    match ready do
+      None -> Ok(FoOld)
+      Some(prefix) ->
+        match ForgeProject.load(cwd) do
+          (path, ws, loaded) ->
+            let printed = ForgeWarn.fresh(world, Nil, path, ws)
+            let? proj = loaded
+            let lock = join(proj.root, "forge.lock")
+            match read(lock) do
+              None -> Err("forge.lock not found: " ++ lock ++ " — run `forge deps` first")
+              Some(text) ->
+                match ForgeLockfile.of_text(text) do
+                  (Nil, _) ->
+                    out("No dependencies in forge.lock.")
+                    Ok(FoDone)
+                  (entries, _) -> compare_all(world, env, cwd, prefix, printed, proj, entries)
+                end
+            end
+        end
+    end
+  end
+end

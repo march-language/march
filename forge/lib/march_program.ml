@@ -50,12 +50,16 @@ let locate () : string option =
     refused it the right to start a process. *)
 let grant_var = "FORGE_MARCH_GRANT"
 
+(** The variable that tells the program where forge is, for [client_flag]. *)
+let forge_var = "FORGE_MARCH_FORGE"
+
 let program_env () =
   let has_name name kv = String.starts_with ~prefix:(name ^ "=") kv in
   let kept =
-    List.filter (fun kv -> not (has_name "MARCH_GRANT" kv || has_name grant_var kv))
+    List.filter (fun kv -> not (has_name "MARCH_GRANT" kv || has_name grant_var kv || has_name forge_var kv))
       (Array.to_list (Unix.environment ()))
   in
+  let kept = (forge_var ^ "=" ^ Sys.executable_name) :: kept in
   Array.of_list
     (match Sys.getenv_opt "MARCH_GRANT" with
      | Some g -> (grant_var ^ "=" ^ g) :: kept
@@ -108,29 +112,26 @@ let run (args : string list) : int option =
     Some (spawn bin args)
 
 (** Who compares the project's dependencies with forge.lock before a command.
-    [Checked]: forge has.  [Unchecked check]: the program does
-    ([--check-deps], forge/march/deps_check.march), and [check] is the OCaml
-    code for the one case it gives back, a package that has to be downloaded. *)
-type deps = Checked | Unchecked of (unit -> (unit, string) result)
+    [Checked]: forge has.  [Unchecked]: the program does ([--check-deps],
+    forge/march/deps_check.march); with [quiet], what it says about downloads
+    goes to stderr. *)
+type deps = Checked | Unchecked of { quiet : bool }
 
-(** {!run}, after the dependency check: the program's status, or [Error] with
-    what the check refused when forge had to do it. *)
-let run_checked (deps : deps) (args : string list) : (int, string) result option =
-  let run args = Option.map Result.ok (run args) in
+(** {!run}, after the dependency check: the program's status. *)
+let run_checked (deps : deps) (args : string list) : int option =
   match deps with
   | Checked -> run args
-  | Unchecked check ->
-    let file = Filename.temp_file "forge_warned" ".txt" in
-    let first = run ("--check-deps" :: file :: args) in
-    let printed = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
-    (try Sys.remove file with Sys_error _ -> ());
-    match first with
-    | Some (Ok 3) ->
-      Project.mark_warned printed;
-      (match check () with
-       | Error e -> Some (Error e)
-       | Ok () -> run args)
-    | first -> first
+  | Unchecked { quiet } -> run (("--check-deps" :: (if quiet then [ "--quiet" ] else [])) @ args)
+
+(** What the hidden command `forge --registry-client FILE [--quiet]` does.  The
+    program runs it when it has to talk to the registry
+    ([ForgeRegistry.client_path]): compile the client, or find the kept one, and
+    write `ok <path>` or the error to FILE. *)
+let client_flag = "--registry-client"
+
+let write_client ~file ~quiet : unit =
+  let text = match Registry_query.compile_client ~quiet () with Ok path -> "ok " ^ path | Error e -> e in
+  Out_channel.with_open_bin file (fun oc -> output_string oc text)
 
 (** [run_result args]: like {!run}, for a command whose failure the caller
     handles as a value.  The program writes its error into the file named by
@@ -145,10 +146,9 @@ let run_result ?(deps = Checked) (args : string list) : (unit, string) result op
     (try Sys.remove file with Sys_error _ -> ());
     match status with
     | None -> None
-    | Some (Error e) -> Some (Error e)
-    | Some (Ok 0) -> Some (Ok ())
-    | Some (Ok _) when text <> "" -> Some (Error text)
-    | Some (Ok n) -> Some (Error (Printf.sprintf "%s ended with status %d" program_name n))
+    | Some 0 -> Some (Ok ())
+    | Some _ when text <> "" -> Some (Error text)
+    | Some n -> Some (Error (Printf.sprintf "%s ended with status %d" program_name n))
 
 (** [run args], or [fallback ()] when there is no March program.  Exits with
     the program's status when that is not 0. *)

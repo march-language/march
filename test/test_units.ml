@@ -39,13 +39,14 @@ let contains hay needle =
   let rec go i = i + m <= n && (String.sub hay i m = needle || go (i + 1)) in
   m = 0 || go 0
 
+(* [lstat]: a symbolic link to a directory is removed, not emptied. *)
 let rec rm_rf p =
-  match Sys.is_directory p with
-  | true ->
+  match (Unix.lstat p).Unix.st_kind with
+  | Unix.S_DIR ->
     Array.iter (fun c -> rm_rf (Filename.concat p c)) (Sys.readdir p);
     (try Unix.rmdir p with Unix.Unix_error _ -> ())
-  | false -> (try Sys.remove p with Sys_error _ -> ())
-  | exception Sys_error _ -> ()
+  | _ -> (try Sys.remove p with Sys_error _ -> ())
+  | exception Unix.Unix_error _ -> ()
 
 let scratch_n = ref 0
 

@@ -15799,6 +15799,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
   let entry_references = entry_references ~stdlib:pass1_init m in
   (* A fresh placeholder registry per check ([close_dep_group] reads it). *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
+  March_ast.Entry_module.name := m.Ast.mod_name.Ast.txt;
   let outer_early = !early in
   early := new_early_table ();
   (* Helper: recursively collect qualified "Mod.fn" names from nested DMod
@@ -16248,6 +16249,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
      keyed starting from that nested module's own name (e.g. "Lib.Sub.f"),
      never "EntryName.Lib.Sub.f". *)
   Tc_prof.stamp "sites-races-retire";
+  (* Again: loading the stdlib seed above may have been a check of its own. *)
+  March_ast.Entry_module.name := m.Ast.mod_name.Ast.txt;
   check_module_needs final_env m.Ast.mod_name m.Ast.mod_decls
     ~cap_qname_prefix:"";
   Tc_prof.stamp "module-needs";
@@ -16804,6 +16807,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
      modules of this check are closed group by group too ([close_dep_group]),
      and must reconcile this check's placeholders, not an earlier one's. *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
+  March_ast.Entry_module.name := m.Ast.mod_name.Ast.txt;
   let outer_early = !early in
   early := new_early_table ();
   let rec prebind_mod_members_inc ?(opaque = StringSet.empty) prefix e decls =

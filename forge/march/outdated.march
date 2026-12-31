@@ -1,9 +1,10 @@
 -- ForgeOutdated: the second half of `forge outdated`: what keeps a dependency
 -- from its newest release.
 --
--- OCaml forge (forge/lib/cmd_outdated.ml) asks the registry which releases
--- there are, prints the table, and writes what it learned to a file.  This
--- reads that file and the manifests of the installed packages, and answers
+-- ForgeCmdOutdated asks the registry which releases there are and prints the
+-- table.  When the toolchain is too old for that, OCaml forge does it
+-- (forge/lib/cmd_outdated.ml) and writes what it learned to a file.  This
+-- takes either, reads the manifests of the installed packages, and answers
 -- with Datalog rules: who asks for what, which requirement does not allow
 -- the newest release, and whether a newer release of the package that asks
 -- would.
@@ -405,30 +406,38 @@ mod ForgeOutdated do
   end
 
   -- The project and everything installed for it, the project first.
-  pfn installed(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, lock : List(ForgeLockfile.FkEntry)) : List(FoPackage) do
+  pfn installed(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, coords : List((String, String))) : List(FoPackage) do
     let first = declared(proj)
     let wave = List.map(first, fn d -> match d do (n, e) -> (proj.root, n, e) end)
-    Cons(package(proj.name, proj.version, first), walk(world, ForgeProject.dep_coords(lock), wave, Nil, Nil))
+    Cons(package(proj.name, proj.version, first), walk(world, coords, wave, Nil, Nil))
   end
 
   pfn asks_of(packages : List(FoPackage)) : List(FoAsk) do List.flat_map(packages, fn p -> p.asks) end
 
-  doc "The part of `forge outdated` after the table."
+  doc """
+  The part of `forge outdated` after the table: from what the registry said
+  (`f`) and the manifests of what is installed.
+  """
+  fn report(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, coords : List((String, String)), f : FoFacts) : Result((), String) do
+    let packages = installed(world, proj, coords)
+    let asks = asks_of(packages)
+    match solve(f, asks, next_asks(f)) do
+      Err(e) -> Err(e)
+      Ok(db) ->
+        List.each(render(db, proj.name, packages, f, asks), fn l -> println(l))
+        Ok(())
+    end
+  end
+
+  doc "`report`, from the file OCaml forge writes when it has printed the table itself."
   fn run(world : ForgeProject.FpWorld, cwd : String, file : String) : Result((), String) do
     match ForgeProject.load(cwd) do
       (_, _, Err(e)) -> Err(e)
       (_, _, Ok(proj)) ->
         match (File.read(file), File.read(proj.root ++ "/forge.lock")) do
           (Ok(Ok(text)), Ok(Ok(lock))) ->
-            let f = parse(text)
-            let packages = match ForgeLockfile.of_text(lock) do (entries, _) -> installed(world, proj, entries) end
-            let asks = asks_of(packages)
-            match solve(f, asks, next_asks(f)) do
-              Err(e) -> Err(e)
-              Ok(db) ->
-                List.each(render(db, proj.name, packages, f, asks), fn l -> println(l))
-                Ok(())
-            end
+            let coords = match ForgeLockfile.of_text(lock) do (entries, _) -> ForgeProject.dep_coords(entries) end
+            report(world, proj, coords, parse(text))
           _ -> Err("cannot read " ++ file ++ " or forge.lock")
         end
     end
@@ -469,7 +478,7 @@ mod ForgeOutdated do
                 None -> None
               end)
             let f = { parse("") with locked: locked }
-            let packages = installed(world, proj, entries)
+            let packages = installed(world, proj, ForgeProject.dep_coords(entries))
             let patched = List.map(proj.patches, fn p -> match p do (n, _) -> n end)
             match solve(f, asks_of(packages), Nil) do
               Err(e) -> Err(e)

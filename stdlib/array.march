@@ -182,15 +182,18 @@ mod Array do
 
   -- ── Trie operations ───────────────────────────────────────────────────────
 
-  pfn trie_get(node, idx, shift) do
+  -- `shift` is the metric: it drops by 5 at each level.  A branch is never at a
+  -- shift below 5 (its children would have no bits left to choose them), so the
+  -- first test never fires; it is what shows the checker that the walk ends.
+  @[decreases(shift)]
+  pfn trie_get(node, idx : Int, shift : Int) do
     match node do
     TrieEmpty -> panic("Array.get: missing node")
     TrieLeaf(values) ->
       lst_nth(values, int_and(idx, 31))
-    TrieBranch(children) -> do
-      let slot = trie_slot(idx, shift)
-      trie_get(lst_nth(children, slot), idx, shift - 5)
-    end
+    TrieBranch(children) ->
+      if shift < 5 do panic("Array.get: branch below the last level")
+      else trie_get(lst_nth(children, trie_slot(idx, shift)), idx, shift - 5) end
     end
   end
 

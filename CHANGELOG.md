@@ -26,6 +26,16 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
+  about every pure comparator, proved by induction. What the law needs of the function goes in the
+  theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
+  its elements in order and keeps each of them, and inserting into or deleting from an `OrderedMap`
+  keeps the tree balanced, for any comparator. See "Lemmas over functions" in the lemmas guide.
+- **Laws for frame replay protection, `BigInt` products and the ordered trees.**
+  `NetFrame.window_accept_exact` and `window_refuses_replay`: a sealed frame's number is accepted
+  once, and accepting one never refuses another still in the window. `BigInt.to_integer_mul`: a
+  product is exact. `SortedSet` and `OrderedMap`: rebalancing keeps the tree balanced, the stored
+  heights right, and the elements and their order unchanged.
 - **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
   two requirements on one dependency, the one nearest to your project decides; the other was
   dropped silently. The install still succeeds.
@@ -376,12 +386,31 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
+  one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
+  Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
+  the machine could have changed the code before it was installed.
+- **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
+  ended with status 0.
 - **The capability gate sees the packages an upgrade brings in.** When the cache held two versions of a
   package, as it does after any upgrade, `forge deps`, `forge add` and `forge audit` did not look at what the
   package depends on. A new version could bring in a package with, say, `IO.Network`, and forge said `no new
   authority requested`. They now read the version `forge.lock` names, and so do `forge tree`, `forge why`
   and `forge licenses`. Run `forge audit` once after updating forge.
+- **`forge deps` finds relative path dependencies from the project that declares them.** It looked from
+  the current directory, so it failed in a subdirectory, and for a path dependency of a dependency.
 
+- **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
+  at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
+- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
+  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
+  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
+  and refinement contracts are checked through such a call.
+- **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
+  `f` it silently called that one, and where a parameter was named `f` it was a type error.
+- **A local recursive function named like its nested module's own function calls itself.** It
+  called the module's function instead.
 - **`Process.run` no longer hangs on a command that prints a lot.** In a compiled program, a command that printed
   more than about 64 KB made both processes wait for each other for good, and up to that size stderr was cut off
   at 16 KB. `Process.run_stream` had the same problem, and overflowed the stack at about 30,000 lines.
@@ -997,10 +1026,27 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
+  helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
+  benchmark at `--opt 2`).
+- **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
+  compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
+  waits for them before the link; `march check` runs them beside its capability check. What they
+  print, the exit status and the binary are the same. On forgepm (4 cores) `forge build` after a
+  one-line edit took 20.7 s instead of 25.2 s, with 1.4 times the peak memory.
+  `MARCH_PROOF_OVERLAP=0` turns it off.
 - **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
   whole record every time. `@[no_alloc]` now accepts such an update.
 - **A `match` on string literals is faster.** Compiled code switches on the length and compares the
-  bytes inline, where it called the runtime once per arm.- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
+  bytes inline, where it called the runtime once per arm.
+- **`forge outdated`, `forge deps`, `forge add`, `forge toolchain install`, `forge upgrade` and the archive
+  commands (`forge install`, `uninstall`, `archives`, `update`, `verify`) run in March**, in `forge-march`. Same output, exit status and files.
+  Commands that check dependencies first now also download a damaged package in March, and work out the flags
+  for C code and Rust crates there.
+- **`forge deps` writes `forge.lock` in a fixed order**: packages as they are found, then registry
+  packages by name. The order used to be that of an internal table. The first run may move entries; what
+  they say does not change.
+- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
 - **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a

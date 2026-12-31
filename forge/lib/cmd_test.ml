@@ -463,7 +463,7 @@ let run_here ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_p
       end
 
 (** forge's part of a run the March program finishes (forge/march/cmd_test.march):
-    [prepare_project], when there is a project and a test file to run.  The
+    the preprocessors, when there is a project and a test file to run.  The
     program finds the tests again, and reports what stops it before that. *)
 let prepare ~files () =
   let found =
@@ -473,13 +473,10 @@ let prepare ~files () =
       | Ok (Some dir) -> Sys.file_exists dir && find_test_files dir <> []
       | Ok None | Error _ -> false
   in
-  if not found then Ok (March_program.Checked, "")
-  else
+  if found then
     match Project.load_optional () with
-    | Error _ | Ok None -> Ok (March_program.Checked, "")
-    | Ok (Some proj) ->
-      preprocess proj;
-      Cmd_build.before_handover ~scope:(test_scope proj) proj
+    | Error _ | Ok None -> ()
+    | Ok (Some proj) -> preprocess proj
 
 (** [affected]: `--affected` ([Some explain]), which runs the tests that a
     change can reach.  The choice and the record of the last run are the March
@@ -502,18 +499,16 @@ let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_proper
   match March_program.locate () with
   | None -> here ()
   | Some _ ->
-    match prepare ~files () with
-    | Error e -> Error e
-    | Ok (deps, ffi_flags) ->
+      prepare ~files ();
       let flag on name = if on then [ name ] else [] in
       let value v name = if v = "" then [] else [ name; v ] in
       match
-        March_program.run_result ~deps
+        March_program.run_result ~deps:(March_program.Unchecked { quiet = false })
           ([ "test" ] @ flag verbose "--verbose" @ flag coverage "--coverage"
            @ flag skip_properties "--skip-properties" @ flag release "--release"
            @ flag reflection_parity "--reflection-parity"
            @ flag (affected <> None) "--affected" @ flag (affected = Some true) "--explain"
-           @ value filter "--filter" @ value seed "--seed" @ value ffi_flags "--flags"
+           @ value filter "--filter" @ value seed "--seed"
            @ List.concat_map (fun f -> [ "--file"; f ]) files)
       with
       | Some r -> r
