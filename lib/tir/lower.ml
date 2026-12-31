@@ -473,6 +473,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   Migrate_msg_pins.reset ();
   _lowered_modules := Hashtbl.create 8;
   Hashtbl.reset Lower_state._fn_typed_module_lets;
+  Hashtbl.reset Lower_state._user_module_lets;
+  Hashtbl.reset Lower_state._run_once_fns;
   Hashtbl.reset Lower_state.fn_needs_tbl;
   Hashtbl.reset Lower_state.fn_grant_tbl;
   (* Kept across lowerings under the same grants: a REPL fragment calls fns
@@ -1467,7 +1469,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    } in
                    (* As a DFn's: qualify bare references to the module's fns. *)
                    let fn = Lower_decls.rename_scoped_vars scopes fn in
-                   Lower_state.note_module_let fn;
+                   Lower_state.note_module_let ~user:(not mod_is_stdlib) fn;
                    Lower_state.note_fn_grant ~final:fn.fn_name ~key:(Some fn.fn_name)
                      ~file:let_sp.Ast.file;
                    seed_if (not mod_is_stdlib) fn.fn_name;
@@ -1673,15 +1675,17 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   and atom_uses name a =
     match a with Tir.AVar v -> v.Tir.v_name = name | _ -> false
   in
-  let all_fns = List.rev !fns in
+  let all_fns = Module_lets.run (List.rev !fns) in
   let all_fns =
     match List.rev !top_lets with
     | [] -> all_fns
     | lets ->
+      (* The program's entry evaluates every one, read or not.  A library's
+         own `main` is an ordinary function. *)
+      let entry = Tir_names.entry_main_of_names
+          (List.map (fun (fn : Tir.fn_def) -> fn.fn_name) all_fns) in
       List.map (fun (fn : Tir.fn_def) ->
-          let is_main = fn.fn_name = "main" ||
-            (String.length fn.fn_name > 5 &&
-             String.sub fn.fn_name (String.length fn.fn_name - 5) 5 = ".main") in
+          let is_main = entry = Some fn.fn_name in
           (* Closed over the initialisers: a let the body names pulls in
              every earlier let its initialiser names, transitively.  Walked
              from the last let back, so each initialiser is seen before the

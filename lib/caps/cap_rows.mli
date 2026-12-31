@@ -160,3 +160,6 @@ val solve :
     almost no program declares a capability parameter — measured, computing
     rows unconditionally cost ~25% of `--check` wall-clock across the
     conformance corpus. *)
+
+val pat_binders : March_ast.Ast.pattern -> string list
+(** The names a pattern binds. *)

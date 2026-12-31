@@ -2282,11 +2282,21 @@ let all_ctors_named (name : string) (env : env) : string list =
   | None -> []
   | Some cis ->
     let seen = Hashtbl.create 4 in
-    (* A top-level user type named like a base type shadows that type's
-       constructors in its own file, as it did while the two were one
-       [ci_type]: count the pair once ([Typecheck_nominal.display]). *)
+    (* A user type named like a base type shadows that type's constructors in
+       its own module, as it did while the two were one [ci_type]: count the
+       pair once.  The entry's own type displays as the bare name
+       ([Typecheck_nominal.display]); any other module's is told by its
+       path. *)
+    let key t =
+      let short = Typecheck_nominal.bare t in
+      let k = String.length t - String.length short - 1 in
+      if k > 0 && Typecheck_nominal.shadows_base t then
+        let path = String.sub t 0 k and here = env.cap_qual_prefix in
+        if here = path || String.starts_with ~prefix:(path ^ ".") here then short
+        else Typecheck_nominal.display t
+      else Typecheck_nominal.display t in
     List.filter_map (fun ci ->
-      let k = Typecheck_nominal.display ci.ci_type in
+      let k = key ci.ci_type in
       if Hashtbl.mem seen k then None
       else begin Hashtbl.add seen k (); Some ci.ci_type end
     ) cis

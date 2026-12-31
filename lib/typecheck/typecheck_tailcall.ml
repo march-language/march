@@ -655,9 +655,9 @@ let rec check_tail_position
     splits a file's sole top-level [mod] into [mod_name]/[mod_decls] — so a
     top-level [DFn] is never qualified and never mismatched.
 
-    ── Why TWO candidate prefixes ───────────────────────────────────────────
+    ── Why several candidate prefixes ───────────────────────────────────────────
 
-    A name declared here can be referenced under either of two conventions, and
+    A name declared here can be referenced under one of three conventions, and
     which one applies is a property of the FILE, not of this declaration list:
 
     - [mod_path] — the entry file's convention.  [desugar_module] passes
@@ -667,9 +667,17 @@ let rec check_tail_position
       module inside stdlib's [Helper] qualifies to ["Helper.Inner."], not
       ["Inner."].
 
-    Typecheck is not told which one it is looking at, so it accepts both.  This
+    - the BARE name: the top level of a library file.  [qualify_module_refs]
+      rewrites inside [DMod] NODES, and the driver wraps the file in its
+      [DMod] after it was desugared, so the library's own functions still call
+      each other by their bare names here.  Without it no recursion was seen in
+      a library's top-level functions: neither the warning nor the error.
+
+    Typecheck is not told which one it is looking at, so it accepts all.  This
     costs nothing in precision: a file is one or the other, so the inapplicable
-    candidate simply never occurs in any body.
+    candidate simply never occurs in any body, and a bare name that is declared
+    at this level can mean nothing else but a local, which [check_tail_position]
+    tracks.
 
     At the TOP level ([mod_path = ""]) the second candidate is [file_mod ^ "."],
     which additionally catches a hand-written SELF-QUALIFIED call in a non-entry
@@ -708,9 +716,9 @@ let rec enforce_tail_calls_in_decls
      qualified at a call site either ([qualify_level] passes [~externs:false]),
      so the two sets are comparable only here. *)
   let bare_fn_names = StringSet.diff bare_fn_names extern_names in
-  (* The two conventions a name declared here can be referenced under — see
+  (* The conventions a name declared here can be referenced under — see
      this function's doc comment. *)
-  let prefixes = [ mod_path; file_mod ^ "." ^ mod_path ] in
+  let prefixes = List.sort_uniq String.compare [ ""; mod_path; file_mod ^ "." ^ mod_path ] in
   (* [call_names] is the CALL-SITE namespace (what [collect_direct_fn_calls]
      and [check_tail_position] match [EVar]s against); [to_bare] maps back, so
      the graph, the SCCs and the diagnostics all stay in the bare namespace. *)

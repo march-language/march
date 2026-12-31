@@ -352,6 +352,20 @@ type actor_inst = {
 (** Actor definitions registered by [DActor] — reset per module eval. *)
 let actor_defs_tbl : (string, actor_def * env ref) Hashtbl.t = Hashtbl.create 8
 
+(** The actor a program calls [name].  The table has each actor's short name
+    and its full path ([Lib.C.Counter]); inside [Lib] it is written
+    [C.Counter], so a dotted name also finds the one path that ends in it. *)
+let find_actor_def (name : string) : (actor_def * env ref) option =
+  match Hashtbl.find_opt actor_defs_tbl name with
+  | Some _ as found -> found
+  | None when String.contains name '.' ->
+    let suffix = "." ^ name in
+    (match Hashtbl.fold (fun k d acc ->
+         if String.ends_with ~suffix k then d :: acc else acc) actor_defs_tbl [] with
+     | [ d ] -> Some d
+     | _ -> None)
+  | None -> None
+
 (** Live actor instances — reset per module eval. *)
 let actor_registry  : (int, actor_inst) Hashtbl.t = Hashtbl.create 16
 

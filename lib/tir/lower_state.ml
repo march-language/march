@@ -121,6 +121,8 @@ let reset_hosts () =
 (** Whether lowering is outside any function body (module-initialiser code). *)
 let at_module_level () = !_current_host = None
 
+let note_module_init_lambda (name : string) = Hashtbl.replace _module_init_lambdas name ()
+let note_module_init_binder (v : Tir.var) = _module_init_binders := v :: !_module_init_binders
 let is_module_init_lambda (name : string) = Hashtbl.mem _module_init_lambdas name
 let is_module_init_binder (v : Tir.var) = List.memq v !_module_init_binders
 let is_module_init_fn (name : string) = Hashtbl.mem _module_init_fns name
@@ -194,8 +196,31 @@ let with_fn_body (f : unit -> 'a) : 'a * Provenance.locals =
     specs/progress/2026-11-07-function-typed-module-let-outside-entry.md *)
 let _fn_typed_module_lets : (string, Tir.ty) Hashtbl.t = Hashtbl.create 8
 
+(** The module-level lets of the user's modules other than the entry, by TIR
+    fn name, for [Module_lets].  Reset per [lower_module]. *)
+let _user_module_lets : (string, unit) Hashtbl.t = Hashtbl.create 8
+
+(** The lowered bodies that run once: tests and setup blocks ([Module_lets]). *)
+let _run_once_fns : (string, unit) Hashtbl.t = Hashtbl.create 8
+
+let is_user_module_let (name : string) = Hashtbl.mem _user_module_lets name
+let is_run_once_fn (name : string) = Hashtbl.mem _run_once_fns name
+
+(** The module path a dotted name is declared in ("Outer.Inner" for
+    [Outer.Inner.x]). *)
+let name_module (name : string) : string option =
+  Option.map (String.sub name 0) (String.rindex_opt name '.')
+
+(** The module the fn [name] is written in, or [None] for the entry's top
+    level: [Handler_owner] for a name that does not spell it. *)
+let fn_module (name : string) : string option =
+  match Handler_owner.owner_of name with
+  | Some _ as owner -> owner
+  | None -> name_module name
+
 (** Record a module-level let lowered to the zero-arg fn [fn]. *)
-let note_module_let (fn : Tir.fn_def) : unit =
+let note_module_let ?(user = false) (fn : Tir.fn_def) : unit =
+  if user then Hashtbl.replace _user_module_lets fn.fn_name ();
   Hashtbl.replace _module_init_fns fn.fn_name ();
   match fn.fn_ret_ty with
   | Tir.TFn _ -> Hashtbl.replace _fn_typed_module_lets fn.fn_name fn.fn_ret_ty
@@ -639,6 +664,42 @@ let own_module_ctor_key ?prefix (env : env) (type_name : string)
            && ctor_shape_conflict_type prefix ctor_name = Some type_name ->
       Some (own ^ "." ^ ctor_name)
     | _ -> None
+
+(** The constructor name [name], written inside [env.mod_prefix], from the
+    program's top level: the tables above file a module by its full path.
+    `C.Box` inside [Lib] is [Lib.C.Box], when the innermost module around the
+    reference that has a [C] with such a constructor is [Lib].  A bare `Box`
+    is left alone, unless it is one of [type_name] and only a module further
+    out declares that: then it is [Lib.Box] seen from [Lib.C], and only if
+    several types have the name [type_name], so any other program's keys stay
+    as they were.  Without this, code in a library was keyed as another
+    module's same-named type, or by no type at all, while the same code in the
+    entry file found the right one. *)
+let absolute_ctor_name (env : env) ~(type_name : string option) (name : string) : string =
+  if env.mod_prefix = "" then name
+  else
+    let rec around p =
+      if p = "" then []
+      else
+        let outer = String.sub p 0 (String.length p - 1) in
+        p :: around (match String.rindex_opt outer '.' with
+            | Some i -> String.sub outer 0 (i + 1) | None -> "") in
+    match String.rindex_opt name '.' with
+    | Some i ->
+      let qual = String.sub name 0 (i + 1)
+      and short = String.sub name (i + 1) (String.length name - i - 1) in
+      (match List.find_opt (fun p -> Hashtbl.mem module_ctor_type_tbl (p ^ qual, short))
+               (around env.mod_prefix) with
+       | Some p -> p ^ name
+       | None -> name)
+    | None ->
+      match type_name with
+      | Some t when Hashtbl.mem env.collision_set t ->
+        (match List.find_opt (fun p -> Hashtbl.mem module_ctor_type_tbl (p, name))
+                 (around env.mod_prefix) with
+         | Some p when p <> env.mod_prefix && module_ctor_type p name = Some t -> p ^ name
+         | _ -> name)
+      | _ -> name
 
 (** Resolve constructor identity for the runtime-reserved local-monitor type
     short names without letting a module-qualified user declaration collapse

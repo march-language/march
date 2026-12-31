@@ -3180,7 +3180,7 @@ let run_test_cmd args =
     in
     let desugar_errors = March_errors.Errors.create () in
     Schema_migration.load_derive_baseline ~filename;
-    let as_module = March_driver.Test_program.applies ~running:true filename module_ast in
+    let as_module = March_driver.Test_program.applies ~running:true ~stdlib:(is_shipped_stdlib_file filename) filename module_ast in
     let desugared = March_desugar.Desugar.desugar_module ~errors:desugar_errors module_ast in
     if March_errors.Errors.has_errors desugar_errors then begin
       List.iter (fun (d : March_errors.Errors.diagnostic) ->
@@ -3200,7 +3200,6 @@ let run_test_cmd args =
         ) resolve_errors;
       exit 1
     end;
-    let as_module = as_module && March_driver.Test_program.needed desugared extra_decls in
     let test_module = if as_module then Some desugared.March_ast.Ast.mod_name else None in
     let desugared, extra_decls =
       if as_module then link_test_module module_ast extra_decls else desugared, extra_decls in
@@ -4295,7 +4294,7 @@ let compile filename =
      migration derived (M11, Desugar_migrate_derive). *)
   Schema_migration.load_derive_baseline ~filename;
   (* A test file may be built under an empty main module, as one of several. *)
-  let as_module = March_driver.Test_program.applies ~running:!do_test filename module_ast in
+  let as_module = March_driver.Test_program.applies ~running:!do_test ~stdlib:(is_shipped_stdlib_file filename) filename module_ast in
   let desugared = March_desugar.Desugar.desugar_module ~errors:desugar_errors module_ast in
   (* Desugar's diagnostics are not printed here: they join the typechecker's
      below (before cascade suppression), so they are rendered, sorted, put
@@ -4338,7 +4337,7 @@ let compile filename =
     ) resolve_errors;
   let has_resolve_errors = resolve_errors <> [] in
   let desugared, extra_decls =
-    if as_module && not has_resolve_errors && March_driver.Test_program.needed desugared extra_decls
+    if as_module && not has_resolve_errors
     then link_test_module module_ast extra_decls
     else desugared, extra_decls in
   (* --topology: check the digest against what is loaded and, when the entry

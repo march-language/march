@@ -43,6 +43,14 @@ let run
      and the modules around it too, as for the module's own fns
      ([Lower_decls.lower_mod_decls]). *)
   let qualify_locals scopes fn = Lower_decls.rename_scoped_vars scopes fn in
+  (* A test or setup block's name does not say its module, which its
+     capabilities are charged to ([Cap_attrib]) and its lets are found by
+     ([Module_lets]). *)
+  let note_block ~mod_prefix fn_name =
+    Hashtbl.replace Lower_state._run_once_fns fn_name ();
+    if mod_prefix <> "" then
+      Handler_owner.register ~fn_name
+        ~owner:(String.sub mod_prefix 0 (String.length mod_prefix - 1)) in
   (* Lower a test-body expression to a zero-arg TIR function. *)
   let lower_test_body test_env ~mod_prefix ~scopes ~test_span display_name body =
     let nth = Option.value ~default:0 (Hashtbl.find_opt seen (mod_prefix, display_name)) in
@@ -73,6 +81,7 @@ let run
       fn_kind   = Tir.FnNormal;
     } in
     let fn = qualify_locals scopes fn in
+    note_block ~mod_prefix fn_name;
     fns := fn :: !fns;
     test_pairs := (fn_name, display_name) :: !test_pairs
   in
@@ -106,6 +115,7 @@ let run
           fn_body   = body';
           fn_kind   = Tir.FnNormal;  (* `__march_setup__` — see test-runner comment above *)
         } in
+        note_block ~mod_prefix fn.fn_name;
         fns := qualify_locals scopes fn :: !fns
       | Ast.DSetupAll (body, _) ->
         let body', locals = Lower_state.with_fn_body (fun () ->
@@ -118,6 +128,7 @@ let run
           fn_body   = body';
           fn_kind   = Tir.FnNormal;  (* `__march_setup_all__` — see test-runner comment above *)
         } in
+        note_block ~mod_prefix fn.fn_name;
         fns := qualify_locals scopes fn :: !fns
       | Ast.DMod (mname, _, inner_decls, _) ->
         let new_mod_prefix = mod_prefix ^ mname.txt ^ "." in

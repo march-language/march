@@ -388,6 +388,26 @@ let colliding_shared_ctor_type (module_prefix : string) (ctor_name : string)
   : string option =
   Hashtbl.find_opt colliding_ctor_type_by_module (module_prefix, ctor_name)
 
+(** The tag of the constructor written [name] inside the module with prefix
+    [from] ("Lib.C."): `<module>.<type>.<ctor>` when it is one that types
+    share ([colliding_ctor_type_by_module]), else the bare name.  The module
+    is the innermost one around [from] in which the name means such a type,
+    so `C.Box` inside [Lib] is [Lib.C]'s, as it is for the typechecker. *)
+let shared_ctor_tag ~(from : string) (name : string) : string =
+  let qual, bare = match String.rindex_opt name '.' with
+    | Some i -> (String.sub name 0 (i + 1), String.sub name (i + 1) (String.length name - i - 1))
+    | None -> ("", name) in
+  let rec go around =
+    let prefix = around ^ qual in
+    match colliding_shared_ctor_type prefix bare with
+    | Some ty -> prefix ^ ty ^ "." ^ bare
+    | None when around = "" -> bare
+    | None ->
+      let outer = String.sub around 0 (String.length around - 1) in
+      go (match String.rindex_opt outer '.' with
+          | Some i -> String.sub outer 0 (i + 1) | None -> "") in
+  go from
+
 (* ── Actor message identity ───────────────────────────────────────────────
    A [VCon] carries only its tag, so dispatch by handler NAME let a variant
    `Tok.Inc(-1)`, or another same-state actor's `Inc`, run this actor's `Inc`
@@ -1432,10 +1452,6 @@ let rec match_pattern (v : value) (pat : pattern) : (string * value) list option
   | PatCon (n, pats), VCon (tag, args) ->  (* match(PatCon) — §4.3 *)
     (* Strip any type qualifier from the pattern name before comparing so that
        both Result.Ok(x) and Ok(x) match VCon("Ok", …) at runtime. *)
-    let bare_pat = match String.rindex_opt n.txt '.' with
-      | Some i -> String.sub n.txt (i + 1) (String.length n.txt - i - 1)
-      | None   -> n.txt
-    in
     (* Apply the SAME collision qualification [ECon] evaluation applies at
        construction time (see [effective_module_prefix] and
        [colliding_ctor_type_by_module]'s doc comments), so a bare pattern
@@ -1459,19 +1475,7 @@ let rec match_pattern (v : value) (pat : pattern) : (string * value) list option
        misses — e.g. `List.Cons` (List is a type, not a module: no
        [colliding_shared_ctor_type] entry keyed by prefix "List." exists)
        stays byte-identical. *)
-    let qualified_pat =
-      match String.rindex_opt n.txt '.' with
-      | Some i ->
-        let qual = String.sub n.txt 0 i ^ "." in
-        (match colliding_shared_ctor_type qual bare_pat with
-         | Some short_type_name -> qual ^ short_type_name ^ "." ^ bare_pat
-         | None -> bare_pat)
-      | None ->
-        let prefix = effective_module_prefix () in
-        match colliding_shared_ctor_type prefix bare_pat with
-        | Some short_type_name -> prefix ^ short_type_name ^ "." ^ bare_pat
-        | None -> bare_pat
-    in
+    let qualified_pat = shared_ctor_tag ~from:(effective_module_prefix ()) n.txt in
     if qualified_pat <> strip_msg_qual tag then None
     else if List.length pats <> List.length args then None
     else match_list pats args
@@ -2779,19 +2783,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
        it). A NON-colliding or non-shared bare ctor (the overwhelming
        common case) takes the [None] branch and produces the byte-identical
        bare tag as before this change. *)
-    let tag =
-      match String.rindex_opt name.txt '.' with
-      | Some i ->
-        let qual = String.sub name.txt 0 i ^ "." in
-        (match colliding_shared_ctor_type qual bare_tag with
-         | Some short_type_name -> qual ^ short_type_name ^ "." ^ bare_tag
-         | None -> bare_tag)
-      | None ->
-        let prefix = effective_module_prefix () in
-        match colliding_shared_ctor_type prefix bare_tag with
-        | Some short_type_name -> prefix ^ short_type_name ^ "." ^ bare_tag
-        | None -> bare_tag
-    in
+    let tag = shared_ctor_tag ~from:(effective_module_prefix ()) name.txt in
     let tag =
       if String.equal tag bare_tag then
         Option.value ~default:tag (msg_tag_of_con bare_tag con_sp)
@@ -3033,7 +3025,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
       | _ -> eval_error "spawn: expected actor name (got complex expression)"
     in
     let init_args = List.map (eval_expr env) init_arg_exprs in
-    (match Hashtbl.find_opt actor_defs_tbl actor_name with
+    (match find_actor_def actor_name with
      | None -> eval_error "spawn: unknown actor '%s'" actor_name
      | Some (def, env_ref) ->
        let pid = !next_pid in
@@ -4239,7 +4231,7 @@ let spawn_from_spec (spec : value) : unit =
                                (value_to_string other)
              | None -> eval_error "spawn_from_spec: child spec missing 'actor' field"
            in
-           (match Hashtbl.find_opt actor_defs_tbl actor_name with
+           (match find_actor_def actor_name with
             | None -> eval_error "spawn_from_spec: unknown actor '%s'" actor_name
             | Some (def, env_ref) ->
               let pid = !next_pid in
@@ -4955,7 +4947,11 @@ let rec eval_decl (env : env) (d : decl) : env =
               if dispatch_type_name = type_name then begin
                 Hashtbl.replace bare_slot_exact key ();
                 Hashtbl.replace impl_tbl key fn_val
-              end else if not (Hashtbl.mem bare_slot_exact key) then
+              end else if not (Hashtbl.mem bare_slot_exact key)
+                       (* The bare name of a builtin ADT is the builtin's,
+                          which may have no impl to hold the slot: a module's
+                          own `type Option` answered `Some(1) == Some(1)`. *)
+                       && not (List.mem type_name builtin_adt_names) then
                 Hashtbl.replace impl_tbl key fn_val
             end;
             (* A Json codec of a same-short-name type also claims its
