@@ -85,8 +85,8 @@ mod ForgeText do
     else if at(a, i) < at(b, i) do -1 else 1 end end end end end
   end
 
-  -- Not named `compare`: a compiled call to `M.compare` on two strings runs
-  -- the builtin (specs/todos/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md).
+  -- Not named `compare`: a compiled call to `M.compare` on two strings used to
+  -- run the builtin (specs/progress/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md).
   doc "-1, 0 or 1: the order of two texts byte by byte, which is the order OCaml's `compare` gives strings."
   fn order(a : String, b : String) : Int do
     compare_from(a, b, 0)

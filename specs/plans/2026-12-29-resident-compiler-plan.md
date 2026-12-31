@@ -262,9 +262,10 @@ no keys, no files and no verify mode, and it also helps cold builds, `march chec
 - **Borrow inference: done.** S2 suggested a cache that saves about 0.35 s of its 0.7 s. Visiting
   callees before callers, and between the first and last round only functions with a changed callee, saves
   0.5 s and gives the same answer (`specs/progress/2026-12-29-borrow-inference-callees-first.md`).
-- Candidates left, in S2's milliseconds: the reference counts of single-use inlining (319, rebuilt in each
-  of five rounds); the impurity rounds of `Html_dps` (138, a second copy of what `Purity` already does with
-  a worklist); the retention rounds of `Escape` (95).
+- **Single-use inlining: done.** It saves 0.13 s in a build. S2's 0.32 s was too hopeful: part of that is
+  reading the program, which has to happen (`specs/progress/2026-12-30-single-use-inline-numbered.md`).
+- Candidates left, in S2's milliseconds: the impurity rounds of `Html_dps` (138, a second copy of what
+  `Purity` already does with a worklist); the retention rounds of `Escape` (95).
 
 *R4b. The chained store.* Start it only when all three hold:
 1. R1 has merged and the compile, not `march check`, is the longer half of the build.
@@ -294,7 +295,7 @@ check: the same input must give the same output. A missing fact is a miscompile.
 | R1 | 10.7 s | measured with a prototype |
 | R2 | about 10.1 s | estimate: 0.6 s of loading |
 | R3 | about 8 s | estimate, if S1 is a go; the check then bounds the build at 7.8 s |
-| R4a | about 0.35 s less | borrow inference, measured on a slower machine (0.5 s) and scaled |
+| R4a | about 0.45 s less | borrow inference (0.5 s) and single-use inlining (0.13 s), measured on a slower machine and scaled |
 | R4b | up to 2.2 s less for the compile, minus what R4a took | S2; visible only once the check is shorter too |
 
 ## 7. Decisions

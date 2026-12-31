@@ -1,0 +1,6 @@
+nothing: code 0, stdout 0 to ``, stderr 0 to ``
+one buffer, exactly: code 0, stdout 65536 to `aaa`, stderr 0 to ``
+large stdout: code 4, stdout 1000003 to `end`, stderr 0 to ``
+large stderr first: code 0, stdout 3 to `out`, stderr 300000 to `bbb`
+both, in turns: code 0, stdout 350003 to `fin`, stderr 350003 to `bad`
+run_stream: 30000 lines

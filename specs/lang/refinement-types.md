@@ -1746,7 +1746,9 @@ lambda's call of `bad` is `bad` calling itself, which does not terminate, so
 `bad` is not reflected.
 
 A predicate cannot call `g` itself (it cannot hold a lambda). `--reflect-report`
-lists `g` as `specialised`, with the number of calls that got a definition. The
+lists `g` as `specialised`, with the number of calls that got a definition. A
+[lemma that takes a function]({{ site.baseurl }}/docs/lemmas/#lemmas-over-functions) can name
+`g`: there `g` has one definition, for whatever pure function it is given. The
 fuel of those calls is `g`'s: `@[reflect(fuel: N)]` on `g` is accepted.
 
 **A body is part of its callers' proofs.** When a caller's proof uses a
@@ -5936,7 +5938,10 @@ The rules, in the order the report checks them:
   that takes functions with a lambda or a reflected function's name
   ([Functions that take functions](#functions-that-take-functions)); the
   function taking them is listed `specialised`, with how many of its calls got
-  a definition.
+  a definition. In a lemma that takes a function, a function whose only
+  blockers are its own function parameters (taking, calling, capturing or
+  passing on one) has a definition too; `--reflect-report` lists it as `for any
+  function`.
 - **R8**: every parameter and the result have a solver sort; a function
   returning `Unit` is not reflected.
 - **R9**: not marked `@[trusted]`, `@[assume]` or `@[opaque]`.

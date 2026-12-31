@@ -1,0 +1,11 @@
+exit: 1
+-- NAMING --------- errors/unknown_qualified_name_9.march
+
+Module `Shapes` does not export `x`. [unknown_qualified_name]
+
+13 |     println(int_to_string(Shapes.x()))
+                               ^^^^^^^^
+
+    run `march --explain unknown_qualified_name`
+
+

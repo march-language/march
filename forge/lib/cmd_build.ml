@@ -1172,6 +1172,9 @@ let ffi_flags_full ?target ?scope ?release (proj : Project.project) : (string, s
       rust_link_flags_result
   with Ffi_dependency_error error -> Error error
 
+(* The program was there when the dependencies were left to it. *)
+let program_gone = "forge-march could not be started, and the dependencies are not checked"
+
 (** Filename extension for a build's output, by target.  Shared by the project
     build and by the single-file [forge run FILE --compiled] path, which names
     a temp output the same way. *)
@@ -1655,11 +1658,24 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
     if files = [] && not has_entry then
       Error (Printf.sprintf "no .march files found in %s" lib_dir)
     else begin
-      match deps_preflight ~scope:(build_scope ~release proj) proj with
+      let js = match target with Some ("js" | "javascript") -> true | _ -> false in
+      let entry_found = proj.Project.project_type = Project.Lib || has_entry in
+      let scope = build_scope ~release proj in
+      (* The March program checks the dependencies and works out the FFI flags,
+         unless something between here and its start needs them: the npm
+         packages, or an error about the entry, which comes after the check's. *)
+      let by_program = March_program.locate () <> None && not js && entry_found in
+      let deps =
+        if by_program then March_program.Unchecked { quiet = false }
+        else March_program.Checked in
+      match (if by_program then Ok () else deps_preflight ~scope proj) with
       | Error e -> Error e
       | Ok () ->
-      let lib_path_env = lib_path_env ~release proj in
+      (* Reads the dependencies, so not before they are checked. *)
+      let lazy_env = lazy (lib_path_env ~release proj) in
+      if not by_program then ignore (Lazy.force lazy_env);
       let do_islands () =
+        let lib_path_env = Lazy.force lazy_env in
         let islands_dir = Filename.concat proj.Project.root "islands" in
         let (built, total) = build_islands ~lib_path_env ~islands_dir ~release lib_dir in
         if total > 0 then
@@ -1668,7 +1684,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
       (* From here the March program does the work when there is one
          (forge/march/cmd_build.march), with the flags worked out here. *)
       let handed ~flags =
-        March_program.run_result
+        March_program.run_result ~deps
           ([ "build" ] @ (if release then [ "--release" ] else [])
            @ (if hot_reload then [ "--hot-reload" ] else [])
            @ (if dump_phases then [ "--dump-phases" ] else [])
@@ -1682,7 +1698,9 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
         (match handed ~flags:"" with
         | Some (Error e) -> Error e
         | Some (Ok ()) -> Ok (Printf.sprintf "checked %d file(s) in %s" (List.length files) lib_dir)
+        | None when by_program -> Error program_gone
         | None ->
+        let lib_path_env = Lazy.force lazy_env in
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
         let (failed, errors, warnings) = check_all ~library:true ~lib_path_env ~cache_dir files in
         print_build_summary ~t0 ~errors ~warnings;
@@ -1708,7 +1726,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
           ) files
         in
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
-        let check () = check_all ~lib_path_env ~cache_dir orphan_files in
+        let check () = check_all ~lib_path_env:(Lazy.force lazy_env) ~cache_dir orphan_files in
         let check_failed (orphan_failed, te, tw) =
           if orphan_failed > 0 then begin
             print_build_summary ~t0 ~errors:te ~warnings:tw;
@@ -1723,7 +1741,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
         let compile_setup =
           (* FFI shim flags: [[ffi]] C sources/links plus, if declared, a built
              [[ffi.rust]] staticlib archive (shared with [forge test]). *)
-          match ffi_flags_full ?target ~release proj with
+          match if by_program then Ok "" else ffi_flags_full ?target ~release proj with
           | Error msg -> Error msg
           | Ok ffi_flags ->
           (* Install npm packages declared in [js_deps] before JS compilation. *)
@@ -1752,6 +1770,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
           match handed ~flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags) with
           | Some (Error e) -> Error e
           | Some (Ok ()) -> Ok output
+          | None when by_program -> Error program_gone
           | None ->
           (* The orphan check and the compile run at the same time
              (specs/progress/2026-12-02-forge-build-typechecks-twice.md): the
@@ -1761,7 +1780,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
              check's diagnostics, then the compile's.  A failed check stops
              the compile and leaves the previous build output untouched. *)
           let job =
-            start_compile ~lib_path_env
+            start_compile ~lib_path_env:(Lazy.force lazy_env)
               ~ffi_flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags)
               ~output ~release ~dump_phases ?target ?hcr ~pin_main:proj.Project.pin_main
               entry_path in

@@ -248,11 +248,21 @@ let ref_prefix ?scopes (owner : string) : string =
    `alias`es of the owner's module and its enclosing modules (`import Shout`
    then `log(..)`; `alias Shout, as: S` then `S.log(..)`; `use A.B` then
    `B.f(..)`).  A path is tried as written and qualified with the module
-   that writes it (an import of a sibling nested module).  Shared by
+   that writes it (an import of a sibling nested module).  Last,
+   [Entry.f] is the entry module's [f] ([Entry_module]).  Shared by
    [solve], [reaches_unknown] and the typechecker's walks so they cannot
    resolve differently. *)
 let rec resolve_ref ?scopes ?mods (known : (string, 'a) Hashtbl.t) (owner : string) (r : string)
   : string option =
+  match resolve_written ?scopes ?mods known owner r with
+  | Some k -> Some k
+  | None ->
+    (match March_ast.Entry_module.member r with
+     | Some f when Hashtbl.mem known f -> Some f
+     | _ -> None)
+
+and resolve_written : 'a. ?scopes:_ -> ?mods:_ -> (string, 'a) Hashtbl.t -> string -> string -> string option =
+  fun ?scopes ?mods known owner r ->
   let qualified = ref_prefix ?scopes owner ^ r in
   if Hashtbl.mem known qualified then Some qualified
   else if Hashtbl.mem known r then Some r

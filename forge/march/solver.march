@@ -1,0 +1,162 @@
+-- ForgeSolver: choose one version of every package.
+--
+-- A port of `resolve` in forge/lib/resolver_pubgrub.ml, with the in-memory
+-- index of resolver_registry.ml (see forge/march/README.md).
+--
+-- It starts from the project's own requirements and works through a queue of
+-- packages.  For each it takes the newest version every requirement seen so
+-- far allows, then adds that version's own requirements.  It never goes back:
+-- a requirement that rules out a version already chosen is an error, even
+-- when an older version of something else would have worked.  The OCaml code
+-- also records "incompatibilities", but no answer depends on them, so they
+-- are not here.
+--
+-- The answer is sorted by name.  forge/test/test_forge_march.ml holds the
+-- two equal.
+mod ForgeSolver do
+
+  -- One version of a package, and what it requires.
+  type FsRelease = { version : ForgeVersion.FvVersion, deps : List((String, ForgeConstraint.FcConstraint)) }
+
+  -- Every known package with its versions, newest first.
+  type FsIndex = { packages : Map(String, List(FsRelease)) }
+
+  type FsError = FsConflict(String) | FsNoVersions(String, String)
+
+  -- What is known about a package: its version, or what it must satisfy.
+  ptype FsState = FsDecided(ForgeVersion.FvVersion) | FsWanted(ForgeConstraint.FcConstraint)
+
+  fn empty() : FsIndex do { packages: Map.empty() } end
+
+  -- Of two equal versions, the one added last comes first.
+  pfn insert(r : FsRelease, rs : List(FsRelease)) : List(FsRelease) do
+    match rs do
+      Nil -> Cons(r, Nil)
+      Cons(x, rest) ->
+        if ForgeVersion.order(r.version, x.version) >= 0 do Cons(r, rs) else Cons(x, insert(r, rest)) end
+    end
+  end
+
+  fn versions_of(index : FsIndex, name : String) : List(FsRelease) do
+    match Map.get(index.packages, name, Map.str_cmp) do
+      Some(rs) -> rs
+      None -> Nil
+    end
+  end
+
+  doc "The index with one more version of a package."
+  fn add(index : FsIndex, name : String, r : FsRelease) : FsIndex do
+    { packages: Map.insert(index.packages, name, insert(r, versions_of(index, name)), Map.str_cmp) }
+  end
+
+  pfn newest(rs : List(FsRelease), c : ForgeConstraint.FcConstraint) : Option(FsRelease) do
+    match rs do
+      Nil -> None
+      Cons(r, rest) -> if ForgeConstraint.satisfies(r.version, c) do Some(r) else newest(rest, c) end
+    end
+  end
+
+  pfn enqueue(queue : List(String), name : String) : List(String) do
+    if List.member(queue, name) do queue else List.append(queue, [name]) end
+  end
+
+  -- What the chosen version of `name` requires, added to what is known.
+  pfn require(states : Map(String, FsState), queue : List(String), name : String, version : ForgeVersion.FvVersion,
+              deps : List((String, ForgeConstraint.FcConstraint))) : Result((Map(String, FsState), List(String)), FsError) do
+    match deps do
+      Nil -> Ok((states, queue))
+      Cons((dep, c), rest) ->
+        match Map.get(states, dep, Map.str_cmp) do
+          Some(FsDecided(v)) ->
+            if ForgeConstraint.satisfies(v, c) do require(states, queue, name, version, rest)
+            else
+              Err(FsConflict("`" ++ name ++ " " ++ ForgeVersion.to_string(version) ++ "` requires `" ++ dep ++ " "
+                ++ ForgeConstraint.to_string(c) ++ "`, but `" ++ dep ++ "` was already resolved to `"
+                ++ ForgeVersion.to_string(v) ++ "` which does not satisfy this constraint."))
+            end
+          Some(FsWanted(old)) ->
+            require(Map.insert(states, dep, FsWanted(ForgeConstraint.FcAnd(old, c)), Map.str_cmp), enqueue(queue, dep), name, version, rest)
+          None -> require(Map.insert(states, dep, FsWanted(c), Map.str_cmp), enqueue(queue, dep), name, version, rest)
+        end
+    end
+  end
+
+  pfn work(index : FsIndex, states : Map(String, FsState), queue : List(String)) : Result(Map(String, FsState), FsError) do
+    match queue do
+      Nil -> Ok(states)
+      Cons(name, rest) ->
+        match Map.get(states, name, Map.str_cmp) do
+          Some(FsWanted(c)) ->
+            match newest(versions_of(index, name), c) do
+              None -> Err(FsNoVersions(name, ForgeConstraint.to_string(c)))
+              Some(r) ->
+                let? next = require(Map.insert(states, name, FsDecided(r.version), Map.str_cmp), rest, name, r.version, r.deps)
+                match next do (states2, queue2) -> work(index, states2, queue2) end
+            end
+          _ -> work(index, states, rest)
+        end
+    end
+  end
+
+  -- The project's own requirements; two on one package must both hold.
+  pfn seed(states : Map(String, FsState), queue : List(String), root : List((String, ForgeConstraint.FcConstraint)))
+      : (Map(String, FsState), List(String)) do
+    match root do
+      Nil -> (states, queue)
+      Cons((name, c), rest) ->
+        let wanted = match Map.get(states, name, Map.str_cmp) do
+          Some(FsWanted(old)) -> ForgeConstraint.FcAnd(old, c)
+          _ -> c
+        end
+        seed(Map.insert(states, name, FsWanted(wanted), Map.str_cmp), enqueue(queue, name), rest)
+    end
+  end
+
+  pfn pin(states : Map(String, FsState), pinned : List((String, Option(ForgeVersion.FvVersion)))) : Map(String, FsState) do
+    match pinned do
+      Nil -> states
+      Cons((name, v), rest) ->
+        let version = Option.unwrap_or(v, { major: 0, minor: 0, patch: 0, pre: Nil })
+        pin(Map.insert(states, name, FsDecided(version), Map.str_cmp), rest)
+    end
+  end
+
+  pfn decided(states : List((String, FsState))) : List((String, ForgeVersion.FvVersion)) do
+    match states do
+      Nil -> Nil
+      Cons((name, FsDecided(v)), rest) -> Cons((name, v), decided(rest))
+      Cons(_, rest) -> decided(rest)
+    end
+  end
+
+  pfn before(a : (String, ForgeVersion.FvVersion), b : (String, ForgeVersion.FvVersion)) : Bool do
+    match (a, b) do ((x, _), (y, _)) -> ForgeText.order(x, y) < 0 end
+  end
+
+  doc """
+  A version for every package `root` needs, sorted by name.  `pinned` packages
+  (a path, a git commit) are not looked up: they count as the version given,
+  or 0.0.0, and are in the answer too.
+  """
+  fn solve(index : FsIndex, root : List((String, ForgeConstraint.FcConstraint)), pinned : List((String, Option(ForgeVersion.FvVersion))))
+      : Result(List((String, ForgeVersion.FvVersion)), FsError) do
+    match seed(Map.empty(), Nil, root) do
+      (states, queue) ->
+        let? found = work(index, pin(states, pinned), queue)
+        Ok(List.sort_by(decided(Map.to_list(found)), before))
+    end
+  end
+
+  fn error_text(e : FsError) : String do
+    match e do
+      FsConflict(reason) -> "-- DEPENDENCY CONFLICT ----------------------------- forge.toml\n\n" ++ reason ++ "\n"
+      FsNoVersions(name, c) ->
+        "-- NO VERSIONS FOUND ------------------------------ forge.toml\n\n"
+        ++ "I could not find any version of `" ++ name ++ "` satisfying `" ++ c ++ "`.\n\n"
+        ++ "This might mean:\n"
+        ++ "  • The package is not in the registry yet.\n"
+        ++ "  • Your constraint is too strict.\n"
+        ++ "  • Run `forge deps` to refresh the registry index.\n"
+    end
+  end
+end

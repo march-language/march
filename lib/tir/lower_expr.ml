@@ -1281,10 +1281,10 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
               when not (Hashtbl.mem !_current_module_fns name)
                 && not (Lower_state.is_local_binding name)
                 (* A user module's fn named like an interface method
-                   (`Util.eq`): the qualified call is the user's fn, never
-                   the method [resolve_iface_method] finds by stripping the
-                   module prefix.  See [Lower_state._entry_builtin_shadows]. *)
-                && not (Hashtbl.mem !Lower_state._builtin_shadows name)
+                   (`Util.eq`): the call is the user's fn, never the method
+                   [resolve_iface_method] finds by stripping the module
+                   prefix.  See [Lower_state._entry_builtin_shadows]. *)
+                && not (Lower_state.names_user_fn env name)
                 (* The REPL/JIT has no such renaming: a module typed at the
                    prompt or imported was compiled by an earlier fragment
                    under its own name, and `Chart.show(c)` calls it. *)

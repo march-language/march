@@ -498,11 +498,15 @@ let install_dep ?(project_root = "") name (dep : Project.dep) =
     clone_git_dep ~name ~url ~ref_name:rev ~depth1:false ~version:(fun () -> None)
 
   | Project.PathDep path ->
-    if Sys.file_exists path then begin
+    (* Relative to the project that declares it, not to the directory forge
+       runs in. *)
+    let dir =
+      if project_root <> "" && Filename.is_relative path then Filename.concat project_root path else path in
+    if Sys.file_exists dir then begin
       Printf.printf "  %s: found at %s\n%!" name path;
       (* Record the machine-independent spelling, not the declared one. *)
       let recorded = relativize_to_root ~root:project_root path in
-      let hash = content_hash ~name ~source:("path:" ^ recorded) path in
+      let hash = content_hash ~name ~source:("path:" ^ recorded) dir in
       let e = Resolver_lockfile.{ name; version = None;
                                    source = "path:" ^ recorded;
                                    commit = None;
@@ -542,6 +546,15 @@ let update_dep name (dep : Project.dep) =
   | Project.PathDep _ ->
     Printf.printf "  %s: path dep — nothing to update\n%!" name;
     Ok ()
+
+(** [pairs] by their first part, both the groups and what is in them in the
+    order they are first seen: the order reaches forge.lock. *)
+let by_root pairs =
+  List.fold_left (fun groups (root, dep) ->
+      if List.mem_assoc root groups then
+        List.map (fun (r, ds) -> (r, if r = root then ds @ [ dep ] else ds)) groups
+      else groups @ [ (root, [ dep ]) ])
+    [] pairs
 
 (** Install a wave of deps, then discover the NEXT wave from each newly
     installed dep's own forge.toml [deps] (recursing into transitive
@@ -598,19 +611,26 @@ let rec bfs_install visited ~reg_acc ~project_root wave =
     let this_level = List.map (fun (name, _, result) -> (name, result)) results in
     (* Group the next wave's entries by their (possibly differing) declaring
        root so each recursive call resolves PathDeps against the right root. *)
-    let by_root = Hashtbl.create 4 in
-    List.iter (fun (n, d, root) ->
-        let existing = try Hashtbl.find by_root root with Not_found -> [] in
-        Hashtbl.replace by_root root ((n, d) :: existing)
-      ) next_wave;
-    let nested = Hashtbl.fold (fun root deps acc ->
-        acc @ bfs_install visited ~reg_acc ~project_root:root (List.rev deps)
-      ) by_root [] in
+    let nested =
+      List.concat_map (fun (root, deps) -> bfs_install visited ~reg_acc ~project_root:root deps)
+        (by_root (List.map (fun (n, d, root) -> (root, (n, d))) next_wave)) in
     this_level @ nested
 
 (* ------------------------------------------------------------------ *)
 (*  forge deps                                                         *)
 (* ------------------------------------------------------------------ *)
+
+(** Warn about each requirement the installed versions do not meet: nearest
+    wins, and the farther requirements are otherwise dropped without a word.
+    The rule is forge/march/outdated.march's; without the forge-march program
+    nothing is said.  Never fails the install. *)
+let warn_clashes ~project_root =
+  match Resolver_lockfile.read (Filename.concat project_root "forge.lock") with
+  | Ok (entries, _)
+    when List.length entries > 1
+      && List.exists (fun e -> e.Resolver_lockfile.version <> None) entries ->
+    ignore (March_program.run [ "deps-clashes" ])
+  | _ -> ()
 
 (** `forge deps --offline`: the "can I build on a plane?" check (design §3.6).
 
@@ -701,10 +721,12 @@ let run_offline proj ~toml_content ~all_deps =
     in
     if problems = [] then begin
       Printf.printf "offline: all %d dependencies available\n%!" !ok;
+      warn_clashes ~project_root:root;
       Ok ()
     end else Error (String.concat "\n" problems)
 
-let run () =
+(* `forge deps` without the March program. *)
+let run_here () =
   match Project.load () with
   | Error msg -> Error msg
   | Ok proj ->
@@ -839,16 +861,9 @@ let run () =
                ) es;
              (* Phase 1 over the non-registry children, grouped by declaring
                 root. This may push new constraints into [reg_acc]. *)
-             let by_root = Hashtbl.create 4 in
-             List.iter (fun (root, dep) ->
-                 let existing = try Hashtbl.find by_root root with Not_found -> [] in
-                 Hashtbl.replace by_root root (dep :: existing)
-               ) !next_nonreg;
-             Hashtbl.iter (fun root deps ->
-                 results :=
-                   !results
-                   @ bfs_install visited ~reg_acc ~project_root:root (List.rev deps)
-               ) by_root;
+             List.iter (fun (root, deps) ->
+                 results := !results @ bfs_install visited ~reg_acc ~project_root:root deps)
+               (by_root (List.rev !next_nonreg));
              (* Anything phase 1 just surfaced joins this wave's registry
                 children for the next pass. *)
              let carried = !reg_acc in
@@ -874,6 +889,7 @@ let run () =
         let mhash = Resolver_lockfile.compute_manifest_hash toml_content in
         Resolver_lockfile.write ~toolchain:(Toolchain.resolve_version ())
           lock_path entries ~manifest_hash:mhash;
+        warn_clashes ~project_root:proj.Project.root;
         Ok ()
       end else
         Error (String.concat "\n" errors
@@ -884,7 +900,7 @@ let run () =
 (*  forge deps update [name]                                           *)
 (* ------------------------------------------------------------------ *)
 
-let run_update name_opt =
+let update_here name_opt =
   match Project.load () with
   | Error msg -> Error msg
   | Ok proj ->
@@ -906,3 +922,24 @@ let run_update name_opt =
       if errors = [] then Ok ()
       else Error (String.concat "\n" errors)
     end
+
+(* ------------------------------------------------------------------ *)
+(*  Both, by the March program (forge/march/cmd_deps.march)            *)
+(* ------------------------------------------------------------------ *)
+
+(* The capability gate reads the dependencies' manifests afterwards, so the
+   program says which of their warnings it has printed. *)
+let by_program args here =
+  let printed = Filename.temp_file "forge_warned" ".txt" in
+  Fun.protect ~finally:(fun () -> try Sys.remove printed with Sys_error _ -> ()) @@ fun () ->
+  match March_program.run_result (args @ [ "--printed-file"; printed ]) with
+  | None -> here ()
+  | Some r ->
+    Project.mark_warned
+      (String.split_on_char '\n' (try In_channel.with_open_bin printed In_channel.input_all with Sys_error _ -> ""));
+    r
+
+let run () = by_program [ "deps" ] run_here
+
+let run_update name =
+  by_program ("deps-update" :: (match name with Some n -> [ "--name"; n ] | None -> [])) (fun () -> update_here name)

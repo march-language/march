@@ -447,6 +447,9 @@ val panic_surface_contracted : StringSet.t
 val proof_based_panic_surface : bool ref
 val panic_surface_suggestion : string -> string
 val check_no_panic_module : Err.ctx -> env -> Ast.decl list -> unit
+
+(** Check one declaration as a check of its own (the REPL).  Every function it
+    adds to the environment has its final type, so later checks can use it. *)
 val check_decl : env -> Ast.decl -> env
 
 (** Bind an interface declared in module [prefix] under its qualified and bare

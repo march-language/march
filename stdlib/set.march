@@ -116,72 +116,12 @@ mod Set do
     int_and(hash(k), 1073741823)
   end
 
-  pfn hash_slot(h, level) do
-    int_and(int_shr(h, level * 5), 31)
-  end
-
-  pfn bitmap_has(bitmap, idx) do
-    int_and(int_shr(bitmap, idx), 1) == 1
-  end
-
-  pfn bitmap_rank(bitmap, idx) do
-    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))
-  end
-
-  pfn bitmap_set(bitmap, idx) do
-    int_or(bitmap, int_shl(1, idx))
-  end
-
-  pfn bitmap_clear(bitmap, idx) do
-    int_and(bitmap, int_not(int_shl(1, idx)))
-  end
-
   pfn insert_at(lst : List(SEntry(a)), idx : Int, e : SEntry(a))
     : {List(SEntry(a)) | sentries_elts(_) == union(sentries_elts(lst), sentry_elts(e)) && len(_) == len(lst) + 1} do
     match lst do
     Nil -> Cons(e, Nil)
     Cons(h, t) -> if idx == 0 do Cons(e, lst) else Cons(h, insert_at(t, idx - 1, e)) end
     end
-  end
-
-  pfn list_replace_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst)} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc)} do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, Cons(elem, t))
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
-    end
-    go(lst, idx, Nil)
-  end
-
-  pfn list_delete_at(lst : List(a), idx : Int)
-    : {List(a) | !(0 <= idx && idx < len(lst)) || len(_) == len(lst) - 1} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a))
-      : {List(a) | !(0 <= i && i < len(xs)) || len(_) == len(xs) + len(acc) - 1} do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, t)
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
-    end
-    go(lst, idx, Nil)
   end
 
   pfn list_nth_safe(lst, n) do
@@ -244,9 +184,9 @@ mod Set do
     SCollision(ch, elems) ->
       ch == h && coll_has(elems, x, eq)
     SBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
+      let slot = Hamt.hash_slot(h, level)
+      if Hamt.bitmap_has(bitmap, slot) do
+        let idx = Hamt.bitmap_rank(bitmap, slot)
         let child = list_nth_safe(children, idx)
         node_contains(child, x, h, eq, level + 1)
       else false end
@@ -260,7 +200,7 @@ mod Set do
   pfn wrap_slots(nd : SEntry(a), slots : List(Int)) : {SEntry(a) | sentry_elts(_) == sentry_elts(nd)} do
     match slots do
     Nil -> nd
-    Cons(s, rest) -> wrap_slots(SBranch(bitmap_set(0, s), Cons(nd, Nil)), rest)
+    Cons(s, rest) -> wrap_slots(SBranch(Hamt.bitmap_set(0, s), Cons(nd, Nil)), rest)
     end
   end
 
@@ -273,12 +213,12 @@ mod Set do
   pfn branch_nodes(h1 : Int, n1 : SEntry(a), h2 : Int, n2 : SEntry(a), lvl : Int, acc : List(Int)) : {SEntry(a) | sentry_elts(_) == union(sentry_elts(n1), sentry_elts(n2))} do
     if lvl > 6 do panic("Set: two distinct hashes share every slot")
     else do
-      let s1 = hash_slot(h1, lvl)
-      let s2 = hash_slot(h2, lvl)
+      let s1 = Hamt.hash_slot(h1, lvl)
+      let s2 = Hamt.hash_slot(h2, lvl)
       if s1 == s2 do
         branch_nodes(h1, n1, h2, n2, lvl + 1, Cons(s1, acc))
       else do
-        let bm = bitmap_set(bitmap_set(0, s1), s2)
+        let bm = Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2)
         if s1 < s2 do wrap_slots(SBranch(bm, Cons(n1, Cons(n2, Nil))), acc)
         else wrap_slots(SBranch(bm, Cons(n2, Cons(n1, Nil))), acc) end
       end end
@@ -305,8 +245,8 @@ mod Set do
     SLeaf(lh, lx) -> lh == h && cmp_eq(cmp, lx, x)
     SCollision(ch, elems) -> ch == h && coll_mem(elems, x, cmp)
     SBranch(bitmap, children) ->
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do child_mem(children, bitmap_rank(bitmap, slot), x, h, cmp, level + 1)
+      let slot = Hamt.hash_slot(h, level)
+      if Hamt.bitmap_has(bitmap, slot) do child_mem(children, Hamt.bitmap_rank(bitmap, slot), x, h, cmp, level + 1)
       else false end
     end
   end
@@ -331,10 +271,10 @@ mod Set do
       if ch == h do SCollision(ch, coll_add(elems, x, cmp))
       else branch_nodes(ch, node, h, SLeaf(h, x), level, Nil) end
     SBranch(bitmap, children) ->
-      let slot = hash_slot(h, level)
-      let idx = bitmap_rank(bitmap, slot)
-      if bitmap_has(bitmap, slot) do SBranch(bitmap, insert_child(children, idx, x, h, cmp, level + 1))
-      else SBranch(bitmap_set(bitmap, slot), insert_at(children, idx, SLeaf(h, x))) end
+      let slot = Hamt.hash_slot(h, level)
+      let idx = Hamt.bitmap_rank(bitmap, slot)
+      if Hamt.bitmap_has(bitmap, slot) do SBranch(bitmap, insert_child(children, idx, x, h, cmp, level + 1))
+      else SBranch(Hamt.bitmap_set(bitmap, slot), insert_at(children, idx, SLeaf(h, x))) end
     end
   end
 
@@ -355,15 +295,15 @@ mod Set do
       end
     end
     SBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
+      let slot = Hamt.hash_slot(h, level)
+      if Hamt.bitmap_has(bitmap, slot) do
+        let idx = Hamt.bitmap_rank(bitmap, slot)
         let child = list_nth_safe(children, idx)
         let new_child = node_remove(child, x, h, eq, level + 1)
         match new_child do
         SEmpty -> do
-          let new_bm = bitmap_clear(bitmap, slot)
-          let new_children = list_delete_at(children, idx)
+          let new_bm = Hamt.bitmap_clear(bitmap, slot)
+          let new_children = Hamt.list_delete_at(children, idx)
           match new_children do
           Nil -> SEmpty
           Cons(sole, Nil) ->
@@ -376,7 +316,7 @@ mod Set do
           end
         end
         _ ->
-          SBranch(bitmap, list_replace_at(children, idx, new_child))
+          SBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))
         end
       else node end
     end

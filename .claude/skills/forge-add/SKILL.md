@@ -56,7 +56,7 @@ Use for local development when iterating on a library and its consumer together.
 Ask what the new version would do before you install it:
 
 ```bash
-forge outdated                       # which registry dependencies have a newer release
+forge outdated                       # which have a newer release, and whose requirement holds each one back
 forge impact my_lib                  # the newest release, or the head of the branch it follows
 forge impact my_lib --to v2.0.0      # a release, or a git tag, branch or commit
 forge impact my_lib --path ../my_lib # a copy on disk
@@ -64,7 +64,11 @@ forge impact my_lib --path ../my_lib # a copy on disk
 
 It lists what would stop compiling with the change behind each error, new warnings, and code that
 still compiles but runs changed code. It changes nothing on disk; status 1 means something breaks.
-Fix or plan for that list, then upgrade with `forge deps update my_lib`. If the project has a
+Fix or plan for that list, then upgrade: for a registry or tag dependency change its version in
+`forge.toml` and run `forge deps`; for a branch dependency run `forge deps update my_lib`.
+`forge deps` goes by the requirement nearest to the project. When another package asks for
+something else it installs anyway and prints `warning: ... is installed, but ... asks for ...`:
+don't ignore that line, pick versions that agree, or tell the user. If the project has a
 capability baseline, `forge audit --paths` then shows which calls reach something new.
 
 ### Overwrite existing

@@ -167,10 +167,10 @@ jobs:
   # vCPUs, with forge/test's hot-reload suites (upgrade-from ~3500
   # CPU-seconds over 7 cases, deploy-e2e ~970 s, hcr-manifest-diff,
   # release_build, build_check) competing with test/'s fixture compiles and
-  # march-stdlib/errors. `forge` is `@forge/runtest` alone and `rest` is
-  # `@test/runtest @lsp/runtest`: only those three directories define tests,
-  # and `rest` fails if a dune file elsewhere starts to, so nothing can fall
-  # out of both. Linux only: one extra ~2 min setup on the 20-slot pool.
+  # march-stdlib/errors. `forge` is `@forge/runtest` (and `@selfhost/runtest`,
+  # under a minute) and `rest` is `@test/runtest @lsp/runtest`: only those
+  # four directories define tests, and `rest` fails if a dune file elsewhere
+  # starts to, so nothing can fall out of both. Linux only: one extra ~2 min setup on the 20-slot pool.
   #
   # Ubuntu only. macOS stays ONE `dune runtest` job (`all`): there the unsharded
   # run took ~32 min, off the critical path, and the same split measured 67
@@ -271,12 +271,12 @@ jobs:
             compiler)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_compiler ;;
             rest)
               # `dune runtest` minus forge/ (the `forge` shard). A dune file
-              # declaring tests outside test/, lsp/ and forge/ would run in
-              # neither shard: refuse it here.
+              # declaring tests outside test/, lsp/, forge/ and selfhost/
+              # would run in neither shard: refuse it here.
               stray=$(git ls-files '*dune' | xargs grep -l -E '\(alias runtest\)|\(tests? |\(test$' \
-                | grep -v -E '^(test|lsp|forge)/' || true)
+                | grep -v -E '^(test|lsp|forge|selfhost)/' || true)
               if [ -n "$stray" ]; then
-                echo "::error::tests declared outside test/, lsp/ and forge/, which no ubuntu shard runs: $stray"
+                echo "::error::tests declared outside test/, lsp/, forge/ and selfhost/, which no ubuntu shard runs: $stray"
                 exit 1
               fi
               # MARCH_TEST_PROCS was added for run_authority, which reads
@@ -288,12 +288,13 @@ jobs:
               # $(nproc): the timing-sensitive stdlib end-to-end cases run
               # beside it for the first 20 minutes.
               MARCH_TEST_PROCS=2 MARCH_CI_RUNTEST_SPLIT=1 dune build @test/runtest @lsp/runtest ;;
-            # run_errors (golden diagnostics, ~32 CPU-min) and test_jit (~10)
-            # run here, not in `rest`: `rest` ran 50-58 min against this
-            # step's 75 and timed out on every slow runner (November 2026);
-            # `forge` ran 13-19 min. With run_errors alone moved, `rest` took
-            # 47 and `forge` 40 (PR #1271).
-            forge)       dune build @forge/runtest @test/runtest-run_errors @test/runtest-test_jit ;;
+            # run_errors (golden diagnostics, ~32 CPU-min) runs here, not in
+            # `rest`: `rest` ran 50-58 min against this step's 75 and timed
+            # out on every slow runner (November 2026); `forge` ran 13-19 min.
+            # With run_errors moved, `rest` took 47 and `forge` 40 (PR #1271).
+            # @selfhost/runtest: the frontend pieces written in March against
+            # their OCaml modules (selfhost/test, about three minutes).
+            forge)       dune build @forge/runtest @selfhost/runtest @test/runtest-run_errors ;;
             # run_captures (capture sets, ocap phase 8a) is its own shard.
             # It is ~15 CPU-min of `march --check` and interpreter runs, each
             # from a cold cache. In `forge` (44-61 min on main) it took this
@@ -306,7 +307,10 @@ jobs:
             # run_cap_conformance followed in PR #1710: `forge` took 47-64 min
             # on main and hit 75 on a slow runner, with this suite, started
             # last and 40 min long there, the one still running.
-            captures)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_captures @test/runtest-run_dep_grants @test/runtest-run_cap_conformance ;;
+            # test_jit (~10 CPU-min) followed on 2026-12-30, before more forge
+            # commands move to March and their comparison tests join `forge`:
+            # that shard took 42-60 min, this one 21-32.
+            captures)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_captures @test/runtest-run_dep_grants @test/runtest-run_cap_conformance @test/runtest-test_jit ;;
             # macOS skips the suites whose answer does not depend on the OS
             # (refinecheck, golden diagnostics, LSP; see "CI sharding" in
             # test/dune), and runs only the OS-sensitive groups of the mixed
@@ -782,6 +786,18 @@ jobs:
           #   skip rows (unreflectable-subject 35 -> 38); attributed the
           #   same way.
           #
+          #   RAISED 2026-12-30, 81 -> 100, deliberately: this step checks
+          #   list.march as the ENTRY module, and `List.nth(..)` in another
+          #   stdlib module now resolves to the entry's own `nth`
+          #   (specs/progress/2026-12-30-library-call-into-the-entry-module.md).
+          #   Before, those calls raised no obligation at all in THIS run.
+          #   They raise 29 now, all `List.nth` / `List.last` preconditions
+          #   (precondition count 255 -> 284), all skipped: the callers index
+          #   by a computed value. Five older skips became proofs (udp 3,
+          #   ml_dsa 1, net_kernel 1), so skips go 76 -> 100 and proofs
+          #   540 -> 545. No proof was lost. Attributed by diffing
+          #   --refine-report-sites=all against the parent commit.
+          #
           #   Lower is better — this bound
           #   may only ever be revised DOWN. This is the check that is
           #   actually sensitive to the pass checking less than it used to:
@@ -801,7 +817,7 @@ jobs:
           #   guard_discharges.march, whose `user code` slice is 1 proved /
           #   0 violated / 0 skipped (measured 2026-07-29). Higher is better
           #   — this bound may only ever be revised UP.
-          baseline=81
+          baseline=100
           proved_floor=1
           floor_fixture=specs/lang/types/accept/t118_refine_length_guard_discharges.march
           dune build bin/main.exe
@@ -2229,6 +2245,7 @@ jobs:
 
       - name: The engine, under ASAN and UBSan
         run: |
+          scripts/quic-tls-test.sh --sock --sanitize
           scripts/quic-tls-test.sh --engine --sanitize
           scripts/quic-tls-test.sh --fuzz --sanitize
           scripts/quic-tls-test.sh --threads --tsan

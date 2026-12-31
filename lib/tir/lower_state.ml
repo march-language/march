@@ -1212,9 +1212,34 @@ let with_enclosing_module_fns (names : string list) (f : unit -> 'a) : 'a =
     builtin.  That is exactly the interpreter's scoping: an entry-file fn
     named like a builtin wins everywhere in the entry file, including nested
     modules and impl bodies, and nowhere else.
-    specs/progress/2026-09-25-user-fn-named-like-builtin-symbol.md *)
+    specs/progress/2026-09-25-user-fn-named-like-builtin-symbol.md
+
+    [_library_shadows] is the part that belongs to modules from other files
+    that are not the stdlib (MARCH_LIB_PATH): their fns named like an
+    interface method, by QUALIFIED name (`Util.compare` ->
+    `Util.compare$u`).  It holds no bare names, so a bare builtin name in a
+    library file still means the builtin.  It is the table in effect inside
+    those files, and the entry's table includes it, because the entry file
+    calls them too. *)
+let _library_shadows : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
 let _entry_builtin_shadows : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
 let _builtin_shadows : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
+
+(** The entry module's fns by qualified name (`Entry.f`): the TIR name each is
+    defined under, and whether another module that shares the entry's name
+    (the stdlib's `List` under a user `mod List`) has a member of that name.
+
+    A reference keeps the qualified spelling in a module from another file,
+    and in the entry file where the bare name means something else
+    ([Desugar.strip_entry_self_qual]).  TIR defines the entry's fns bare, so
+    [resolve_use_alias] maps the reference to the definition.  The bare name
+    could be captured there (by a local, or by the module's own fn of that
+    name), so a fn referenced this way is defined under its own name
+    (`f$u`), through [_entry_builtin_shadows]. *)
+let _entry_members : (string, string * bool) Hashtbl.t = Hashtbl.create 16
+
+(** The entry module's name ([Lower.lower_module]'s [m]). *)
+let _entry_module : string ref = ref ""
 
 (** The source file of the entry module ([Lower.lower_module]'s [m]), which
     decides whether a top-level declaration sees [_entry_builtin_shadows]. *)
@@ -1226,17 +1251,29 @@ let with_builtin_shadows (tbl : (string, string) Hashtbl.t) (f : unit -> 'a) : '
   _builtin_shadows := tbl;
   Fun.protect ~finally:(fun () -> _builtin_shadows := saved) f
 
-(** Run [f], which lowers the top-level declaration whose span is [sp], with
+(** Whether top-level declaration [d] comes from a library file: neither the
+    entry's nor the stdlib's.  The loaders wrap a whole file, stdlib or not,
+    in a [DMod] with no span, so this asks for the file found inside it; by
+    the wrapper's own span every stdlib module would count as a library. *)
+let decl_is_library (d : Ast.decl) : bool =
+  let file = March_typecheck.Typecheck_layer.decl_file d in
+  file <> "" && file <> !_entry_file
+  && not (March_typecheck.Typecheck_builtins.file_is_stdlib file)
+
+(** Run [f], which lowers the top-level declaration [d], whose span is [sp], with
     the builtin-shadow table that declaration's scope sees: the entry's when
-    it is written in the entry file, none otherwise (stdlib, prelude, a
-    module loaded from another file). *)
-let with_decl_builtin_shadows (sp : Ast.span) (f : unit -> 'a) : 'a =
+    it is written in the entry file, the libraries' in a module loaded from
+    another file, none in the stdlib and the prelude. *)
+let with_decl_builtin_shadows (d : Ast.decl) (sp : Ast.span) (f : unit -> 'a) : 'a =
   let entry = !_entry_file in
   let saved = !_in_entry_file in
   _in_entry_file := entry = "" || entry = Ast.dummy_span.file || sp.Ast.file = entry;
   Fun.protect ~finally:(fun () -> _in_entry_file := saved) (fun () ->
   if entry <> "" && sp.Ast.file = entry
   then with_builtin_shadows !_entry_builtin_shadows f
+  else if Hashtbl.length !_library_shadows > 0
+       && decl_is_library d
+  then with_builtin_shadows !_library_shadows f
   else with_builtin_shadows (Hashtbl.create 0) f)
 
 (** Run [f], which lowers the body of a nested module defining [names], with
@@ -1296,7 +1333,7 @@ let with_scope_locals (names : string list) (f : unit -> 'a) : 'a =
 let is_local_binding (name : string) : bool =
   Hashtbl.mem _fn_param_types name || Hashtbl.mem _scope_locals name
 
-let resolve_use_alias (env : env) (name : string) : string =
+let resolve_alias (env : env) (name : string) : string =
   (* Generated code's spelling of a builtin ([Ast.unshadowable_builtins]):
      the builtin itself, whatever the program declares under the bare name. *)
   match List.assoc_opt name March_ast.Ast.unshadowable_builtins with
@@ -1382,8 +1419,23 @@ let resolve_use_alias (env : env) (name : string) : string =
          | None -> find_global_as_of module_alias_log !_module_aliases head in
        match path with
        | Some real_path ->
-         real_path ^ String.sub name i (String.length name - i)
+         let q = real_path ^ String.sub name i (String.length name - i) in
+         (* The fn may be defined under its own name (see [_builtin_shadows]). *)
+         Option.value ~default:q (Hashtbl.find_opt !_builtin_shadows q)
        | None -> name)
+
+(** The TIR name of the entry-module fn that the qualified [name] means in
+    the code being lowered, if it means one.  Outside the entry file, a
+    module that shares the entry's name keeps its own members. *)
+let entry_member (name : string) : string option =
+  match Hashtbl.find_opt _entry_members name with
+  | Some (target, shared) when !_in_entry_file || not shared -> Some target
+  | _ -> None
+
+(** The TIR name that the source name [name] refers to in [env]'s module. *)
+let resolve_use_alias (env : env) (name : string) : string =
+  let resolved = resolve_alias env name in
+  Option.value ~default:resolved (entry_member resolved)
 
 (* ── Qualified module lowering (refs) ──────────────────────────── *)
 
@@ -1493,6 +1545,41 @@ let get_iface_methods () : (string, (string * string) list) Hashtbl.t =
     as a ref. Filed: specs/todos.md. *)
 let _default_dispatch : (string, (int * string) list) Hashtbl.t ref
   = ref (Hashtbl.create 0)
+
+(** [name], as written at a call in [env]'s module, is a user's fn and not
+    an interface method, although its last segment may be a method's name:
+
+    - its qualified name, or that name below this module or a lexically
+      enclosing one, has a row in the shadow table (`Util.eq`; `Sub.eq`
+      inside [Util]; `show` inside [Util.Sub] when [Util] defines it);
+    - or this module's own `import` / `alias` binds it (`import Util` then
+      `eq(..)`, `alias Util as U` then `U.eq(..)`).
+
+    The program-global alias tables are left out on purpose: an import in
+    some other module must not take a method call away from its interface. *)
+let names_user_fn (env : env) (name : string) : bool =
+  let rec below prefix =
+    Hashtbl.mem !_builtin_shadows (prefix ^ name)
+    || (prefix <> ""
+        && below
+             (match String.rindex_from_opt prefix (String.length prefix - 2) '.' with
+              | Some i -> String.sub prefix 0 (i + 1)
+              | None -> ""))
+  in
+  let through_alias () =
+    match String.index_opt name '.' with
+    | None -> false
+    | Some i ->
+      match find_module_import env.current_module_aliases (String.sub name 0 (i + 1)) with
+      | None -> false
+      | Some path ->
+        Hashtbl.mem !_builtin_shadows
+          (path ^ String.sub name i (String.length name - i))
+  in
+  (Hashtbl.length !_builtin_shadows > 0
+   && (below env.mod_prefix || through_alias ()))
+  || entry_member (resolve_alias env name) <> None
+  || find_module_import env.current_module_aliases name <> None
 
 (** Resolve an interface method call if possible.
     Given a method name and the inferred type of the first argument,

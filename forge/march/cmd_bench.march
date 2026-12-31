@@ -1,7 +1,5 @@
--- ForgeCmdBench: `forge bench`, from after forge's own preparation
--- (forge/lib/cmd_bench.ml): compile each program in bench/ for release, run
--- it, and report how long it took.  forge's OCaml code runs the dependency
--- preflight and the FFI step first.
+-- ForgeCmdBench: `forge bench` (forge/lib/cmd_bench.ml): compile each
+-- program in bench/ for release, run it, and report how long it took.
 mod ForgeCmdBench do
   needs IO.Console
   needs IO.FileRead
@@ -113,7 +111,7 @@ mod ForgeCmdBench do
 
   doc """
   `forge bench` in the project `cwd` is in, for the benchmarks with `pattern`
-  in their name (all of them for "").  `o` has the compiler flags forge
+  in their name (all of them for "").  `o` has the compiler options forge
   worked out; `grant` is the assignment of the person's MARCH_GRANT, or "".
   With `json`, only the report goes to stdout: what else is printed there
   goes to stderr.
@@ -135,15 +133,17 @@ mod ForgeCmdBench do
                 else println(none) end
                 Ok(())
               benches ->
+                let? prepared = ForgeFfi.prepare(world, cwd, printed, ForgeBuildPaths.build_scope(false, proj), proj)
+                let printed2 = Tuple.first(prepared)
                 match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, false, true, proj) do
                   (granted, loads) ->
-                    let _ = ForgeCheck.warn_loads(world, printed, loads)
+                    let _ = ForgeCheck.warn_loads(world, printed2, loads)
                     match granted do
                       Err(e) -> Err(e)
                       Ok(prefix) ->
                         let out_dir = ForgeProject.concat(proj.root, ".march/bench")
                         Authority.ignore(Dir.mkdir_p(out_dir))
-                        let flags = ForgeCmdBuild.compile_flags(o, proj.pin_main, None)
+                        let flags = ForgeCmdBuild.compile_flags({ o with flags: Tuple.second(prepared) }, proj.pin_main, None)
                         let results = measure(env, ForgeCheck.stderr_is_tty(), (if json do " >&2" else "" end), grant ++ prefix, grant, flags, out_dir, benches, Nil)
                         println(report(results, json))
                         if List.all(results, fn r -> passed(r)) do Ok(()) else Err("some benchmarks failed") end

@@ -11,7 +11,7 @@
 (library
  (name march_test_compiler)
  (wrapped false)
- (modules test_compiler test_dl_check test_object_store test_emit_skip test_typecheck_layer test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_hash_tables test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_units test_unit_stability test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
+ (modules test_compiler test_dl_check test_object_store test_emit_skip test_proof_overlap test_typecheck_layer test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_hash_tables test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_units test_unit_stability test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
  (libraries march_test_helpers march_dlcheck march_lexer march_parser march_ast march_desugar march_typecheck march_refinecheck march_errors march_effects march_eval march_tir march_repl march_debug march_scheduler march_cas march_caps march_format march_ctxesc march_modules march_resolver march_forge march_lint march_jit yojson alcotest str unix threads.posix))
 
 (library
@@ -53,8 +53,8 @@
 ; (`dune build @test/runtest-run_codegen`, ...) and runs everything else with
 ; MARCH_CI_RUNTEST_SPLIT=1 set, which drops exactly these three stanzas (exe
 ; and alias both) from `dune runtest`, along with
-; run_errors and test_jit, which CI runs in the `forge` shard, and
-; run_dep_grants and run_cap_conformance, which it runs in the `captures` shard,
+; run_errors, which CI runs in the `forge` shard, and
+; run_dep_grants, run_cap_conformance and test_jit, which it runs in the `captures` shard,
 ; and run_captures, which gives that shard its name. Unset --
 ; every local run -- nothing
 ; changes. Do not set it outside that CI job: a local `dune runtest` with it
@@ -1611,6 +1611,24 @@
           (env_var QUIC_REQUIRE))
  (action  (run bash ../scripts/quic-tls-test.sh)))
 
+; The UDP sockets under it (runtime/march_quic_sock.c), on loopback.
+(rule
+ (alias   runtest-quic-sock)
+ (deps    ../scripts/quic-tls-test.sh
+          quic_sim.h
+          quic_sim.c
+          test_quic_sock.c
+          (glob_files ../runtime/*.h)
+          ../runtime/march_quic_sock.c
+          ../runtime/march_quic.c
+          ../runtime/march_h3_host.c
+          (source_tree ../runtime/third_party/ngtcp2)
+          (source_tree ../runtime/third_party/nghttp3)
+          (env_var CC)
+          (env_var QUIC_OPENSSL_PREFIX)
+          (env_var QUIC_REQUIRE))
+ (action  (run bash ../scripts/quic-tls-test.sh --sock)))
+
 ; March's QUIC engine on it (runtime/march_quic_engine.c): two endpoints on a
 ; simulated network, its locking contract with threads, then the fuzz target
 ; over seeded inputs.  The real fuzzing
@@ -1663,6 +1681,7 @@
 (alias
  (name runtest)
  (deps (alias runtest-quic-tls)
+       (alias runtest-quic-sock)
        (alias runtest-quic-engine)
        (alias runtest-h3-conn)))
 
@@ -1877,7 +1896,7 @@
  (enabled_if
   (and (<> %{env:MARCH_CI_RUNTEST_SPLIT=} 1)
        (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1)))
- (modules test_refinecheck test_refine_loops test_refine_int_ops test_refine_partial test_refine_quantifier test_refine_ghost test_refine_alias test_refine_two_state test_refine_business_workflow test_refine_term test_refine_reflect test_refine_unfold test_refine_reflect1b test_refine_lemma test_refine_fuel test_refine_overflow test_refine_spec test_refine_stdlib_list test_refine_infer_lemma test_refine_return_facts test_refine_law_coverage test_refine_stdlib_sweep test_refine_record_vars test_refine_pred_names test_refine_proof_hints test_refine_nested_measure)
+ (modules test_refinecheck test_refine_loops test_refine_int_ops test_refine_partial test_refine_quantifier test_refine_ghost test_refine_fn_lemma test_refine_alias test_refine_two_state test_refine_business_workflow test_refine_term test_refine_reflect test_refine_unfold test_refine_reflect1b test_refine_lemma test_refine_fuel test_refine_overflow test_refine_spec test_refine_stdlib_list test_refine_infer_lemma test_refine_return_facts test_refine_law_coverage test_refine_stdlib_sweep test_refine_record_vars test_refine_pred_names test_refine_proof_hints test_refine_nested_measure)
  ; march_typecheck: the `no-panic-by-proof` group runs the REAL pipeline
  ; (typecheck -> refine_check -> division_safety -> panic_surface_by_proof),
  ; because the question it asks — "does a guarded call still error?" — spans
@@ -2932,6 +2951,34 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (deps native_lazy_lower_shadow_tests)
  (action (run ./native_lazy_lower_shadow_tests)))
+
+; A library module calls back into the entry module (`Entry.f`), and the entry
+; file writes `Entry.f` where the bare name is a local or a nested module's
+; own fn.  Interpreted and compiled output are held to one expected file.
+(rule
+ (targets native_library_calls_entry native_library_calls_entry.out
+          native_library_calls_entry.interp)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (glob_files_rec native/library_calls_entry/*.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_LIB_PATH native/library_calls_entry/lib
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_library_calls_entry
+         native/library_calls_entry/entry.march)
+    (with-stdout-to native_library_calls_entry.out
+         (system "./native_library_calls_entry"))
+    (with-stdout-to native_library_calls_entry.interp
+         (run %{exe:../bin/main.exe} native/library_calls_entry/entry.march))))))
+
+(rule
+ (alias runtest)
+ (action (diff native/library_calls_entry.expected native_library_calls_entry.out)))
+
+(rule
+ (alias runtest)
+ (action (diff native/library_calls_entry.expected native_library_calls_entry.interp)))
 
 ; A program with no root: the prune fails open, so every deferred body must
 ; be lowered.  The IR is compared with eager lowering's (same file name, two
@@ -7424,6 +7471,79 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/atom_ctor_field.expected native_atom_ctor_field.out)))
 
+; ── Regression: `main` runs on a larger stack than other green threads ──
+; (MARCH_MAIN_STACK_MAX), so a program that recurses 200,000 levels deep on
+; main runs; on the 1 MiB every other proc gets it died in its stack guard
+; page. Compile natively, run, diff stdout.
+(rule
+ (targets native_main_deep_recursion native_main_deep_recursion.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/main_deep_recursion.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_main_deep_recursion
+        native/main_deep_recursion.march)
+   (with-stdout-to native_main_deep_recursion.out
+        (system "./native_main_deep_recursion")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/main_deep_recursion.expected native_main_deep_recursion.out)))
+
+(rule
+ (targets native_record_update_in_place native_record_update_in_place.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/record_update_in_place.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_record_update_in_place
+        native/record_update_in_place.march)
+   (with-stdout-to native_record_update_in_place.out
+        (system "./native_record_update_in_place")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_update_in_place.expected native_record_update_in_place.out)))
+
+(rule
+ (targets native_string_match_lengths native_string_match_lengths.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/string_match_lengths.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_match_lengths
+        native/string_match_lengths.march)
+   (with-stdout-to native_string_match_lengths.out
+        (system "./native_string_match_lengths")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_match_lengths.expected native_string_match_lengths.out)))
+
 ; ── Regression: TCO self-call must not free a freshly-allocated argument it ──
 ; is itself forwarding into the next iteration (stdlib/toml.march
 ; string_to_int_digits: String.split/String.join accumulator recursion
@@ -11166,6 +11286,38 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/live_process_registry.expected interp_live_process_registry.out)))
+
+; ── Process.run with more output than a pipe holds, on both backends ──
+; specs/progress/2026-12-30-process-run-large-output.md
+(rule
+ (targets native_process_run_large_output native_process_run_large_output.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/process_run_large_output.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_process_run_large_output
+        native/process_run_large_output.march)
+   (with-stdout-to native_process_run_large_output.out
+        (system "./native_process_run_large_output & p=$!; (sleep 60; kill $p) 2>/dev/null >/dev/null & wait $p")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/process_run_large_output.expected native_process_run_large_output.out)))
+
+(rule
+ (targets interp_process_run_large_output.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file native/process_run_large_output.march)
+       (source_tree ../stdlib))
+ (action
+  (with-stdout-to interp_process_run_large_output.out
+   (run %{exe:../bin/main.exe} native/process_run_large_output.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/process_run_large_output.expected interp_process_run_large_output.out)))
 
 ; ── Process spawning via posix_spawnp: an unexecutable command is an Err on
 ; ── both backends; capture, stdin, cwd/env and signal state are unchanged ──
@@ -18390,6 +18542,37 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/erased_record_deep_release_probe.expected native_erased_record_deep_release_probe.out)))
+
+; ── Generic functions used above their definitions, each at two types (an actor,
+; a wrapper above a module-level `let`, a nested module, a recursive group).
+; Compiled and interpreted, one golden.
+; specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md
+(rule
+ (targets native_early_use_generic native_early_use_generic.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/early_use_generic.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_early_use_generic
+        native/early_use_generic.march)
+   (with-stdout-to native_early_use_generic.out
+        (system "./native_early_use_generic")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/early_use_generic.expected native_early_use_generic.out)))
+
+(rule
+ (targets interp_early_use_generic.out)
+ (deps (source_tree ../stdlib) (file native/early_use_generic.march))
+ (action (with-stdout-to interp_early_use_generic.out
+          (run %{exe:../bin/main.exe} native/early_use_generic.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/early_use_generic.expected interp_early_use_generic.out)))
 
 ; ── A record whose fields are known only at run time (record_from_list,
 ; record_put, any record a function takes): `{ r with b: 5 }` used to type it as

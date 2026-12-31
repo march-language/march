@@ -1,0 +1,24 @@
+; test_selfhost.ml: the parts of the compiler frontend that exist in March
+; (selfhost/) against the OCaml modules they port, on the repository's own
+; March sources. It compiles and runs a March program, so it takes the
+; hermetic shape of forge/test/dune's test_forge_march: the just-built march
+; plus the staged runtime/ and stdlib/ trees.
+(executable
+ (name test_selfhost)
+ (libraries march_lexer march_parser march_errors march_ast march_dump march_wire march_format alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/selfhost) (source_tree %{workspace_root}/examples)
+       (source_tree %{workspace_root}/bench) (source_tree %{workspace_root}/forge/march)
+       (source_tree %{workspace_root}/test/errors) (source_tree %{workspace_root}/test/stdlib)
+       (source_tree %{workspace_root}/test/native) (source_tree %{workspace_root}/specs/lang))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (setenv MARCH_TEST_SELFHOST_DIR %{workspace_root}/selfhost
+      (setenv MARCH_TEST_ROOT %{workspace_root}
+       (run %{exe:test_selfhost.exe}))))))))

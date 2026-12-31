@@ -1,7 +1,5 @@
 -- ForgeCmdInteractive: `forge interactive`, the REPL with a project's modules
--- (forge/lib/cmd_interactive.ml).  forge's OCaml code runs the dependency
--- preflight and the FFI step first, and gives this program the compiler
--- flags they produced.
+-- (forge/lib/cmd_interactive.ml).
 mod ForgeCmdInteractive do
   needs IO.Console
   needs IO.FileRead
@@ -29,7 +27,7 @@ mod ForgeCmdInteractive do
   Start the REPL for the project `cwd` is in, or a bare one outside any
   project.  `grant` is the assignment of the person's MARCH_GRANT, or "".
   """
-  fn run(world : ForgeProject.FpWorld, march_home : Option(String), grant : String, cwd : String, flags : String) : Result((), String) do
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), grant : String, cwd : String) : Result((), String) do
     match ForgeProject.find_root(cwd) do
       None -> start(grant ++ "march")
       Some(root) ->
@@ -39,9 +37,11 @@ mod ForgeCmdInteractive do
             match loaded do
               Err(e) -> Err(e)
               Ok(proj) ->
+                let? prepared = ForgeFfi.prepare(world, cwd, printed, ForgeBuildPaths.build_scope(false, proj), proj)
+                let printed2 = Tuple.first(prepared)
                 match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
                   (granted, loads) ->
-                    let _ = ForgeCheck.warn_loads(world, printed, loads)
+                    let _ = ForgeCheck.warn_loads(world, printed2, loads)
                     match granted do
                       Err(e) -> Err(e)
                       Ok(prefix) ->
@@ -49,7 +49,7 @@ mod ForgeCmdInteractive do
                           Ok(e) -> Some(e)
                           Err(_) -> None
                         end
-                        start(repl_command(grant ++ prefix ++ "MARCH_REPL_INTERP=1", flags, entry))
+                        start(repl_command(grant ++ prefix ++ "MARCH_REPL_INTERP=1", Tuple.second(prepared), entry))
                     end
                 end
             end
