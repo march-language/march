@@ -103,11 +103,21 @@ let () =
           Array.to_list (Array.sub argv 2 (Array.length argv - 2))
         else []
       in
-      (match March_program.run ([ "task"; cmd; "--" ] @ args) with Some status -> exit status | None -> ());
+      (* A task that asks for it runs as a compiled program (Task_program),
+         which the March program has no code for.  It cannot say so: its exit
+         status is the task's own.  So forge looks first; the March program
+         reports a file that cannot be read. *)
+      let compiled =
+        match Archive_store.find_task cmd with
+        | Some t -> t.Archive_store.compile
+        | None | exception _ -> false
+      in
+      if not compiled then
+        (match March_program.run ([ "task"; cmd; "--" ] @ args) with Some status -> exit status | None -> ());
       (match Archive_store.find_task cmd with
        | exception Toml.Parse_error m -> Printf.eprintf "error: TOML parse error, %s\n%!" m; exit 1
-       | Some (task_file, lib_paths) ->
-         exit (Archive_store.run_task task_file lib_paths args)
+       | Some { Archive_store.task_file; lib_paths; compile } ->
+         exit (Archive_store.run_task ~compile task_file lib_paths args)
        | None ->
          let ns = String.sub cmd 0 (String.index cmd '.') in
          Printf.eprintf "error: unknown command '%s'\n%!" cmd;

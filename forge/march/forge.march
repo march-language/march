@@ -325,7 +325,11 @@ mod ForgeMain do
   pfn task_env() : ForgeTasks.TkEnv do
     let env = outside()
     { march_home: env.march_home, stdlib: env.stdlib, forge_exe: Authority.must(Process.env("FORGE_MARCH_FORGE")),
-      grant: ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT"))) }
+      grant: ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT"))),
+      trace: match Authority.must(Process.env("FORGE_MARCH_TRACE")) do
+        Some(v) -> v != "" && v != "0"
+        None -> false
+      end }
   end
 
   -- What a check, a build or an audit needs from the environment.

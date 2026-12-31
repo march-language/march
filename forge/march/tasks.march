@@ -2,7 +2,8 @@
 --
 -- A port of `find_task`, `run_task` and what they use in
 -- forge/lib/archive_store.ml, and of forge/lib/cmd_doc.ml (see
--- forge/march/README.md).  forge/test/test_forge_march.ml holds the two equal.
+-- forge/march/README.md).  A task with `compile = true` does not come here:
+-- forge runs it itself (forge/lib/task_program.ml).  forge/test/test_forge_march.ml holds the two equal.
 mod ForgeTasks do
   needs IO.Console
   needs IO.FileRead
@@ -14,8 +15,8 @@ mod ForgeTasks do
   type TkTask = TkTask(String, List(String))
 
   -- `forge_exe` is the path of forge, `grant` the MARCH_GRANT assignment of
-  -- the program that is run.
-  type TkEnv = { march_home : Option(String), stdlib : Option(String), forge_exe : Option(String), grant : String }
+  -- the program that is run, `trace` whether to say what is run.
+  type TkEnv = { march_home : Option(String), stdlib : Option(String), forge_exe : Option(String), grant : String, trace : Bool }
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
@@ -215,6 +216,7 @@ mod ForgeTasks do
   fn run_file(env : TkEnv, cwd : String, task : TkTask, args : List(String)) : Int do
     match task do
       TkTask(file, paths) ->
+        if env.trace do Authority.ignore(IO.warn("forge: interpreting " ++ file)) else () end
         ForgeRun.status("sh", ["-c", env.grant ++ ForgeBuildPaths.toolchain_prefix(env.march_home, cwd) ++ lib_path_env(paths)
                                      ++ stdlib_env(stdlib_dir(env, cwd)) ++ "FORGE_TASK_ARGS=" ++ quoted(string_join(args, "\n"))
                                      ++ " march " ++ quoted(file)])

@@ -37,6 +37,9 @@ git log is authoritative for exact commits.
   asks would, and the newest version that every requirement allows. It also lists what the next
   `forge deps` would change, and dependencies installed against another package's requirement. A
   pre-release no longer counts as the newest release unless you are on one.
+- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
+  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
+  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -399,6 +402,11 @@ git log is authoritative for exact commits.
 
 - **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
   at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
+- **`Process.run` no longer hangs on a command that prints a lot.** In a compiled program, a command that printed
+  more than about 64 KB made both processes wait for each other for good, and up to that size stderr was cut off
+  at 16 KB. `Process.run_stream` had the same problem, and overflowed the stack at about 30,000 lines.
+- **`Process.run` captures stderr in an interpreted program too.** `Process.stderr` gave `""` there, and what the
+  command wrote appeared on the program's own stderr.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
@@ -427,6 +435,7 @@ git log is authoritative for exact commits.
   - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
     already was without the hole. The message says what to write.
   - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **`forge cap coverage` finds the tests that reach a capability.** It reported 0% for every project.
 - **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
   was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
   attribute value no longer stops the injection.
@@ -445,6 +454,9 @@ git log is authoritative for exact commits.
   was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
   `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
   warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **A misspelled function of your own module gets the right error.** `Shapes.aera(..)` said ``Unknown module
+  `Shapes` `` when `Shapes` was a library module or nested in the file. It says ``Module `Shapes` does not export
+  `aera`. Did you mean `Shapes.area`?`` now, and `forge fix` can apply it.
 - **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
