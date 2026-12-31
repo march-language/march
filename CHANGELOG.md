@@ -412,6 +412,7 @@ git log is authoritative for exact commits.
   - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
     already was without the hole. The message says what to write.
   - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **`forge cap coverage` finds the tests that reach a capability.** It reported 0% for every project.
 - **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
   was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
   attribute value no longer stops the injection.
