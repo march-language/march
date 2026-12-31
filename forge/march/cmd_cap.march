@@ -1,0 +1,286 @@
+-- ForgeCmdCap: `forge cap query` and `forge cap coverage`: what the source
+-- says about capabilities, and which of them a test reaches.
+--
+-- A port of the first half of forge/lib/cmd_cap.ml (see forge/march/README.md).
+-- Both read the syntax alone, which needs the parser: the compiler prints what
+-- each file declares and calls (`march cap-scan`, lib/caps/cap_scan.ml).
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeCmdCap do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  -- A line of the compiler: its fields.
+  type CpEntry = CpEntry(String, List(String))
+
+  -- A source file: what it says, or why it cannot be read.
+  type CpFile = CpFile(String, Result(List(CpEntry), String))
+
+  type CpTest = { name : String, calls : List(String) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  -- ── What the compiler prints ──────────────────────────────────────────
+
+  pfn grouped(lines : List(List(String)), files : List(CpFile), here : Option(String), entries : List(CpEntry)) : List(CpFile) do
+    let before = match here do
+      Some(path) -> Cons(CpFile(path, Ok(List.reverse(entries))), files)
+      None -> files
+    end
+    match lines do
+      Nil -> List.reverse(before)
+      Cons(["file", path], rest) -> grouped(rest, before, Some(path), Nil)
+      Cons(["error", path, msg], rest) -> grouped(rest, Cons(CpFile(path, Err(msg)), before), None, Nil)
+      Cons(Cons(kind, fields), rest) -> grouped(rest, files, here, Cons(CpEntry(kind, fields), entries))
+      Cons(Nil, rest) -> grouped(rest, files, here, entries)
+    end
+  end
+
+  pfn parsed(text : String) : Option(List(CpFile)) do
+    match ForgeText.split_on(text, 10) do
+      Cons("march-cap-scan 1", lines) ->
+        let fields = List.map(List.filter(lines, fn l -> l != ""), fn l -> List.map(ForgeText.split_on(l, 9), fn f -> ForgeFacts.unescape(f)))
+        Some(grouped(fields, Nil, None, Nil))
+      _ -> None
+    end
+  end
+
+  -- None: the toolchain has no `march cap-scan`.
+  pfn scan(march_home : Option(String), cwd : String, args : List(String)) : Option(List(CpFile)) do
+    let cmd = ForgeBuildPaths.toolchain_prefix(march_home, cwd) ++ "march cap-scan " ++ string_join(List.map(args, fn a -> ForgeText.shell_quoted(a)), " ") ++ " 2>/dev/null"
+    match Process.run("sh", ["-c", cmd]) do
+      Ok(Ok(r)) -> parsed(Process.stdout(r))
+      _ -> None
+    end
+  end
+
+  pfn named(entries : List(CpEntry), kind : String) : List(String) do
+    List.filter_map(entries, fn e ->
+      match e do
+        CpEntry(k, Cons(name, _)) -> if k == kind do Some(name) else None end
+        _ -> None
+      end)
+  end
+
+  pfn unreadable(path : String, msg : String) : Unit do
+    Authority.ignore(IO.warn("forge cap: " ++ path ++ ": " ++ msg))
+    ()
+  end
+
+  -- ── query ─────────────────────────────────────────────────────────────
+
+  pfn section(title : String, lines : List(String)) : List(String) do
+    if List.is_empty(lines) do Nil else Cons("  " ++ title ++ ":", lines) end
+  end
+
+  pfn step(e : CpEntry) : Option(String) do
+    match e do
+      CpEntry("transitions", [handle]) -> Some("    " ++ handle ++ ":")
+      CpEntry("step", [what, was, now, by]) -> Some("      " ++ what ++ ": " ++ was ++ " -> " ++ now ++ "  via " ++ by)
+      _ -> None
+    end
+  end
+
+  -- The file as it is shown: below the root, or as it is.
+  pfn below(root : String, file : String) : String do
+    if len(root) < len(file) && string_starts_with(file, root) do "." ++ string_slice(file, len(root), len(file) - len(root)) else file end
+  end
+
+  pfn summary(root : String, file : String, entries : List(CpEntry)) : List(String) do
+    let plain = fn kind -> List.map(named(entries, kind), fn n -> "    " ++ n)
+    let lines = List.append(section("needs", plain("needs")), List.append(section("always_linear", plain("always_linear")),
+                List.append(section("transitions", List.filter_map(entries, fn e -> step(e))), section("proof_caps", plain("proof_cap")))))
+    if List.is_empty(lines) do Nil else Cons(below(root, file), lines) end
+  end
+
+  -- Whether anything was printed.
+  pfn show_all(root : String, files : List(CpFile), any : Bool) : Bool do
+    match files do
+      Nil -> any
+      Cons(CpFile(path, Err(msg)), rest) ->
+        unreadable(path, msg)
+        show_all(root, rest, any)
+      Cons(CpFile(path, Ok(entries)), rest) ->
+        let lines = summary(root, path, entries)
+        List.each(lines, fn l -> out(l))
+        show_all(root, rest, any || !List.is_empty(lines))
+    end
+  end
+
+  -- ── coverage ──────────────────────────────────────────────────────────
+
+  pfn with_function(acc : (Map(String, List(String)), Map(String, List(String))), e : CpEntry, own : List(String)) : (Map(String, List(String)), Map(String, List(String))) do
+    match (acc, e) do
+      ((calls, caps), CpEntry("fn", Cons(name, called))) ->
+        (Map.insert(calls, name, called, Map.str_cmp), Map.insert(caps, name, own, Map.str_cmp))
+      _ -> acc
+    end
+  end
+
+  -- What each function calls, and the capabilities of the file it is in.
+  pfn functions(files : List((List(CpEntry), List(String))), calls : Map(String, List(String)), caps : Map(String, List(String))) : (Map(String, List(String)), Map(String, List(String))) do
+    match files do
+      Nil -> (calls, caps)
+      Cons((entries, own), rest) ->
+        let added = List.fold_left(entries, (calls, caps), fn (acc, e) -> with_function(acc, e, own))
+        functions(rest, Tuple.first(added), Tuple.second(added))
+    end
+  end
+
+  -- Every name that can be reached from `queue`.
+  pfn reach(calls : Map(String, List(String)), queue : List(String), seen : Set(String)) : Set(String) do
+    match queue do
+      Nil -> seen
+      Cons(n, rest) ->
+        if Set.contains(seen, n, Map.str_cmp) do reach(calls, rest, seen)
+        else
+          let next = match Map.get(calls, n, Map.str_cmp) do
+            Some(called) -> List.fold_left(called, rest, fn (acc, c) -> Cons(c, acc))
+            None -> rest
+          end
+          reach(calls, next, Set.insert(seen, n, Map.str_cmp))
+        end
+    end
+  end
+
+  pfn uniq(sorted : List(String), acc : List(String)) : List(String) do
+    match (sorted, acc) do
+      (Nil, _) -> List.reverse(acc)
+      (Cons(x, rest), Cons(y, _)) -> uniq(rest, (if x == y do acc else Cons(x, acc) end))
+      (Cons(x, rest), Nil) -> uniq(rest, [x])
+    end
+  end
+
+  pfn sorted(names : List(String)) : List(String) do
+    uniq(List.sort_by(names, fn (a, b) -> ForgeText.order(a, b) < 0), Nil)
+  end
+
+  -- The `needs` of a test file are the test's own: no test has to reach them.
+  pfn own_caps(path : String, entries : List(CpEntry)) : List(String) do
+    if ForgeBuildPaths.is_test_file(ForgeProject.basename(path)) do Nil else named(entries, "needs") end
+  end
+
+  pfn tests_of(entries : List(CpEntry)) : List(CpTest) do
+    List.filter_map(entries, fn e ->
+      match e do
+        CpEntry("test", Cons(name, calls)) -> Some({ name: name, calls: calls })
+        _ -> None
+      end)
+  end
+
+  -- Each capability the project declares, and how many tests reach a file that
+  -- declares it.
+  pfn covered_by(files : List((List(CpEntry), List(String)))) : List((String, Int)) do
+    match functions(files, Map.empty(), Map.empty()) do
+      (calls, caps) ->
+        let reached = List.map(List.flat_map(files, fn f -> tests_of(Tuple.first(f))), fn t ->
+          let names = Set.to_list(reach(calls, t.calls, Set.empty()))
+          (t.name, List.flat_map(names, fn n -> Option.unwrap_or(Map.get(caps, n, Map.str_cmp), Nil))))
+        List.map(sorted(List.flat_map(files, fn f -> Tuple.second(f))), fn cap ->
+          let tests = List.filter(reached, fn r -> List.member(Tuple.second(r), cap))
+          (cap, List.length(sorted(List.map(tests, fn r -> Tuple.first(r))))))
+    end
+  end
+
+  pfn padded(s : String, width : Int) : String do
+    s ++ string_repeat(" ", (if len(s) < width do width - len(s) else 0 end))
+  end
+
+  pfn report(caps : List((String, Int))) : Unit do
+    let covered = List.filter(caps, fn c -> Tuple.second(c) > 0)
+    let uncovered = List.filter(caps, fn c -> Tuple.second(c) == 0)
+    if List.is_empty(covered) do () else out("Covered:") end
+    List.each(covered, fn c ->
+      match c do
+        (cap, n) -> out("  " ++ padded(cap, 30) ++ "  " ++ int_to_string(n) ++ " test" ++ (if n == 1 do "" else "s" end))
+      end)
+    if List.is_empty(uncovered) do ()
+    else
+      if List.is_empty(covered) do () else out("") end
+      out("Uncovered:")
+      List.each(uncovered, fn c -> out("  " ++ Tuple.first(c)))
+    end
+    let total = List.length(caps)
+    let n = List.length(covered)
+    out("")
+    out(int_to_string(n) ++ "/" ++ int_to_string(total) ++ " capabilities covered (" ++ int_to_string(n * 100 / total) ++ "%)")
+  end
+
+  -- ── The commands ──────────────────────────────────────────────────────
+
+  -- The directory to look in: the one asked for, the project, or here.
+  -- `said`: what to print once the compiler has answered.
+  pfn root_of(cwd : String, dir : Option(String)) : (String, Option((String, List(String)))) do
+    match dir do
+      Some(d) -> (d, None)
+      None ->
+        match ForgeProject.load(cwd) do
+          (path, ws, Ok(proj)) -> (proj.root, Some((path, ws)))
+          (path, ws, Err(_)) -> (cwd, Some((path, ws)))
+        end
+    end
+  end
+
+  pfn say(world : ForgeProject.FpWorld, warnings : Option((String, List(String)))) : Unit do
+    match warnings do
+      Some((path, ws)) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        ()
+      None -> ()
+    end
+  end
+
+  pfn none_under(root : String) : Result(Bool, String) do Err("no .march files found under " ++ root) end
+
+  doc "`forge cap query`.  Ok(false) when the toolchain cannot scan a file: nothing is printed then."
+  fn query(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, dir : Option(String)) : Result(Bool, String) do
+    match root_of(cwd, dir) do
+      (root, warnings) ->
+        let files = ForgeBuildPaths.find_march_files(root)
+        if List.is_empty(files) do
+          say(world, warnings)
+          none_under(root)
+        else
+          match scan(march_home, cwd, files) do
+            None -> Ok(false)
+            Some(scanned) ->
+              say(world, warnings)
+              if show_all(root, scanned, false) do () else out("no capability declarations found under " ++ root) end
+              Ok(true)
+          end
+        end
+    end
+  end
+
+  doc "`forge cap coverage`.  Ok(false) as for `query`."
+  fn coverage(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, dir : Option(String)) : Result(Bool, String) do
+    match root_of(cwd, dir) do
+      (root, warnings) ->
+        match scan(march_home, cwd, ["--under", root]) do
+          None -> Ok(false)
+          Some(Nil) ->
+            say(world, warnings)
+            none_under(root)
+          Some(scanned) ->
+            say(world, warnings)
+            let files = List.filter_map(scanned, fn f ->
+              match f do
+                CpFile(path, Ok(entries)) -> Some((entries, own_caps(path, entries)))
+                CpFile(path, Err(msg)) ->
+                  unreadable(path, msg)
+                  None
+              end)
+            match covered_by(files) do
+              Nil -> out("no `needs` declarations found under " ++ root)
+              caps -> report(caps)
+            end
+            Ok(true)
+        end
+    end
+  end
+end
