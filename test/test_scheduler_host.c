@@ -217,7 +217,12 @@ int main(void) {
     march_sched_init();
     pthread_t st;
     assert(pthread_create(&st, NULL, sched_thread, NULL) == 0);
-    os_sleep_ms(50);   /* the schedulers and the preemption daemon are up */
+    /* Until the preemption daemon runs, a proc that waits for a socket blocks
+     * its thread instead of parking.  Wait for the daemon itself, not for a
+     * fixed time: a loaded machine may start the thread late.  The signal can
+     * be set (here: to what it is) only before the daemon starts; alarm()
+     * bounds the loop. */
+    while (march_sched_set_preempt_signal(march_preempt_signal()) == 0) os_sleep_ms(1);
 
     march_reclaim_sched_attach();
     g_host = march_sched_host_new(notify, NULL);
