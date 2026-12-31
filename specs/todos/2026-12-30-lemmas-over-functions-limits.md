@@ -43,3 +43,12 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
     writes the manifest). `Hamt.bitmap_set_nonneg` was written as an induction and kept
     `Map.split_path` and `Map.insert_keeps_path` out of the manifest until its body became
     `()`. `MARCH_REFLECT_DEBUG=ih` names the lemma.
+13. **A lemma that reaches `hash` is proved again in a program with its own `Hash` impl.**
+    The manifest's digest of a lemma covers every file its calls can reach, and a call of
+    `hash` reaches every `impl Hash` (and, in an entry module that declares a function named
+    `hash`, that function: there the call is ambiguous, `Map.key_hash` is not reflected and
+    the six `Map` laws that name it are skipped, as when `stdlib/iolist.march` is the entry).
+    `hash` is an unknown function in the logic, so no impl's body can matter to the proof:
+    the digest could leave those edges out. Cost today: six lemmas, about 0.1 s of a 6 s
+    `--check`.
+
