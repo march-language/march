@@ -654,16 +654,33 @@ end
         (* Phase 5 (D10), on purpose: `apply` has a definition at each call
            with a lambda, and `twice`'s call of `List.map` with one is
            reflected.  A function passed on to another, or applied to a
-           function, still blocks. *)
+           function, is defined only inside a lemma, where nothing runs
+           (specs/progress/2026-12-30-lemmas-over-functions.md): a program's
+           call of it still has no meaning (`runs`). *)
         if not (List.exists (fun l -> contains l "\tapply\tspecialised\t") (lines out)) then
           Alcotest.failf "apply is specialised:\n%s" out;
         if not (List.exists (fun l -> contains l "\ttwice\treflected\t") (lines out)) then
           Alcotest.failf "twice is reflected:\n%s" out;
         List.iter
           (fun f ->
-            if not (List.exists (fun l -> contains l ("\t" ^ f ^ "\tno\tR7:")) (lines out)) then
-              Alcotest.failf "%s must be blocked by R7:\n%s" f out)
-          [ "pass_on"; "sa" ]);
+            if not (List.exists (fun l -> contains l ("\t" ^ f ^ "\tfor any function\t")) (lines out)) then
+              Alcotest.failf "%s is defined for any function, in lemmas only:\n%s" f out)
+          [ "pass_on"; "sa" ];
+        (* `f` and `g` may print or read a clock, so two calls that run need
+           not agree. *)
+        let runs =
+          run
+            {|mod Sfv do
+  fn pass_on(xs : List(Int), f : Int -> Int) : Int do List.length(List.map(xs, f)) end
+  fn sa(f : Int -> Int, g : (Int -> Int) -> Int) : Int do g(f) end
+  fn need0(x : {Int | _ == 0}) : Int do x end
+  fn runs1(xs : List(Int), f : Int -> Int) : Int do need0(pass_on(xs, f) - pass_on(xs, f)) end
+  fn runs2(f : Int -> Int, g : (Int -> Int) -> Int) : Int do need0(sa(f, g) - sa(f, g)) end
+end
+|}
+        in
+        not_proved runs ~line:5 ~callee:"need0";
+        not_proved runs ~line:6 ~callee:"need0");
     gated "sound_dispatch: show, interpolation and compare on a user impl block reflection" (fun () ->
         let out =
           run ~args:"--check --reflect-report"

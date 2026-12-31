@@ -651,7 +651,23 @@ let order_mutation name ~module_file ~target ~replacement ~lemma =
    mutant is a plausible slip (a dropped carry, a missing borrow, a comparison
    that ignores a mismatch or a longer input) and must break its lemma. *)
 let impl_mutation_tests =
-  [ order_mutation "BigInt: dropping the carry breaks the addition proof"
+  [ order_mutation "Sort: an insertion that puts a smaller element second breaks the order proof"
+      ~module_file:"sort.march" ~lemma:"insert_sorted_step"
+      ~target:"      if strictly_before(cmp, x, h) do Cons(x, sorted)"
+      ~replacement:"      if strictly_before(cmp, x, h) do Cons(h, Cons(x, t))";
+    order_mutation "Sort: an insertion that loses the rest of the list breaks the permutation proof"
+      ~module_file:"sort.march" ~lemma:"insert_sorted_multiset"
+      ~target:"      if strictly_before(cmp, x, h) do Cons(x, sorted)"
+      ~replacement:"      if strictly_before(cmp, x, h) do Cons(x, t)";
+    order_mutation "OrderedMap: an insertion that does not rebalance breaks the AVL proof"
+      ~module_file:"ordered_map.march" ~lemma:"tree_insert_avl"
+      ~target:"          balance(make_node(l, k, v2, tree_insert(r, cmp, key, val)))"
+      ~replacement:"          make_node(l, k, v2, tree_insert(r, cmp, key, val))";
+    order_mutation "OrderedMap: a removal that does not rebalance breaks its step"
+      ~module_file:"ordered_map.march" ~lemma:"tree_delete_step"
+      ~target:"          balance(make_node(l, k, v, tree_delete(r, cmp, key)))"
+      ~replacement:"          make_node(l, k, v, tree_delete(r, cmp, key))";
+    order_mutation "BigInt: dropping the carry breaks the addition proof"
       ~module_file:"bigint.march" ~lemma:"value_add_carry"
       ~target:"    Cons(y, yr) -> add_carry(yr, limb_carry(y + carry), Cons(limb_low(y + carry), acc))"
       ~replacement:"    Cons(y, yr) -> add_carry(yr, 0, Cons(limb_low(y + carry), acc))";
@@ -1240,7 +1256,7 @@ end
             List.iter
               (fun code -> if U.has_code out code then Alcotest.failf "%s.march: %s\n%s" m code out)
               [ "lemma_argument_impure"; "invalid_lemma"; "invalid_reflect"; "refinement_violated"; "missing_impl" ])
-          [ "bigint"; "decimal"; "hamt"; "net_frame"; "ordered_map"; "sorted_set" ]);
+          [ "bigint"; "decimal"; "hamt"; "net_frame"; "ordered_map"; "sort"; "sorted_set" ]);
     order_mutation "a singleton cannot drop its element"
       ~module_file:"list.march" ~lemma:"singleton_cons"
       ~target:"    Cons(x, Nil)"

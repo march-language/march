@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
+  about every pure comparator, proved by induction. What the law needs of the function goes in the
+  theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
+  its elements in order and keeps each of them, and inserting into or deleting from an `OrderedMap`
+  keeps the tree balanced, for any comparator. See "Lemmas over functions" in the lemmas guide.
 - **Laws for frame replay protection, `BigInt` products and the ordered trees.**
   `NetFrame.window_accept_exact` and `window_refuses_replay`: a sealed frame's number is accepted
   once, and accepting one never refuses another still in the window. `BigInt.to_integer_mul`: a

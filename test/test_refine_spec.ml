@@ -164,7 +164,9 @@ end
            the call is refused either way. *)
         expect_report out "a" "no";
         expect_report out "b" "no";
-        expect_report out "c" "no";
+        (* `c` passes its own parameter on: defined for any function, which
+           only a lemma can use; no call here is specialised. *)
+        expect_report out "c" "for any function";
         if not (List.exists (fun l -> contains l "\tkeep\tspecialised\t0 call sites") (lines out)) then
           Alcotest.failf "none of the three calls is specialised:\n%s" out);
     gated "spec_recursion: recursion through a lambda is the caller's (R2) (RED: spec-lambda-own-unit)" (fun () ->
@@ -209,8 +211,8 @@ end
         not_proved (run src) ~line:(line_of src "fn t()") ~callee:"need_eq";
         let rep = run ~args:"--check --reflect-report" src in
         (match report_row rep "alt" with
-         | Some ("no", d) when contains d "R7:" -> ()
-         | _ -> Alcotest.failf "alt must be blocked by R7:\n%s" rep);
+         | Some ("for any function", _) -> ()
+         | _ -> Alcotest.failf "alt is defined for any function, never specialised:\n%s" rep);
         let red = run ~env:"MARCH_REFLECT_PERTURB=spec-any-position" src in
         expect red ~line:(line_of src "fn t()") ~callee:"need_eq" "proved");
     gated "spec_effect: a lambda with an effect is not specialised at a non-reflected caller (RED: spec-skip-lambda-check)"
@@ -247,14 +249,20 @@ end
     end
   end
   fn pass_on(xs : List(Int), f : Int -> Int) : Int do List.length(List.map(xs, f)) end
+  fn need0(x : {Int | _ == 0}) : Int do x end
+  fn runs1(f : Int -> Int, g : (Int -> Int) -> Int) : Int do need0(sa2(f, g) - sa2(f, g)) end
+  fn runs2(xs : List(Int), p : {Int | _ > 0} -> Bool) : Int do need0(dom(xs, p) - dom(xs, p)) end
 end
 |}
         in
         let out = run ~args:"--check --reflect-report" src in
         expect_report out "apply1" "specialised";
-        expect_report out "sa2" "no";
-        expect_report out "dom" "no";
-        expect_report out "pass_on" "no");
+        (* Not specialised.  Defined for any function, which only a lemma can
+           use: a program's own call has no meaning in the logic. *)
+        List.iter (fun f -> expect_report out f "for any function") [ "sa2"; "dom"; "pass_on" ];
+        let out = run src in
+        not_proved out ~line:(line_of src "fn runs1(") ~callee:"need0";
+        not_proved out ~line:(line_of src "fn runs2(") ~callee:"need0");
     gated "spec_reflect_attr: @[reflect] on a specialised function is accepted" (fun () ->
         let out = run ~args:"--check" ("mod N do\n" ^ keep ^ "end\n") in
         if U.has_code out "invalid_reflect" then Alcotest.failf "no invalid_reflect on keep:\n%s" out);
@@ -323,5 +331,9 @@ end
         if List.length (List.filter (fun l -> contains l "\tkeep[") (lines out)) <> 2 then
           Alcotest.failf "two specialisations of keep are compared:\n%s" out;
         let red = run ~env:"MARCH_REFLECT_PERTURB=spec-swap-arms" ~args:"--check --reflect-parity" src in
-        Alcotest.(check string) "keep" "MISMATCH" (parity_status red "keep");
+        (* The specialised rows: the perturbation is in how those are built, and
+           the plain `keep` row (its definition for any function) is not. *)
+        (match List.filter (fun l -> contains l "\tkeep[") (lines red) with
+         | [ a; b ] when contains a "\tMISMATCH\t" && contains b "\tMISMATCH\t" -> ()
+         | _ -> Alcotest.failf "both specialisations of keep must disagree:\n%s" red);
         if not (contains red "parity: RED") then Alcotest.failf "the net must report RED:\n%s" red) ]
