@@ -82,6 +82,24 @@ let build_index (decls : Ast.decl list) : index =
         | _ -> ()) decls
   in
   walk ~in_library:false "" decls;
+  (* `use Entry.f`: the entry's fns are top-level declarations here, not
+     members of a [DMod]. *)
+  List.iter (fun d -> match d with
+      | Ast.DFn (def, _) ->
+        (match !Lower_state._entry_module with
+         | "" -> ()
+         | entry ->
+           let short = def.fn_name.txt in
+           (match Hashtbl.find_opt Lower_state._entry_members (entry ^ "." ^ short) with
+            | Some (target, false)
+              when String.equal def.fn_name.span.file !Lower_state._entry_file ->
+              let m = entry ^ "." in
+              let cell = match Hashtbl.find_opt acc m with
+                | Some c -> c
+                | None -> let c = ref [] in Hashtbl.replace acc m c; c in
+              cell := { short; target; vis = fn_visibility def } :: !cell
+            | _ -> ()))
+      | _ -> ()) decls;
   let index = Hashtbl.create (Hashtbl.length acc) in
   Hashtbl.iter (fun m cell -> Hashtbl.replace index m (List.rev !cell)) acc;
   index
@@ -90,6 +108,85 @@ let members (index : index) m = Option.value ~default:[] (Hashtbl.find_opt index
 
 let path_string (path : Ast.name list) =
   String.concat "." (List.map (fun (n : Ast.name) -> n.txt) path)
+
+(** The entry-module fns that some declaration of the program refers to
+    through the entry's name: `Entry.f` left qualified by desugar, or an
+    import or alias of the entry, which may bring in any of them.  The stdlib
+    never names a user's module. *)
+let qualified_entry_refs (m : Ast.module_) : string list =
+  let prefix = m.mod_name.txt ^ "." in
+  let n = String.length prefix in
+  let entry_fns = List.filter_map (function
+      | Ast.DFn (def, sp) when String.equal sp.Ast.file !Lower_state._entry_file ->
+        Some def.fn_name.txt
+      | _ -> None) m.mod_decls in
+  let found : (string, unit) Hashtbl.t = Hashtbl.create 8 in
+  let whole = ref false in
+  let expr e =
+    ignore (March_ast.Calls.exists_subexpr (function
+        | Ast.EVar v when String.starts_with ~prefix v.txt ->
+          Hashtbl.replace found (String.sub v.txt n (String.length v.txt - n)) ();
+          false
+        | _ -> false) e) in
+  let path (p : Ast.name list) =
+    if String.equal (path_string p) m.mod_name.txt then whole := true in
+  let fn (def : Ast.fn_def) =
+    List.iter (fun (c : Ast.fn_clause) ->
+        List.iter (function Ast.FPDefault (_, e) -> expr e | _ -> ()) c.fc_params;
+        expr c.fc_body; Option.iter expr c.fc_guard) def.fn_clauses in
+  let rec decl (d : Ast.decl) = match d with
+    | Ast.DFn (def, _) -> fn def
+    | Ast.DLet (_, b, _) -> expr b.bind_expr
+    | Ast.DUse (u, _) -> path u.use_path
+    | Ast.DAlias (a, _) -> path a.alias_path
+    | Ast.DMod (_, _, ds, _) | Ast.DDescribe (_, ds, _) -> List.iter decl ds
+    | Ast.DImpl (i, _) -> List.iter (fun (_, def) -> fn def) i.impl_methods
+    | Ast.DInterface (i, _) ->
+      List.iter (fun (md : Ast.method_decl) -> Option.iter expr md.md_default)
+        i.iface_methods
+    | Ast.DActor (_, _, a, _) ->
+      expr a.actor_init;
+      Option.iter (fun (_, e) -> expr e) a.actor_migrate;
+      Option.iter expr a.actor_invariant;
+      Option.iter (fun (sc : Ast.supervise_config) ->
+          List.iter (fun (sf : Ast.supervise_field) -> List.iter expr sf.sf_init_args)
+            sc.sc_fields) a.actor_supervise;
+      List.iter (fun (h : Ast.actor_handler) ->
+          expr h.ah_body; Option.iter expr h.ah_ensures)
+        (Option.to_list a.actor_on_stop @ a.actor_handlers)
+    | Ast.DApp (a, _) ->
+      expr a.app_body; Option.iter expr a.app_on_start; Option.iter expr a.app_on_stop
+    | Ast.DTest (t, _) -> expr t.test_body
+    | Ast.DSetup (e, _) | Ast.DSetupAll (e, _) -> expr e
+    | Ast.DType _ | Ast.DAlwaysLinearType _ | Ast.DSig _ | Ast.DProtocol _
+    | Ast.DTransitions _ | Ast.DExtern _ | Ast.DNeeds _ | Ast.DProofCap _
+    | Ast.DOpts _ | Ast.DDeriving _ | Ast.DSatisfy _ -> ()
+  in
+  List.iter (fun d ->
+      let file = March_typecheck.Typecheck_layer.decl_file d in
+      if not (March_typecheck.Typecheck_builtins.file_is_stdlib file)
+      || String.equal file !Lower_state._entry_file
+      then decl d) m.mod_decls;
+  if !whole then entry_fns else List.filter (Hashtbl.mem found) entry_fns
+
+(** Fill [Lower_state._entry_members] for the program [m].  [others]: the
+    declarations lowered beside it (the stdlib's, under the REPL JIT). *)
+let note_entry_members ~(others : Ast.decl list) (m : Ast.module_) =
+  Hashtbl.reset Lower_state._entry_members;
+  Lower_state._entry_module := m.mod_name.txt;
+  let same_name = List.concat_map (function
+      | Ast.DMod (n, _, inner, _) when String.equal n.txt m.mod_name.txt ->
+        Lower_decls.direct_def_names inner
+      | _ -> []) (others @ m.mod_decls) in
+  if m.mod_name.txt <> "" then
+    List.iter (function
+        | Ast.DFn (def, sp) when String.equal sp.Ast.file !Lower_state._entry_file ->
+          let f = def.fn_name.txt in
+          let target = Option.value ~default:f
+              (Hashtbl.find_opt !Lower_state._entry_builtin_shadows f) in
+          Hashtbl.replace Lower_state._entry_members (m.mod_name.txt ^ "." ^ f)
+            (target, List.mem f same_name)
+        | _ -> ()) m.mod_decls
 
 let selected (sel : Ast.use_selector) short =
   let named ns = List.exists (fun (n : Ast.name) -> String.equal n.txt short) ns in

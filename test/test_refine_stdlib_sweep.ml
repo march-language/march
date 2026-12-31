@@ -359,8 +359,9 @@ let tests =
         in
         List.iter (fun (m, f) ->
           if not (proved m f) then Alcotest.failf "%s.%s must have a proved length contract:\n%s" m f out)
-          [ "map", "list_insert_at"; "map", "list_replace_at"; "map", "list_delete_at"; "map", "coll_remove";
-            "set", "insert_at"; "set", "list_replace_at"; "set", "list_delete_at"; "set", "coll_remove_elem" ]);
+          (* Map, Set and HashMap call Hamt's list edits. *)
+          [ "hamt", "list_insert_at"; "hamt", "list_replace_at"; "hamt", "list_delete_at"; "map", "coll_remove";
+            "set", "insert_at"; "set", "coll_remove_elem" ]);
     gated "HAMT bitmap shifts and counts agree on all slots" (fun () ->
         let rel = "refine/quantifiers/hamt_bitmap_bridge.march" in
         let staged = Filename.concat (Filename.dirname Sys.executable_name) rel in

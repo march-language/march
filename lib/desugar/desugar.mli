@@ -37,9 +37,13 @@ val desugar_prompt_decl :
 
 (** Strip a leading [mod_name ^ "."] from references naming one of that
     module's own members ([Foo.bar] -> [bar]), as the entry module's desugar
-    does.  [members_of] (default: [decls]) says whose members count: the
-    remote shell passes the program's entry decls to rewrite an input. *)
+    does.  The prefix stays where a local, or the nested module around the
+    reference, hides the bare name; that is an error (reported to [errors])
+    for a member other than a public fn.  [members_of] (default: [decls]) says
+    whose members count: the remote shell passes the program's entry decls to
+    rewrite an input. *)
 val strip_entry_self_qual :
+  ?errors:Err.ctx ->
   ?members_of:March_ast.Ast.decl list ->
   string -> March_ast.Ast.decl list -> March_ast.Ast.decl list
 

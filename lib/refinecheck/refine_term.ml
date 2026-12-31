@@ -938,6 +938,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
        prelude declares several).  Resolving the global first named that
        function as a value and refused every set measure on the command line. *)
     | None when !set_measure && List.mem n set_measure_vocab -> T_trusted
+    | None when n = Fn_value.apply_name -> T_trusted
     | None -> (
       let found =
         match lookup_global n with
