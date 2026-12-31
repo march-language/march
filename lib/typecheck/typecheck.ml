@@ -12239,6 +12239,17 @@ let check_restrict_reach ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t) (
          culprits)
     blocks
 
+(* Builtins that take a value of any type and never run a function in it: they
+   compare, print or keep it.  Every other builtin with such a parameter is
+   taken to run it ([invokes_only_own]). *)
+let only_looks_at = [
+  "+"; "-"; "*"; "/"; "negate"; "<"; ">"; "<="; ">="; "=="; "!="; "to_string"; "__show_elem";
+  "record_keys"; "record_values"; "record_entries"; "record_get"; "record_put"; "record_has_key";
+  "vault_set"; "vault_set_ttl"; "vault_get"; "vault_drop"; "vault_put_new"; "vault_ns_set";
+  "vault_ns_get"; "vault_ns_drop"; "typed_array_create"; "typed_array_set"; "ring_buf_push";
+  (* A socket, file or process handle. *)
+  "handle_enter"; "handle_leave"; "handle_close"; "handle_detach"; "handle_is_closed"; "handle_aux" ]
+
 (* Whether every function value that [root]'s reach invokes was made in that
    reach, so that its capabilities are in [root]'s row ([March_caps.Cap_flow]):
    the second look at a function [Cap_rows] calls [unknown]. *)
@@ -12271,7 +12282,11 @@ let invokes_only_own ~rows ~refs (env : env) (root : string) : bool =
     ~is_builtin:(fun n -> List.mem_assoc n Typecheck_builtins.builtin_bindings)
     ~builtin_runs:(fun n i ->
         match List.assoc_opt n Typecheck_builtins.builtin_bindings with
-        | Some (Mono t | Poly (_, _, t)) -> (match nth_param i t with Some a -> holds_arrow a | None -> true)
+        | Some (Mono t | Poly (_, _, t)) ->
+          (match Option.map repr (nth_param i t) with
+           (* Of any type: `logger_register_appender` runs what it is given. *)
+           | Some (TVar _) | None -> not (List.mem n only_looks_at)
+           | Some a -> holds_arrow a)
         | None -> true)
     ~no_fn:(fun e ->
         match Hashtbl.find_opt env.type_map (span_of_expr e) with

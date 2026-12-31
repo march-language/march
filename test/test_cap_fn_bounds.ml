@@ -368,6 +368,10 @@ let test_traced_invocation () =
     "the result of a function value", {|  fn g(k : Int -> Box) : Int needs () do pass(k(1)) end|};
     "a lambda's own parameter", {|  fn g(k : (Box -> Int) -> Int) : Int needs () do k(fn b -> pass(b)) end|};
     "a function whose callers are unknown", {|  fn g(k : (Box -> Int) -> Int) : Int needs () do k(pass) end|};
+    "given to a builtin that runs it later", {|  fn g(b : Box) : Int needs () do
+    logger_register_appender("a", b.f)
+    run([Step("a", inc)], 1)
+  end|};
     "a local function", {|  fn g(k : Int -> Box) : Int needs () do
     let b = k(1)
     fn inner(_n : Int) : Int do pass(b) end
