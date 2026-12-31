@@ -99,25 +99,25 @@ in force. So no function in `Authority`'s check path takes a function.
 - No existing function moved and no panic site changed line: the new functions are at the end of
   the module.
 
-**Same answers.** `test/stdlib/test_authority.march` passes. A benchmark program (three layers,
-name scopes, `check_layers`, `subset`, `admits`) prints the same count against the old and the
-new module, compiled with `--opt 2`.
+**Same answers.** `test/stdlib/test_authority.march`, the `authority` suite (78 tests, which
+compare the March policy with the C twin) and the `cap_conformance` suite (495 tests) pass.
 
-**Cost.** Compiled with `--opt 2`, median of seven runs on an idle four-core container:
+**Cost.** Compiled with `--opt 2`, median of nine runs on an idle four-core container:
 
 | Program | Path | Before | After |
 |---|---|---|---|
-| 1,000,000 `Authority.check` calls under one function frame | native, the usual case: the C twin in `runtime/march_authority.c` runs, not this code | 0.13 s | 0.14 s |
-| 900,000 `check_layers` calls, three layers of 3 to 4 entries | the same | 0.19 s | 0.19 s |
-| 1,000,000 `Authority.check` calls under one function frame | native, the March policy (the program declares a type named like one of Authority's) | 0.24 s | 0.28 s |
-| 900,000 `check_layers` calls, three layers, one call in three refused | native, the March policy | 0.42 s | 0.72 s |
-| the same plus 300,000 `subset` and 300,000 `admits` | native, the March policy | 0.84 s | 0.91 s |
+| 1,000,000 `Authority.check` calls under one function frame | native, the usual case: the C twin in `runtime/march_authority.c` runs, not this code | 0.09 s | 0.09 s |
+| 900,000 `check_layers` calls, three layers of 3 to 4 entries | the same | 0.14 s | 0.14 s |
+| 1,000,000 `Authority.check` calls under one function frame | native, the March policy (the program declares a type named like one of Authority's) | 0.15 s | 0.20 s |
+| 900,000 `check_layers` calls, three layers, one call in three refused | native, the March policy | 0.34 s | 0.54 s |
+| the same plus 300,000 `subset` and 300,000 `admits` | native, the March policy | 0.55 s | 0.76 s |
 
-So the C twin is unchanged, and the March policy's layered check costs 0.04 to 0.3 µs more per
-check: one list of `Bool` per check, built and read back. That code runs in the interpreter, on
-the JavaScript target, and in a native program with a colliding type name. `subset` and `admits`
-are unchanged. `--check` of a one-line program: median 9.1 s before, 9.3 s after, inside the
-run-to-run spread (7.8 to 10.6 s). No new function has a written `@[decreases]`.
+Every program prints the same count before and after. The C twin is unchanged. The March
+policy's layered check costs 0.05 to 0.22 µs more per check (one list of `Bool` per check, built
+and read back). That code runs in the interpreter, on the JavaScript target, and in a native
+program with a colliding type name. `--check` of a one-line program: median 9.1 s before, 9.3 s
+after, inside the run-to-run spread (7.8 to 10.6 s). No new function has a written
+`@[decreases]`.
 
 **Lowered code (TIR snapshots).** Eleven post-Perceus goldens moved by renumbering only. The
 whole-module counts in `test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus:
