@@ -175,7 +175,7 @@ let hash_ops = if Sys.getenv_opt "MARCH_REFLECT_HASH" = Some "0" then [] else [ 
 
 let table_ops =
   [ "+"; "-"; "*"; "negate"; "not"; "&&"; "||"; "+."; "-."; "*."; "/."; "<."; "<=."; ">."; ">=.";
-    "string_byte_length"; "string_is_empty"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
+    "string_byte_length"; "string_byte_at"; "string_is_empty"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
     "float_is_nan"; "float_is_infinite"; Fn_value.apply_name ] @ hash_ops @ List.map fst float_builtins @ bit_ops
 
 let comparison_ops = [ "<"; "<="; ">"; ">=" ]
@@ -2206,11 +2206,13 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
   let cats = ref [] in
   let keyed = ref [] in
   let bits = ref [] in
+  let bytes = ref [] in
   let strs =
     let acc = ref [] in
     let rec walk ground (t : Smt.term) =
       (match t with
        | Smt.App (f, [ a; b ]) when ground && f = RS.concat_sym -> cats := (t, a, b) :: !cats
+       | Smt.App (f, [ _; _ ]) when ground && f = RS.byte_sym -> if not (List.mem t !bytes) then bytes := t :: !bytes
        | Smt.App (f, [ a ]) when ground && f = RS.key_sym -> if not (List.mem a !keyed) then keyed := a :: !keyed
        | Smt.App (f, _) when ground && List.mem_assoc f RS.bit_syms -> if not (List.mem t !bits) then bits := t :: !bits
        | Smt.App (f, []) when Hashtbl.mem RS.str_lits f && not (List.mem f !acc) -> acc := f :: !acc
@@ -2326,7 +2328,21 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
     let halved = List.filter (fun h -> not (List.mem h terms)) (List.sort_uniq compare (List.map fst steps)) in
     List.concat_map bounds (terms @ halved) @ List.map snd steps
   in
-  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ key_facts @ bit_facts)
+  (* A byte of a string: in -1..255, and -1 exactly when the index is outside
+     the string.  Ground instances only, as above. *)
+  let byte_facts =
+    let open Smt in
+    List.concat_map
+      (fun t ->
+        match t with
+        | App (_, [ s; i ]) ->
+          let inside = And (Ge (i, IntLit 0), Lt (i, App (RE.strlen_fn, [ s ]))) in
+          [ Ge (t, IntLit (-1)); Le (t, IntLit 255);
+            Implies (inside, Ge (t, IntLit 0)); Implies (Ge (t, IntLit 0), inside) ]
+        | _ -> [])
+      (List.sort_uniq compare !bytes)
+  in
+  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ key_facts @ bit_facts @ byte_facts)
 
 (* ── Sorts of a signature (§3.2, §3.3) ──────────────────────────────────── *)
 
@@ -2809,6 +2825,7 @@ and builtin c env nm args =
   | "string_is_empty", [ a ] -> Smt.Eq (Smt.App (RE.strlen_fn, [ v a ]), Smt.IntLit 0)
   | "string_byte_length", [ a ] -> Smt.App (RE.strlen_fn, [ v a ])
   | name, [ a ] when List.mem name hash_ops -> Smt.App (RS.hash_sym, [ v a ])
+  | "string_byte_at", [ a; i ] -> Smt.App (RS.byte_sym, [ v a; v i ])
   (* IEEE class tests: `fp.isNaN` / `fp.isInfinite` of the operand. *)
   | "float_is_nan", [ a ] -> Smt.FpNaN (v a)
   | "float_is_infinite", [ a ] -> Smt.FpInf (v a)

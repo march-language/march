@@ -50,9 +50,10 @@ mod ForgeProject do
   -- manifests whose warnings the caller has already printed.
   -- `check_deps`: compare the dependencies with forge.lock before the
   -- command.  `registry` is the registry's address.  With `quiet`, what is said about downloads goes to
-  -- stderr.
+  -- stderr.  `swap`: take this package from this directory, whatever version is
+  -- installed (`forge impact`).
   type FpWorld = { home : Option(String), offline : Bool, warned : List(String), check_deps : Bool, client : FpClient,
-                   registry : String, quiet : Bool }
+                   registry : String, quiet : Bool, swap : Option((String, String)) }
 
   -- The registry client: none can be had, where it is, why there is none, or
   -- the forge to run to have it compiled (ForgeRegistry.client_path).
@@ -182,8 +183,8 @@ mod ForgeProject do
       end)
   end
 
-  -- The inline form first, then the [prefix.NAME] sections.
-  pfn deps_in(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpDep)) do
+  doc "The dependencies of a parsed forge.toml: the inline form first, then the [prefix.NAME] sections."
+  fn deps_in(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpDep)) do
     List.append(inline_deps(ForgeToml.section(toml, prefix)), section_deps(prefix, toml))
   end
 

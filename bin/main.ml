@@ -7818,6 +7818,46 @@ let () =
     run_check_cmd ~emit_facts:true ~obligations ~api ~diagnostics
       (List.filter (fun a -> not (List.mem a [ "--obligations"; "--api"; "--diagnostics" ])) rest)
   end;
+  (* What `forge search` and `forge refactor` in March ask for: both need the
+     parser (lib/search/search_cli.ml, lib/refactor/refactor_cli.ml). *)
+  if Array.length argv >= 2 && argv.(1) = "search" then
+    exit (March_search.Search_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  if Array.length argv >= 2 && argv.(1) = "refine-edit" then
+    exit (March_refactor.Refine_apply.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  if Array.length argv >= 2 && argv.(1) = "refactor" then
+    exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  (* `march cap-scan (--under DIR | FILE...)`: what the files say about
+     capabilities, for `forge cap query` and `forge cap coverage` in March
+     (lib/caps/cap_scan.ml).  `--under`: every source file, the tests too. *)
+  if Array.length argv >= 2 && argv.(1) = "cap-scan" then begin
+    let files = match Array.to_list (Array.sub argv 2 (Array.length argv - 2)) with
+      | [ "--under"; dir ] -> March_refactor.Refactor.discover_march_files dir
+      | files -> files in
+    print_string (March_caps.Cap_scan.text files);
+    exit 0
+  end;
+  (* `march lint [--rule RULE=SEVERITY]... FILE...`: the coding-standard rules
+     over some files, one finding per line, for `forge lint` in March
+     (lib/lint/lint.ml, [findings_text]). *)
+  if Array.length argv >= 2 && argv.(1) = "lint" then begin
+    let bad msg = prerr_endline msg; exit 2 in
+    let rec read rules files = function
+      | [] -> (List.rev rules, List.rev files)
+      | "--rule" :: r :: rest ->
+        (match String.index_opt r '=' with
+         | None -> bad "usage: march lint [--rule RULE=SEVERITY]... FILE..."
+         | Some i ->
+           let severity = String.sub r (i + 1) (String.length r - i - 1) in
+           match March_lint.Lint.rule_severity_of_string severity with
+           | Some s -> read ((String.sub r 0 i, s) :: rules) files rest
+           | None -> bad (Printf.sprintf "march lint: unknown severity %S" severity))
+      | f :: rest -> read rules (f :: files) rest
+    in
+    let rules, files = read [] [] (Array.to_list (Array.sub argv 2 (Array.length argv - 2))) in
+    match March_lint.Lint.findings_text ~rules files with
+    | text -> print_string text; exit 0
+    | exception Sys_error msg -> bad ("march lint: " ^ msg)
+  end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in

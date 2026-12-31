@@ -10747,13 +10747,24 @@ let early_state = ref Early_untried
 (* Cycles certified early since the process started (read by tests). *)
 let early_certified = ref 0
 
+(* The functions the current module's early pass certified. *)
+let early_spans : A.span list ref = ref []
+
 (* The metric search after the walk found a metric in a pass that had early
    certificates.  The late route searches with fewer functions reflected, so
    it could fail there, or settle on another candidate, and it does not search
    a cycle twice.  So that the answer cannot depend on the route,
    [check_module] starts again without early certificates.  A search that
    finds nothing needs no restart: the late route's has a subset of its
-   facts, so it finds nothing either. *)
+   facts, so it finds nothing either.
+
+   Nor does a search that no early certificate can reach.  A searched cycle
+   is one a predicate or a proof of the program reaches, and its scratch walk
+   reads that cycle, what it calls and what their signatures call.  When no
+   early-certified function is in that set, the walk has the same equations
+   on both routes, so it finds the same metric.  The stdlib's own written
+   metrics are the case that matters: they come with every program, and a
+   program that reasons about none of them must not pay a pass for them. *)
 exception Early_certs_abandoned
 
 (* [MARCH_REFINE_EARLY_CERTS=0] turns it off (an A/B switch for the tests and
@@ -11216,6 +11227,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   if !early_state = Early_untried && early_certs_on () && has_decreases m.A.mod_decls then begin
     let certified = early_metric_certs ~root ?type_map (Lazy.force term) m.A.mod_decls in
     List.iter (fun sp -> Hashtbl.replace Refine_reflect.seed_certs sp "metric") certified;
+    early_spans := certified;
     let n = List.length certified in
     early_certified := !early_certified + n;
     early_state := Early_done n;
@@ -12262,11 +12274,25 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
               ([Reflect_state.used_logic_hash_of_name]). *)
            let frontier = Hashtbl.copy Reflect_state.check_frontier and uses = Hashtbl.copy Obligation.uses_tbl in
            let found = search () in
-           if List.exists (fun (_, (c, _, _)) -> c <> None) found then raise_notrace Early_certs_abandoned;
-           let put_back tbl saved = Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) saved in
-           put_back Reflect_state.check_frontier frontier;
-           put_back Obligation.uses_tbl uses;
-           found
+           if List.exists (fun (_, (c, _, _)) -> c <> None) found then begin
+             let needed = Lazy.force needed in
+             let reached =
+               Array.exists
+                 (fun (u : RT.unit_) -> needed.(u.RT.u_id) && List.mem u.RT.u_span !early_spans)
+                 g.RT.units
+             in
+             if reached then raise_notrace Early_certs_abandoned;
+             if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
+               Printf.eprintf "reflect-early: kept (the search reaches no early certificate)\n%!";
+             (* A found metric is a late certificate: the pass after this one
+                starts both tables afresh, as on the late route. *)
+             found
+           end else begin
+             let put_back tbl saved = Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) saved in
+             put_back Reflect_state.check_frontier frontier;
+             put_back Obligation.uses_tbl uses;
+             found
+           end
          | _ -> search ()
        in
        List.iter
@@ -12601,6 +12627,7 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   Hashtbl.reset reflect_metrics;
   reflect_rerun := false;
   early_state := Early_untried;
+  early_spans := [];
   (* The whole-pass skip needs every condition the stdlib-body skip does
      ([final_hidden]; the driver decides the rest: no report, audit or debug
      switch reads what the walk produced, z3 is healthy, no hot reload);
@@ -12635,6 +12662,7 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
       if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
         Printf.eprintf "reflect-early: abandoned (a metric search succeeded)\n%!";
       early_state := Early_off;
+      early_spans := [];
       Hashtbl.reset Refine_reflect.seed_certs;
       Hashtbl.reset reflect_searched;
       Hashtbl.reset reflect_metrics;

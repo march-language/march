@@ -280,7 +280,8 @@ march::init!("demo", [parse]);             // generates the March extern block
   gen_extern`).
 
 `forge ffi add-rust <name>` scaffolds a binding crate (a cargo `staticlib`
-depending on `march`, plus the `gen_extern` helper).
+depending on `march`, plus the `gen_extern` helper) in `native/<name>`. It does not
+touch a crate that is already there.
 
 - **`ConsumeResourceArc<T>`** is the ownership-transfer variant of `ResourceArc`:
   `FromMarch` skips `march_dup` (March transfers its reference), and `Drop` calls

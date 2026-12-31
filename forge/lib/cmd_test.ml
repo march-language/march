@@ -462,22 +462,6 @@ let run_here ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_p
           run_files ~verbose ~filter ~coverage ~seed ~skip_properties ~release ~reflection_parity test_files
       end
 
-(** forge's part of a run the March program finishes (forge/march/cmd_test.march):
-    the preprocessors, when there is a project and a test file to run.  The
-    program finds the tests again, and reports what stops it before that. *)
-let prepare ~files () =
-  let found =
-    if files <> [] then expand_paths files <> []
-    else
-      match find_test_dir () with
-      | Ok (Some dir) -> Sys.file_exists dir && find_test_files dir <> []
-      | Ok None | Error _ -> false
-  in
-  if found then
-    match Project.load_optional () with
-    | Error _ | Ok None -> ()
-    | Ok (Some proj) -> preprocess proj
-
 (** [affected]: `--affected` ([Some explain]), which runs the tests that a
     change can reach.  The choice and the record of the last run are the March
     program's (forge/march/affected.march); without that program there is
@@ -499,7 +483,6 @@ let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_proper
   match March_program.locate () with
   | None -> here ()
   | Some _ ->
-      prepare ~files ();
       let flag on name = if on then [ name ] else [] in
       let value v name = if v = "" then [] else [ name; v ] in
       match

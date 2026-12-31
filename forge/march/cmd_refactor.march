@@ -1,0 +1,96 @@
+-- ForgeCmdRefactor: `forge refactor`: rename, move, replace, fix and bundle
+-- over a whole project.
+--
+-- A port of forge/lib/cmd_refactor.ml (see forge/march/README.md).  The
+-- compiler has the engine and writes the files (`march refactor`,
+-- lib/refactor/refactor_cli.ml); this finds the project and reports.
+mod ForgeCmdRefactor do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  type RfLine = RfChanged(String, String) | RfSkipped(String, String)
+
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn line_of(line : String) : Option(RfLine) do
+    match ForgeText.split_on(line, 9) do
+      Cons("changed", Cons(path, Cons(n, Nil))) -> Some(RfChanged(path, n))
+      Cons("skipped", Cons(path, rest)) -> Some(RfSkipped(path, string_join(rest, "\t")))
+      _ -> None
+    end
+  end
+
+  -- What `march refactor` printed; None when it is not that command's.
+  pfn answer(text : String) : Option(Result(List(RfLine), String)) do
+    let magic = "march-refactor 1\n"
+    if !string_starts_with(text, magic) do None
+    else
+      let rest = string_slice(text, string_byte_length(magic), string_byte_length(text) - string_byte_length(magic))
+      -- An error can be more than one line.
+      if string_starts_with(rest, "error\t") do Some(Err(string_slice(rest, 6, string_byte_length(rest) - 7)))
+      else Some(Ok(List.filter_map(ForgeText.split_on(rest, 10), fn l -> line_of(l)))) end
+    end
+  end
+
+  pfn say(dry_run : Bool, l : RfLine) : Unit do
+    match l do
+      RfChanged(path, n) -> out((if dry_run do "would change " else "changed " end) ++ path ++ " (" ++ n ++ " edit" ++ (if n == "1" do "" else "s" end) ++ ")")
+      RfSkipped(path, why) -> out("skipped " ++ path ++ ": " ++ why)
+    end
+  end
+
+  pfn report(dry_run : Bool, lines : List(RfLine)) : Unit do
+    List.each(lines, fn l -> say(dry_run, l))
+    let n = List.length(List.filter(lines, fn l ->
+      match l do
+        RfChanged(_, _) -> true
+        _ -> false
+      end))
+    if List.is_empty(lines) do out("no matches found")
+    else
+      out(int_to_string(n) ++ " file" ++ (if n == 1 do "" else "s" end) ++ (if dry_run do " would be changed (dry run — nothing written)" else " changed" end))
+    end
+  end
+
+  -- The file a declaration moves to is given from the project's root.
+  pfn from_root(root : String, args : List(String)) : List(String) do
+    match args do
+      ["move", decl, dest] -> ["move", decl, (if ForgeProject.is_relative(dest) do ForgeProject.concat(root, dest) else dest end)]
+      _ -> args
+    end
+  end
+
+  doc """
+  `forge refactor`, with `args` as `march refactor` takes them.  Ok(false)
+  when the project's toolchain has no such command: nothing is printed or
+  changed then.
+  """
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, dry_run : Bool, args : List(String)) : Result(Bool, String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, Err(e)) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        Err(e)
+      (path, ws, Ok(proj)) ->
+        let cmd = ForgeBuildPaths.toolchain_prefix(march_home, cwd) ++ "march refactor --root " ++ quoted(proj.root) ++ (if dry_run do " --dry-run" else "" end)
+          ++ string_join(List.map(from_root(proj.root, args), fn a -> " " ++ quoted(a)), "") ++ " 2>/dev/null"
+        let text = match Process.run("sh", ["-c", cmd]) do
+          Ok(Ok(r)) -> Process.stdout(r)
+          _ -> ""
+        end
+        match answer(text) do
+          None -> Ok(false)
+          Some(done) ->
+            let _ = ForgeWarn.fresh(world, Nil, path, ws)
+            let? lines = done
+            report(dry_run, lines)
+            Ok(true)
+        end
+    end
+  end
+end

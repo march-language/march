@@ -103,7 +103,19 @@ let () =
           Array.to_list (Array.sub argv 2 (Array.length argv - 2))
         else []
       in
+      (* A task that asks for it runs as a compiled program (Task_program),
+         which the March program has no code for.  It cannot say so: its exit
+         status is the task's own.  So forge looks first; the March program
+         reports a file that cannot be read. *)
+      let compiled =
+        match Archive_store.find_task cmd with
+        | Some t -> t.Archive_store.compile
+        | None | exception _ -> false
+      in
+      if not compiled then
+        (match March_program.run ([ "task"; cmd; "--" ] @ args) with Some status -> exit status | None -> ());
       (match Archive_store.find_task cmd with
+       | exception Toml.Parse_error m -> Printf.eprintf "error: TOML parse error, %s\n%!" m; exit 1
        | Some { Archive_store.task_file; lib_paths; compile } ->
          exit (Archive_store.run_task ~compile task_file lib_paths args)
        | None ->
@@ -686,7 +698,10 @@ let deps_cmd =
 let add_cmd =
   let name =
     Arg.(required & pos 0 (some string) None &
-         info [] ~docv:"NAME" ~doc:"Dependency name")
+         info [] ~docv:"NAME"
+           ~doc:"Dependency name. From the registry, $(b,NAME) takes the newest stable release that fits what the \
+                 project and its packages already ask of it; $(b,NAME@REQUIREMENT) (for example $(b,depot@1.4.2) or \
+                 $(b,'depot@~> 1.4')) takes one of your choice")
   in
   let git =
     Arg.(value & opt (some string) None &
@@ -718,7 +733,7 @@ let add_cmd =
     Arg.(value & flag & info ["test"] ~doc:"Add to [test-deps] (test only, not dev)")
   in
   let force =
-    Arg.(value & flag & info ["force"] ~doc:"Overwrite if dependency already exists")
+    Arg.(value & flag & info ["force"] ~doc:"Replace the dependency if it already exists. Its $(b,grant) stays")
   in
   let accept_caps =
     Arg.(value & flag & info ["accept-caps"]
@@ -1416,7 +1431,7 @@ let facts_cmd =
     | None, None ->
       if goal <> None || from <> None || all || explain then
         fail "a goal, --from, --all and --explain need --rules or --why-cap"
-      else handle (Cmd_facts.print ~obligations ())
+      else finish (Cmd_facts.print ~obligations ())
     end
   in
   Cmd.v (Cmd.info "facts"
@@ -1748,14 +1763,10 @@ let audit_cmd =
                  it (no `march caps --declared`, or a pin that is not
                  installed): then, and with no program, the OCaml audit. *)
               let flag on name = if on then [ name ] else [] in
-              let done_ status =
-                if status = 0 && r then Cmd_audit_paths.record ();
-                Ok status
-              in
               match March_program.run
                       ("audit" :: flag r "--record" @ flag inferred "--inferred"
                        @ flag allow_unanalyzable "--allow-unanalyzable") with
-              | Some status when status <> 3 -> done_ status
+              | Some status when status <> 3 -> Ok status
               | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()   (* no program: no calls either *)
               | Some _ ->
                 (match Sys.getenv_opt "FORGE_MARCH_TRACE" with

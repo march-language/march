@@ -444,6 +444,16 @@ let rec mark_warned : string list -> unit = function
   | path :: warning :: rest -> Hashtbl.replace warned (path ^ "\000" ^ warning) (); mark_warned rest
   | _ -> ()
 
+(** [f ()] without the warnings about the manifests it reads; whoever reads
+    them next for their own sake gives them. *)
+let quietly f =
+  let before = Hashtbl.copy warned and sink = !warning_sink in
+  warning_sink := ignore;
+  Fun.protect f ~finally:(fun () ->
+      warning_sink := sink;
+      Hashtbl.reset warned;
+      Hashtbl.replace_seq warned (Hashtbl.to_seq before))
+
 let load_from root =
   let path = Filename.concat root "forge.toml" in
   let text = read_file path in
