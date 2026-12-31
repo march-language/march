@@ -720,10 +720,18 @@ git log is authoritative for exact commits.
   `march check`, `forge`, the interpreter, `--jit`, every compile target and the REPL. This covers
   functions, constants, types, constructors, interfaces, actors and nested modules, by any name
   (`App.bump`, bare `bump`, `import App`, `alias App`). **Types and constructors of the entry worked in a library before and are now
-  refused too**: move them into a module that both import. Test files are not entries in this sense.
-- **Test files can call each other.** `ATest.one(1)` in `b_test.march` did not build under `forge test`
-  when `a_test.march` came first. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a test file or a helper
-  could be called only after an `import`.
+  refused too**: move them into a module that both import.
+- **Test files are ordinary modules.** `forge test` built them as one program that started from the first
+  file, which made that file special: another test file could not use its `let`s, or did not build. The program
+  now starts from an empty main module where it matters. One test file's `needs IO.FileRead` no longer has to be
+  repeated in the first file.
+- **`test/test_helpers.march` is the place for functions that tests share.** `forge test FILE` and `march test
+  FILE` load it. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a helper or another test file needed an
+  `import` before its module could be used. See [Testing](docs/tooling.md#functions-that-tests-share).
+- **Two test files with the same module name are an error** (`duplicate_test_module`). With `mod Tests` in three
+  files, one was skipped without a word. **Two such files could both run before and are now refused**, and so is
+  a test file with the name of a module in `lib/`: rename one. A test file named after a stdlib module that
+  cannot be replaced (`mod List`) is refused too, as in any other file; it was accepted in the first test file.
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.

@@ -1,8 +1,16 @@
 mod ATest do
   import Support
+  let limit = 10
+  type Hue = Plain | Tint(Int)
+  derive Eq for Hue
   fn base() : Int do 1 end
+  mod Inner do
+    fn up(n : Int) : Int do n + 1 end
+  end
   test "a" do
     assert Support.two() == 2
     assert BTest.twice(2) == 4
+    assert BTest.shade(limit) == Tint(10)
+    assert Inner.up(1) + TestHelpers.start == 7
   end
 end

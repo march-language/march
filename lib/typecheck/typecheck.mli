@@ -503,6 +503,9 @@ val forget_module : string -> env -> env
     session (the REPL, the editor) where a user module takes a stdlib module's
     place. *)
 
+(** Whether [decls] mention the module [name], or something in it. *)
+val mentions_module : string -> March_ast.Ast.decl list -> bool
+
 (** The references from a program's library modules to the program itself, its
     entry module: [check_module_core] refuses them ([Typecheck_entry]).  The
     REPL asks before it loads a file.  [stdlib] has the builtins and the

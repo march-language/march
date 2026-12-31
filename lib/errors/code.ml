@@ -74,6 +74,7 @@ let duplicate_actor = "duplicate_actor"
 let duplicate_binder = "duplicate_binder"
 let duplicate_constructor = "duplicate_constructor"
 let duplicate_field = "duplicate_field"
+let duplicate_test_module = "duplicate_test_module"
 let duplicate_handler = "duplicate_handler"
 let duplicate_protocol = "duplicate_protocol"
 let elif_keyword = "elif_keyword"
@@ -337,6 +338,7 @@ let all = [
   duplicate_binder;
   duplicate_constructor;
   duplicate_field;
+  duplicate_test_module;
   duplicate_handler;
   duplicate_protocol;
   elif_keyword;
@@ -571,7 +573,7 @@ let category_table : (string * string list) list = [
     template_unterminated; then_keyword ];
   "NAMING", [
     alias_shadows_module; ambiguous_constructor; ambiguous_type; dep_module_conflict; duplicate_binder; duplicate_constructor;
-    duplicate_field; entry_module_reference; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
+    duplicate_field; duplicate_test_module; entry_module_reference; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
     stdlib_module_replaced; stdlib_module_reserved; unbound_variable;
     unknown_constructor; unknown_export; unknown_qualified_name;
     unknown_record_field ];

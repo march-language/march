@@ -222,3 +222,12 @@ march --check, the same: exit=0 refused=0
 march test, imports an app: exit=0 refused=0
 march --compile --test, the same: exit=0 refused=0
  runs
+march test, test_helpers.march above it: exit=0 refused=0
+duplicate, march test: exit=1
+  Two files declare `mod Tests`: `a_test.march` and `b_test.march`. [duplicate_test_module]
+duplicate, march --compile --test: exit=1
+  Two files declare `mod Tests`: `a_test.march` and `b_test.march`. [duplicate_test_module]
+named_list, march test: exit=1
+  `a_test.march` declares `mod List`, but the standard library's `List` (`stdlib/list.march`) cannot be replaced. [stdlib_module_reserved]
+named_list, march --compile --test: exit=1
+  `a_test.march` declares `mod List`, but the standard library's `List` (`stdlib/list.march`) cannot be replaced. [stdlib_module_reserved]

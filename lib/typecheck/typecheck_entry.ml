@@ -19,10 +19,7 @@
     - in `march check A B ...`, which wraps its files as siblings, each listed
       file with a `main` ([listed_files]), for the modules that it reaches.
     A file with none of these is a library too, and may be in an import cycle
-    with other libraries.  So is a test file ([test_file]): the test files of a
-    project are peers, and `forge test` builds them all as one program that
-    starts from whichever comes first.  Its functions can be called by name
-    ([March_ast.Entry_module]).
+    with other libraries.  So is a test file ([test_file]).
 
     What counts as a module of that entry's program ([program_references]):
     the ones it uses, directly or through others.  The driver may load more: a
@@ -111,11 +108,15 @@ let has_main (decls : Ast.decl list) : bool =
 let has_tests (decls : Ast.decl list) : bool =
   List.exists (function Ast.DTest _ | Ast.DDescribe _ -> true | _ -> false) decls
 
-(** A file with tests, named as `march test` and `forge test` look for them. *)
-let test_file f decls =
+(** Named as `march test` and `forge test` look for test files. *)
+let test_file_name f =
   let base = Filename.basename f in
-  has_tests decls && Filename.check_suffix base ".march"
+  Filename.check_suffix base ".march"
   && (String.starts_with ~prefix:"test_" base || Filename.check_suffix base "_test.march")
+
+(** A test file is not an entry: a test run puts it under an empty main module
+    ([March_driver.Test_program]). *)
+let test_file f decls = test_file_name f && has_tests decls && not (has_main decls)
 
 let path_text (path : Ast.name list) = String.concat "." (List.map (fun (n : Ast.name) -> n.Ast.txt) path)
 

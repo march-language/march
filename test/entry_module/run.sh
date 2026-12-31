@@ -98,3 +98,16 @@ echo "march --compile --test, the same: $(quiet "$EXE" --compile --test -o t a_t
 echo "march --check, the same: $(quiet "$EXE" --check a_test.march)"
 echo "march test, imports an app: $(quiet "$EXE" test app_test.march)"
 echo "march --compile --test, the same: $(quiet "$EXE" --compile --test -o t app_test.march && ./t > /dev/null && echo " runs")"
+# Without a library path, `march test` still finds test_helpers.march.
+mkdir -p ../alone/test/sub
+cp test_helpers.march ../alone/test
+printf 'mod XTest do\n  test "x" do\n    assert TestHelpers.start == 5\n  end\nend\n' > ../alone/test/sub/x_test.march
+echo "march test, test_helpers.march above it: $(unset MARCH_LIB_PATH; quiet "$EXE" test ../alone/test/sub/x_test.march)"
+
+# Two test files with one module name, and a test file named like a stdlib module that cannot be replaced.
+says() { "$@" > "$WORK/out.txt" 2>&1; code=$?; echo "exit=$code"; grep -E '\[[a-z_]*\]$' "$WORK/out.txt" | sort -u | sed 's/^/  /'; }
+for d in duplicate named_list; do
+  cd "../$d" || exit 1
+  echo "$d, march test: $(says "$EXE" test a_test.march)"
+  echo "$d, march --compile --test: $(says "$EXE" --compile --test -o t a_test.march)"
+done

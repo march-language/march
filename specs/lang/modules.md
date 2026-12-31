@@ -455,8 +455,8 @@ need in a module of its own (`MyApp.Site`), or pass it to the library as an argu
 Library modules may refer to each other, also in a cycle. And a file is the entry only in a build
 that starts from it: when a test imports `MyApp`, `MyApp` is a library like the others.
 
-Test files (`test_*.march`, `*_test.march`) are not entry modules in this sense. The test files of a
-project and the helpers beside them may call each other's functions, in any direction.
+A test file (`test_*.march`, `*_test.march`) is not an entry module in this sense. A test run has an empty
+main module that loads the test files and their helpers, so they may refer to each other.
 
 ---
 

@@ -35,8 +35,8 @@ let expand_paths paths =
     else [p]
   ) paths
 
-(** The [.march] files under [dir], recursively, that are not test files:
-    fixtures and helpers the test modules use. *)
+(** The [.march] files under [dir], recursively, that the tests share: those
+    that are not test files, and [test_helpers.march], which is named like one. *)
 let find_helper_files dir =
   let rec go ancestors dir =
   match March_fswalk.Fswalk.enter ancestors dir with
@@ -46,7 +46,8 @@ let find_helper_files dir =
   |> List.concat_map (fun entry ->
     let path = Filename.concat dir entry in
     if Sys.file_exists path && Sys.is_directory path then go ancestors path
-    else if Filename.check_suffix entry ".march" && not (is_test_file entry) then [path]
+    else if entry = "test_helpers.march"
+         || (Filename.check_suffix entry ".march" && not (is_test_file entry)) then [path]
     else [])
   in
   go March_fswalk.Fswalk.root dir
@@ -399,13 +400,11 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
     in
     with_lemmas @@ with_parity @@
     begin
-      (* Compiled path: we need a single entry point.  When multiple test files
-         are present, use the first one as entry — MARCH_LIB_PATH includes the
-         test dir so all test files are resolved as imports.
-         For multi-file test suites, the convention is that test files live in
-         test/ and the compiler auto-discovers them via MARCH_LIB_PATH.
-         The interpreter gets the same path: a test may call another test file
-         or a helper by its module name, without an import. *)
+      (* test/ is on the library path, so every test file and helper is loaded.
+         The compiler builds the test file it is given as one of those modules,
+         under an empty main (March_driver.Test_program), so which one comes
+         first does not matter.  The interpreter runs the files one by one with
+         the same path. *)
       let full_test_dir = Filename.concat proj.Project.root "test" in
       (* Named files that are only part of the suite: compile and run just
          those (plus test/'s helpers), not every test module test/ holds. *)

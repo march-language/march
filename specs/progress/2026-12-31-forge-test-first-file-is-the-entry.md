@@ -15,18 +15,28 @@ be wrong; an entry of its own, empty, that loads every test file would fix it.
 
 ## Fixed
 
-- **The first file.** #1758 (`2026-12-30-library-call-into-the-entry-module.md`) made the entry's
-  functions known by their qualified name, which fixed the build. `entry_module_reference` then refused
-  test files that call each other, so a test file is not an entry for that rule
-  (`Typecheck_entry.test_file`).
-- **The interpreter.** `forge test` did not put `test/` on `MARCH_LIB_PATH` with
-  `MARCH_TEST_INTERPRETER=1` or `--coverage`, so `ATest.one(1)` and `Helper.three()` needed an `import`.
-  `forge/march/cmd_test.march` and `forge/lib/cmd_test.ml` now give both ways to run the tests the same
-  path, and the same selection of files.
+The user's decision: "Tests can get compiled to an empty main that imports everything. We can also have a test
+helpers file in the test dir for shared functions."
 
-The empty entry suggested above was tried and dropped. Two test files that both say `mod Tests` run today
-when one of them is the entry; with an empty entry one is lost without a word. A first test file with
-`mod List` would no longer build, and a syntax error in it gets a vaguer message.
+- **The empty main** (`lib/driver/test_program.ml`). The compiler puts the test file it was given back into a
+  module, beside the others, under a main module that exists only in memory. So `forge test` writes nothing, no
+  name can clash with it, and `march test`, `--compile --test`, `--target js --test` and `--check` agree. A
+  generated file would also have given a syntax error in the first file a vaguer message. The main module's
+  `needs` line has what the test modules declare, which is the authority that a test run asks for.
+- **Only where it matters** (`Test_program.needed`): another module refers to the test file, or another test
+  file declares authority that it does not. With the main module always there, four test files of this repo
+  stopped building ([todo](../todos/2026-12-31-entry-and-module-differ.md)). A file that is
+  nobody's business runs the same either way.
+- **Tests in a module** (`Lower_tests`): a test could not call a module nested in its own (`Inner.up(1)`), nor,
+  from a nested module, a function of the outer one. It could only in the first file.
+- **No lost tests** (`Resolver.resolve_imports ~tests`): `duplicate_test_module`. No test files in this repo
+  share a name within a directory.
+- **The interpreter**: `forge test` puts `test/` on `MARCH_LIB_PATH` there too (`forge/march/cmd_test.march`,
+  `forge/lib/cmd_test.ml`), with the same selection of files. Another test file's doctests are left to its own run.
+- **`test_helpers.march`** counts as a helper in a selection although it is named like a test file, and
+  `march test FILE` finds it without a library path.
 
-Tests: `test_forge_march`, "test files that call each other" (compiled and interpreted, both programs);
-`test/entry_module/tests`. What is left: `specs/todos/2026-12-31-test-files-as-peers-limits.md`.
+Checked by running all 167 test files of the repo, compiled, with the compiler before and after: same output.
+
+Tests: `test_forge_march`, "test files as modules" (both forge programs, compiled and interpreted);
+`test/entry_module/{tests,duplicate,named_list}`.

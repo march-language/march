@@ -65,9 +65,12 @@ mod ForgeCmdTest do
     ForgeBuildPaths.files_named(dir, true, fn n -> ForgeBuildPaths.is_test_file(n))
   end
 
-  doc "The other `.march` files under `dir`: the helpers the tests use."
+  doc """
+  The files under `dir` that the tests share: every `.march` file that is not a
+  test file, and `test_helpers.march`, the usual place, which is named like one.
+  """
   fn find_helper_files(dir : String) : List(String) do
-    ForgeBuildPaths.files_named(dir, true, fn n -> is_march(n) && !ForgeBuildPaths.is_test_file(n))
+    ForgeBuildPaths.files_named(dir, true, fn n -> n == "test_helpers.march" || (is_march(n) && !ForgeBuildPaths.is_test_file(n)))
   end
 
   doc "Every `.march` file under a project's lib/ and src/."

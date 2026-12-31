@@ -15663,6 +15663,9 @@ let layer_install ~(errors : Err.ctx) (blob : string) : env * Err.ctx * scheme S
   errors.Err.diagnostics <- layer_ctx.Err.diagnostics;
   ({ e with errors }, layer_ctx, seed_vars)
 
+(** Whether [decls] mention the module [name], or something in it. *)
+let mentions_module name decls = StringSet.mem name (module_refs_in_decls ~deep:true decls)
+
 (** The references from [m]'s library modules to [m] itself, its entry module
     ([Typecheck_entry]).  [stdlib] has the builtins and the standard library
     in scope; it is forced only when a name might be theirs. *)

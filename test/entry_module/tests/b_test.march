@@ -1,7 +1,12 @@
--- Two test files that call each other.
+-- Two test files that use each other, each an ordinary module.
 mod BTest do
   fn twice(n : Int) : Int do ATest.base() * n * 2 end
+  fn shade(n : Int) : ATest.Hue do ATest.Tint(n) end
+  mod Deep do
+    fn six() : Int do 6 end
+  end
   test "b" do
-    assert ATest.base() == 1
+    assert ATest.base() + ATest.limit == 11
+    assert Deep.six() == 6
   end
 end
