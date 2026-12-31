@@ -126,15 +126,6 @@ val ref_prefix : ?scopes:(string, string) Hashtbl.t -> string -> string
     so a local helper resolved against it was missed in a nested module.
     Shared by [solve] and [cap_reach_chain] so the two cannot drift. *)
 
-(** The entry module's name while a program is checked, [""] when unknown: its
-    functions are keyed bare, so [resolve_ref] reads `App.f` as the key `f`
-    when no key is spelled `App.f`. *)
-val entry_module : string ref
-
-(** The key of [r] in [known]: [r] itself, or for `App.f`, [App] the entry
-    module, the bare `f`. *)
-val known_key : (string, 'a) Hashtbl.t -> string -> string option
-
 val resolve_ref :
   ?scopes:(string, string) Hashtbl.t ->
   ?mods:(string, string list * (string * string) list) Hashtbl.t ->

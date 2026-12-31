@@ -1,5 +1,0 @@
--- `log` needs IO.Console, so importing it does.
-mod Helper do
-  import App
-  fn f() : () do log("x") end
-end

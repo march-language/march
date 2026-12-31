@@ -193,20 +193,14 @@ let direct_def_names (decls : Ast.decl list) : string list =
 
     Minimal by design: a binder that does NOT shadow keeps its original name,
     so non-shadowing code (the overwhelming majority) is byte-for-byte
-    unchanged and only genuinely-shadowing programs shift in TIR snapshots.
-
-    [globals] maps names free in [fn] to the top-level names they mean.  A
-    local binder of such a top-level name is renamed like a shadowing one, so
-    it cannot capture the reference.  [free] is told every name that is
-    neither local nor in [globals]. *)
-let uniquify_fn ?(globals = []) ?(free = fun _ -> ()) (fn : Tir.fn_def) : Tir.fn_def =
+    unchanged and only genuinely-shadowing programs shift in TIR snapshots. *)
+let uniquify_fn (fn : Tir.fn_def) : Tir.fn_def =
   let module SMap = Map.Make (String) in
   let counter = ref 0 in
   let fresh (base : string) : string =
     incr counter; Printf.sprintf "%s$sh%d" base !counter in
   (* env maps a source name to the unique TIR name currently in scope. *)
-  let resolve env name =
-    match SMap.find_opt name env with Some n -> n | None -> free name; name in
+  let resolve env name = match SMap.find_opt name env with Some n -> n | None -> name in
   let rename_var env (v : Tir.var) : Tir.var = { v with Tir.v_name = resolve env v.Tir.v_name } in
   let rename_atom env = function
     | Tir.AVar v -> Tir.AVar (rename_var env v)
@@ -278,32 +272,7 @@ let uniquify_fn ?(globals = []) ?(free = fun _ -> ()) (fn : Tir.fn_def) : Tir.fn
   and go_fn env (f : Tir.fn_def) : Tir.fn_def =
     let params', env' = intro_all env f.Tir.fn_params in
     { f with Tir.fn_params = params'; Tir.fn_body = go env' f.Tir.fn_body } in
-  go_fn (List.fold_left (fun env (name, target) ->
-      SMap.add name target (SMap.add target target env)) SMap.empty globals) fn
-
-(** [uniquify_fn], which also binds [fn]'s references to entry fns spelled
-    `App.f` ([Lower_state._entry_prefix]) to the name the entry's `f` is
-    defined under.  [defined]: is there a top-level fn or extern of this name?
-    `App.f` itself is one when a module from another file is named like the
-    entry and has an `f` (an entry `mod List` beside the stdlib's). *)
-let bind_entry_refs ~(defined : string -> bool) (fn : Tir.fn_def) : Tir.fn_def =
-  let prefix = !Lower_state._entry_prefix in
-  if prefix = "" || not !Lower_state._entry_refs then uniquify_fn fn
-  else begin
-    let globals = ref [] in
-    let free name =
-      if String.starts_with ~prefix name && not (List.mem_assoc name !globals)
-         && not (defined name) then begin
-        let n = String.length prefix in
-        let bare = String.sub name n (String.length name - n) in
-        let target =
-          Option.value ~default:bare
-            (Hashtbl.find_opt !Lower_state._entry_builtin_shadows bare) in
-        if defined target then globals := (name, target) :: !globals
-      end in
-    let plain = uniquify_fn ~free fn in
-    if !globals = [] then plain else uniquify_fn ~globals:!globals fn
-  end
+  go_fn SMap.empty fn
 
 (** A function-typed module-level [let] outside the entry module
     ([mod Cst do let inc = fn x -> x + 1 end]) is lowered to a zero-parameter

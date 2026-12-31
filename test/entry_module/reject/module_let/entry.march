@@ -1,7 +1,0 @@
-mod App do
-  needs IO.Console
-  let limit = 10
-  fn main() needs IO.Console do
-    Authority.must(println(to_string(Helper.f())))
-  end
-end

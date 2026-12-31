@@ -241,22 +241,6 @@ let ref_prefix ?scopes (owner : string) : string =
      | Some i -> String.sub owner 0 (i + 1)
      | None -> "")
 
-(** The name of the entry module of the program being checked, [""] when it is
-    not known.  Its functions are keyed bare, and a module from another file
-    names one `App.f`. *)
-let entry_module : string ref = ref ""
-
-(* The key of [r] in [known], reading `App.f` as the entry's `f` when no key
-   is spelled so. *)
-let known_key (known : (string, 'a) Hashtbl.t) (r : string) : string option =
-  if Hashtbl.mem known r then Some r
-  else
-    let pre = !entry_module ^ "." in
-    if !entry_module <> "" && String.starts_with ~prefix:pre r then
-      let bare = String.sub r (String.length pre) (String.length r - String.length pre) in
-      if Hashtbl.mem known bare then Some bare else None
-    else None
-
 (* Resolve reference [r] made from inside [owner] against the known
    functions: the owner's module prefix first (a bare reference from inside
    a nested module), then the raw name (an already-dotted reference, or an
@@ -271,12 +255,12 @@ let rec resolve_ref ?scopes ?mods (known : (string, 'a) Hashtbl.t) (owner : stri
   : string option =
   let qualified = ref_prefix ?scopes owner ^ r in
   if Hashtbl.mem known qualified then Some qualified
+  else if Hashtbl.mem known r then Some r
   else
-    match known_key known r, mods with
-    | Some k, _ -> Some k
-    | None, None -> None
-    | None, Some (mods : (string, string list * (string * string) list) Hashtbl.t) ->
-      let known_k = known_key known in
+    match mods with
+    | None -> None
+    | Some (mods : (string, string list * (string * string) list) Hashtbl.t) ->
+      let known_k k = if Hashtbl.mem known k then Some k else None in
       let first f xs =
         List.fold_left (fun acc x -> match acc with Some _ -> acc | None -> f x) None xs in
       let pre = ref_prefix ?scopes owner in

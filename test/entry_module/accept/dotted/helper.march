@@ -1,3 +1,0 @@
-mod Helper do
-  fn f(n : Int) : Int do My.App.bump(n) end
-end

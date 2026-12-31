@@ -1,4 +1,0 @@
-mod MyApp.Router do
-  fn home() : String do MyApp.title(name()) end
-  pfn name() : String do "home" end
-end

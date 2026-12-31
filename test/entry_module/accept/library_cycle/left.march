@@ -1,5 +1,0 @@
-mod Left do
-  import Right
-  alias Right as R
-  fn f(n : Int) : Int do bump(n) + R.bump(n) + Right.bump(n) end
-end

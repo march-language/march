@@ -93,11 +93,6 @@ val register_module_decl :
   March_ast.Ast.decl ->
   unit
 
-(** [register_module_decl] for modules that call each other, compiled as one
-    fragment. *)
-val register_module_group : t -> tc_env:March_typecheck.Typecheck.env ->
-  March_ast.Ast.decl list -> unit
-
 (** Record a `use` typed at the prompt so later fragments lower its names to
     the qualified functions this session has compiled. *)
 val register_use : t -> March_ast.Ast.use_decl -> unit

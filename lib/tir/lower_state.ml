@@ -1229,29 +1229,6 @@ let _builtin_shadows : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
     decides whether a top-level declaration sees [_entry_builtin_shadows]. *)
 let _entry_file : string ref = ref ""
 
-(** The entry module's name with its trailing dot, [""] when it has no source
-    file.  A module from another file names an entry fn `App.f`, while the fn
-    is defined under its bare name.  [resolve_use_alias] leaves such a
-    reference as it is and sets [_entry_refs]; [Lower_decls.bind_entry_refs]
-    then binds it, once every fn is lowered.  A bare name could not carry the
-    reference that far: the module may have its own `f`, or a parameter `f`. *)
-let _entry_prefix : string ref = ref ""
-let _entry_refs : bool ref = ref false
-
-(** The names a module from another file defines below [_entry_prefix]: that
-    of a stdlib or library module named like the entry.  `List.map` is that
-    module's then, and not the entry's own `map`. *)
-let _entry_namesake : (string, unit) Hashtbl.t = Hashtbl.create 8
-
-(** The distinct name ([_entry_builtin_shadows]) of the entry fn that [name],
-    spelled `App.f`, means, when it has one. *)
-let entry_shadow (name : string) : string option =
-  if !_entry_prefix <> "" && String.starts_with ~prefix:!_entry_prefix name
-     && not (Hashtbl.mem _entry_namesake name) then
-    let n = String.length !_entry_prefix in
-    Hashtbl.find_opt !_entry_builtin_shadows (String.sub name n (String.length name - n))
-  else None
-
 (** Run [f] with [_builtin_shadows] set to [tbl], restoring it afterwards. *)
 let with_builtin_shadows (tbl : (string, string) Hashtbl.t) (f : unit -> 'a) : 'a =
   let saved = !_builtin_shadows in
@@ -1340,13 +1317,7 @@ let with_scope_locals (names : string list) (f : unit -> 'a) : 'a =
 let is_local_binding (name : string) : bool =
   Hashtbl.mem _fn_param_types name || Hashtbl.mem _scope_locals name
 
-let rec resolve_use_alias (env : env) (name : string) : string =
-  let resolved = resolve_alias env name in
-  if !_entry_prefix <> "" && String.starts_with ~prefix:!_entry_prefix resolved then
-    _entry_refs := true;
-  resolved
-
-and resolve_alias (env : env) (name : string) : string =
+let resolve_use_alias (env : env) (name : string) : string =
   (* Generated code's spelling of a builtin ([Ast.unshadowable_builtins]):
      the builtin itself, whatever the program declares under the bare name. *)
   match List.assoc_opt name March_ast.Ast.unshadowable_builtins with
@@ -1357,12 +1328,6 @@ and resolve_alias (env : env) (name : string) : string =
   (* An entry-file fn named like a C-symbol builtin: the reference means the
      user's fn, lowered under its own name (see [_builtin_shadows]). *)
   else match Hashtbl.find_opt !_builtin_shadows name with
-  | Some renamed -> renamed
-  | None ->
-  (* `App.show` for an entry fn that is defined under a name of its own (see
-     [_entry_builtin_shadows]): bound here, before the call is read as one of
-     the interface method. *)
-  match entry_shadow name with
   | Some renamed -> renamed
   | None ->
   let fn_origin = Hashtbl.find_opt !_current_module_fns name in
@@ -1558,7 +1523,6 @@ let _default_dispatch : (string, (int * string) list) Hashtbl.t ref
     - its qualified name, or that name below this module or a lexically
       enclosing one, has a row in the shadow table (`Util.eq`; `Sub.eq`
       inside [Util]; `show` inside [Util.Sub] when [Util] defines it);
-    - or it is an entry fn spelled `App.show`;
     - or this module's own `import` / `alias` binds it (`import Util` then
       `eq(..)`, `alias Util as U` then `U.eq(..)`).
 
@@ -1580,12 +1544,10 @@ let names_user_fn (env : env) (name : string) : bool =
       match find_module_import env.current_module_aliases (String.sub name 0 (i + 1)) with
       | None -> false
       | Some path ->
-        let q = path ^ String.sub name i (String.length name - i) in
-        Hashtbl.mem !_builtin_shadows q || entry_shadow q <> None
+        Hashtbl.mem !_builtin_shadows
+          (path ^ String.sub name i (String.length name - i))
   in
-  entry_shadow name <> None
-  || (!_entry_prefix <> "" && through_alias ())
-  || (Hashtbl.length !_builtin_shadows > 0
+  (Hashtbl.length !_builtin_shadows > 0
    && (below env.mod_prefix || through_alias ()))
   || find_module_import env.current_module_aliases name <> None
 

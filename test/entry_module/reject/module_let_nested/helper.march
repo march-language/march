@@ -1,3 +1,0 @@
-mod Helper do
-  fn f() : Int do App.Cfg.limit end
-end

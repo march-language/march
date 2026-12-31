@@ -11,4 +11,4 @@ does not record these calls, so they were lowered as calls to the unresolved fun
 **Fix.** The precompile runs inside `Json_dispatch.isolated`, next to `Typecheck_nominal.isolated`, which is there
 for the same reason.
 
-**Test.** `test_jit`: "Node.schema_of on a cold cache under --jit". `test/entry_module/accept/wire_schema` found it.
+**Test.** `test_jit`: "Node.schema_of on a cold cache under --jit".

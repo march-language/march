@@ -1,3 +1,0 @@
-mod Second do
-  fn f(n : Int) : Int do App.bump(n) * 2 end
-end

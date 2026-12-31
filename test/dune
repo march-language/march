@@ -20354,30 +20354,6 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff typecheck_order/expected.txt typecheck_order.out)))
 
-; ── Library modules that call the entry module ───────────────────────────
-; test/entry_module/run.sh: programs whose modules call back into the entry
-; module, accepted ones run by every backend and in the REPL, refused ones by
-; check, run and compile alike.
-; specs/progress/2026-12-30-library-module-calls-the-entry-module.md
-(rule
- (targets entry_module.out)
- (deps (file %{exe:../bin/main.exe})
-       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
-       (glob_files ../runtime/*.mjs)
-       (source_tree ../stdlib)
-       (source_tree entry_module))
- (action
-  (with-stdout-to entry_module.out
-   (run sh entry_module/run.sh %{exe:../bin/main.exe} entry_module))))
-
-(rule
- (alias entry-module)
- (action (diff entry_module/expected.txt entry_module.out)))
-
-(alias
- (name runtest)
- (deps (alias entry-module)))
-
 ; ── Handlers killed while parked, holding one of every kind of value: released,
 ; and nothing main shares with them released twice (lib/tir/unwind.ml).
 (rule

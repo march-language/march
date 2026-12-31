@@ -525,17 +525,6 @@ let closure_view_of (env : env) : closure_view =
     last_closure_view := Some (a, b, c, d, gen, v);
     v
 
-(** The names of its module that the import written at [sp] has served so far.
-    Read as soon as the importing module is checked: the tracker matches bare
-    names, so a use of the same name in a later module would count too. *)
-let import_used_names (env : env) (sp : Ast.span) : string list =
-  List.concat_map (fun ie ->
-      if ie.ie_span.Ast.file = sp.Ast.file
-      && ie.ie_span.Ast.start_line >= sp.Ast.start_line
-      && ie.ie_span.Ast.end_line <= sp.Ast.end_line
-      then Hashtbl.fold (fun k () acc -> k :: acc) ie.ie_used_names []
-      else []) !(env.import_tracker)
-
 (** [check_module_needs env mod_name decls] validates capability declarations for a module:
     1. Every Cap(X) in any function signature must be covered by a [needs] declaration.
     2. Every [needs X] must be used by at least one function.
@@ -2795,8 +2784,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
          checking nothing. *)
       if not (List.mem_assoc imported env.module_caps) then
         env.deferred_check4 :=
-          (mod_name.txt, declared_needs, imported, sp, import_used_names env sp)
-          :: !(env.deferred_check4);
+          (mod_name.txt, declared_needs, imported, sp) :: !(env.deferred_check4);
       (match (match import_required_caps ud sp imported with
               | [] -> None | caps -> Some caps) with
        | None -> ()
@@ -3224,26 +3212,9 @@ let schema_hash (env : env) (name : string) : string =
     | Some r -> Some r
     | None -> StrMap.find_opt (short n) env.records
   in
-  (* The hash covers every key a constructor is known under, so a key added for
-     lookups alone would change the wire schema.  `App.Msgs.Cold`, the entry
-     module's nested `Msgs.Cold` as another file spells it, is one
-     ([Typecheck.under_entry_name]). *)
-  let entry_spelling c =
-    env.entry_file <> ""
-    && (match String.split_on_char '.' c with
-        | _ :: _ :: _ :: _ ->
-          let entry = env.current_module ^ "." in
-          String.starts_with ~prefix:entry c
-          && (let n = String.length entry in
-              let below = String.sub c n (String.length c - n) in
-              match String.index_opt below '.' with
-              | Some i -> is_program_module (entry ^ String.sub below 0 i)
-              | None -> false)
-        | _ -> false) in
   let ctors_of n =
     let s = short n in
     StrMap.fold (fun c infos acc ->
-        if entry_spelling c then acc else
         match List.find_opt (fun ci -> ci.ci_type = s) infos with
         | Some ci -> (c, ci.ci_arg_tys) :: acc
         | None -> acc) env.ctors []
@@ -3895,45 +3866,13 @@ let fn_transitive_capability_closures (env : env) : (string * string list) list 
     (which would double-report every diagnostic in it).  This is stricter than
     the other declaration order for a pure-only reference, but only in a
     mutually-importing group whose importee is checked second, and stricter is
-    the safe side of a capability floor.  The diagnostic text is Check 4's.
-
-    The ENTRY module is the exception: every import of it is deferred, and its
-    functions do resolve while the importer is checked, so what the import
-    serves is known and only that is required. *)
+    the safe side of a capability floor.  The diagnostic text is Check 4's. *)
 let check_deferred_imports (env : env) : unit =
   let cap s = MPCode ("Cap(" ^ s ^ ")") in
   let pending = List.rev !(env.deferred_check4) in
   env.deferred_check4 := [];
-  let entry = env.current_module in
-  (* What an import requires, by module.  The entry module is not in
-     [module_caps]: its set is [mod_needs], and its nested modules are keyed
-     without its name.  Its functions' bare names did resolve while the
-     importer was checked, so the demand is known, and only that is required
-     (as [import_required_caps] does for a module analysed first). *)
-  let caps_of_import imported used =
+  List.iter (fun (importer, declared_needs, imported, sp) ->
     match List.assoc_opt imported env.module_caps with
-    | Some _ as caps -> caps
-    | None when imported = entry && env.mod_needs <> [] ->
-      let view = closure_view_of env in
-      let demanded =
-        List.concat_map (fun n ->
-            let bare =
-              match String.index_opt n '.' with
-              | Some _ when String.starts_with ~prefix:(entry ^ ".") n ->
-                String.sub n (String.length entry + 1) (String.length n - String.length entry - 1)
-              | _ -> n in
-            Option.value ~default:[] (closure_find view bare)) used in
-      Some (List.filter (fun c ->
-          List.exists (fun d -> cap_subsumes c d || cap_subsumes d c) demanded)
-          env.mod_needs)
-    | None when String.starts_with ~prefix:(entry ^ ".") imported ->
-      List.assoc_opt
-        (String.sub imported (String.length entry + 1)
-           (String.length imported - String.length entry - 1))
-        env.module_caps
-    | None -> None in
-  List.iter (fun (importer, declared_needs, imported, sp, used) ->
-    match caps_of_import imported used with
     | None | Some [] -> ()
     | Some req_caps ->
       List.iter (fun req_cap ->
@@ -3955,9 +3894,9 @@ let check_deferred_imports (env : env) : unit =
   env.deferred_unused_needs := [];
   List.iter (fun (importer, need, need_sp) ->
     let required =
-      List.exists (fun (imp, _, imported, _, used) ->
+      List.exists (fun (imp, _, imported, _) ->
         imp = importer &&
-        (match caps_of_import imported used with
+        (match List.assoc_opt imported env.module_caps with
          | Some req_caps ->
            List.exists (fun c -> cap_subsumes need c || cap_subsumes c need) req_caps
          | None -> false))

@@ -167,9 +167,7 @@ let uses_at (uses : (string * A.use_selector * string) list) (prefix : string) :
 (* The KEY of [defs] a call resolves to.  It reads which keys [defs] has,
    never a value ([resolve_call]'s memo rests on that). *)
 let resolve_def_key (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string) : string option =
-  (* The entry module's functions have bare keys; `App.f`, written in a module
-     from another file, is the entry's `f`. *)
-  let lookup k = March_caps.Cap_rows.known_key defs k in
+  let lookup k = if Hashtbl.mem defs k then Some k else None in
   let qualify p n = if p = "" then n else p ^ "." ^ n in
   (* 0. A name an enclosing binder introduced is a LOCAL, not this module's
         function of that name — see [local_shadow].  Bail out before any

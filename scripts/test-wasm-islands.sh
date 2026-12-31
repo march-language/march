@@ -38,7 +38,6 @@ test/native/h_tag_hardening.march
 test/native/h_trusted_context.march
 test/native/h_render_stress.march
 test/native/html_safe_raw.march
-test/entry_module/accept/calls/entry.march
 test/wasm/holes.march
 test/wasm/json_parse.march
 test/wasm/floats.march
@@ -92,10 +91,6 @@ one() {
     dir=$scratch/$name
     mkdir -p "$dir"
     cp "$root/$src" "$dir/"
-    case "$src" in
-        # A program of several modules: the others are beside it.
-        test/entry_module/*) cp "$root/$(dirname "$src")"/*.march "$dir/"; export MARCH_LIB_PATH="$dir" ;;
-    esac
     cd "$dir"
     case " $ISLANDS " in
         *" $src "*)

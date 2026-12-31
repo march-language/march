@@ -108,7 +108,6 @@ expect checks "scripts/check-tree-sitter.sh" -- lib/parser/parser.mly
 expect oracles "types" -- lib/typecheck/typecheck.ml
 expect suites "stdlib_march" -- test/stdlib/test_list.march
 expect suites "errors" -- test/errors/foo_1.expected
-expect dune "@test/entry-module" -- test/entry_module/accept/calls/entry.march
 expect suites "test_reports" -- test/test_reports/assert_values.expected
 expect suites "eval" -- test/doctest_cap/test_dtcap.march
 expect suites "test_reports" -- test/run_test_reports.ml

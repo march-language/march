@@ -43,14 +43,6 @@ let rec decl_file (d : Ast.decl) : string =
         List.fold_left (fun acc d -> if acc <> "" then acc else decl_file d) "" inner
     | _ -> ""
 
-(** Whether the top-level declaration [d] was loaded from another file than the
-    entry module's.  What the compiler generates for the entry's own
-    declarations (an `@[remote]` actor's module, a protocol's) has no source
-    file, or a name in angle brackets, and is the entry's. *)
-let from_other_file ~(entry_file : string) (d : Ast.decl) : bool =
-  let f = decl_file d in
-  f <> "" && f <> entry_file && f.[0] <> '<'
-
 (** Every binding of [h], oldest first per key, so [tbl_load] rebuilds a
     table with the same lookups (a key bound twice keeps its shadowing). *)
 let tbl_dump (h : ('k, 'v) Hashtbl.t) : ('k * 'v) list =

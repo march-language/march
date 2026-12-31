@@ -1,9 +1,0 @@
--- `App` needs IO.Console, but `bump` does not, so neither does this import.
-mod Imported do
-  import App
-  fn f(n : Int) : Int do bump(bump(n)) end
-  mod Selected do
-    import App, only: [bump]
-    fn f(n : Int) : Int do bump(n) end
-  end
-end

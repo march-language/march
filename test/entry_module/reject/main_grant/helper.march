@@ -1,4 +1,0 @@
--- `main` is not granted the console this reaches through `App.log`.
-mod Helper do
-  fn f() : () do App.log("x") end
-end

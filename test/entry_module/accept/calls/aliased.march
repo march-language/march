@@ -1,6 +1,0 @@
-mod Aliased do
-  alias App as Z
-  alias App.Inner as I
-  fn f(n : Int) : Int do Z.bump(n) end
-  fn inner(n : Int) : Int do I.up(n) end
-end

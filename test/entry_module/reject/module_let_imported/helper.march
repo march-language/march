@@ -1,4 +1,0 @@
-mod Helper do
-  import App
-  fn f() : Int do bump(limit) end
-end

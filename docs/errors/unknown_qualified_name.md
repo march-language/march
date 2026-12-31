@@ -36,13 +36,6 @@ mod Main do
 end
 ```
 
-## A module-level `let` of a module checked later
-
-The same code reports a use of a module's `let` before that module has been checked. That happens for
-the program's entry module, which is checked after every other module, and for two modules that use
-each other. Turn the `let` into a function (`fn limit() : Int do 10 end`, called `App.limit()`), or move
-it to a module both use. Functions have no such limit.
-
 ## Why the rule exists
 
 Qualified names are resolved statically; there is no dynamic lookup and

@@ -32,7 +32,3 @@ Not checked: the compiled path, and whether a stdlib module behaves the same.
 Found while scoping the ghost name check
 (`specs/progress/2026-12-25-ghost-name-check-own-file.md`), which stays
 conservative about this.
-
-**Done 2026-12-30**: an `unbound_variable` error at `entry_helper`. The compiled path used to
-resolve it, so only the interpreter failed. A stdlib module behaves the same. See
-`2026-12-30-library-module-calls-the-entry-module.md`.

@@ -1,8 +1,0 @@
--- `MyApp.Router`, in its own file, is another module than the entry `MyApp`.
-mod MyApp do
-  needs IO.Console
-  fn title(page : String) : String do "MyApp: " ++ page end
-  fn main() needs IO.Console do
-    Authority.must(println(MyApp.Router.home()))
-  end
-end

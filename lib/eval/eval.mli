@@ -363,10 +363,6 @@ val eval_with_reduction_tracking : value -> value * int
 type stub = { mutable sv : value; }
 val eval_decl : env -> March_ast.Ast.decl -> env
 
-(** Evaluate modules that use each other, in the order given: an `import` or
-    `alias` of one that comes later binds its functions too. *)
-val eval_module_group : env -> March_ast.Ast.decl list -> env
-
 (** A declaration typed at the REPL prompt: as [eval_decl], except that a
     `let` is not module-level code, so a function value it makes captures
     the current authority (ocap phase 4, design §21). *)
