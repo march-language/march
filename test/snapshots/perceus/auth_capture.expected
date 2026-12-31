@@ -1,20 +1,24 @@
--- types (15) --
+-- types (19) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
+closure $Clo_$lam0_first_refusal$0_Authority_first_refusal(Ptr(Unit), CapAuthRef, List(String), String, String, String)
+closure $Clo_$lam0_admits_in$0_Authority_admits_in(Ptr(Unit), List(String), String, String, String)
 closure $Clo_$jp1_parse$0_Authority_parse(Ptr(Unit), '_)
 closure $Clo_$jp2_parse$1_Authority_parse(Ptr(Unit), () -> '_)
 closure $Clo_$jp3_parse$2_Authority_parse(Ptr(Unit), () -> '_)
 closure $Clo_$jp7_parse_option$0_Authority_parse_option(Ptr(Unit), '_, String)
 closure $Clo_$jp7_method_words$0_Authority_method_words(Ptr(Unit), '_, '_, List(String))
 closure $Clo_$jp3_method_words$1_Authority_method_words(Ptr(Unit))
+closure $Clo_$lam0_mock_in$0_Authority_mock_in(Ptr(Unit), CapAuthRef, List(String), String, String, String)
+closure $Clo_$lam0_mock_covers$0_Authority_mock_covers(Ptr(Unit), String, String, String)
 closure $Clo_$lam0__top$0_main(Ptr(Unit))
 closure $Clo_$lam0_main$1_main(Ptr(Unit), CapAuthRef)
 closure $Clo_$lam1_main$2_main(Ptr(Unit))
 closure $Clo_$authbody0_main$3_main(Ptr(Unit))
 closure $Clo_loop_say$4_main(Ptr(Unit), (Int) -> Unit, CapAuthRef)
 closure $Clo_$authlam0_main$5_main(Ptr(Unit), CapAuthRef)
--- fns (19) --
+-- fns (23) --
 ## $authbody0_main$apply$3_main
 fn $authbody0_main$apply$3_main($clo : Ptr(Unit), k : Int) : Unit =
   let $authbody0_main : (Int) -> Unit = $clo in
@@ -31,9 +35,9 @@ fn $authlam0_main$apply$5_main($clo : Ptr(Unit), $auth_p11 : String) : () =
   let $auth_cap1 : CapAuthRef = $clo.$fv1 in
 dec_rc $clo;
 let $auth_saved12 : CapAuthRef = cap_enter($auth_cap1) in
-let $auth_result13 : () = let $rc_172 : () = say($auth_p11) in
+let $auth_result13 : () = let $rc_173 : () = say($auth_p11) in
 dec_rc $auth_p11;
-$rc_172 in
+$rc_173 in
 let $auth_unit14 : Unit = cap_restore($auth_saved12) in
 $auth_result13
 
@@ -113,12 +117,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_169 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_170 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_169 in
-let $rc_168 : '_ = ++("methods=", $t14) in
+$rc_170 in
+let $rc_169 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_168 in
+$rc_169 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -132,18 +136,71 @@ alloc Err($t23)
 
 ## $lam0__top$apply$0_main
 fn $lam0__top$apply$0_main($clo : Ptr(Unit), s : String) : () =
-  let $rc_170 : () = println(s) in
+  let $rc_171 : () = println(s) in
 dec_rc s;
-$rc_170
+$rc_171
+
+## $lam0_admits_in$apply$0_Authority_admits_in
+fn $lam0_admits_in$apply$0_Authority_admits_in($clo : Ptr(Unit), e : '_) : '_ =
+  let chain : List(String) = $clo.$fv1 in
+let cwd : String = $clo.$fv2 in
+let kind : String = $clo.$fv3 in
+let target : String = $clo.$fv4 in
+dec_rc $clo;
+inc_rc target;
+Authority.entry_admits(e, chain, kind, target, cwd)
+
+## $lam0_first_refusal$apply$0_Authority_first_refusal
+fn $lam0_first_refusal$apply$0_Authority_first_refusal($clo : Ptr(Unit), l : '_) : '_ =
+  let $auth_cap1 : CapAuthRef = $clo.$fv1 in
+let chain : List(String) = $clo.$fv2 in
+let cwd : String = $clo.$fv3 in
+let kind : String = $clo.$fv4 in
+let target : String = $clo.$fv5 in
+dec_rc $clo;
+let $auth_saved2 : CapAuthRef = cap_enter($auth_cap1) in
+let $auth_result3 : '_ = inc_rc chain;
+inc_rc kind;
+inc_rc target;
+inc_rc cwd;
+Authority.layer_passes(l, chain, kind, target, cwd) in
+let $auth_unit4 : Unit = cap_restore($auth_saved2) in
+$auth_result3
 
 ## $lam0_main$apply$1_main
 fn $lam0_main$apply$1_main($clo : Ptr(Unit), s : String) : () =
   let $auth_cap1 : CapAuthRef = $clo.$fv1 in
 dec_rc $clo;
 let $auth_saved2 : CapAuthRef = cap_enter($auth_cap1) in
-let $auth_result3 : () = let $rc_171 : () = println(s) in
+let $auth_result3 : () = let $rc_172 : () = println(s) in
 dec_rc s;
-$rc_171 in
+$rc_172 in
+let $auth_unit4 : Unit = cap_restore($auth_saved2) in
+$auth_result3
+
+## $lam0_mock_covers$apply$0_Authority_mock_covers
+fn $lam0_mock_covers$apply$0_Authority_mock_covers($clo : Ptr(Unit), e : '_) : '_ =
+  let cwd : String = $clo.$fv1 in
+let kind : String = $clo.$fv2 in
+let target : String = $clo.$fv3 in
+dec_rc $clo;
+inc_rc target;
+Authority.entry_covers(e, kind, target, cwd)
+
+## $lam0_mock_in$apply$0_Authority_mock_in
+fn $lam0_mock_in$apply$0_Authority_mock_in($clo : Ptr(Unit), l : '_) : '_ =
+  let $auth_cap1 : CapAuthRef = $clo.$fv1 in
+let chain : List(String) = $clo.$fv2 in
+let cwd : String = $clo.$fv3 in
+let kind : String = $clo.$fv4 in
+let target : String = $clo.$fv5 in
+dec_rc $clo;
+let $auth_saved2 : CapAuthRef = cap_enter($auth_cap1) in
+let $auth_result3 : '_ = inc_rc chain;
+inc_rc kind;
+inc_rc target;
+inc_rc cwd;
+Authority.layer_passes(l, chain, kind, target, cwd) in
 let $auth_unit4 : Unit = cap_restore($auth_saved2) in
 $auth_result3
 

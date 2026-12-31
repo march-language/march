@@ -88,20 +88,40 @@ gives one answer per entry during a check (the filesystem does not change under 
 name scopes, `check_layers`, `subset`, `admits`) prints the same count against the old and the
 new module, compiled with `--opt 2`.
 
-**Cost.** Compiled with `--opt 2`, 900,000 `check_layers` calls over three layers:
+**Cost.** Compiled with `--opt 2`, on a four-core container with other work running:
 
-| Path | Before | After |
-|---|---|---|
-| native, the usual case (the C twin in `runtime/march_authority.c` runs, not this code) | 0.14 s | 0.15 s (noise) |
-| native, the March policy (a program that declares a type named like one of Authority's) | 0.35 s | 0.60 s |
-| interpreter, 60,000 checks, start-up included | 9.3 to 9.7 s | 9.7 to 10.6 s |
+| Program | Path | Before | After |
+|---|---|---|---|
+| 900,000 `check_layers` calls, three layers of 3 to 4 entries | native, the usual case: the C twin in `runtime/march_authority.c` runs, not this code | 0.14 s | 0.15 s (noise) |
+| the same | native, the March policy (the program declares a type named like one of Authority's) | 0.35 s | 0.64 s |
+| 1,000,000 `Authority.check` calls under one function frame | native, the March policy | 0.15 to 0.19 s | 0.24 s |
+| 60,000 `check_layers` calls | interpreter, start-up included | 9.3 to 9.7 s | 9.7 to 10.6 s |
 
-`subset` and `admits` alone are unchanged (0.14 s and 0.09 s for 300,000 calls each). So the
-March policy's layered check costs about 0.3 µs more per check (0.39 to 0.69 µs). It runs in the
-interpreter, on the JavaScript target, and in a native program with a colliding type name. Making
-the entry test once per check instead of once per layer did not move the number; where the time
-goes was not found. `--check` of a one-line program: median 9.1 s before, 9.3 s after, inside the
-run-to-run spread (7.8 to 10.6 s).
+`subset` and `admits` alone are unchanged (about 0.14 s and 0.1 s for 300,000 calls each). So
+the March policy's layered check costs 0.1 to 0.3 µs more per check. That code runs in the
+interpreter, on the JavaScript target, and in a native program with a colliding type name.
+
+Where the time goes: each check makes one closure for the layer test and one per layer for the
+entry test, and calls each through the closure. In a program with frames the compiler also
+makes the layer closure carry the authority in force and enter it around each call
+(`lib/tir/auth_rt.ml` `captures`: a lambda that reaches a call of a function value captures).
+Entering the authority already in force changes nothing, but it is not free.
+
+A measured alternative: write `admits_in` and `mock_covers` back as plain recursion and keep
+only the layer walk as a function-taking one. That gives 0.50 s and 0.18 s on the two March
+policy rows, and no captured authority. It costs the four `any_entry` laws ("a wider scope list
+admits whatever a narrower one does"), which would then be about no code that runs. Not done;
+listed in the todo.
+
+`--check` of a one-line program: median 9.1 s before, 9.3 s after, inside the run-to-run spread
+(7.8 to 10.6 s). No new function has a written `@[decreases]`.
+
+**Lowered code (TIR snapshots).** Eleven goldens moved. The four `auth_*` ones and
+`typed_call` show the new functions and the six lambdas (two of them, the layer tests of
+`first_refusal` and `mock_in`, with the capture described above); the others renumber. The
+whole-module counts in `test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus:
+functions 173 to 186, allocation sites 268 to 282, `inc` 67 to 80, `dec` 1365 to 1384.
+`test/test_unit_stability.ml`: the two provenance pins drop by one (89 to 88, 84 to 83).
 
 The laws are about the March code. A native program runs the C twin, which these proofs do not
 cover (as before, for every `Authority` lemma).

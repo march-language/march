@@ -1,15 +1,19 @@
--- types (10) --
+-- types (14) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 closure $Clo_go$0_List_range(Ptr(Unit), Int)
+closure $Clo_$lam0_first_refusal$0_Authority_first_refusal(Ptr(Unit), List(String), String, String, String)
+closure $Clo_$lam0_admits_in$0_Authority_admits_in(Ptr(Unit), List(String), String, String, String)
 closure $Clo_$jp1_parse$0_Authority_parse(Ptr(Unit), '_)
 closure $Clo_$jp2_parse$1_Authority_parse(Ptr(Unit), () -> '_)
 closure $Clo_$jp3_parse$2_Authority_parse(Ptr(Unit), () -> '_)
 closure $Clo_$jp7_parse_option$0_Authority_parse_option(Ptr(Unit), '_, String)
 closure $Clo_$jp7_method_words$0_Authority_method_words(Ptr(Unit), '_, '_, List(String))
 closure $Clo_$jp3_method_words$1_Authority_method_words(Ptr(Unit))
--- fns (26) --
+closure $Clo_$lam0_mock_in$0_Authority_mock_in(Ptr(Unit), List(String), String, String, String)
+closure $Clo_$lam0_mock_covers$0_Authority_mock_covers(Ptr(Unit), String, String, String)
+-- fns (30) --
 ## $jp1_parse$apply$0_Authority_parse
 fn $jp1_parse$apply$0_Authority_parse($clo : Ptr(Unit)) : '_ =
   let toks : '_ = $clo.$fv1 in
@@ -86,12 +90,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_175 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_176 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_175 in
-let $rc_174 : '_ = ++("methods=", $t14) in
+$rc_176 in
+let $rc_175 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_174 in
+$rc_175 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -102,6 +106,51 @@ panic("non-exhaustive pattern match")
 dec_rc more;
 let $t23 : '_ = string_concat3("`", name, "(...)` takes one quoted string") in
 alloc Err($t23)
+
+## $lam0_admits_in$apply$0_Authority_admits_in
+fn $lam0_admits_in$apply$0_Authority_admits_in($clo : Ptr(Unit), e : '_) : '_ =
+  let chain : List(String) = $clo.$fv1 in
+let cwd : String = $clo.$fv2 in
+let kind : String = $clo.$fv3 in
+let target : String = $clo.$fv4 in
+dec_rc $clo;
+inc_rc target;
+Authority.entry_admits(e, chain, kind, target, cwd)
+
+## $lam0_first_refusal$apply$0_Authority_first_refusal
+fn $lam0_first_refusal$apply$0_Authority_first_refusal($clo : Ptr(Unit), l : '_) : '_ =
+  let chain : List(String) = $clo.$fv1 in
+let cwd : String = $clo.$fv2 in
+let kind : String = $clo.$fv3 in
+let target : String = $clo.$fv4 in
+dec_rc $clo;
+inc_rc chain;
+inc_rc kind;
+inc_rc target;
+inc_rc cwd;
+Authority.layer_passes(l, chain, kind, target, cwd)
+
+## $lam0_mock_covers$apply$0_Authority_mock_covers
+fn $lam0_mock_covers$apply$0_Authority_mock_covers($clo : Ptr(Unit), e : '_) : '_ =
+  let cwd : String = $clo.$fv1 in
+let kind : String = $clo.$fv2 in
+let target : String = $clo.$fv3 in
+dec_rc $clo;
+inc_rc target;
+Authority.entry_covers(e, kind, target, cwd)
+
+## $lam0_mock_in$apply$0_Authority_mock_in
+fn $lam0_mock_in$apply$0_Authority_mock_in($clo : Ptr(Unit), l : '_) : '_ =
+  let chain : List(String) = $clo.$fv1 in
+let cwd : String = $clo.$fv2 in
+let kind : String = $clo.$fv3 in
+let target : String = $clo.$fv4 in
+dec_rc $clo;
+inc_rc chain;
+inc_rc kind;
+inc_rc target;
+inc_rc cwd;
+Authority.layer_passes(l, chain, kind, target, cwd)
 
 ## List.insert_int
 fn List.insert_int(x : Int, xs : List(Int)) : List(Int) =
@@ -408,10 +457,10 @@ call_ptr go($t2, acc2)
 fn main() : () =
   let $t3 : String = let $t2 : List(Int) = let $t1 : List(Int) = List.range(1, 5) in
 bump($t1) in
-let $rc_173 : String = List.sum_int($t2) in
+let $rc_174 : String = List.sum_int($t2) in
 dec_rc $t2;
-$rc_173 in
-let $rc_172 : () = println($t3) in
+$rc_174 in
+let $rc_173 : () = println($t3) in
 dec_rc $t3;
-$rc_172
+$rc_173
 

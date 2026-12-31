@@ -211,9 +211,9 @@ mod Authority do
     -- it was not launched with (design §12). Layers inside it still apply.
     -- The walk is `refusing_layer` and each layer's test `layer_passes`
     -- (both at the end of the module, with the laws about the walk).  The
-    -- test of one entry is made here, once per check.
-    let admit = fn e -> entry_admits(e, chain, kind, target, cwd)
-    match refusing_layer(fn l -> layer_passes(l, admit, kind, target, cwd), layers) do
+    -- function given here calls only named functions: a lambda that called
+    -- a function value would carry and re-enter the authority in force.
+    match refusing_layer(fn l -> layer_passes(l, chain, kind, target, cwd), layers) do
     None -> Ok(())
     Some(Layer(limit, text, _)) -> Err(CapError(kind, target, limit, text))
     end
@@ -1466,9 +1466,9 @@ mod Authority do
     -- inside it does not admit the operation: those limits bind a test
     -- too.  The walk is `covering_mock` and each layer's test
     -- `layer_passes`, as in `first_refusal`, so the two agree: an
-    -- operation a mock is found for is one the layered check admits.
-    let admit = fn e -> entry_admits(e, chain, kind, target, cwd)
-    covering_mock(fn l -> layer_passes(l, admit, kind, target, cwd), layers)
+    -- operation a mock is found for is one the layered check admits
+    -- (the law `mocked_is_admitted`, at the end of the module).
+    covering_mock(fn l -> layer_passes(l, chain, kind, target, cwd), layers)
   end
 
   pfn mock_covers(scopes : List(CapEntry), kind : String, target : String, cwd : String) : Bool do
@@ -1600,14 +1600,11 @@ mod Authority do
 
   -- The test of one layer: a mock's scopes cover the operation, any other
   -- layer's admit it.
-  -- `admit` is the test of one entry of a layer that is not a mock
-  -- (`entry_admits` with the operation filled in): made once per check, not
-  -- once per layer.
-  pfn layer_passes(l : Layer, admit : CapEntry -> Bool, kind : String, target : String, cwd : String) : Bool do
+  pfn layer_passes(l : Layer, chain : List(String), kind : String, target : String, cwd : String) : Bool do
     match l do
     Layer(limit, _, scopes) ->
       if is_mock(limit) do mock_covers(scopes, kind, target, cwd)
-      else any_entry(admit, scopes) end
+      else admits_in(scopes, chain, kind, target, cwd) end
     end
   end
 

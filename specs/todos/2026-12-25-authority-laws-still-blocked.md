@@ -31,6 +31,11 @@ the name-scope laws, the laws of the layered check and the lattice laws. What is
    callee. Nine entry points (`must`, `check_module`, `frame_layer`, ...) call `panic`.
 6. **The native twin.** A native program runs `runtime/march_authority.c`, not the March code
    the laws are about. Nothing ties the two together except the tests.
-7. **The cost of the walks.** The layered check of the March policy is about 0.3 µs slower per
-   check since the walks take their test as a function (0.39 to 0.69 µs, three layers, native
-   `--opt 2`). The cause was not found; see the progress note.
+7. **The cost of the walks.** The layered check of the March policy is 0.1 to 0.3 µs slower per
+   check since the walks take their test as a function (native `--opt 2`; the C twin is not
+   affected). Half of it is the per-layer closure of the entry walk, and in a program with
+   frames the layer closure also enters the authority in force around each call. Writing
+   `admits_in` and `mock_covers` back as plain recursion removes that half and the capture, and
+   gives up the four `any_entry` laws. The numbers are in
+   `specs/progress/2026-12-31-authority-grant-laws.md`. A better fix would be in the compiler:
+   specialise a function-taking walk at a call that passes a lambda.
