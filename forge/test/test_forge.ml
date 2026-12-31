@@ -313,6 +313,27 @@ let test_platform_unsupported () =
   (match Toolchain.platform_of_uname "Plan9" "vax" with
    | Error _ -> () | Ok _ -> Alcotest.fail "unknown platform should error")
 
+(* A `curl` that fails, and writes down its arguments and what it reads. *)
+let test_token_is_not_shown () =
+  let d = Filename.temp_dir "forge_token" "" in
+  let file name = Filename.concat d name in
+  Out_channel.with_open_bin (file "curl") (fun oc ->
+      Printf.fprintf oc "#!/bin/sh\necho \"$@\" > '%s'\ncase \"$*\" in *-K*) cat > '%s';; esac\nexit 22\n" (file "args") (file "stdin"));
+  Unix.chmod (file "curl") 0o755;
+  let old_path = Sys.getenv "PATH" and old_token = Option.value ~default:"" (Sys.getenv_opt "GITHUB_TOKEN") in
+  Unix.putenv "PATH" (d ^ ":" ^ old_path);
+  Fun.protect ~finally:(fun () -> Unix.putenv "PATH" old_path; Unix.putenv "GITHUB_TOKEN" old_token) @@ fun () ->
+  let read name = In_channel.with_open_bin (file name) In_channel.input_all in
+  let has part text = match Str.search_forward (Str.regexp_string part) text 0 with _ -> true | exception Not_found -> false in
+  Unix.putenv "GITHUB_TOKEN" "s3cret_token";
+  let shown = match Toolchain.curl_get "https://api.example/x" with Error e -> e | Ok _ -> Alcotest.fail "the curl that fails worked" in
+  Alcotest.(check string) "the error" "could not fetch https://api.example/x" shown;
+  Alcotest.(check bool) "the token is not on the command line" false (has "s3cret" (read "args"));
+  Alcotest.(check string) "curl reads it" "header = \"Authorization: Bearer s3cret_token\"\n" (read "stdin");
+  Unix.putenv "GITHUB_TOKEN" "";
+  ignore (Toolchain.curl_get "https://api.example/x");
+  Alcotest.(check string) "without a token" "-fsSL https://api.example/x\n" (read "args")
+
 let test_checksum_standard () =
   let sums = "abc123  march-1.0-darwin-arm64.tar.gz\ndef456  march-1.0-linux-x86_64.tar.gz" in
   Alcotest.(check (option string)) "finds the matching line's hash"
@@ -3788,6 +3809,7 @@ let () =
       Alcotest.test_case "platform: linux variants"          `Quick test_platform_linux;
       Alcotest.test_case "platform: trims uname output"      `Quick test_platform_trims;
       Alcotest.test_case "platform: unsupported errors"      `Quick test_platform_unsupported;
+      Alcotest.test_case "GITHUB_TOKEN is not shown" `Quick test_token_is_not_shown;
       Alcotest.test_case "checksum: standard format"         `Quick test_checksum_standard;
       Alcotest.test_case "checksum: legacy sha256 prefix"    `Quick test_checksum_legacy_prefix;
       Alcotest.test_case "checksum: unlisted file -> None"   `Quick test_checksum_not_found;
