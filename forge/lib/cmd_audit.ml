@@ -86,9 +86,11 @@ let scope_note ~inferred =
 (* Git/registry deps are installed under [~/.march/cas/deps/<name>] (see
    [Project.dep_root_dir]) — NOT under the project root. [base] is the
    directory of the project that DECLARED [dep], needed to resolve a
-   relative PathDep. *)
-let dep_dir ~base ~name ~dep =
-  match Project.dep_root_dir ~project_root:base (name, dep) with
+   relative PathDep. [coords] is what the forge.lock of the project the
+   command runs in names ([Project.dep_coords]): the cache holds every version
+   any project uses. *)
+let dep_dir ?coords ~base ~name ~dep () =
+  match Project.dep_root_dir ?coords ~project_root:base (name, dep) with
   | Some d -> d
   | None -> Filename.concat base name
 
@@ -220,6 +222,7 @@ exception Toolchain_unusable of string
     the add actually changed, instead of re-analyzing the whole graph. *)
 let collect ?(inferred = false) ?only (proj : Project.project) : (collected, string) result =
   let root = proj.Project.root in
+  let coords = Project.dep_coords ~project_root:root in
   let wanted name = match only with None -> true | Some l -> List.mem name l in
   (* Each dependency is analyzed in ITS OWN scope. Using the application's
      lib path pulls the app's sources onto MARCH_LIB_PATH, so the app's own
@@ -272,7 +275,7 @@ let collect ?(inferred = false) ?only (proj : Project.project) : (collected, str
   let rec visit ~base ~name ~dep =
     if not (Hashtbl.mem seen name) then begin
       Hashtbl.replace seen name ();
-      let dir = dep_dir ~base ~name ~dep in
+      let dir = dep_dir ~coords ~base ~name ~dep () in
       let installed = Sys.file_exists dir && Sys.is_directory dir in
       let caps () =
         if not installed then Ok []

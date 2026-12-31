@@ -424,8 +424,9 @@ mod ForgeAudit do
 
   -- What a run needs from outside: the world, the check environment, the
   -- working directory, the project's root and the prefix its toolchain's
-  -- `march` runs under.
-  type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String }
+  -- `march` runs under, and what forge.lock says about where dependencies are.
+  type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String,
+                 coords : List((String, String)) }
 
   -- The walk so far.  `seen` and `visited` are newest first.  `caps` is the
   -- set of each dependency already analyzed (inferred mode), `failed` each
@@ -510,7 +511,7 @@ mod ForgeAudit do
   pfn visit(ctx : FuCtx, inferred : Bool, w : FuWalk, base : String, name : String, dep : ForgeProject.FpDep) : FuWalk do
     if mem(w.seen, name) || w.stopped != None do w
     else
-      let dir = ForgeProject.dep_dir(ctx.world, base, name, dep)
+      let dir = ForgeProject.dep_dir_locked(ctx.world, ctx.coords, base, name, dep)
       let installed = is_dir(dir)
       let w1 = { w with seen: Cons(name, w.seen), visited: Cons((name, dir, installed), w.visited) }
       let w2 = if inferred && installed do infer(ctx, w1, name, dir) else w1 end
@@ -1079,7 +1080,7 @@ mod ForgeAudit do
               match loaded do
                 Err(e) -> Err(e)
                 Ok(proj) ->
-                  let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix }
+                  let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix, coords: ForgeBuildPaths.coords_of(proj.root) }
                   match collect(ctx, inferred, proj, printed) do
                     (Err(e), _) -> Err(e)
                     (Ok(None), _) -> Err("the March toolchain could not read the dependencies' `needs` declarations (`march caps --declared` failed)")

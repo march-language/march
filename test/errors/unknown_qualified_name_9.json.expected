@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/unknown_qualified_name_9.march","start_line":13,"start_col":26,"end_line":13,"end_col":34,"message":"Module `Shapes` does not export `x`.","code":"unknown_qualified_name","fix":null,"labels":[],"notes":[],"category":"NAMING"}
