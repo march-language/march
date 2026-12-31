@@ -9,6 +9,8 @@ open Stage_backend
    (interleaved, median of 3): 3-4% less wall time, 4-26% more peak RSS; a
    larger minor heap was slower.  OCAMLRUNPARAM's own `o=` still wins, so
    the old pacing is one `OCAMLRUNPARAM=o=120` away. *)
+let () = March_inproc.Inproc.register ()
+
 let () =
   let sets_o =
     match Sys.getenv_opt "OCAMLRUNPARAM" with

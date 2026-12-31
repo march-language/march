@@ -204,20 +204,30 @@ let tuple_fn (t : t) : string =
     | [] -> tuples := !tuples @ [ t ]; i
     | x :: rest -> if x = t then i else find (i + 1) rest
   in
-  sp "w_tuple_%d" (find 0 !tuples)
+  sp "o_tuple_%d" (find 0 !tuples)
 
-(* An expression for the wire text of the value [v]. *)
-let rec mw (t : t) (v : string) : string =
+(* The pieces of the text collected so far, last first, with those of the value
+   [v] in front of [out]. *)
+let rec mw (t : t) (v : string) (out : string) : string =
   match t with
-  | Prim "string" -> sp "str(%s)" v
-  | Prim "int" -> sp "int_to_string(%s)" v
-  | Prim "float" -> sp "MarchAstJson.float(%s)" v
-  | Prim _ -> sp "bool(%s)" v
-  | Ref "span" when !shape_mode -> "\"_\""
-  | Ref n -> sp "w_%s(%s)" n v
-  | List a -> let x = var () in sp "list(List.map(%s, fn %s -> %s))" v x (mw a x)
-  | Option a -> let x = var () in sp "option(Option.map(%s, fn %s -> %s))" v x (mw a x)
-  | Tuple _ -> sp "%s(%s)" (tuple_fn t) v
+  | Prim "string" -> sp "o_str(%s, %s)" v out
+  | Prim "int" -> sp "Cons(int_to_string(%s), %s)" v out
+  | Prim "float" -> sp "Cons(MarchAstJson.float(%s), %s)" v out
+  | Prim _ -> sp "Cons(bool(%s), %s)" v out
+  | Ref "span" when !shape_mode -> sp "Cons(\"_\", %s)" out
+  | Ref "span" -> sp "Cons(w_span(%s), %s)" v out
+  | Ref n -> sp "o_%s(%s, %s)" n v out
+  | List a -> let x = var () and o = var () in sp "o_list(%s, %s, fn (%s, %s) -> %s)" v out x o (mw a x o)
+  | Option a -> let x = var () and o = var () in sp "o_option(%s, %s, fn (%s, %s) -> %s)" v out x o (mw a x o)
+  | Tuple _ -> sp "%s(%s, %s)" (tuple_fn t) v out
+
+(* `(`, [tag], the values with a space before each, and `)`. *)
+let bracketed (tag : string) (parts : (t * string) list) : string =
+  match parts with
+  | [] -> sp "Cons(\"(%s)\", out)" tag
+  | (t, v) :: rest ->
+    let first = mw t v (sp "Cons(\"(%s \", out)" tag) in
+    sp "Cons(\")\", %s)" (List.fold_left (fun out (t, v) -> mw t v (sp "Cons(\" \", %s)" out)) first rest)
 
 let march defs =
   if !shape_mode then begin
@@ -238,12 +248,17 @@ let march defs =
   pf "-- selfhost/test/test_selfhost.ml compares the two texts.\n";
   pf "mod MarchAstWire do\n\n"
   end;
-  pf "  pfn items(xs : List(String)) : String do\n    string_join(List.map(xs, fn x -> \" \" ++ x), \"\")\n  end\n\n";
-  pf "  pfn node(xs : List(String)) : String do \"(\" ++ items(xs) ++ \")\" end\n";
-  pf "  pfn ctor(k : Int, xs : List(String)) : String do \"(\" ++ int_to_string(k) ++ items(xs) ++ \")\" end\n";
-  pf "  pfn list(xs : List(String)) : String do \"[\" ++ items(xs) ++ \"]\" end\n";
+  pf "  -- Each `o_` function puts the pieces of its text in front of `out`, which\n";
+  pf "  -- holds those before them, last first.  Joining them once, at the end,\n";
+  pf "  -- keeps the time linear in the text however deep the tree is.\n";
+  pf "  pfn joined(out : List(String)) : String do string_join(List.reverse(out), \"\") end\n\n";
   pf "  pfn bool(b : Bool) : String do if b do \"1\" else \"0\" end end\n\n";
-  pf "  pfn option(x : Option(String)) : String do\n    match x do\n      Some(s) -> \"( \" ++ s ++ \")\"\n      None -> \"()\"\n    end\n  end\n\n";
+  pf "  pfn o_items(xs : List(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do\n    match xs do\n      Nil -> out\n      Cons(x, rest) -> o_items(rest, f(x, Cons(\" \", out)), f)\n    end\n  end\n\n";
+  pf "  pfn o_list(xs : List(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do\n    Cons(\"]\", o_items(xs, Cons(\"[\", out), f))\n  end\n\n";
+  pf "  pfn o_option(x : Option(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do\n    match x do\n      Some(v) -> Cons(\")\", f(v, Cons(\"( \", out)))\n      None -> Cons(\"()\", out)\n    end\n  end\n\n";
+  pf "  -- Is `s` written as it is?\n";
+  pf "  pfn plain(s : String) : Bool do\n    !(string_contains(s, \"\\\\\") || string_contains(s, \"\\\"\") || string_contains(s, \"\\n\") || string_contains(s, \"\\r\"))\n  end\n\n";
+  pf "  pfn o_str(s : String, out : List(String)) : List(String) do\n    if plain(s) do Cons(\"\\\"\", Cons(s, Cons(\"\\\"\", out))) else Cons(str(s), out) end\n  end\n\n";
   pf "  doc \"A string as the wire format writes it: quoted, with `\\\\\\\\`, `\\\\\\\"`, newline and carriage return escaped.\"\n";
   pf "  fn str(s : String) : String do\n";
   pf "    let a = string_replace_all(s, \"\\\\\", \"\\\\\\\\\")\n";
@@ -255,24 +270,38 @@ let march defs =
   List.iter
     (fun (name, def) ->
       if not (!shape_mode && name = "span") then begin
-      let public = name = "module_" || name = "span" in
-      if public then bp "  doc \"%s as wire text.\"\n" (if name = "span" then "A span" else "A module")
-      else bp "  @[no_warn_recursion]\n";
-      bp "  %s w_%s(x : %s) : String do\n" (if public then "fn" else "pfn") name (march_type name);
+      if name = "span" then begin
+        (* One string: a tree has more spans than anything else. *)
+        bp "  doc \"A span as wire text.\"\n";
+        bp "  fn w_span(x : AstSpan) : String do\n";
+        bp "    let file = if plain(x.file) do \"\\\"\" ++ x.file ++ \"\\\"\" else str(x.file) end\n";
+        (match def with
+         | Record ((("file", Prim "string") :: rest)) when List.for_all (fun (_, t) -> t = Prim "int") rest ->
+           bp "    \"( \" ++ file%s ++ \")\"\n"
+             (String.concat "" (List.map (fun (f, _) -> sp " ++ \" \" ++ int_to_string(x.%s)" f) rest))
+         | _ -> failwith "gen_wire: a span is no longer a file and numbers");
+        bp "  end\n\n"
+      end else begin
+      if name = "module_" then begin
+        bp "  doc \"A module as wire text.\"\n";
+        bp "  fn w_module_(x : %s) : String do joined(o_module_(x, Nil)) end\n\n" (march_type name)
+      end;
+      bp "  @[no_warn_recursion]\n";
+      bp "  pfn o_%s(x : %s, out : List(String)) : List(String) do\n" name (march_type name);
       (match def with
        | Variant ctors ->
          bp "    match x do\n";
          List.iteri
            (fun k (c, args) ->
              let xs = List.map (fun _ -> var ()) args in
-             bp "      %s%s -> ctor(%d, [%s])\n" (march_ctor c)
+             bp "      %s%s -> %s\n" (march_ctor c)
                (if xs = [] then "" else sp "(%s)" (String.concat ", " xs))
-               k
-               (String.concat ", " (List.map2 mw args xs)))
+               (bracketed (string_of_int k) (List.combine args xs)))
            ctors;
          bp "    end\n"
-       | Record fields -> bp "    node([%s])\n" (String.concat ",\n          " (List.map (fun (f, t) -> mw t (sp "x.%s" f)) fields)));
+       | Record fields -> bp "    %s\n" (bracketed "" (List.map (fun (f, t) -> (t, sp "x.%s" f)) fields)));
       bp "  end\n\n"
+      end
       end)
     defs;
   (* A tuple's function can name another tuple, so go on until none is new. *)
@@ -281,8 +310,8 @@ let march defs =
       (match List.nth !tuples i with
        | Tuple ts as t ->
          let xs = List.map (fun _ -> var ()) ts in
-         let parts = String.concat ", " (List.map2 mw ts xs) in
-         bp "  @[no_warn_recursion]\n  pfn w_tuple_%d(x : %s) : String do\n    match x do\n      (%s) -> node([%s])\n    end\n  end\n\n" i (mt t)
+         let parts = bracketed "" (List.combine ts xs) in
+         bp "  @[no_warn_recursion]\n  pfn o_tuple_%d(x : %s, out : List(String)) : List(String) do\n    match x do\n      (%s) -> %s\n    end\n  end\n\n" i (mt t)
            (String.concat ", " xs) parts
        | _ -> ());
       emit (i + 1)

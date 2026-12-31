@@ -40,6 +40,10 @@ let program () : string option =
   | None | Some "" | Some "off" -> None
   | Some path -> Some path
 
+(** Set by lib/inproc (a native library this one cannot link: it is also built
+    for the browser).  Calls a frontend built as a shared library. *)
+let in_process : (lib:string -> filename:string -> string -> string) option ref = ref None
+
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
 let fail fmt = Printf.ksprintf (fun m -> failwith (Printf.sprintf "%s=%s: %s" env_var (Option.value (program ()) ~default:"") m)) fmt
@@ -50,10 +54,7 @@ let split_line s =
   | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
   | None -> (s, "")
 
-(** [Parse.module_] by way of the March frontend [exe].  [stuck] replaces the
-    text of the generic syntax error, as it does in [Parse.run]. *)
-let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : string) :
-    (March_ast.Ast.module_, Errors.diagnostic list) result =
+let run_program (exe : string) ~(filename : string) (src : string) : string =
   let input = Filename.temp_file "march-frontend" ".march" in
   let output = Filename.temp_file "march-frontend" ".wire" in
   let cleanup () = (try Sys.remove input with Sys_error _ -> ()); (try Sys.remove output with Sys_error _ -> ()) in
@@ -61,7 +62,20 @@ let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : 
       Out_channel.with_open_bin input (fun oc -> Out_channel.output_string oc src);
       let status = Sys.command (Filename.quote_command exe ~stdout:output [ filename; input ]) in
       if status <> 0 then fail "the frontend exited with status %d on %s" status (if filename = "" then "its input" else filename);
-      let verdict, rest = split_line (read_file output) in
+      read_file output)
+
+(** [Parse.module_] by way of the March frontend [exe].  [stuck] replaces the
+    text of the generic syntax error, as it does in [Parse.run]. *)
+let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : string) :
+    (March_ast.Ast.module_, Errors.diagnostic list) result =
+  let answer =
+    if Filename.check_suffix exe ".so" then
+      match !in_process with
+      | Some call -> call ~lib:exe ~filename src
+      | None -> fail "this program cannot load a frontend library"
+    else run_program exe ~filename src
+  in
+      let verdict, rest = split_line answer in
       let body, _ = split_line rest in
       try
         match verdict with
@@ -76,7 +90,7 @@ let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : 
           in
           Error [ d ]
         | other -> fail "the frontend answered %S, not `ok` or `error`" (if String.length other > 40 then String.sub other 0 40 else other)
-      with March_wire.Wire_io.Bad what -> fail "%s" what)
+      with March_wire.Wire_io.Bad what -> fail "%s" what
 
 (** The file name and the whole text of a lexbuf made by [Lexing.from_string]
     that nothing has read yet and that starts at line 1, column 0: the only

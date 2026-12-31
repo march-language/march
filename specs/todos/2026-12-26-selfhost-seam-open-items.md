@@ -6,17 +6,13 @@ Logged 2026-12-26.
 March (`specs/progress/2026-12-26-selfhost-frontend-seam.md`). Before it
 could be the default:
 
-1. **Long list literals are slow.** The depth limit is gone
-   (`specs/progress/2026-12-26-main-stack-limit.md`), but a list literal is
-   one nested `Cons` per element and the generated writer builds one string
-   per level, so the time is quadratic: 5000 elements take 0.3 s, 20000 take
-   10 s (the OCaml parser: no visible time). Fix: have
-   `lib/wire/gen/gen_wire.ml` emit a writer that appends pieces to one list
-   and joins once.
+1. **Long list literals are slow.** Done 2026-12-31: the generated writer
+   collects pieces and joins them once. 20000 elements take 0.2 s, not 7 s.
 2. **A process per parse.** Each `Parse.module_` call starts the program and
    passes text through two temporary files. The language server and the REPL
-   need the March code in the compiler's own process, which needs a way to
-   link compiled March into an OCaml program.
+   need the March code in the compiler's own process. An experiment does this
+   with a shared library (`specs/2026-12-31-march-parser-in-process.md`,
+   which lists what a real version needs).
 3. **The REPL entry points** do not cross
    (`2026-12-25-selfhost-repl-entry-points.md`), nor does `ty_of_lexbuf`.
 4. **A rejected text is parsed twice** by `Parse.module_of_lexbuf`, because

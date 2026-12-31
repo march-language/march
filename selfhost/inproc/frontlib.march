@@ -1,0 +1,32 @@
+mod FrontLib do
+  needs IO.Console
+  needs IO.Process
+  needs IO.FileRead
+
+  fn answer(name : String, src : String) : String do
+    if name == "\\parse" do
+      match MarchParse.module_(name, src) do
+        Ok(_) -> "1"
+        Err(_) -> "0"
+      end
+    else full(name, src) end
+  end
+
+  fn full(name : String, src : String) : String do
+    match MarchParse.module_(name, src) do
+      Ok(m) -> "ok\n" ++ MarchAstWire.w_module_(m) ++ "\n"
+      Err(d) -> "error\n" ++ MarchParse.wire(d) ++ "\n"
+    end
+  end
+
+  -- Keeps `answer` in the program (two calls, so it is not inlined away).
+  fn main() : Unit do
+    match Authority.must(Process.argv()) do
+      Cons(_, Cons(a, Cons(b, Nil))) ->
+        let _ = IO.write(answer(a, b))
+        let _ = IO.write(answer(b, a))
+        ()
+      _ -> ()
+    end
+  end
+end

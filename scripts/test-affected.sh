@@ -129,6 +129,7 @@ expect dune "@selfhost/runtest" -- lib/ast/ast.ml
 expect dune "@selfhost/runtest" -- lib/parser/parser.mly
 expect dune "@selfhost/runtest" -- selfhost/gen/gen_tables.ml
 expect dune "@selfhost/runtest" -- lib/wire/gen/gen_wire.ml
+expect dune "@selfhost/runtest" -- lib/inproc/inproc.ml
 expect dune "@selfhost/runtest" -- lib/parser/selfhost_frontend.ml
 expect dune "@selfhost/runtest" -- lib/format/format.ml
 expect dune "@selfhost/runtest" -- lib/errors/code.ml

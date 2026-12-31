@@ -140,6 +140,10 @@ classify() {
       # compiler.  selfhost/test compares both sides of it; lib/parser links it.
       add SUITES compiler errors; add DUNE @selfhost/runtest
       reason "$f" "compiler, errors, selfhost tests" ;;
+    lib/inproc/*)
+      # Experiment: MARCH_FRONTEND naming a .so (specs/2026-12-31-march-parser-in-process.md).
+      add SUITES compiler; add DUNE @selfhost/runtest
+      reason "$f" "compiler, selfhost tests" ;;
     selfhost/*)
       # The frontend pieces written in March, the test that holds each equal
       # to its OCaml module, and the generators (gen/).  forge-march links the
