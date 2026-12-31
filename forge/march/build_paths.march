@@ -181,9 +181,11 @@ mod ForgeBuildPaths do
     end
   end
 
-  -- The directory a dependency that is not a path dependency puts on the
-  -- library path: lib/ of its place in the cache, or that place itself.
-  pfn cached_lib(world : ForgeProject.FpWorld, coords : List((String, String)), name : String) : Option(String) do
+  doc """
+  The directory a dependency that is not a path dependency puts on the
+  library path: lib/ of its place in the cache, or that place itself.
+  """
+  fn cached_lib(world : ForgeProject.FpWorld, coords : List((String, String)), name : String) : Option(String) do
     match ForgeProject.cache_dir(world, coords, false, name) do
       None -> None
       Some(dir) ->

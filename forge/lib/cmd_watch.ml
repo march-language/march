@@ -8,7 +8,8 @@
 let watched_files root =
   let from_dir d =
     let dir = Filename.concat root d in
-    if Sys.file_exists dir then Cmd_build.find_march_files dir else []
+    (* Not [Cmd_build.find_march_files], which leaves test files out. *)
+    if Sys.file_exists dir then Cmd_build.find_files_with_ext ".march" dir else []
   in
   let toml = Filename.concat root "forge.toml" in
   (if Sys.file_exists toml then [ toml ] else [])
@@ -25,7 +26,7 @@ let run_action ~action ~filter ?target () =
    | Ok ()   -> Printf.printf "  \xe2\x9c\x93 %s ok\n%!" label
    | Error e -> Printf.printf "  \xe2\x9c\x97 %s failed: %s\n%!" label e)
 
-let run ~action ~interval ~clear ?target () =
+let run_here ~action ~interval ~clear ?target () =
   match Project.load () with
   | Error e -> Error e
   | Ok proj ->
@@ -46,3 +47,19 @@ let run ~action ~interval ~clear ?target () =
       loop ()
     in
     loop ()
+
+(* The March program does it when there is one (forge/march/cmd_watch.march).
+   Not for a topology app: its build starts with a check that is still here. *)
+let run ~action ~interval ~clear ?target () =
+  let topology =
+    match Project.load () with
+    | Ok proj -> Topology.exists ~root:proj.Project.root
+    | Error _ -> false in
+  let program () =
+    March_program.run_checked (March_program.Unchecked { quiet = false })
+      ([ "watch"; "--interval"; string_of_int interval ] @ (if clear then [ "--clear" ] else [])
+       @ (match target with Some t -> [ "--target"; Cmd_build.normalise_target t ] | None -> []) @ [ "--"; action ]) in
+  match if topology then None else program () with
+  | Some 0 -> Ok ()
+  | Some status -> exit status
+  | None -> run_here ~action ~interval ~clear ?target ()

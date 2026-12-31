@@ -1,0 +1,36 @@
+-- ForgeCmdRelease: `forge release tag`: a clean working tree, a release build
+-- and the tests, then the next version, committed and tagged.
+--
+-- A port of forge/lib/cmd_release.ml (see forge/march/README.md).
+mod ForgeCmdRelease do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  doc "`forge release tag --bump BUMP`.  Each step that fails ends it, so a tag is only made of what works."
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, bump : String, build : ForgeCmdBuild.FbOptions,
+         test : ForgeCmdTest.FtOptions) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        let? proj = loaded
+        let said = { world with warned: Cons(path, world.warned) }
+        if !ForgeCmdVersion.tree_clean(proj.root) do Err("working tree is dirty; commit or stash changes before `forge release`")
+        else
+          out("release: building (release) ...")
+          let? _ = ForgeCmdBuild.run(said, env, cwd, build)
+          out("release: running tests ...")
+          let? _ = ForgeCmdTest.run(said, env, cwd, test)
+          out("release: bumping version (" ++ bump ++ ") + tagging ...")
+          ForgeCmdVersion.run(said, cwd, bump, true)
+        end
+    end
+  end
+end

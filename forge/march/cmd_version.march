@@ -69,7 +69,8 @@ mod ForgeCmdVersion do
     ForgeRun.status("git", Cons("-C", Cons(root, args))) == 0
   end
 
-  pfn tree_clean(root : String) : Bool do
+  doc "Is everything in the working tree and the index committed?"
+  fn tree_clean(root : String) : Bool do
     git(root, ["diff", "--quiet"]) && git(root, ["diff", "--cached", "--quiet"])
   end
 
