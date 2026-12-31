@@ -404,6 +404,9 @@ let build_index (decl_lists : Ast.decl list list) ~(source_files : string list)
 (* ------------------------------------------------------------------ *)
 
 let find_stdlib_dir () =
+  match Sys.getenv_opt "MARCH_STDLIB" with
+  | Some d when d <> "" && Sys.file_exists d -> Some d
+  | _ ->
   let exe_dir = Filename.dirname Sys.executable_name in
   let candidates = [
     Filename.concat exe_dir "../stdlib";

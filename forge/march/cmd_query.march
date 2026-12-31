@@ -68,23 +68,6 @@ mod ForgeCmdQuery do
     if exists(join(root, "topology.toml")) && exists(digest) do " --topology " ++ quoted(digest) else "" end
   end
 
-  pfn declares_endpoints(file : String) : Bool do
-    match File.read(file) do
-      Ok(Ok(text)) -> string_contains(text, "@[endpoints]")
-      _ -> false
-    end
-  end
-
-  -- The protocols the last build kept, for a project that declares any.
-  pfn protocol_flags(root : String, sources : List(String)) : String do
-    if !List.any(sources, fn f -> declares_endpoints(f)) do ""
-    else
-      let dir = join(root, join(".forge", "protocols"))
-      let kept = if is_dir(dir) do List.filter(ForgeBuildPaths.sorted_entries(dir), fn f -> ends_with(f, ".json")) else Nil end
-      string_join(List.map(kept, fn f -> " --protocol-baseline " ++ quoted(join(dir, f))), "")
-    end
-  end
-
   -- The compiler's own status is the answer: `verify` ends with 1 on a finding.
   pfn ask(cmd : String) : Result((), String) do
     let rc = ForgeRun.status("sh", ["-c", cmd])
@@ -119,7 +102,7 @@ mod ForgeCmdQuery do
       (_, Err(e)) -> Err(e)
       (printed3, Ok(f)) -> Ok((printed3, f))
     end
-    let extra = Tuple.second(asked) ++ topology_flags(proj.root) ++ protocol_flags(proj.root, sources)
+    let extra = Tuple.second(asked) ++ topology_flags(proj.root) ++ ForgePrepare.protocol_flags(proj.root, false, sources)
     let flags = ForgeCmdBuild.compile_flags({ build with flags: extra }, proj.pin_main, hot)
     match ForgeBuildPaths.lib_path_env(world, march_home, cwd, release, true, proj) do
       (granted, loads) ->

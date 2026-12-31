@@ -36,6 +36,22 @@ git log is authoritative for exact commits.
 - **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
   the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
   out of the logic by that clause.
+- **`Html.escape` is proved.** For every string, its result has no `<`, `>`, `"` or `'`, is
+  plain text plus the references `&amp;` `&lt;` `&gt;` `&quot;` `&#39;`, and decodes back to
+  the input. `escape` now checks each result against its input before returning it, and the
+  refinement checker proves what that check means (`stdlib/html.march`, "Proved escaping").
+  The result is the same string as before. A string with nothing to escape is returned without
+  copying (about 15% faster); one with something to escape pays for the check (a 54-byte
+  string 0.77 µs, was 0.32 µs; a 6.8 kB one 61 µs, was 9 µs). `~H` templates use the runtime's
+  escapers, which are not proved. Five of them (element content, attribute value, URL
+  component, URL path, whole URL) now have a proved specification in the same file and are
+  tested against it (`test/native/h_escape_proved_spec.march`). For a whole URL the
+  specification proves that a value the scheme allowlist lets through has no scheme a browser
+  would read other than `http`, `https`, `mailto`, `tel` or `ftp`.
+- **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
+  byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
+  and is -1 exactly outside the string
+  ([refinement types](docs/refinement-types.md#a-byte-of-a-string-string_byte_at)).
 - **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
   about every pure comparator, proved by induction. What the law needs of the function goes in the
   theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
@@ -401,6 +417,30 @@ git log is authoritative for exact commits.
   types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
 - **A recursive stdlib lemma that calls a recursive lemma of another stdlib file is no longer refused**
   as `invalid_lemma` ("cannot prove the recursion terminates") when the file is checked on its own.
+
+- **`forge add NAME` works for a package from the registry.** It wrote the version `*`, which forge does not accept, so
+  every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
+  packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of
+  your choice. When there is none, `forge.toml` is not changed and the exit status is 1.
+- **`forge add --force` replaces the entry.** It added a second line for the same package, and forge went on using
+  the first one. The entry's `grant` stays.
+- **`forge add --dev` no longer calls a package fine that it did not look at.** The capability gate reads `[deps]`
+  only, but it said `no new authority requested` for packages in `[dev-deps]`, `[dev-only-deps]` and
+  `[test-deps]` too. It says `not checked: NAME` for them now.
+- **`forge build --target js` keeps your `package.json`.** When an entry of `[js_deps]` was missing from it, forge
+  replaced the whole file, and `scripts`, `devDependencies` and packages you had added were lost. It adds the
+  missing entries now, with `npm pkg set`.
+- **`forge ffi add-rust NAME` keeps a crate that is already there.** Run a second time, it replaced `src/lib.rs` with
+  the example. It also said to put `crate = "NAME"` in `forge.toml`, which `forge build` does not find: the path is
+  `native/NAME`. `--dir` can name a directory whose parents do not exist yet.
+- **`forge refactor move` no longer loses a declaration.** When the new file could not be written, for example in a
+  directory that does not exist, the declaration was removed from its old file all the same.
+- **`forge search` finds functions in packages from the registry**, and sees added, updated and removed dependencies
+  without `--rebuild`. `--json` without a query prints only JSON.
+- **`forge notebook serve ../elsewhere/x.scrollmd`** no longer runs the notebook in the project you are in.
+- **`forge watch test` reruns when a test file changes.** It watched every source file except the tests.
+- **`forge run --compiled` in a library says that there is no program to run.** It tried to run the text
+  `checked 1 file(s) in ...` as a command.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
@@ -1066,6 +1106,14 @@ git log is authoritative for exact commits.
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
   patch it with `forge deploy hot`, build it with `forge build --hot-reload`.
+- **`forge build` starts in March.** The lockfile and toolchain checks, the preprocessors and the npm packages of a
+  JavaScript build run in `forge-march` now, and preprocessors run in the order of the file names on every machine.
+  Tools' tasks (`forge TOOL.TASK`), `forge doc` and `forge notebook` run there too.
+- **`forge search`, `forge refactor`, `forge refine` and all of `forge facts` run in March**, with the compiler of the toolchain your project pins.
+- **`forge lint` uses the rules of the toolchain your project pins**, through a new command, `march lint FILE...`,
+  and runs in March. A file that does not parse is reported at the place where the parser stopped, not at line 1.
+- **`forge watch`, `forge release tag` and `forge run --compiled` run in March**, except for an app with a
+  topology.toml. Ctrl-C ends `forge watch` also while a test or a program runs.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
   dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
   project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.
