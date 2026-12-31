@@ -304,9 +304,13 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    base became a call of a synthesized `__upd$..` function
    (specs/progress/2026-12-30-record-update-in-place.md).  Each is emitted in
    the program's unit, and its copying branch names the record's shape
-   constant (`@.str694`), which renumbers with the edit. *)
-let provenance_dev_pins = [ "body", 1, 95; "string", 1, 90; "fn", 1, 4 ]
-let provenance_hot_reload_pins = [ "body", 1, 32; "string", 1, 65; "fn", 1, 67 ]
+   constant (`@.str694`), which renumbers with the edit.
+
+   Lowered the same day, when `Map`, `Set` and `HashMap` began to call
+   `Hamt`'s bitmap and list helpers instead of private copies: fewer
+   functions in the program's unit. *)
+let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
+let provenance_hot_reload_pins = [ "body", 1, 26; "string", 1, 63; "fn", 1, 65 ]
 
 let tests =
   [ Alcotest.test_case "provenance, dev build: only the program's unit changes" `Slow

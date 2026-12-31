@@ -87,11 +87,23 @@
 # other for forge's remaining compiler calls summed, total for the whole forge
 # command), `rc`, `start_ms` (when the call began,
 # from the start of the forge command), `rss_kb` and `stamps` (the raw
-# cumulative `[timings]` stamps, `label=ms;...`).  The summary ends with one
+# cumulative `[timings]` stamps, `label=ms;...`) and `layer` (what became of
+# the dependency typecheck layer: hit, built, off, or none).  The summary ends with one
 # line per corpus saying which of check and compile was longer.
 #
-# Exit status: 1 when any scenario failed to build (each is named), whatever
-# else ran.
+#            Before the first timed run each driver gets two untimed body
+#            edits: the first makes the dependency typecheck layer
+#            (specs/features/typecheck-layer.md), the second uses it.
+#            The harness's own variables are CTBENCH_*, not MARCH_*: every
+#            MARCH_* variable is in that layer's key.
+#            On 4 or more CPUs the compiler runs its proofs beside code
+#            generation, and the harness measures that: `front` is then
+#            inference alone, and the `proofs` stamp is when the proofs ended.
+#            MARCH_PROOF_OVERLAP=0 in the environment measures the other mode.
+#
+# Exit status: 1 when any scenario failed to build, or when a compile or check
+# after an edit did not use the dependency typecheck layer (each is named),
+# whatever else ran.
 #
 #   scripts/compile-time-bench.sh                       # all corpora, --opt 2, 3 runs
 #   scripts/compile-time-bench.sh --opt 0 --corpus small
@@ -122,8 +134,8 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-EXE="${MARCH_BENCH_EXE:-$ROOT/_build/default/bin/main.exe}"
-FORGE="${MARCH_BENCH_FORGE:-$ROOT/_build/default/forge/bin/main.exe}"
+EXE="${CTBENCH_EXE:-$ROOT/_build/default/bin/main.exe}"
+FORGE="${CTBENCH_FORGE:-$ROOT/_build/default/forge/bin/main.exe}"
 FORGEPM_DIR=""
 DEPS_FROM="${HOME:-}/.march/cas/deps"
 SCENARIOS=""
@@ -138,7 +150,7 @@ KEEP=0
 CHECK_TARGET=0
 # The small-program target: a body-only edit to bench/compile_time_probe.march
 # (51 lines), warm caches, default dev build, median compiler+clang CPU time.
-TARGET_LEAF_CPU_MS="${MARCH_COMPILE_TARGET_MS:-1000}"
+TARGET_LEAF_CPU_MS="${CTBENCH_TARGET_MS:-1000}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --opt)    OPT="$2"; shift 2 ;;
@@ -188,6 +200,19 @@ on_exit() {
       NR > 1 && $2 == "warm" { warm[$1] = 1 }
       END { n = split(started, s, " "); for (i = 1; i <= n; i++) if (!(s[i] in warm)) print s[i] "/warm-up" }' "$OUT")"
   fi
+  # A warm step measures nothing useful if the dependency typecheck layer was
+  # not used: real builds use it from the third edit on.
+  local cold_layer=""
+  if [ -f "$OUT" ]; then
+    cold_layer="$(awk -F'\t' '
+      NR > 1 && $12 ~ /^forge-/ && $2 ~ /^edit_/ && $5 != "fail" && $18 != "" && $18 != "hit" {
+        print $1 "/" $2 "/" $12 "/" $13 " run " $3 " (layer: " $18 ")" }' "$OUT")"
+  fi
+  if [ -n "$cold_layer" ]; then
+    echo "NOT WARM: the dependency typecheck layer was not used in:" >&2
+    printf '%s\n' "$cold_layer" | sed 's/^/  /' >&2
+    [ $rc -ne 0 ] || rc=1
+  fi
   [ -z "$SETUP_FAILED" ] || failed="$failed
 $SETUP_FAILED"
   failed="$(printf '%s\n' "$failed" | sed '/^$/d')"
@@ -205,7 +230,7 @@ echo "work dir: $TMP" >&2
 
 ms_now() { python3 -c 'import time;print(int(time.time()*1000))'; }
 
-printf 'corpus\tscenario\trun\topt\tstatus\ttotal_ms\tfront_ms\ttir_ms\tback_ms\tcpu_ms\tpost_opt_ms\tdriver\tstep\trc\tstart_ms\trss_kb\tstamps\n' > "$OUT"
+printf 'corpus\tscenario\trun\topt\tstatus\ttotal_ms\tfront_ms\ttir_ms\tback_ms\tcpu_ms\tpost_opt_ms\tdriver\tstep\trc\tstart_ms\trss_kb\tstamps\tlayer\n' > "$OUT"
 
 # ── one compile ──────────────────────────────────────────────────────────────
 # compile_once <home> <projdir> <src> <corpus> <scenario> <run>
@@ -264,7 +289,7 @@ PY
   fi
   local cpu
   cpu=$(awk '$1=="user"||$1=="sys"{s+=$2} END{if (NR) printf "%d", s*1000}' "$err")
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tmarch\tcompile\t%s\t\t\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tmarch\tcompile\t%s\t\t\t%s\t\n' \
     "$corpus" "$scen" "$run" "$OPT" "$status" "$total" "$front" "$tir" "$back" "$cpu" "$post" "$rc" "$stamps" >> "$OUT"
   printf '  %-9s %-8s run %s  %-7s total %6s ms  fe %6s  tir %6s  be %6s  cpu %6s  post-opt %6s\n' \
     "$corpus" "$scen" "$run" "$status" "$total" "${front:--}" "${tir:--}" "${back:--}" "${cpu:--}" "${post:--}" >&2
@@ -363,7 +388,7 @@ run_corpus() {
     scen="${pair%%=*}"; recipe="${pair#*=}"
     if [ "$recipe" = "-" ]; then
       for r in $(seq 1 "$RUNS"); do
-        printf '%s\t%s\t%s\t%s\t%s\t\t\t\t\t\t\tmarch\tcompile\t\t\t\t\n' "$name" "$scen" "$r" "$OPT" "n/a" >> "$OUT"
+        printf '%s\t%s\t%s\t%s\t%s\t\t\t\t\t\t\tmarch\tcompile\t\t\t\t\t\n' "$name" "$scen" "$r" "$OPT" "n/a" >> "$OUT"
       done
       echo "  $name $scen: n/a (no safe edit recipe for this program)" >&2
       continue
@@ -424,7 +449,7 @@ fi
 # shell one-liner:
 #   wrapper  (installed as <work dir>/bin/march)  runs the real compiler,
 #            adds --timings to a compile, and appends one JSON line
-#            per call to $MARCH_BENCH_LOG: start, end, exit status, cpu, rss
+#            per call to $CTBENCH_LOG: start, end, exit status, cpu, rss
 #            and stamps.  The compiler's stderr reaches forge without the
 #            `[timings]` lines, so forge sees what it would without the wrapper.
 #   stage    copies a forge project, its path dependencies and its locked
@@ -438,7 +463,7 @@ def now_ms(): return int(time.time() * 1000)
 
 # ── wrapper ──────────────────────────────────────────────────────────────────
 def wrapper(args):
-    real, log = os.environ["MARCH_BENCH_REAL"], os.environ.get("MARCH_BENCH_LOG")
+    real, log = os.environ["CTBENCH_REAL"], os.environ.get("CTBENCH_LOG")
     if not log:
         os.execv(real, [real] + args)
     if args[:1] == ["check"]: kind = "check"
@@ -452,21 +477,29 @@ def wrapper(args):
     import resource
     with tempfile.TemporaryFile() as err:
         t0 = now_ms()
-        proc = subprocess.Popen([real] + run, stderr=err)
+        # The MARCH_* variables set here are ones the layer's key leaves out
+        # (Stage_typecheck.env_for_key).
+        env = dict(os.environ, MARCH_TYPECHECK_LAYERS_DEBUG="1")
+        # --timings alone makes the compiler prove before it lowers.  Ask for
+        # what the same build does without it (bin/proof_overlap.ml).
+        if kind == "compile" and "MARCH_PROOF_OVERLAP" not in env and (os.cpu_count() or 1) >= 4:
+            env["MARCH_PROOF_OVERLAP"] = "1"
+        proc = subprocess.Popen([real] + run, stderr=err, env=env)
         # forge stops a compile it no longer wants with SIGTERM to its children.
         signal.signal(signal.SIGTERM, lambda *_: proc.terminate())
         rc = proc.wait()
         t1 = now_ms()
         ru = resource.getrusage(resource.RUSAGE_CHILDREN)
         err.seek(0)
-        stamps, rest = [], []
+        stamps, layer, rest = [], [], []
         for line in err.read().splitlines(keepends=True):
             m = re.match(rb"\[timings\]\s+([0-9.]+)s\s+(\S+)", line)
             if m: stamps.append([m.group(2).decode(errors="replace"), int(round(float(m.group(1)) * 1000))])
+            elif line.startswith(b"[tclayer] "): layer.append(line[10:].decode(errors="replace").strip())
             else: rest.append(line)
         sys.stderr.buffer.write(b"".join(rest)); sys.stderr.buffer.flush()
     rss = ru.ru_maxrss // 1024 if sys.platform == "darwin" else ru.ru_maxrss
-    rec = {"t0": t0, "t1": t1, "rc": rc, "kind": kind, "argv": args, "stamps": stamps,
+    rec = {"t0": t0, "t1": t1, "rc": rc, "kind": kind, "argv": args, "stamps": stamps, "layer": layer,
            "cpu_ms": int((ru.ru_utime + ru.ru_stime) * 1000), "rss_kb": rss}
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     os.write(fd, (json.dumps(rec) + "\n").encode()); os.close(fd)
@@ -543,6 +576,17 @@ def buckets(t):
     if "clang" not in t: return ("tir-hit", fe, mid - fe, "", post)
     return ("miss", fe, mid - fe, t["clang"] - mid, post)
 
+def layer_of(rec):
+    """What became of the dependency typecheck layer in one compiler call:
+    hit, built, off (the reason is in the log), none (it typechecked and never
+    asked for one), or "" when the call reached no typecheck."""
+    said = [l.split(":")[0].split()[0] for l in rec.get("layer", []) if l]
+    said = [w for w in said if w in ("hit", "built", "off")]
+    if said: return "hit" if set(said) == {"hit"} else next(w for w in said if w != "hit")
+    # A check prints no stamps, so one that says nothing is counted as having
+    # typechecked: `march check` has no source-level cache to exit from.
+    return "none" if rec["kind"] == "check" or any(k == "typecheck" for k, _ in rec["stamps"]) else ""
+
 def rows(log, corpus, scen, run, driver, forge_rc, t0, t1, default_opt):
     recs = [json.loads(l) for l in open(log) if l.strip()]
     recs.sort(key=lambda r: r["t0"])
@@ -556,7 +600,7 @@ def rows(log, corpus, scen, run, driver, forge_rc, t0, t1, default_opt):
     if others:
         out.append([corpus, scen, run, "", "other", sum(r["t1"] - r["t0"] for r in others), "", "", "",
                     sum(r["cpu_ms"] for r in others), "", driver, "other", max(r["rc"] for r in others),
-                    others[0]["t0"] - t0, max(r["rss_kb"] for r in others), f"calls={len(others)}"])
+                    others[0]["t0"] - t0, max(r["rss_kb"] for r in others), f"calls={len(others)}", ""])
     for r in recs:
         if r["kind"] == "other": continue
         counts[r["kind"]] = counts.get(r["kind"], 0) + 1
@@ -569,7 +613,7 @@ def rows(log, corpus, scen, run, driver, forge_rc, t0, t1, default_opt):
         stamps = ";".join(f"{k}={v}" for k, v in r["stamps"])
         opt = opt_of(r["argv"]) if r["kind"] == "compile" else ""   # a check has no level
         out.append([corpus, scen, run, opt, status, r["t1"] - r["t0"], fe, tir, be,
-                    r["cpu_ms"], post, driver, step, r["rc"], r["t0"] - t0, r["rss_kb"], stamps])
+                    r["cpu_ms"], post, driver, step, r["rc"], r["t0"] - t0, r["rss_kb"], stamps, layer_of(r)])
     # The whole command.  `forge test` also RUNS the tests: a failing test is
     # not a failed build, so it fails here only when a compiler call failed or
     # none was reached.
@@ -578,10 +622,10 @@ def rows(log, corpus, scen, run, driver, forge_rc, t0, t1, default_opt):
     elif driver == "forge-test" and built and compiled: status = "tests-fail"
     else: status = "fail"
     opts = sorted(set(r[3] for r in out if r[3])) or [default_opt]
-    out.append([corpus, scen, run, "/".join(opts), status, t1 - t0, "", "", "", "", "", driver, "total", forge_rc, 0, "", ""])
+    out.append([corpus, scen, run, "/".join(opts), status, t1 - t0, "", "", "", "", "", driver, "total", forge_rc, 0, "", "", ""])
     sys.stdout.write("".join("\t".join(str(c) for c in r) + "\n" for r in out))
     # A one-line digest for the progress output.
-    parts = [f"{r[12]} {r[5]} ms ({r[4] if r[12] != 'other' else r[16]})" for r in out[:-1]]
+    parts = [f"{r[12]} {r[5]} ms ({r[4] if r[12] != 'other' else r[16]}{', layer ' + r[17] if r[17] else ''})" for r in out[:-1]]
     sys.stderr.write(f"  {corpus:<9} {scen:<9} run {run}  {driver:<11} {status:<10} total {t1 - t0:>6} ms   " + ", ".join(parts) + "\n")
 
 if __name__ == "__main__":
@@ -606,19 +650,21 @@ forge_once() {
   : > "$stem.jsonl"
   t0=$(ms_now)
   ( cd "$proj" && env -u MARCH_HOME HOME="$home" PATH="$TMP/bin:$PATH" FORGE_OFFLINE=1 \
-      MARCH_BENCH_REAL="$EXE" MARCH_BENCH_LOG="$stem.jsonl" \
+      CTBENCH_REAL="$EXE" CTBENCH_LOG="$stem.jsonl" \
       "$FORGE" "$drv" ${FORGE_FLAGS[@]+"${FORGE_FLAGS[@]}"} ) >"$stem.log" 2>&1
   rc=$?
   t1=$(ms_now)
   python3 "$TMP/forge_helper.py" rows "$stem.jsonl" "$corpus" "$scen" "$run" "forge-$drv" "$rc" "$t0" "$t1" "$OPT" >> "$OUT"
   [ $rc -eq 0 ] || echo "    forge $drv exited $rc, see $stem.log" >&2
 }
-# The same command untimed, to settle caches.  Fails only if forge build does:
+# The same command untimed, to settle caches.  It goes through the wrapper's
+# logging path too: `--timings`, which that adds to a compile, is part of the
+# command line and so of the typecheck layer's key.  Fails only if forge build does:
 # a red test suite still leaves a compiled test runner behind.
 forge_quiet() {
   local home="$1" proj="$2" drv="$3" log="$4"
   ( cd "$proj" && env -u MARCH_HOME HOME="$home" PATH="$TMP/bin:$PATH" FORGE_OFFLINE=1 \
-      MARCH_BENCH_REAL="$EXE" "$FORGE" "$drv" ${FORGE_FLAGS[@]+"${FORGE_FLAGS[@]}"} ) >"$log" 2>&1
+      CTBENCH_REAL="$EXE" CTBENCH_LOG="$TMP/quiet.jsonl" "$FORGE" "$drv" ${FORGE_FLAGS[@]+"${FORGE_FLAGS[@]}"} ) >"$log" 2>&1
 }
 
 # ── forgepm edit recipes ─────────────────────────────────────────────────────
@@ -734,9 +780,28 @@ $name/prime (forge build)"; return; }
     rm -f "$BENCH_TOUCHED"
   }
 
+  # Two untimed edits per driver.  The prime build above asked for the
+  # dependency typecheck layer and found none; the first edit makes it, and
+  # the second is the first build in the state every timed one is in.
+  local r scen k=0 u
+  if has edit_body || has edit_sig || has edit_type; then
+    for drv in $DRIVER_LIST; do
+      for u in 1 2; do
+        k=$((k + 1))
+        if forgepm_edit_body "$p" "$k"; then
+          forge_quiet "$h" "$p" "$drv" "$base/layer.$drv.$u.log" || [ "$drv" = test ] || SETUP_FAILED="$SETUP_FAILED
+$name/warm-up edit $u (forge build), see $base/layer.$drv.$u.log"
+        else
+          SETUP_FAILED="$SETUP_FAILED
+$name/warm-up edit $u/forge-$drv (edit recipe did not apply)"
+        fi
+        restore
+      done
+    done
+  fi
+
   # Runs outermost, then scenario, then driver: the two drivers and the edit
   # kinds are interleaved, so a slow minute of the machine lands on all of them.
-  local r scen k=0
   for r in $(seq 1 "$RUNS"); do
     if has cold; then
       for drv in $DRIVER_LIST; do

@@ -467,7 +467,8 @@ let units_fork_map ~(meanwhile : unit -> unit) (thunks : (unit -> string) list)
     List.iter (fun (pid, fd) ->
         (try Unix.close fd with Unix.Unix_error _ -> ());
         (try Unix.kill pid Sys.sigkill with Unix.Unix_error _ -> ());
-        (try ignore (Unix.waitpid [] pid) with Unix.Unix_error _ -> ()))
+        (try ignore (Unix.waitpid [] pid) with Unix.Unix_error _ -> ());
+        Proof_overlap.untrack pid)
       !started;
     started := [] in
   let spawn (thunk : unit -> string) =
@@ -487,7 +488,7 @@ let units_fork_map ~(meanwhile : unit -> unit) (thunks : (unit -> string) list)
          flush oc;
          Unix._exit 0
        with _ -> Unix._exit 3)
-    | pid -> Unix.close w; started := (pid, r) :: !started
+    | pid -> Proof_overlap.track pid; Unix.close w; started := (pid, r) :: !started
     | exception e -> Unix.close r; Unix.close w; raise e in
   match List.iter spawn thunks with
   | exception (Unix.Unix_error _ | Failure _ | Invalid_argument _) -> abandon (); report false; None
@@ -517,7 +518,9 @@ let units_fork_map ~(meanwhile : unit -> unit) (thunks : (unit -> string) list)
                | _ -> false
                | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
                | exception Unix.Unix_error _ -> false in
-             if wait () then s else None)
+             let ok = wait () in
+             Proof_overlap.untrack pid;
+             if ok then s else None)
            (List.rev !started) in
        started := [];
        let ok = List.for_all (function Some s -> s <> "" | None -> false) results in
@@ -544,6 +547,7 @@ let run_unit_compiles ~(jobs : int) (cmds : (int * string * string) list)
             | Unix.WEXITED c -> c
             | Unix.WSIGNALED sg | Unix.WSTOPPED sg -> 128 + abs sg in
           if rc <> 0 then failed := true;
+          Proof_overlap.untrack pid;
           Hashtbl.replace results k rc
         | exception Unix.Unix_error (Unix.EINTR, _, _) -> still := (pid, k) :: !still)
       !running;
@@ -556,7 +560,10 @@ let run_unit_compiles ~(jobs : int) (cmds : (int * string * string) list)
     let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
     let pid =
       Fun.protect ~finally:(fun () -> Unix.close fd; Unix.close devnull) (fun () ->
-          Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |] devnull fd fd) in
+          (* [exec]: the compiler takes the shell's place, so that the process
+             id is the one to stop. *)
+          Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; "exec " ^ cmd |] devnull fd fd) in
+    Proof_overlap.track pid;
     running := !running @ [ (pid, k) ]
   in
   List.iter (fun cmd ->
@@ -1139,6 +1146,7 @@ let run ~target ~tir ~pre_opt_tir ~entry ~is_user_file ~report_diags ~pipe ~type
       "%s --target=%s%s%s%s -DMARCH_WASM -Wno-unused-command-line-argument %s -o %s"
       (Filename.quote clang) triple target_flags opt_flag wasm_dbg_flag inputs
       (Filename.quote out_bin) in
+    Proof_overlap.join ();
     let rc, cc_stderr = run_capturing_stderr cmd in
     publish_ll ();
     let undefined, only_undefined = Wasm_report.undefined_symbols cc_stderr in
@@ -2059,10 +2067,11 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
                     n_units);
            stamp (Printf.sprintf "emit-skip(%d/%d)" !skipped n_units);
            (* An interrupted build still removes its pins and slots. *)
-           List.iter (fun (sg, code) ->
-               try Sys.set_signal sg (Sys.Signal_handle (fun _ -> exit code))
-               with Invalid_argument _ | Sys_error _ -> ())
-             [ Sys.sigint, 130; Sys.sigterm, 143 ]
+           if not (Proof_overlap.signals_handled ()) then
+             List.iter (fun (sg, code) ->
+                 try Sys.set_signal sg (Sys.Signal_handle (fun _ -> exit code))
+                 with Invalid_argument _ | Sys_error _ -> ())
+               [ Sys.sigint, 130; Sys.sigterm, 143 ]
          end);
         (* A hit on a text that was emitted: its record, for the next build. *)
         List.iter (fun (k, _, _, _, st) ->
@@ -2175,6 +2184,10 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
       cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define (cap_sandbox_define ^ unwind_define) hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
       program_inputs (post_ll_libs ^ unwind_libs) ffi_link (Filename.quote out_bin)
       math_flag ucontext_flag reload_ldl strip_flag lld_flag in
+    (* The link writes [out_bin], and everything after it is stored under
+       the source: from here on the proofs must have passed. *)
+    Proof_overlap.join ();
+    stamp "proofs-joined";
     (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
        Printf.eprintf "MARCH_CC_CMD: %s\n%!" cmd);
     let rc = Sys.command cmd in

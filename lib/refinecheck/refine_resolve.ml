@@ -169,6 +169,7 @@ let uses_at (uses : (string * A.use_selector * string) list) (prefix : string) :
 let resolve_def_key (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string) : string option =
   let lookup k = if Hashtbl.mem defs k then Some k else None in
   let qualify p n = if p = "" then n else p ^ "." ^ n in
+  let entry_member n = Option.bind (March_ast.Entry_module.member n) lookup in
   (* 0. A name an enclosing binder introduced is a LOCAL, not this module's
         function of that name — see [local_shadow].  Bail out before any
         lookup: the local shadows the global at every one of the three
@@ -199,7 +200,11 @@ let resolve_def_key (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string
             | A.UseExcept ns -> not (List.exists (fun (n : A.name) -> n.A.txt = fname) ns)
             | A.UseSingle -> false
           in
-          if imported then lookup (qualify m fname) else None)
+          if imported then
+            match lookup (qualify m fname) with
+            | Some r -> Some r
+            | None -> entry_member (qualify m fname)
+          else None)
         (uses_at ctx.uses prefix)
   in
   match
@@ -215,10 +220,16 @@ let resolve_def_key (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string
       | Some i ->
         let head = String.sub fname 0 i in
         let rest = String.sub fname (i + 1) (String.length fname - i - 1) in
-        (match List.assoc_opt head ctx.aliases with Some orig -> lookup (orig ^ "." ^ rest) | None -> None)
+        (match List.assoc_opt head ctx.aliases with
+         | Some orig ->
+           (match lookup (orig ^ "." ^ rest) with
+            | Some r -> Some r
+            | None -> entry_member (orig ^ "." ^ rest))
+         | None -> None)
       | None -> None
     in
-    aliased
+    (* 3. `Entry.f`, the entry module's own `f`, is keyed `f`. *)
+    match aliased with Some r -> Some r | None -> entry_member fname
 
 let resolve_call_gen (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string) : 'a option =
   Option.bind (resolve_def_key ctx defs fname) (Hashtbl.find_opt defs)
