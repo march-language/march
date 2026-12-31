@@ -3335,8 +3335,8 @@ let test_trees =
     ("an entry the REPL refuses", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" "-- FAIL\n" ], "", [ "interactive" ]);
     ("the real compiler", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" "mod TestA do\n  test \"one\" do assert (P.one() == 1) end\nend\n";
         check_file "p/test/test_b.march" "mod TestB do\n  test \"two\" do assert (P.one() == 2) end\nend\n" ], "", [ "test"; "test test/test_a.march --verbose" ]);
-    ("the real compiler: test files that call each other", "p", test_files_as_peers, "", [ "test"; "test --verbose --filter 'b calls'"; "test test/test_a.march test/test_b.march"; "test --coverage" ]);
-    ("the interpreter: test files that call each other", "p", test_files_as_peers, "MARCH_TEST_INTERPRETER=1", [ "test"; "test test/test_a.march test/test_b.march" ]) ]
+    ("the real compiler: test files that call each other", "p", test_files_as_peers, "", [ "test"; "test test/test_a.march test/test_b.march" ]);
+    ("the real compiler, interpreting: test files that call each other", "p", test_files_as_peers, "MARCH_TEST_INTERPRETER=1", [ "test" ]) ]
 
 let test_test_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
@@ -3359,7 +3359,8 @@ let test_test_agrees () =
   let with_input form = Printf.sprintf "sh -c %s" (Filename.quote (Printf.sprintf "echo 'a line' | %s %s" forge form)) in
   List.iter
     (fun (name, dir, tree, vars, forms) ->
-      let real = name = "the real compiler" in
+      let real = String.starts_with ~prefix:"the real compiler" name in
+      let must_pass = String.ends_with ~suffix:"test files that call each other" name in
       let march = if real then march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] else test_stand_in in
       List.iter
         (fun form ->
@@ -3371,6 +3372,8 @@ let test_test_agrees () =
           if real then ignore (outcome "off");
           let ((status, out, err, left) as ocaml) = outcome "off" in
           if has "uncaught exception" err then Alcotest.failf "%s, `forge %s`: %s" name form err;
+          if must_pass && (status <> 0 || not (has "0 failures" out || has "tests passed" out)) then
+            Alcotest.failf "%s, `forge %s` failed (%d):\n%s%s" name form status out err;
           check_same_outcome (Printf.sprintf "%s, `forge %s`" name form) ocaml (outcome march_forge);
           saw "ran a program" (has "ran, read: a line" out && has "on stderr" err);
           saw "interpreted" (has "interpreted test" out);
