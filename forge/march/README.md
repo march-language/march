@@ -40,6 +40,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_refactor.march` | `forge/lib/cmd_refactor.ml` | `ForgeCmdRefactor`: `forge refactor`: have the compiler change the files (`march refactor`, `lib/refactor/refactor_cli.ml`), report |
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
 | `cmd_release.march` | `forge/lib/cmd_release.ml` | `ForgeCmdRelease`: `forge release tag`: clean tree, build, tests, new version, tag |
+| `cmd_release_build.march` | `build_here` in `forge/lib/cmd_release_build.ml` | `ForgeCmdReleaseBuild`: `forge release build`: the program, its launcher, its settings, and the tarball |
 | `tasks.march` | `find_task` and `run_task` in `forge/lib/archive_store.ml`, `forge/lib/cmd_doc.ml` | `ForgeTasks`: `forge TOOL.TASK`: find the task in the project, its deps/ or an installed tool, work out its library path, run it; `forge doc` is march_doc's task |
 | `cmd_notebook.march` | `forge/lib/cmd_notebook.ml` | `ForgeCmdNotebook`: `forge notebook`: render to HTML with `forge/tasks/notebook.march` (forge writes that program to a file), or serve with the tool Scroll |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
@@ -735,6 +736,16 @@ one and one for each isolated pool), and writes to FILE as JSON where each progr
 forge reads that, picks the ports, and starts, watches and stops the processes (`Topology_run`, `Procs`). That part stays
 in OCaml: March cannot start a process in a session of its own or signal a group. forge also works out the flags of
 `--hot-reload` (`--after-flags`), which can take the parser. `forge test --upgrade-from` starts the old version the same way.
+
+`forge release build` is
+
+```
+forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
+```
+
+The launcher is a shell script of 400 lines that both versions write. It is kept once, in
+`forge/lib/release_launcher.ml`: forge writes its text to the `--launcher` file, with `@APP@` where the app's name goes.
+The program writes the paths of what it made to the result file, and forge prints them.
 
 Nodes hash `.forge/topology.json`, so its bytes must not change. `json_text.march`
 follows OCaml's `Format`: a margin of 78, counted in characters.
