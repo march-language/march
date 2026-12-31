@@ -22,7 +22,7 @@ Each context has the same four parts as the URL contexts:
    calls on the real escaper's answer.
 
 78 new lemmas, none trusted or admitted. `march --check --stdlib-source stdlib/html.march`
-proves 579 obligations (249 before) with no skip and no violation in the file.
+proves 580 obligations (249 before) with no skip and no violation in the file.
 
 ## JS string (id 5) and JS expression (id 9)
 
@@ -164,16 +164,24 @@ escapers (2 of them only for a value or only for a declaration list), 3 for the 
 Four new functions are reflected and have a written `@[decreases]` metric (`js_escapes_at`,
 `cu_escapes_at`, `cssx_escapes_at`, `css_shape_from`); `js_bytes` recurses structurally, on the
 list after a line separator, and needs none. `march --check` of a one-function program, private
-`HOME`, fresh directory, five runs each, alternating: median 6.71 s before, 6.99 s after
-(+0.28 s, 4%). Three later sets on the same machine were noisier than the difference (single
-runs from 6.5 s to 11 s on both sides; medians 6.60 and 7.29, 8.13 and 7.48, 7.63 and 7.67), so
-the figure is "about 4%, not well resolved". That is at or under the 5% at which ghost walkers
-and a test-only checker would have been the better trade, so the checkers stay runtime
-functions and the test calls the same code the lemmas are about. The cost includes parsing and
-typechecking 1,300 more lines of `html.march`, which ghost walkers would not remove.
+`HOME`, fresh directory, nine runs each, alternating, user CPU time: median 6.37 s before
+(6.17 to 6.83), 6.54 s after (6.43 to 6.65). That is +0.17 s, under 3%. It is under the 5% at
+which ghost walkers and a test-only checker would have been the better trade, so the checkers
+stay runtime functions and the test calls the same code the lemmas are about. The cost includes
+parsing and typechecking 1,300 more lines of `html.march`, which ghost walkers would not remove.
 
-The suite pays more: a mutation test of `html.march` checks every lemma of the module again,
-134 now and 56 before, about 25 s a test here.
+**One shape cost a whole pass, and the suite caught it.** `js_escapes_at` steps three bytes
+after a line separator. With the test for one written only as `ls_at(s, i)`, the step stays
+inside the string because the third byte was read, and that is a fact about `string_byte_at`:
+it reaches a lemma, not the termination check that runs before the encoder
+(`early_metric_certs`). So the metric was certified late, and a late certificate re-runs the
+whole check, for every program. `reflect-report` cases 24 and 25 failed on it. The walk now
+tests `i + 2 < string_byte_length(s)` in an `if` of its own, as the C escaper does, and all
+twelve metrics of `html.march` are decided early. The same bound inside one condition
+(`i + 2 < len && ...`) is not enough: the termination check does not split a conjunction.
+
+The suite pays more than a user does: a mutation test of `html.march` checks every lemma of the
+module again, 134 now and 56 before, about 25 s a test here.
 
 ## What is trusted
 

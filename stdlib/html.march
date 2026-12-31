@@ -1858,17 +1858,25 @@ mod Html do
   end
 
   -- The checker: `o` from `j` on is the escape of `s` from `i` on, followed
-  -- with `quoted` by one closing `'`.
+  -- with `quoted` by one closing `'`. The test `i + 2 < string_byte_length(s)`
+  -- is the escaper's own (a line separator needs three bytes). It is an `if`
+  -- of its own so that the step of three bytes is seen to stay inside the
+  -- string without reading `ls_at`: the metric is then decided before the
+  -- encoder, as the other walks' are. Folded into `ls_at` it is decided
+  -- late, and every program's check runs a second pass
+  -- (specs/progress/2026-12-31-html-escape-proved.md, "Cost to the checker").
   @[decreases(len(s) - i)]
   pfn js_escapes_at(quoted : Bool, s : String, i : Int, o : String, j : Int) : Bool do
     if i < 0 || j < 0 do false
     else if i >= string_byte_length(s) do
       (if quoted do string_byte_at(o, j) == 39 && j + 1 == string_byte_length(o) else j == string_byte_length(o) end)
-    else if ls_at(s, i) do
-      (if js_ls_here(string_byte_at(s, i + 2), o, j) do js_escapes_at(quoted, s, i + 3, o, j + 6) else false end)
+    else if i + 2 < string_byte_length(s) do
+      (if ls_at(s, i) do
+         (if js_ls_here(string_byte_at(s, i + 2), o, j) do js_escapes_at(quoted, s, i + 3, o, j + 6) else false end)
+       else
+         (if js_here(string_byte_at(s, i), o, j) do js_escapes_at(quoted, s, i + 1, o, j + js_width(string_byte_at(s, i))) else false end) end)
     else
-      let b = string_byte_at(s, i)
-      if js_here(b, o, j) do js_escapes_at(quoted, s, i + 1, o, j + js_width(b)) else false end
+      (if js_here(string_byte_at(s, i), o, j) do js_escapes_at(quoted, s, i + 1, o, j + js_width(string_byte_at(s, i))) else false end)
     end end end
   end
 
