@@ -1,0 +1,20 @@
+-- ForgeOffline: refuse what needs the network when forge is offline.
+--
+-- A port of `refusal` and `permit` in forge/lib/net_gate.ml.  forge says in
+-- FORGE_MARCH_OFFLINE what turned offline mode on (`--offline`, or
+-- `FORGE_OFFLINE=1`).
+mod ForgeOffline do
+  needs IO.Process
+
+  doc """
+  Ask before touching the network.  `what` is the operation ("fetch URL");
+  `remedy` says what would make it unnecessary.
+  """
+  fn permit(what : String, remedy : String) : Result((), String) do
+    match Authority.must(Process.env("FORGE_MARCH_OFFLINE")) do
+      None -> Ok(())
+      Some("") -> Ok(())
+      Some(source) -> Err("offline (" ++ source ++ "): refusing to " ++ what ++ " — that needs network access.\n  " ++ remedy)
+    end
+  end
+end

@@ -169,7 +169,7 @@ mod ForgeCmdLint do
       Ok(m) -> ForgeLintRules.check({ path: path, levels: levels, types: types }, m)
       Err(d) ->
         let message = if d.code == "syntax_error" && d.message == "I got stuck here:" do "parse error" else d.message end
-        [{ file: path, line: 1, col: 0, rule: "parse/error", level: ForgeLintRules.FlError, message: message }]
+        [{ file: path, line: d.span.start_line, col: d.span.start_col, rule: "parse/error", level: ForgeLintRules.FlError, message: message }]
     end
   end
 
@@ -222,7 +222,7 @@ mod ForgeCmdLint do
   -- `Ok(None)` when the compiler cannot give the types.
   pfn typed(env : ForgeCheck.FxEnv, cwd : String, levels : List((String, FlLevel)), files : List(String))
       : Option(List(Map(String, String))) do
-    if !needs_types(levels) do Some(List.map(files, fn _ -> Map.empty()))
+    if List.is_empty(files) || !needs_types(levels) do Some(List.map(files, fn _ -> Map.empty()))
     else
       let toolchain = match env.march_home do
         None -> Ok("")

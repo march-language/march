@@ -312,18 +312,22 @@ classify() {
       add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;
     lib/ctxesc/*|lib/effects/*|lib/cas/*|lib/driver/*)
       add SUITES compiler codegen; reason "$f" "compiler, codegen" ;;
-    lib/search/*|lib/query/*)
+    lib/search/*)
+      # `march search`: forge/test/test_forge_march.ml runs `forge search` through it.
+      add SUITES compiler query_cli lsp; add DUNE @forge/test/runtest; reason "$f" "compiler, query_cli, lsp, forge tests" ;;
+    lib/query/*)
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
-    lib/format/*)
-      # selfhost/format.march is held equal to it; forge format has both.
-      add SUITES compiler lsp; add DUNE @selfhost/runtest @forge/test/runtest
-      reason "$f" "compiler, lsp, selfhost and forge tests" ;;
     lib/lint/*)
       # forge/march/lint_rules.march is held equal to it (test_lint_march.ml).
       add SUITES compiler stdlib lsp; add DUNE @forge/test/runtest
       reason "$f" "compiler, stdlib, lsp, forge tests" ;;
     lib/refactor/*)
-      add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
+      # `march refactor`: forge/test/test_forge_march.ml runs `forge refactor` through it.
+      add SUITES compiler lsp; add DUNE @forge/test/runtest; reason "$f" "compiler, lsp, forge tests" ;;
+    lib/format/*)
+      # selfhost/format.march is held equal to it; forge format has both.
+      add SUITES compiler lsp; add DUNE @selfhost/runtest @forge/test/runtest
+      reason "$f" "compiler, lsp, selfhost and forge tests" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.
       add DUNE @forge/test/runtest; add SUITES compiler dep_grants

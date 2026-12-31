@@ -7834,6 +7834,14 @@ let () =
     run_check_cmd ~emit_facts:true ~obligations ~api ~diagnostics
       (List.filter (fun a -> not (List.mem a [ "--obligations"; "--api"; "--diagnostics" ])) rest)
   end;
+  (* What `forge search` and `forge refactor` in March ask for: both need the
+     parser (lib/search/search_cli.ml, lib/refactor/refactor_cli.ml). *)
+  if Array.length argv >= 2 && argv.(1) = "search" then
+    exit (March_search.Search_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  if Array.length argv >= 2 && argv.(1) = "refine-edit" then
+    exit (March_refactor.Refine_apply.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  if Array.length argv >= 2 && argv.(1) = "refactor" then
+    exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in

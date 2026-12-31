@@ -11,12 +11,7 @@ module Lint = March_lint.Lint
 (* Config loading (.march-lint.toml)                                  *)
 (* ------------------------------------------------------------------ *)
 
-let parse_rule_severity = function
-  | "error"   -> Some Lint.RSError
-  | "warning" -> Some Lint.RSWarning
-  | "hint"    -> Some Lint.RSHint
-  | "off"     -> Some Lint.RSOff
-  | _         -> None
+let parse_rule_severity = Lint.rule_severity_of_string
 
 (** Load .march-lint.toml from [path], merging with defaults.
     Unknown severity strings are silently ignored. *)
@@ -83,10 +78,7 @@ let collect_march_files dir =
 (* Output formatting                                                   *)
 (* ------------------------------------------------------------------ *)
 
-let severity_label = function
-  | Lint.Error   -> "error"
-  | Lint.Warning -> "warning"
-  | Lint.Hint    -> "hint"
+let severity_label = Lint.severity_name
 
 (** Format one diagnostic as a human-readable line. *)
 let format_diag (d : Lint.diagnostic) =

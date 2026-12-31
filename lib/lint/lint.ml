@@ -742,7 +742,7 @@ let rec check_actors ~config ~file ~acc decls =
 
 let parse ~filename ~src =
   Result.map_error
-    (fun diags -> (List.hd diags : Err.diagnostic).message)
+    (fun diags -> let d : Err.diagnostic = List.hd diags in (d.span, d.message))
     (March_parser.Parse.module_ ~filename ~stuck:"parse error" src)
 
 (** The type of each expression of a parsed file, by span.  The file is
@@ -784,11 +784,7 @@ let types_text (files : string list) : string =
     Parse errors are returned as a single diagnostic with rule "parse/error". *)
 let check_file ~config ~filename ~src : diagnostic list =
   match parse ~filename ~src with
-  | Result.Error msg ->
-    [ { file = filename; line = 1; col = 0;
-        end_line = 1; end_col = 0;
-        rule = "parse/error"; severity = Error;
-        message = msg } ]
+  | Result.Error (span, msg) -> [ mk_diag filename span "parse/error" Error msg ]
   | Result.Ok raw ->
     let acc = ref [] in
     let type_map = types_of raw in
@@ -802,3 +798,12 @@ let check_file ~config ~filename ~src : diagnostic list =
         let c = compare a.line b.line in
         if c <> 0 then c else compare a.col b.col
       ) !acc
+
+let rule_severity_of_string = function
+  | "error"   -> Some RSError
+  | "warning" -> Some RSWarning
+  | "hint"    -> Some RSHint
+  | "off"     -> Some RSOff
+  | _         -> None
+
+let severity_name = function Error -> "error" | Warning -> "warning" | Hint -> "hint"

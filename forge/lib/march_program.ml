@@ -53,13 +53,18 @@ let grant_var = "FORGE_MARCH_GRANT"
 (** The variable that tells the program where forge is, for [client_flag]. *)
 let forge_var = "FORGE_MARCH_FORGE"
 
+(** The variable that says what turned offline mode on, for the message that
+    refuses a download (forge/march/offline.march). *)
+let offline_var = "FORGE_MARCH_OFFLINE"
+
 let program_env () =
   let has_name name kv = String.starts_with ~prefix:(name ^ "=") kv in
   let kept =
-    List.filter (fun kv -> not (has_name "MARCH_GRANT" kv || has_name grant_var kv || has_name forge_var kv))
+    List.filter (fun kv -> not (has_name "MARCH_GRANT" kv || has_name grant_var kv || has_name forge_var kv || has_name offline_var kv))
       (Array.to_list (Unix.environment ()))
   in
   let kept = (forge_var ^ "=" ^ Sys.executable_name) :: kept in
+  let kept = if Net_gate.is_offline () then (offline_var ^ "=" ^ Net_gate.source ()) :: kept else kept in
   Array.of_list
     (match Sys.getenv_opt "MARCH_GRANT" with
      | Some g -> (grant_var ^ "=" ^ g) :: kept

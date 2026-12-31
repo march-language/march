@@ -593,7 +593,7 @@ let test_every_rule () =
       line "lib/style.march" 19 "28: hint [style/prefer-pipe]"; line "lib/sub/safety.march" 6 "4: warning [safety/discard-result]";
       line "lib/sub/safety.march" 7 "4: warning [safety/discard-result]";
       line "lib/sub/safety.march" 19 "4: warning [dead-code/unreachable-after-diverge]";
-      line "lib/stuck.march" 1 "0: error [parse/error]" ];
+      line "lib/stuck.march" 2 "14: error [parse/error]" ];
   (* Exactly these private functions are never called: not one used through a
      guard, a default argument, a qualified name or a nested module. *)
   let unused =
