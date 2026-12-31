@@ -124,7 +124,7 @@ let check_run what ~compiled ~out r =
   Alcotest.(check string) (what ^ ": stdout") out r.out;
   Alcotest.(check int) (what ^ ": exit status") 3 r.status;
   Alcotest.(check bool) (what ^ (if compiled then ": ran the program" else ": interpreted")) true
-    (contains r.err (if compiled then "forge: running " else "forge: interpreting "))
+    (contains r.err (if compiled then "cas/tasks-v1/" else "forge: interpreting "))
 
 let test_second_run_is_compiled () =
   let w = world () in
@@ -190,7 +190,11 @@ let test_a_task_must_ask () =
   let w = world () in
   write (Filename.concat w.app "forge.toml") (manifest ~compile:false);
   check_run "without compile = true" ~compiled:false ~out:"hello x\n" (run ~mode:"wait" w "x");
-  Alcotest.(check int) "not compiled" 0 (compiles w)
+  Alcotest.(check int) "not compiled" 0 (compiles w);
+  (* Such a task is the March program's to run, one that asks is not. *)
+  Alcotest.(check bool) "forge-march ran it" true (contains (run w "x").err "forge-march");
+  write (Filename.concat w.app "forge.toml") (manifest ~compile:true);
+  Alcotest.(check bool) "forge ran it itself" false (contains (run ~mode:"wait" w "x").err "forge-march")
 
 (* A compiled Process.run kept the first 64 KB of a child's stdout and 16 KB of
    its stderr, and said nothing about the rest. *)

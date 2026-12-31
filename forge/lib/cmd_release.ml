@@ -5,7 +5,7 @@
     next; any failure aborts before the tag is created. (Pushing to a registry
     is future work — see forge_version_manager.md.) *)
 
-let run ?(bump = "patch") () =
+let run_here ?(bump = "patch") () =
   let ( let* ) = Result.bind in
   match Project.load () with
   | Error e -> Error e
@@ -21,3 +21,18 @@ let run ?(bump = "patch") () =
       Printf.printf "release: bumping version (%s) + tagging ...\n%!" bump;
       Cmd_version.run ~spec:bump ~tag:true ()
     end
+
+(* The March program does it when there is one (forge/march/cmd_release.march),
+   but for a topology app: its build starts with a check that is still here. *)
+let run ?(bump = "patch") () =
+  let topology =
+    match Project.load () with
+    | Ok proj -> Topology.exists ~root:proj.Project.root
+    | Error _ -> false in
+  match
+    if topology then None
+    else March_program.run_checked (March_program.Unchecked { quiet = false }) [ "release-tag"; "--bump"; bump ]
+  with
+  | Some 0 -> Ok ()
+  | Some status -> exit status
+  | None -> run_here ~bump ()

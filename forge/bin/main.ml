@@ -103,7 +103,19 @@ let () =
           Array.to_list (Array.sub argv 2 (Array.length argv - 2))
         else []
       in
+      (* A task that asks for it runs as a compiled program (Task_program),
+         which the March program has no code for.  It cannot say so: its exit
+         status is the task's own.  So forge looks first; the March program
+         reports a file that cannot be read. *)
+      let compiled =
+        match Archive_store.find_task cmd with
+        | Some t -> t.Archive_store.compile
+        | None | exception _ -> false
+      in
+      if not compiled then
+        (match March_program.run ([ "task"; cmd; "--" ] @ args) with Some status -> exit status | None -> ());
       (match Archive_store.find_task cmd with
+       | exception Toml.Parse_error m -> Printf.eprintf "error: TOML parse error, %s\n%!" m; exit 1
        | Some { Archive_store.task_file; lib_paths; compile } ->
          exit (Archive_store.run_task ~compile task_file lib_paths args)
        | None ->
@@ -1416,7 +1428,7 @@ let facts_cmd =
     | None, None ->
       if goal <> None || from <> None || all || explain then
         fail "a goal, --from, --all and --explain need --rules or --why-cap"
-      else handle (Cmd_facts.print ~obligations ())
+      else finish (Cmd_facts.print ~obligations ())
     end
   in
   Cmd.v (Cmd.info "facts"
