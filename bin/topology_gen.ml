@@ -188,6 +188,23 @@ let reach_errors (s : session) derived : string list =
       | _ -> [])
     derived
 
+(** What [--topology-derived] prints, for a reader with no JSON parser: a line
+    for each pool, each of its caps and each role it initiates. Nothing after
+    the first line means that the program does not typecheck. *)
+let derived_text (derived : (string * (string * string) list * string list) list option) : string =
+  let line fields = March_typecheck.Typecheck_facts.line fields ^ "\n" in
+  "march-topology-derived 1\n"
+  ^ match derived with
+  | None -> ""
+  | Some pools ->
+    "derived\n"
+    ^ String.concat ""
+      (List.map (fun (pool, caps, roles) ->
+           line [ "pool"; pool ]
+           ^ String.concat "" (List.map (fun (c, _) -> line [ "cap"; c ]) caps)
+           ^ String.concat "" (List.map (fun r -> line [ "initiates"; r ]) roles))
+          pools)
+
 (** The [topology] object of [--emit-core-ast]'s JSON. *)
 let json (s : session) derived : string =
   let str = March_dump.Dump.json_string in

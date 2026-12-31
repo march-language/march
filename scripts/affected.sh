@@ -402,7 +402,10 @@ classify() {
     scripts/types-oracle.sh) add ORACLES types; reason "$f" "types oracle" ;;
     scripts/check-*.sh) add CHECKS "$f"; reason "$f" "itself" ;;
     # The unit-stability test's fixture (test/test_unit_stability.ml, package M2).
-    examples/topology_app/src/*) add SUITES compiler; reason "$f" "compiler (unit-stability fixture)" ;;
+    # `forge topology export` runs on it too (forge/test/test_forge_march.ml).
+    examples/topology_app/*)
+      add SUITES compiler; add DUNE @forge/test/runtest
+      reason "$f" "compiler (unit-stability fixture), forge tests" ;;
     scripts/*|.github/*|.claude/*|editors/*|tools/*|share/*|examples/*|demo/*|demo_app/*)
       note "$f: no local suite covers it; review by hand (CI covers .github/demo/examples)"
       reason "$f" "none (note)" ;;
