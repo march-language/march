@@ -1,0 +1,210 @@
+-- ForgeGate: may a dependency change stay?
+--
+-- `forge add` and `forge deps` compare what the packages they brought in or
+-- changed ask for with forge.caps.lock.  A port of `gate_dependency_change`
+-- and what goes with it in forge/lib/cmd_audit.ml (see forge/march/README.md).
+--
+-- This prints the changes and says what is to be done; dep_change.march does it.
+mod ForgeGate do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- GtAccepted: with --accept-caps, and forge.caps.lock says so now.
+  -- GtRefused(whether a package asks for more, the message): undo it.  Without
+  -- the first, a package could not be analyzed.
+  -- GtOld: the toolchain cannot say what a package declares; ask forge.
+  type GtVerdict = GtKept | GtAccepted | GtRefused(Bool, String) | GtOld
+
+  -- Which command asks, and whether --accept-caps was given.
+  type GtAsk = { for_deps : Bool, accept : Bool }
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn commas(xs : List(String)) : String do string_join(xs, ", ") end
+
+  doc "The entries of forge.lock in `root`; none when it cannot be read."
+  fn lock_entries(root : String) : List(ForgeLockfile.FkEntry) do
+    match read(ForgeProject.concat(root, "forge.lock")) do
+      Some(text) -> Tuple.first(ForgeLockfile.of_text(text))
+      None -> Nil
+    end
+  end
+
+  pfn same(a : ForgeLockfile.FkEntry, b : ForgeLockfile.FkEntry) : Bool do
+    a.source == b.source && a.version == b.version && a.commit == b.commit && a.hash == b.hash
+  end
+
+  doc """
+  The packages `after` adds, or has from another source, version, commit or
+  tree than `before`: the ones whose code is new, and the only ones to look at.
+  """
+  fn touched(before : List(ForgeLockfile.FkEntry), after : List(ForgeLockfile.FkEntry)) : List(String) do
+    let changed = List.filter(after, fn e ->
+      match List.find(before, fn o -> o.name == e.name) do
+        Some(o) -> !same(o, e)
+        None -> true
+      end)
+    ForgeAudit.sort_uniq(List.map(changed, fn e -> e.name))
+  end
+
+  -- The calls `forge audit --record` keeps at the end of the baseline.
+  pfn calls_section(lines : List(String)) : List(String) do
+    match lines do
+      Nil -> Nil
+      Cons(l, rest) -> if ForgeToml.trim(l) == "[calls]" do lines else calls_section(rest) end
+    end
+  end
+
+  pfn named(deps : List(ForgeAudit.FuDep), name : String) : Bool do List.any(deps, fn d -> d.dc_name == name) end
+
+  pfn grant_in(grants : List((String, List(String))), name : String) : Option(List(String)) do
+    match grants do
+      Nil -> None
+      Cons((n, g), rest) -> if n == name do Some(g) else grant_in(rest, name) end
+    end
+  end
+
+  pfn kept(baseline : List((String, List(String))), grants : List((String, List(String))), updates : List(ForgeAudit.FuDep)) : List(ForgeAudit.FuDep) do
+    match baseline do
+      Nil -> Nil
+      Cons((name, caps), rest) ->
+        let others = kept(rest, grants, updates)
+        if named(updates, name) do others
+        else Cons({ dc_name: name, dc_caps: caps, dc_installed: true, dc_grant: grant_in(grants, name), dc_nested: Nil }, others) end
+    end
+  end
+
+  -- `updates` in place of their entries; every other entry, the calls and the
+  -- mode stay.
+  pfn update_baseline(inferred : Bool, path : String, text : String, grants : List((String, List(String))), updates : List(ForgeAudit.FuDep)) : Unit do
+    let all = List.sort_by(List.append(kept(ForgeAudit.read_baseline(text), grants, updates), updates),
+      fn (a, b) -> ForgeText.order(a.dc_name, b.dc_name) <= 0)
+    let calls = string_join(calls_section(ForgeText.split_on(text, 10)), "\n")
+    Authority.ignore(File.write(path, ForgeAudit.baseline_text(inferred, all) ++ calls))
+    ()
+  end
+
+  pfn picked(pairs : List((String, List(String))), names : List(String)) : List((String, List(String))) do
+    List.filter(pairs, fn p -> List.member(names, Tuple.first(p)))
+  end
+
+  pfn is_removal(c : ForgeAudit.FuChange) : Bool do
+    match c do
+      ForgeAudit.FuRemoved(_) -> true
+      _ -> false
+    end
+  end
+
+  pfn refusal(ask : GtAsk, names : List(String)) : String do
+    commas(names) ++ " asks for capabilities forge.caps.lock does not grant it; "
+    ++ (if ask.for_deps do
+          "forge.lock was left as it was (your forge.toml edit is kept).\nReview the change above, then re-run `forge deps --accept-caps` to lock it and record the new set."
+        else
+          "forge.toml and forge.lock were left as they were.\nReview the change above, then re-run with --accept-caps to add it and record the new set."
+        end)
+  end
+
+  -- With no baseline the project has not taken up the audit: say what the new
+  -- packages declare, and keep them.
+  pfn say_declared(found : List(ForgeAudit.FuDep)) : Unit do
+    match found do
+      Nil -> ()
+      Cons(d, rest) ->
+        if d.dc_installed do
+          out("capabilities: " ++ d.dc_name ++ " — " ++ (if is_nil(d.dc_caps) do "none declared" else commas(d.dc_caps) end))
+        else () end
+        say_declared(rest)
+    end
+  end
+
+  -- The packages of `names` that nothing looked at: the audit walks [deps] only.
+  pfn say_not_checked(c : ForgeAudit.FuCollected, names : List(String)) : Unit do
+    let skipped = List.filter(names, fn n -> !named(c.found, n) && !List.any(c.unknown, fn u -> Tuple.first(u) == n))
+    if is_nil(skipped) do () else out("capabilities: not checked: " ++ commas(skipped) ++ " (the audit reads [deps], not packages for development or tests)") end
+  end
+
+  pfn against(ctx : ForgeAudit.FuCtx, ask : GtAsk, inferred : Bool, path : String, text : String, names : List(String), c : ForgeAudit.FuCollected) : Result(GtVerdict, String) do
+    let? grants = ForgeAudit.recorded_grants(path, text)
+    let all = ForgeAudit.diff_grants(picked(grants, names), picked(ForgeAudit.read_baseline(text), names), c.found,
+      fn pair -> match pair do (olds, news) -> ForgeAudit.grant_diff(ctx.prefix, olds, news) end)
+    let changes = List.filter(all, fn ch -> !is_removal(ch))
+    let more = List.filter(changes, fn ch -> ForgeAudit.is_escalation(ch))
+    say_not_checked(c, names)
+    if is_nil(more) && is_nil(c.unknown) do
+      let looked_at = List.filter(names, fn n -> named(c.found, n))
+      if is_nil(looked_at) do () else out("capabilities: no new authority requested (" ++ commas(looked_at) ++ ")") end
+      Ok(GtKept)
+    else
+      out("capability changes against forge.caps.lock:")
+      ForgeAudit.say(List.map(changes, fn ch -> ForgeAudit.string_of_change(ch)))
+      ForgeAudit.say(ForgeAudit.unanalyzable_lines(ask.accept, c.unknown))
+      if ask.accept do
+        update_baseline(inferred, path, text, grants, c.found)
+        out("accepted with --accept-caps; " ++ ForgeProject.basename(path) ++ " updated for " ++ commas(List.map(c.found, fn d -> d.dc_name)))
+        Ok(GtAccepted)
+      else
+        Ok(GtRefused(!is_nil(more), refusal(ask, List.append(List.map(more, fn ch -> ForgeAudit.change_dep(ch)), List.map(c.unknown, fn u -> Tuple.first(u))))))
+      end
+    end
+  end
+
+  doc """
+  Look at the packages `names`, which this project's forge.lock now has.  An
+  error says that the question could not be answered; the change is undone then
+  too.
+  """
+  fn check(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, proj : ForgeProject.FpProject, printed : List(String), ask : GtAsk,
+           names : List(String)) : (List(String), Result(GtVerdict, String)) do
+    let path = ForgeAudit.baseline_path(proj.root)
+    let recorded = read(path)
+    -- `forge deps` in a project with no baseline says nothing about it.
+    if is_nil(names) || (!exists(path) && ask.for_deps) do (printed, Ok(GtKept))
+    else
+      let prefix = match env.march_home do
+        None -> Ok("")
+        Some(home) -> ForgeBuildPaths.path_prefix(home, cwd)
+      end
+      match prefix do
+        Err(_) -> (printed, Ok(GtOld))
+        Ok(p) ->
+          let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: p, coords: ForgeBuildPaths.coords_of(proj.root), wanted: Some(names) }
+          let inferred = match recorded do
+            Some(text) -> ForgeAudit.baseline_mode(text) == Some(true)
+            None -> false
+          end
+          match ForgeAudit.collect(ctx, inferred, proj, printed) do
+            (Err(e), printed2) -> (printed2, Err(e))
+            (Ok(None), printed2) -> (printed2, Ok(GtOld))
+            (Ok(Some(c)), printed2) ->
+              match recorded do
+                None ->
+                  say_declared(c.found)
+                  say_not_checked(c, names)
+                  out("(no forge.caps.lock: record one with `forge audit --record` to have `forge add` refuse a dependency that asks for new capabilities)")
+                  (printed2, Ok(GtKept))
+                Some(text) -> (printed2, against(ctx, ask, inferred, path, text, names, c))
+              end
+          end
+      end
+    end
+  end
+end

@@ -1,0 +1,190 @@
+-- ForgeDepChange: `forge deps` and `forge add` from start to end.
+--
+-- Both install first, and then look at what the new packages ask for
+-- (ForgeGate).  When that is refused, the old files come back.  Before they do,
+-- the calls that reach the new capability are shown; and after a change is
+-- accepted its calls are recorded in forge.caps.lock.  Both need the new code
+-- in place.
+--
+-- A port of `deps_with_gate` in forge/lib/cmd_audit.ml, the last part of
+-- cmd_add.ml, and cmd_audit_paths.ml (see forge/march/README.md).
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeDepChange do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn warn(line : String) : Unit do
+    Authority.ignore(IO.warn(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- ── Files that may have to come back ──────────────────────────────────
+
+  -- A file as it was; None: it was not there.
+  type GcSaved = GcSaved(String, Option(String))
+
+  pfn saved(path : String) : GcSaved do
+    match File.read(path) do
+      Ok(Ok(text)) -> GcSaved(path, Some(text))
+      _ -> GcSaved(path, None)
+    end
+  end
+
+  pfn put_back(files : List(GcSaved)) : Unit do
+    List.each(files, fn f ->
+      match f do
+        GcSaved(path, Some(text)) -> Authority.ignore(File.write(path, text))
+        GcSaved(path, None) -> Authority.ignore(File.delete(path))
+      end)
+  end
+
+  -- ── The calls into the dependencies ───────────────────────────────────
+
+  -- The facts are collected without the grants of forge.toml: code that asks
+  -- for more than its grant is what these reports are about.
+  pfn with_calls(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, said : Option(List(String)), f : String -> Result((), String)) : Result((), String) do
+    ForgeProjectFacts.with_file({ world with check_deps: true }, env.march_home, cwd, { said: said, grants: false, obligations: false }, f)
+  end
+
+  doc "`forge audit --paths`."
+  fn report(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String) : Result((), String) do
+    with_calls(world, env, cwd, Some(Nil), fn file -> ForgePaths.run(cwd, file, false, Nil))
+  end
+
+  -- Say which calls reach a new capability.  When that cannot be worked out,
+  -- the refusal itself says enough.
+  pfn explain(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, printed : List(String), names : List(String)) : Unit do
+    let _ = with_calls(world, env, cwd, Some(printed), fn file ->
+      match ForgePaths.run(cwd, file, true, names) do
+        Ok(_) -> Ok(())
+        Err(e) ->
+          warn("error: " ++ e)
+          Ok(())
+      end)
+    ()
+  end
+
+  -- The line that says what went wrong: the first error of a failed compile is
+  -- under the line with its status.
+  pfn reason(error : String) : String do
+    match List.filter(List.map(ForgeText.split_on(error, 10), fn l -> ForgeToml.trim(l)), fn l -> l != "") do
+      Cons(first, Cons(next, _)) -> if string_starts_with(first, "march facts exited") do next else first end
+      Cons(first, Nil) -> first
+      Nil -> "unknown reason"
+    end
+  end
+
+  doc """
+  Add the calls into the dependencies to forge.caps.lock, which has just been
+  written: those into `names`, or all of them.  A project that does not compile
+  can be recorded too, so a failure here is a note.  `said`: the warnings that
+  were printed, or None when all of them were.
+  """
+  fn record(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, said : Option(List(String)), names : List(String)) : Unit do
+    let has_deps = match ForgeProject.load(cwd) do
+      (_, _, Ok(proj)) -> !List.is_empty(proj.deps)
+      _ -> false
+    end
+    if !has_deps do ()
+    else
+      let done = with_calls(world, env, cwd, said, fn file ->
+        match ForgePaths.record(cwd, file, names) do
+          Ok(_) -> Ok(())
+          Err(e) ->
+            warn("error: " ++ e)
+            warn("note: calls into dependencies were not recorded (exit status 1)")
+            Ok(())
+        end)
+      match done do
+        Ok(_) -> ()
+        Err(e) -> warn("note: calls into dependencies were not recorded, so `forge audit --paths` cannot tell which are new: " ++ reason(e))
+      end
+    end
+  end
+
+  -- ── The two commands ──────────────────────────────────────────────────
+
+  -- Can the project's toolchain say what a package declares?
+  pfn supported(env : ForgeCheck.FxEnv, cwd : String) : Bool do
+    let prefix = match env.march_home do
+      None -> Ok("")
+      Some(home) -> ForgeBuildPaths.path_prefix(home, cwd)
+    end
+    match prefix do
+      Err(_) -> false
+      Ok(p) ->
+        match Process.run("sh", ["-c", p ++ "march caps --declared 2>/dev/null"]) do
+          Ok(Ok(r)) -> ForgeAudit.parse_declared(Process.stdout(r)) != None
+          _ -> false
+        end
+    end
+  end
+
+  -- Do what the gate says.
+  pfn settle(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, printed : List(String), files : List(GcSaved), names : List(String),
+             verdict : Result(ForgeGate.GtVerdict, String)) : Result((), String) do
+    match verdict do
+      Ok(ForgeGate.GtKept) -> Ok(())
+      Ok(ForgeGate.GtAccepted) ->
+        record(world, env, cwd, Some(printed), names)
+        Ok(())
+      Ok(ForgeGate.GtRefused(asks_more, e)) ->
+        if asks_more do explain(world, env, cwd, printed, names) else () end
+        put_back(files)
+        Err(e)
+      Ok(ForgeGate.GtOld) ->
+        put_back(files)
+        Err("the March toolchain could not say what the new packages need")
+      Err(e) ->
+        put_back(files)
+        Err(e)
+    end
+  end
+
+  doc """
+  `forge deps`.  Ok(false) when the toolchain cannot say what a package
+  declares and that will be asked: nothing is changed or printed then.
+  """
+  fn deps(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, accept : Bool) : Result(Bool, String) do
+    let root = Option.unwrap_or(ForgeProject.find_root(cwd), "")
+    if root != "" && exists(ForgeAudit.baseline_path(root)) && !supported(env, cwd) do Ok(false)
+    else
+      let files = [saved(ForgeProject.concat(root, "forge.lock"))]
+      match ForgeCmdDeps.run_gated(world, env, cwd, accept) do
+        (_, Err(e)) -> Err(e)
+        (printed, Ok((names, verdict))) ->
+          let? _ = settle(world, env, cwd, printed, files, names, verdict)
+          Ok(true)
+      end
+    end
+  end
+
+  doc "`forge add`.  Ok(false) as for `deps`."
+  fn add(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : ForgeCmdAdd.FaAsk) : Result(Bool, String) do
+    let root = Option.unwrap_or(ForgeProject.find_root(cwd), "")
+    if root != "" && !supported(env, cwd) do Ok(false)
+    else
+      let files = List.map(["forge.toml", "forge.lock"], fn f -> saved(ForgeProject.concat(root, f)))
+      match ForgeCmdAdd.run(world, env, cwd, ask) do
+        (_, Err(e)) -> Err(e)
+        (printed, Ok(ForgeCmdAdd.FaUndo(e))) ->
+          let? _ = settle(world, env, cwd, printed, files, Nil, Err(e))
+          Ok(true)
+        (printed, Ok(ForgeCmdAdd.FaChecked(names, v))) ->
+          let? _ = settle(world, env, cwd, printed, files, names, Ok(v))
+          Authority.ignore(println("done."))
+          Ok(true)
+      end
+    end
+  end
+end

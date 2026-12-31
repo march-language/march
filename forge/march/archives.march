@@ -1,0 +1,158 @@
+-- ForgeArchives: the cache of registry archives, ~/.march/cas/tarballs.
+--
+-- A port of forge/lib/tarball_cache.ml and of the extraction in
+-- offline_deps.ml (see forge/march/README.md).  An archive is kept under the
+-- SHA-256 of its bytes, the checksum the registry publishes.  Every read
+-- hashes it again, and a file is only ever put there under the hash it has.
+mod ForgeArchives do
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  doc "Run a shell command with forge's own stdout and stderr."
+  fn sh(cmd : String) : Int do ForgeRun.status("sh", ["-c", cmd]) end
+
+  fn rm_rf(path : String) : Unit do
+    let _ = sh("rm -rf " ++ ForgeText.shell_quoted(path))
+    ()
+  end
+
+  doc "A new directory for temporary files, that only this user can read."
+  fn temp_dir() : Option(String) do
+    match Process.run("mktemp", ["-d"]) do
+      Ok(Ok(r)) ->
+        let path = ForgeToml.trim(Process.stdout(r))
+        if Process.ok(r) && path != "" do Some(path) else None end
+      _ -> None
+    end
+  end
+
+  doc "The part `part` of the package cache: `tarballs` or `deps`."
+  fn cas(world : ForgeProject.FpWorld, part : String) : String do
+    let home = match world.home do
+      Some(h) -> h
+      None -> ""
+    end
+    join(home, join(".march", join("cas", part)))
+  end
+
+  pfn all_hex(s : String, i : Int) : Bool do
+    if i >= len(s) do true
+    else
+      let b = string_byte_at(s, i)
+      ((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) && all_hex(s, i + 1)
+    end
+  end
+
+  doc "A checksum as 64 lower-case hex digits, with or without `sha256:` in front; None for anything else."
+  fn hex_of_checksum(text : String) : Option(String) do
+    let trimmed = ForgeToml.trim(text)
+    let bare = if len(trimmed) > 7 && string_slice(trimmed, 0, 7) == "sha256:" do string_slice(trimmed, 7, len(trimmed) - 7) else trimmed end
+    let hex = string_to_lowercase(bare)
+    if len(bare) == 64 && len(hex) == 64 && all_hex(hex, 0) do Some(hex) else None end
+  end
+
+  doc "Where the archive with this hash is, when the cache has it."
+  fn path_of_hex(world : ForgeProject.FpWorld, hex : String) : String do
+    join(cas(world, "tarballs"), hex ++ ".tar.gz")
+  end
+
+  -- FaCorrupt(path, the hash it has)
+  type FaCached = FaHit(String) | FaMiss | FaCorrupt(String, String)
+
+  doc "The archive with this checksum, if the cache has it and its bytes have that hash. Changes nothing."
+  fn peek(world : ForgeProject.FpWorld, checksum : String) : FaCached do
+    match hex_of_checksum(checksum) do
+      None -> FaMiss
+      Some(hex) ->
+        let path = path_of_hex(world, hex)
+        if !exists(path) do FaMiss
+        else
+          match read(path) do
+            Some(bytes) ->
+              let actual = Crypto.sha256(bytes)
+              if actual == hex do FaHit(path) else FaCorrupt(path, actual) end
+            None -> FaCorrupt(path, "<unreadable>")
+          end
+        end
+    end
+  end
+
+  doc "`peek`, and a corrupt archive is removed."
+  fn lookup(world : ForgeProject.FpWorld, checksum : String) : FaCached do
+    let found = peek(world, checksum)
+    match found do
+      FaCorrupt(path, _) ->
+        Authority.ignore(File.delete(path))
+        found
+      _ -> found
+    end
+  end
+
+  fn corrupt_warning(label : String, path : String, expected : String, actual : String) : String do
+    "warning: " ++ label ++ ": cached tarball " ++ path ++ " is corrupt (expected sha256 " ++ expected ++ ", got " ++ actual ++ "); discarded it"
+  end
+
+  doc """
+  Put a copy of the file `src` in the cache under `checksum`, and give its
+  path there.  Refused when its bytes have another hash.  The copy is written
+  beside its place and renamed, so nobody sees half an archive.
+  """
+  fn store(world : ForgeProject.FpWorld, checksum : String, src : String) : Result(String, String) do
+    match (hex_of_checksum(checksum), read(src)) do
+      (None, _) -> Err("not a sha256 checksum: " ++ ForgeText.quoted(checksum))
+      (_, None) -> Err("could not cache tarball: " ++ src ++ " cannot be read")
+      (Some(hex), Some(bytes)) ->
+        let actual = Crypto.sha256(bytes)
+        if actual != hex do Err("refusing to cache " ++ src ++ ": sha256 is " ++ actual ++ ", expected " ++ hex)
+        else
+          match lookup(world, hex) do
+            FaHit(path) -> Ok(path)
+            _ ->
+              let path = path_of_hex(world, hex)
+              let tmp = join(cas(world, "tarballs"), ".tmp-" ++ hex ++ "-" ++ int_to_string(Authority.must(Process.pid())))
+              Authority.ignore(Dir.mkdir_p(cas(world, "tarballs")))
+              match (File.write(tmp, bytes), File.rename(tmp, path)) do
+                (Ok(Ok(_)), Ok(Ok(_))) -> Ok(path)
+                _ ->
+                  Authority.ignore(File.delete(tmp))
+                  Err("could not cache tarball: " ++ path ++ " cannot be written")
+              end
+          end
+        end
+    end
+  end
+
+  doc """
+  The shell command that extracts an archive into `dest`.  The `._NAME` files
+  macOS tar packs next to the real ones are left out, unless
+  `keep_appledouble`.
+  """
+  fn extract_command(tarball : String, dest : String, keep_appledouble : Bool) : String do
+    "tar xzf " ++ ForgeText.shell_quoted(tarball) ++ " -C " ++ ForgeText.shell_quoted(dest) ++ " --strip-components=1"
+    ++ (if keep_appledouble do "" else " " ++ ForgeText.shell_quoted("--exclude=._*") end)
+  end
+
+  doc "Extract an archive into `dest`, which is made.  False when tar fails."
+  fn extract(tarball : String, dest : String) : Bool do
+    let _ = sh("mkdir -p " ++ ForgeText.shell_quoted(dest))
+    sh(extract_command(tarball, dest, false)) == 0
+  end
+end

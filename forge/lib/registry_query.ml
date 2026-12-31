@@ -245,6 +245,9 @@ let prefetch_versions ~binary ~registry names =
            reqs (fetch_many ~binary reqs))
   end
 
+(** Drop the answers kept from this run. *)
+let forget () = Hashtbl.reset prefetched
+
 (** High-level: fetch and parse a package's available versions from [registry]
     using the already-compiled client [binary]. *)
 let available_versions ~binary ~registry name =

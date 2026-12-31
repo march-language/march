@@ -50,12 +50,21 @@ let locate () : string option =
     refused it the right to start a process. *)
 let grant_var = "FORGE_MARCH_GRANT"
 
+(** The variable that tells the program where forge is, for [client_flag]. *)
+let forge_var = "FORGE_MARCH_FORGE"
+
+(** The variable that says what turned offline mode on, for the message that
+    refuses a download (forge/march/offline.march). *)
+let offline_var = "FORGE_MARCH_OFFLINE"
+
 let program_env () =
   let has_name name kv = String.starts_with ~prefix:(name ^ "=") kv in
   let kept =
-    List.filter (fun kv -> not (has_name "MARCH_GRANT" kv || has_name grant_var kv))
+    List.filter (fun kv -> not (has_name "MARCH_GRANT" kv || has_name grant_var kv || has_name forge_var kv || has_name offline_var kv))
       (Array.to_list (Unix.environment ()))
   in
+  let kept = (forge_var ^ "=" ^ Sys.executable_name) :: kept in
+  let kept = if Net_gate.is_offline () then (offline_var ^ "=" ^ Net_gate.source ()) :: kept else kept in
   Array.of_list
     (match Sys.getenv_opt "MARCH_GRANT" with
      | Some g -> (grant_var ^ "=" ^ g) :: kept
@@ -107,15 +116,37 @@ let run (args : string list) : int option =
     flush stderr;
     Some (spawn bin args)
 
+(** Who compares the project's dependencies with forge.lock before a command.
+    [Checked]: forge has.  [Unchecked]: the program does ([--check-deps],
+    forge/march/deps_check.march); with [quiet], what it says about downloads
+    goes to stderr. *)
+type deps = Checked | Unchecked of { quiet : bool }
+
+(** {!run}, after the dependency check: the program's status. *)
+let run_checked (deps : deps) (args : string list) : int option =
+  match deps with
+  | Checked -> run args
+  | Unchecked { quiet } -> run (("--check-deps" :: (if quiet then [ "--quiet" ] else [])) @ args)
+
+(** What the hidden command `forge --registry-client FILE [--quiet]` does.  The
+    program runs it when it has to talk to the registry
+    ([ForgeRegistry.client_path]): compile the client, or find the kept one, and
+    write `ok <path>` or the error to FILE. *)
+let client_flag = "--registry-client"
+
+let write_client ~file ~quiet : unit =
+  let text = match Registry_query.compile_client ~quiet () with Ok path -> "ok " ^ path | Error e -> e in
+  Out_channel.with_open_bin file (fun oc -> output_string oc text)
+
 (** [run_result args]: like {!run}, for a command whose failure the caller
     handles as a value.  The program writes its error into the file named by
     `--error-file` and prints nothing about it. *)
-let run_result (args : string list) : (unit, string) result option =
+let run_result ?(deps = Checked) (args : string list) : (unit, string) result option =
   match locate () with
   | None -> None
   | Some _ ->
     let file = Filename.temp_file "forge_error" ".txt" in
-    let status = run (args @ [ "--error-file"; file ]) in
+    let status = run_checked deps (args @ [ "--error-file"; file ]) in
     let text = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
     (try Sys.remove file with Sys_error _ -> ());
     match status with

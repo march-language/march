@@ -10,7 +10,7 @@ error: depot: the dependency does not say which version it needs; version = "~> 
 ```
 
 It stays an error. Treating it as "any release" would let a later `forge deps` cross a breaking one.
-The change is in `forge/lib/cmd_deps.ml`; `forge add` writes the same requirement
-(`Registry_query.requirement_for`).
+The change is in `forge/lib/cmd_deps.ml` and `forge/march/cmd_deps.march`.
 
-**Tests.** `forge/test/test_outdated.ml`, "no version".
+**Tests.** `forge/test/test_outdated.ml`, "no version"; `forge/test/test_forge_march.ml` holds the two
+programs to the same text.

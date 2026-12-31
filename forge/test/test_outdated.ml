@@ -502,7 +502,6 @@ let test_add_registry () =
     text in
   (* The newest release, up to the next breaking one. *)
   reject (added "solid" "~> 1.4" "1.4.2") [ "warning" ];
-  ignore (added "early" "~> 1.0.0-beta.2" "1.0.0-beta.2");
   ignore (added "depot" "~> 0.10" "0.10.0");
   (* An add that cannot be done changes nothing and says so. *)
   let refused name parts =
@@ -512,15 +511,16 @@ let test_add_registry () =
     expect text parts;
     reject text [ "done." ];
     if (toml (), lock ()) <> before then Alcotest.failf "forge add %s should change neither file:\n%s" name (toml ()) in
-  refused "nosuch" [ "cannot add `nosuch`: registry returned HTTP 4xx" ];
-  refused "gone" [ "cannot add `gone`: http://registry.test has no release of it that can be installed" ];
+  refused "nosuch" [ "nosuch: registry returned HTTP 4xx" ];
+  refused "early" [ "`early` has no stable release; name one, as in `forge add early@1.0.0-beta.2`" ];
+  refused "gone" [ "the registry lists no release of `gone`" ];
   refused "broken" [ "nowhere"; "`broken` was not added; forge.toml is as it was." ];
   refused "local --path ../missing" [ "`local` was not added; forge.toml is as it was." ];
   refused "solid" [ "already exists" ];
   ignore (ok (run case "deps"))
 
-(* `forge add --force` changes the entry that is there, however it is written,
-   and leaves everything else in the file as it was. *)
+(* `forge add --force` changes an entry on one line and leaves the other lines as
+   they were; any other entry is left to the author. *)
 let test_add_force () =
   let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
   let case = installed [ ("depot", "0.9.1") ] ~before:regs ~after:regs in
@@ -531,7 +531,7 @@ let test_add_force () =
   let forced what args before after =
     mk (case ^ "/shop") "forge.toml" (head ^ before);
     let text = ok (run case ("add " ^ args ^ " --force")) in
-    expect text [ "changed "; "\ndone.\n" ];
+    expect text [ "added "; "\ndone.\n" ];
     Alcotest.(check string) what (head ^ after) (read (case ^ "/shop/forge.toml")) in
   forced "from the registry" "depot"
     "[deps]\ndepot = { registry = \"forge\", version = \"0.9.1\" }\n"
@@ -539,16 +539,17 @@ let test_add_force () =
   if List.assoc "depot" (locked case) <> "0.10.0" then Alcotest.fail "depot should now be at 0.10.0";
   forced "the short form" "depot" "[deps]\ndepot = \"0.9.1\"\n"
     "[deps]\ndepot = { registry = \"forge\", version = \"~> 0.10\" }\n";
-  forced "a grant, a comment and the lines around it" "tool --path ../two"
-    "[deps]\n# ours\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }  # local\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n"
-    "[deps]\n# ours\ntool = { path = \"../two\", grant = [\"IO.FileRead(\\\"/srv, a\\\")\", \"IO.Clock\"] }  # local\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n";
-  forced "a table" "tool --path ../two"
-    "[deps]\ndepot = \"0.9.1\"\n\n[deps.tool]\n# why\nregistry = \"forge\"\nversion = \"0.1.0\"\ngrant = [\n  \"IO.Clock\", # time\n]\n\n[test-deps]\n"
-    "[deps]\ndepot = \"0.9.1\"\n\n[deps.tool]\npath = \"../two\"\n# why\ngrant = [\n  \"IO.Clock\", # time\n]\n\n[test-deps]\n";
-  forced "an entry that is there twice" "tool --path ../two"
-    "[deps]\ntool = { path = \"../one\" }\ndepot = \"0.9.1\"\ntool = { path = \"../two\" }\n"
-    "[deps]\ntool = { path = \"../two\" }\ndepot = \"0.9.1\"\n";
+  forced "a grant and the lines around it" "tool --path ../two"
+    "[deps]\n# ours\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n"
+    "[deps]\n# ours\ntool = { path = \"../two\", grant = [\"IO.FileRead(\\\"/srv, a\\\")\", \"IO.Clock\"] }\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n";
   expect (read (case ^ "/shop/forge.lock")) [ "path:../two" ];
+  (* A table is left alone. *)
+  let table = head ^ "[deps]\ndepot = \"0.9.1\"\n\n[deps.tool]\npath = \"../one\"\ngrant = [\"IO.Clock\"]\n" in
+  mk (case ^ "/shop") "forge.toml" table;
+  let rc, text = run case "add tool --path ../two --force" in
+  if rc = 0 then Alcotest.failf "a table should be refused:\n%s" text;
+  expect text [ "edit forge.toml yourself" ];
+  Alcotest.(check string) "the table" table (read (case ^ "/shop/forge.toml"));
   (* With nothing to change it adds. *)
   mk (case ^ "/shop") "forge.toml" (head ^ "[deps]\ndepot = \"0.9.1\"\n");
   expect (ok (run case "add tool --path ../one --force")) [ "added tool to [deps]" ];

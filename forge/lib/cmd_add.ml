@@ -3,7 +3,8 @@
     Usage:
       forge add <name> --git <url> [--tag v1.0 | --branch main | --rev abc123]
       forge add <name> --path ../local-lib
-      forge add <name>                          (registry dep: `~>` its newest release)
+      forge add <name>                          (registry: the newest stable release that fits)
+      forge add <name>@<requirement>            (registry: a release of your choice)
 
     Textually appends to the [deps] (or [dev-deps]) section, preserving
     existing comments and formatting.  Then runs `forge deps` to resolve (when
@@ -18,17 +19,18 @@
 (*  Serialize a dep to an inline TOML table                           *)
 (* ------------------------------------------------------------------ *)
 
-(** [dep]'s keys, each as [key = "value"]. *)
-let dep_keys (dep : Project.dep) =
-  let key k v = Printf.sprintf "%s = \"%s\"" k v in
+let dep_to_inline_toml (dep : Project.dep) =
   match dep with
-  | RegistryDep { version } -> [ key "registry" "forge"; key "version" version ]
-  | GitTagDep { url; tag } -> [ key "git" url; key "tag" tag ]
-  | GitBranchDep { url; branch } -> [ key "git" url; key "branch" branch ]
-  | GitRevDep { url; rev } -> [ key "git" url; key "rev" rev ]
-  | PathDep path -> [ key "path" path ]
-
-let dep_to_inline_toml dep = "{ " ^ String.concat ", " (dep_keys dep) ^ " }"
+  | RegistryDep { version } ->
+    Printf.sprintf "{ registry = \"forge\", version = \"%s\" }" version
+  | GitTagDep { url; tag } ->
+    Printf.sprintf "{ git = \"%s\", tag = \"%s\" }" url tag
+  | GitBranchDep { url; branch } ->
+    Printf.sprintf "{ git = \"%s\", branch = \"%s\" }" url branch
+  | GitRevDep { url; rev } ->
+    Printf.sprintf "{ git = \"%s\", rev = \"%s\" }" url rev
+  | PathDep path ->
+    Printf.sprintf "{ path = \"%s\" }" path
 
 (* ------------------------------------------------------------------ *)
 (*  Find or create a [deps] / [dev-deps] section and append the entry *)
@@ -69,101 +71,145 @@ let insert_dep_line text ~section ~name ~dep =
   String.concat "\n" (scan [] false lines)
 
 (* ------------------------------------------------------------------ *)
-(*  Replace the entry a dependency already has (--force)               *)
+(*  An entry that is there already (--force)                          *)
 (* ------------------------------------------------------------------ *)
 
-(** Write [dep] over [name]'s entry in [section], inline or a
-    [[section.name]] table; [None] when it has none.  The entry's grant is
-    kept: it limits what the dependency may do, and losing it would lift the
-    limit without a word.  A further entry for the same name is taken out,
-    since only the first counts. *)
-let replace_dep text ~section ~name ~dep =
-  let doc = Toml.parse text in
-  let lines = Array.of_list (String.split_on_char '\n' text) in
-  (* The lines (from 0) of the key that starts on [line] (from 1): an array
-     in its value may go on for several, as [Toml.parse_located] reads it. *)
-  let span line =
-    let body i = Toml.strip_comment lines.(i) in
-    let first = line - 1 in
-    let after_eq =
-      let l = body first in
-      match String.index_opt l '=' with
-      | Some i -> String.sub l (i + 1) (String.length l - i - 1)
-      | None -> "" in
-    let rec go last value =
-      if Toml.opens_unclosed value && last + 1 < Array.length lines
-      then go (last + 1) (value ^ " " ^ body (last + 1))
-      else last in
-    (first, go first after_eq) in
-  let inline =
-    Toml.get_all_sections_at doc section
-    |> List.concat_map (fun ls ->
-        List.filter_map (fun (k, v, l) -> if k = name then Some (`Inline (v, l)) else None)
-          ls.Toml.sec_pairs) in
-  let tables =
-    List.map (fun ls -> `Table ls) (Toml.get_all_sections_at doc (section ^ "." ^ name)) in
-  match inline @ tables with
+let toml_string s =
+  let b = Buffer.create (String.length s + 2) in
+  Buffer.add_char b '"';
+  String.iter (fun c -> if c = '\\' || c = '"' then Buffer.add_char b '\\'; Buffer.add_char b c) s;
+  Buffer.add_char b '"';
+  Buffer.contents b
+
+(** The new entry, with the `grant` of the old one. *)
+let with_grant entry (old : Toml.value) =
+  match old with
+  | Toml.InlineTable pairs ->
+    (match List.assoc_opt "grant" pairs with
+     | Some (Toml.Array items) ->
+       let caps = List.filter_map (function Toml.Str s -> Some (toml_string s) | _ -> None) items in
+       String.sub entry 0 (String.length entry - 2) ^ ", grant = [" ^ String.concat ", " caps ^ "] }"
+     | _ -> entry)
+  | _ -> entry
+
+(** The manifest with the entry of [name] in [section] replaced by one for
+    [dep]; its `grant` stays.  An entry that is not one line is left to the
+    author. *)
+let replace_entry text ~section ~name ~dep : (string, string) result =
+  let by_hand = Printf.sprintf "[%s] has '%s' on more than one line: edit forge.toml yourself" section name in
+  let entry =
+    match Toml.parse_located text with
+    | Error _ -> None
+    | Ok doc ->
+      List.find_map (fun (s : Toml.located_section) ->
+          if s.sec_name = section then Toml.find_at s name else None) doc.Toml.located in
+  match entry with
+  | None -> Error by_hand
+  | Some (old, n) ->
+    let line = name ^ " = " ^ with_grant (dep_to_inline_toml dep) old in
+    let edited =
+      String.concat "\n" (List.mapi (fun i l -> if i = n - 1 then line else l) (String.split_on_char '\n' text)) in
+    (match Toml.parse_located edited with Ok _ -> Ok edited | Error _ -> Error by_hand)
+
+(* ------------------------------------------------------------------ *)
+(*  Which release                                                      *)
+(* ------------------------------------------------------------------ *)
+
+module RQ = Registry_query
+module RV = Resolver_version
+module VC = Resolver_constraint
+
+(** A requirement on the package that is there already. *)
+type need = { who : string; want : string }
+
+let allows want v = match VC.parse want with Ok c -> VC.satisfies v c | Error _ -> true
+
+let newest = function
   | [] -> None
-  | first :: others ->
-    let gone = Array.make (Array.length lines) false in
-    let drop (a, b) = for i = a to b do gone.(i) <- true done in
-    (* Line number -> the lines that take its place. *)
-    let put = Hashtbl.create 1 in
-    (match first with
-     | `Inline (v, l) ->
-       let a, b = span l in
-       drop (a, b);
-       let grant =
-         match v with
-         | Toml.InlineTable t when List.mem_assoc "grant" t ->
-           [ Printf.sprintf "grant = [%s]"
-               (String.concat ", " (List.map Cmd_audit.toml_string (Toml.get_string_list t "grant"))) ]
-         | _ -> [] in
-       let key = String.sub lines.(a) 0 (String.index lines.(a) '=') in
-       let comment =
-         match Toml.comment_start lines.(b) with
-         | Some i -> "  " ^ String.sub lines.(b) i (String.length lines.(b) - i)
-         | None -> "" in
-       Hashtbl.replace put a
-         [ Printf.sprintf "%s= { %s }%s" key (String.concat ", " (dep_keys dep @ grant)) comment ]
-     | `Table ls ->
-       List.iter (fun (k, _, l) -> if List.mem k Project.dep_table_keys then drop (span l))
-         ls.Toml.sec_pairs;
-       let header = ls.Toml.sec_line - 1 in
-       Hashtbl.replace put header (lines.(header) :: dep_keys dep));
-    List.iter (function
-        | `Inline (_, l) -> drop (span l)
-        | `Table ls ->
-          let last = List.fold_left (fun m (_, _, l) -> max m (snd (span l)))
-              (ls.Toml.sec_line - 1) ls.Toml.sec_pairs in
-          drop (ls.Toml.sec_line - 1, last))
-      others;
-    Array.to_list lines
-    |> List.mapi (fun i l ->
-        match Hashtbl.find_opt put i with
-        | Some ls -> ls
-        | None -> if gone.(i) then [] else [ l ])
-    |> List.concat |> String.concat "\n" |> Option.some
+  | v :: vs -> Some (List.fold_left (fun best v -> if RV.compare v best > 0 then v else best) v vs)
 
-(* ------------------------------------------------------------------ *)
-(*  The requirement for a registry package                             *)
-(* ------------------------------------------------------------------ *)
+(** `~> 1.2`, unless `forge deps` would then take another release. *)
+let requirement ~stable (chosen : RV.t) =
+  let exact = RV.to_string chosen in
+  let takes_it want =
+    match newest (List.filter (allows want) stable) with Some v -> RV.compare v chosen = 0 | None -> false in
+  let minor = Printf.sprintf "~> %d.%d" chosen.RV.major chosen.RV.minor in
+  if takes_it minor then minor else if takes_it ("~> " ^ exact) then "~> " ^ exact else exact
 
-let ask_registry name =
+let told needs = String.concat ", " (List.map (fun n -> n.who ^ " asks for " ^ n.want) needs)
+
+(** The requirement to write for [name], given its releases and what is asked
+    of it already: the newest stable release that fits.  With it, what to say
+    when that is not the newest one. *)
+let choose ~name ~(needs : need list) (versions : RQ.reg_version list) : (string * string option, string) result =
+  let live =
+    List.filter_map (fun (v : RQ.reg_version) ->
+        if v.RQ.rv_retired then None else Result.to_option (RV.parse v.RQ.rv_version)) versions in
+  let stable = List.filter (fun v -> v.RV.pre = []) live in
+  let example v = Printf.sprintf "name one, as in `forge add %s@%s`" name (RV.to_string v) in
+  match newest stable, newest live with
+  | None, None -> Error (Printf.sprintf "the registry lists no release of `%s`" name)
+  | None, Some pre -> Error (Printf.sprintf "`%s` has no stable release; %s" name (example pre))
+  | Some top, _ ->
+    let refusing v = List.filter (fun n -> not (allows n.want v)) needs in
+    match newest (List.filter (fun v -> refusing v = []) stable) with
+    | None ->
+      Error (Printf.sprintf "no stable release of `%s` fits what is asked of it already (%s); %s" name (told needs) (example top))
+    | Some v ->
+      Ok (requirement ~stable v,
+          if RV.compare v top = 0 then None
+          else Some (Printf.sprintf "%s %s is the newest release, but %s" name (RV.to_string top) (told (refusing top))))
+
+(** Is there a release for a requirement the user wrote? *)
+let check_wanted ~name ~want (versions : RQ.reg_version list) : (string, string) result =
+  match VC.parse want with
+  | Error e -> Error (Printf.sprintf "%s: invalid version requirement \"%s\": %s" name want e)
+  | Ok c ->
+    let fits (v : RQ.reg_version) =
+      (not v.RQ.rv_retired) && (match RV.parse v.RQ.rv_version with Ok v -> VC.satisfies v c | Error _ -> false) in
+    if List.exists fits versions then Ok want
+    else Error (Printf.sprintf "no release of `%s` fits %s" name want)
+
+(** What the other sections of forge.toml and the installed packages ask of [name]. *)
+let needs_of (proj : Project.project) ~section ~name : need list =
+  let needs_in who deps =
+    List.filter_map (function
+        | n, Project.RegistryDep { version } when n = name -> Some { who; want = version }
+        | _ -> None) deps in
+  let sections =
+    Project.[ ("deps", proj.deps); ("dev-deps", proj.dev_deps); ("dev-only-deps", proj.dev_only_deps); ("test-deps", proj.test_deps) ] in
+  let own = List.concat_map (fun (title, deps) -> if title = section then [] else needs_in ("[" ^ title ^ "]") deps) sections in
+  let coords = Project.dep_coords ~project_root:proj.Project.root in
+  let below =
+    Project.quietly @@ fun () ->
+    Cmd_build.collect_transitive_deps ~coords (Hashtbl.create 16) (proj.Project.root, List.concat_map snd sections)
+    |> List.concat_map (fun (root, n, dep) ->
+        match Cmd_build.installed_dep_root ~coords ~root (n, dep) with
+        | None -> []
+        | Some dir -> (match Project.load_from_dir dir with Ok p -> needs_in n p.Project.deps | Error _ -> [])) in
+  own @ below
+
+(** The registry requirement to write, and what to say about it. *)
+let registry_requirement proj ~section ~name ~want : (string, string) result =
   let ( let* ) = Result.bind in
-  let registry = Registry_query.registry_base_url () in
-  Result.map_error (fun e -> Printf.sprintf "cannot add `%s`: %s" name e)
-    (let* binary = Registry_query.compile_client ~quiet:true () in
-     let* versions = Registry_query.available_versions ~binary ~registry name in
-     match Registry_query.pick_latest versions with
-     | None -> Error (Printf.sprintf "%s has no release of it that can be installed" registry)
-     | Some latest -> Registry_query.requirement_for latest)
+  let* binary = RQ.compile_client () in
+  let* versions =
+    RQ.available_versions ~binary ~registry:(RQ.registry_base_url ()) name
+    |> Result.map_error (fun e -> name ^ ": " ^ e) in
+  (* `forge deps` asks again, like the March program. *)
+  RQ.forget ();
+  match want with
+  | Some want -> check_wanted ~name ~want versions
+  | None ->
+    let* requirement, said = choose ~name ~needs:(needs_of proj ~section ~name) versions in
+    Option.iter print_endline said;
+    Ok requirement
 
 (* ------------------------------------------------------------------ *)
 (*  Main command                                                       *)
 (* ------------------------------------------------------------------ *)
 
-let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only ~test_dep ~force () =
+let run ?(accept_caps = false) ?want ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only ~test_dep ~force () =
   match Project.load () with
   | Error msg -> Error msg
   | Ok proj ->
@@ -183,7 +229,7 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
            Ok (Project.GitBranchDep { url; branch = "main" }))
       | None, Some p -> Ok (Project.PathDep p)
       | None, None ->
-        (* The version is filled in below, once the add is known to go ahead. *)
+        (* The version is chosen below, once the section is known to be free. *)
         Ok (Project.RegistryDep { version = "" })
     in
     (* Offline, a registry or remote dependency cannot be added: resolving
@@ -213,19 +259,19 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
         else                  "deps",          proj.Project.deps
       in
       (* Check for duplicates *)
-      if List.mem_assoc name existing && not force then
+      let exists = List.mem_assoc name existing in
+      if exists && not force then
         Error (Printf.sprintf
           "dependency '%s' already exists in [%s] (use --force to overwrite)"
           name section)
       else
-      let resolved = match dep with
-        | Project.RegistryDep _ ->
-          Result.map (fun version -> Project.RegistryDep { version }) (ask_registry name)
-        | _ -> Ok dep
-      in
-      match resolved with
-      | Error msg -> Error msg
-      | Ok dep ->
+        let ( let* ) = Result.bind in
+        let* dep =
+          match dep with
+          | Project.RegistryDep _ ->
+            Result.map (fun version -> Project.RegistryDep { version }) (registry_requirement proj ~section ~name ~want)
+          | _ -> Ok dep in
+      begin
         (* Read the raw toml, insert the new dep line *)
         let toml_path = Filename.concat proj.Project.root "forge.toml" in
         let lock_path = Filename.concat proj.Project.root "forge.lock" in
@@ -250,13 +296,10 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
           | Some l -> write lock_path l
           | None -> (try Sys.remove lock_path with Sys_error _ -> ())
         in
-        (match replace_dep text ~section ~name ~dep with
-         | Some text' ->
-           write toml_path text';
-           Printf.printf "changed %s in [%s]: %s\n%!" name section (dep_to_inline_toml dep)
-         | None ->
-           write toml_path (insert_dep_line text ~section ~name ~dep);
-           Printf.printf "added %s to [%s]: %s\n%!" name section (dep_to_inline_toml dep));
+        let* text' =
+          if exists then replace_entry text ~section ~name ~dep else Ok (insert_dep_line text ~section ~name ~dep) in
+        write toml_path text';
+        Printf.printf "added %s to [%s]: %s\n%!" name section (dep_to_inline_toml dep);
         (* Run deps to install *)
         Printf.printf "resolving dependencies...\n%!";
         match Cmd_deps.run () with
@@ -282,3 +325,4 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
         | Error msg ->
           undo ();
           Error (Printf.sprintf "%s\n`%s` was not added; forge.toml is as it was." msg name)
+      end

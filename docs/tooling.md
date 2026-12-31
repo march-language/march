@@ -342,7 +342,7 @@ mod App do
 end
 ```
 
-Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` will write a `package.json` and run `npm install` automatically:
+Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` puts them in `package.json` and runs `npm install` automatically. It writes that file if you have none, and otherwise only adds the entries that are missing:
 
 ```toml
 [js_deps]
@@ -787,13 +787,14 @@ forge lint --strict      # treat warnings as errors; exit 1 on any finding
 forge lint --all         # also report hint-level findings
 ```
 
-Rules are configurable via `.march-lint.toml` at the project root:
+Set the severity of a rule (`error`, `warning`, `hint` or `off`) in `.march-lint.toml` at the project
+root. The [coding standards](coding-standards.md) name every rule:
 
 ```toml
 [rules]
-snake_case_functions = "error"
-unused_let           = "warning"
-missing_doc          = "off"
+"naming/snake-case-functions"  = "error"
+"dead-code/unused-private-fn"  = "off"
+"style/doc-comment-public-fn"  = "warning"
 ```
 
 ### Watch Mode
@@ -1347,8 +1348,12 @@ forge licenses --strict    # exit non-zero if any dependency has no license
 Use `forge add` to add a dependency without manually editing `forge.toml`:
 
 ```sh
-# From the registry: the newest release, up to the next breaking one
+# From the registry: the newest stable release that fits
 forge add depot
+
+# From the registry: a release of your choice
+forge add depot@1.4.2
+forge add 'depot@~> 1.4'
 
 # Git dependency (pinned to a tag)
 forge add depot --git https://github.com/march-language/depot --tag v1.2.0
@@ -1368,21 +1373,26 @@ forge add check --git https://github.com/march-language/check --tag v0.4.0 --dev
 # Test-only dependency
 forge add fixtures --path ../fixtures --test
 
-# Overwrite an existing dependency entry
+# Replace an existing entry; its `grant` stays
+forge add depot --force
 forge add depot --git https://github.com/march-language/depot --tag v1.3.0 --force
 
 # Keep a dependency that asks for capabilities forge.caps.lock does not grant
 forge add fs_helpers --path ../fs_helpers --accept-caps
 ```
 
+`forge add NAME` writes a requirement such as `~> 1.4`. It looks at what the other sections of
+`forge.toml` and the packages you have installed ask of the same package, takes the newest stable
+release that suits all of them, and says so when that is not the newest one. When none does, it
+changes nothing.
+
+When the dependency cannot be installed, from any source, `forge add` puts `forge.toml` and
+`forge.lock` back as they were and exits 1.
+
 With a capability baseline (`forge.caps.lock`, see
 [Capability Audit](capability-audit.md)), `forge add` refuses a dependency
 that brings in new authority and restores `forge.toml` and `forge.lock`,
 unless `--accept-caps` is given.
-
-From the registry, `forge add` writes a requirement such as `~> 1.4` (1.4 and later, below 2.0) or,
-below 1.0, `~> 0.9` (only 0.9.x). An add that fails exits 1 and leaves both files as they were.
-`--force` changes the entry in place and keeps its `grant`.
 
 Or edit `forge.toml` directly:
 
@@ -1522,6 +1532,34 @@ Archive tasks are invoked as `forge <archive>.<task>`:
 ```sh
 forge march_doc.build    # run the `build` task of march_doc
 ```
+
+An archive declares each task in its `forge.toml`:
+
+```toml
+[archive.task.serve]
+command = "my_tool.serve"
+module  = "lib/tasks/serve.march"
+doc     = "Start the server"
+compile = true
+```
+
+Without `compile`, forge interprets the task's source on every run. March first checks every module the archive and
+its dependencies have, which can take ten seconds. With `compile = true`, forge interprets the first run, compiles the
+task in the background, and runs the compiled program from then on. It starts in a fraction of a second. After a change
+to the archive, a dependency or the toolchain, the next run is interpreted again. A task that does not compile
+is always interpreted.
+
+Test a task both ways before you add `compile = true`. `Process.run` differs: in the interpreter the child's stdin is
+closed, and in a compiled program the child shares the task's stdin. Use `Process.run_inherit` for a child whose output
+the user should see.
+
+| Variable | Effect |
+|---|---|
+| `FORGE_TASK_COMPILE=off` | Always interpret |
+| `FORGE_TASK_COMPILE=wait` | Compile before the first run, not behind it. Useful in tests and CI |
+| `FORGE_MARCH_TRACE=1` | Say on stderr which one forge runs |
+
+The programs are in `~/.march/cas/tasks-v1/`. forge keeps the 40 used last. You can delete the directory at any time.
 
 ---
 

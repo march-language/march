@@ -16,8 +16,9 @@ forge add conduit
 forge add bastion
 ```
 
-Asks the registry for the newest release and writes `~> X.Y` for it. If the add fails, it exits 1 and
-`forge.toml` and `forge.lock` stay as they were. Choose the table with a flag:
+Takes the newest stable release that fits what the project and its packages already ask for, and
+writes a requirement such as `~> X.Y`. `forge add conduit@1.4.2` takes a release of your choice.
+If the add fails, it exits 1 and `forge.toml` and `forge.lock` stay as they were. Choose the table with a flag:
 
 ```bash
 forge add --dev some_helper        # [dev-deps]: dev and test
@@ -79,7 +80,8 @@ forge add my_lib --force
 ```
 
 Required if `my_lib` is already in `forge.toml`. It changes the entry in
-place and keeps its `grant`.
+place and keeps its `grant`. An entry on several lines, or with a table of its
+own, you edit by hand.
 
 ## After adding
 

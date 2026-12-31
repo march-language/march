@@ -1,0 +1,421 @@
+-- ForgeToolchainInstall: download a March toolchain and make it the one in use.
+--
+-- A port of the network part of forge/lib/toolchain.ml (see
+-- forge/march/README.md): `forge toolchain install`, `use`, `list --remote`
+-- and `forge upgrade`.  ForgeToolchain has the rest.
+--
+-- Releases are read from GitHub with `curl`.  An archive is unpacked only when
+-- the release has a checksum for it and that is right.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeToolchainInstall do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn note(line : String) : Unit do
+    Authority.ignore(IO.warn(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(suffix)
+    len(s) >= n && string_slice(s, len(s) - n, n) == suffix
+  end
+
+  pfn run(cmd : String) : Result((), String) do
+    if ForgeArchives.sh(cmd) == 0 do Ok(()) else Err("command failed: " ++ cmd) end
+  end
+
+  -- What a command prints.
+  pfn capture(cmd : String) : Result(String, String) do
+    match ForgeArchives.temp_dir() do
+      None -> Err("no directory for temporary files")
+      Some(dir) ->
+        let file = join(dir, "out")
+        let rc = ForgeArchives.sh("{ " ++ cmd ++ "; } > " ++ quoted(file))
+        let text = read(file)
+        ForgeArchives.rm_rf(dir)
+        if rc == 0 do Ok(text) else Err("command failed: " ++ cmd) end
+    end
+  end
+
+  -- ── GitHub ────────────────────────────────────────────────────────────
+
+  pfn api() : String do "https://api.github.com/repos/march-language/march/releases" end
+
+  -- $GITHUB_TOKEN, for the API's rate limit, goes to curl on its stdin: any
+  -- user of the machine can read a command line.
+  pfn get(url : String) : Result(String, String) do
+    let? _ = ForgeOffline.permit("fetch " ++ url,
+      "Installing a March toolchain downloads it. Run `forge toolchain install` with network access, or unpin (.march-version) to use a toolchain that is already installed.")
+    let plain = "curl -fsSL " ++ quoted(url)
+    let cmd = match Authority.must(Process.env("GITHUB_TOKEN")) do
+      None -> plain
+      Some("") -> plain
+      Some(_) -> "printf 'header = \"Authorization: Bearer %s\"\\n' \"$GITHUB_TOKEN\" | curl -fsSL -K - " ++ quoted(url)
+    end
+    match capture(cmd) do
+      Ok(text) -> Ok(text)
+      Err(_) -> Err("could not fetch " ++ url)
+    end
+  end
+
+  pfn string_in(j : Json.JsonValue, key : String) : Option(String) do
+    match Json.get(j, key) do
+      Some(Json.Str(s)) -> Some(s)
+      _ -> None
+    end
+  end
+
+  -- The tag of every release, the newest first.
+  pfn remote_tags() : Result(List(String), String) do
+    let? text = get(api())
+    match Json.parse(text) do
+      Err(_) -> Err("could not parse GitHub releases response")
+      Ok(Json.Array(releases)) -> Ok(List.filter_map(releases, fn r -> string_in(r, "tag_name")))
+      Ok(_) -> Ok(Nil)
+    end
+  end
+
+  fn is_nightly(tag : String) : Bool do string_starts_with(tag, "nightly-") end
+
+  doc "The release to install when none is named: the newest that is not a nightly build, else the newest."
+  fn default_tag(tags : List(String)) : Option(String) do
+    match List.find(tags, fn t -> !is_nightly(t)) do
+      Some(t) -> Some(t)
+      None -> List.find(tags, fn t -> is_nightly(t))
+    end
+  end
+
+  -- The release a version on the command line means.
+  pfn resolve_tag(spec : Option(String)) : Result(String, String) do
+    match spec do
+      None ->
+        let? tags = remote_tags()
+        match default_tag(tags) do
+          Some(t) -> Ok(t)
+          None -> Err("no releases found")
+        end
+      Some("nightly") ->
+        let? tags = remote_tags()
+        match List.find(tags, fn t -> is_nightly(t)) do
+          Some(t) -> Ok(t)
+          None -> Err("no nightly releases found")
+        end
+      Some(tag) -> if ForgeToolchain.valid_tag(tag) do Ok(tag) else Err("invalid version " ++ ForgeText.quoted(tag)) end
+    end
+  end
+
+  doc "The name releases use for the platform `uname -s` and `uname -m` describe."
+  fn platform_of(os : String, arch : String) : Result(String, String) do
+    match (ForgeToml.trim(os), ForgeToml.trim(arch)) do
+      ("Darwin", "arm64") -> Ok("darwin-arm64")
+      ("Linux", "x86_64") -> Ok("linux-x86_64")
+      ("Linux", "aarch64") -> Ok("linux-aarch64")
+      ("Linux", "arm64") -> Ok("linux-aarch64")
+      ("Darwin", "x86_64") -> Err("no prebuilt for Intel macOS (darwin-x86_64); build from source")
+      (o, a) -> Err("unsupported platform: " ++ o ++ "-" ++ a)
+    end
+  end
+
+  pfn platform() : Result(String, String) do
+    match (capture("uname -s"), capture("uname -m")) do
+      (Ok(os), Ok(arch)) -> platform_of(os, arch)
+      _ -> Err("could not detect platform (uname failed)")
+    end
+  end
+
+  -- The addresses of the archive for this platform and of the checksums.
+  pfn assets(tag : String, plat : String) : Result((String, Option(String)), String) do
+    let? text = get(api() ++ "/tags/" ++ tag)
+    match Json.parse(text) do
+      Err(_) -> Err("could not parse release metadata")
+      Ok(release) ->
+        let urls = match Json.get(release, "assets") do
+          Some(Json.Array(xs)) -> List.filter_map(xs, fn a -> string_in(a, "browser_download_url"))
+          _ -> Nil
+        end
+        match List.find(urls, fn u -> ends_with(u, "-" ++ plat ++ ".tar.gz")) do
+          None -> Err("release " ++ tag ++ " has no asset for " ++ plat)
+          Some(u) -> Ok((u, List.find(urls, fn c -> ends_with(c, "checksums.txt"))))
+        end
+    end
+  end
+
+  -- ── Checksums ─────────────────────────────────────────────────────────
+
+  pfn line_hash(line : String, file : String) : Option(String) do
+    match List.filter(ForgeText.split_on(ForgeToml.trim(line), 32), fn w -> w != "") do
+      Cons(hash, Cons(name, _)) ->
+        if ForgeProject.basename(name) != file do None
+        else
+          let i = ForgeText.index_of(hash, 58)
+          Some(string_to_lowercase(if i < 0 do hash else string_slice(hash, i + 1, len(hash) - i - 1) end))
+        end
+      _ -> None
+    end
+  end
+
+  doc "The hash a checksums file has for `file`: lines of `<hash>  <file>`, or `sha256:<hash>  <file>`."
+  fn expected_hash(sums : String, file : String) : Option(String) do
+    match List.filter_map(ForgeText.split_on(sums, 10), fn l -> line_hash(l, file)) do
+      Cons(h, _) -> Some(h)
+      Nil -> None
+    end
+  end
+
+  -- An archive with no checksum, or another one, is never unpacked.
+  pfn verify(tarball : String, sums_url : Option(String)) : Result((), String) do
+    match sums_url do
+      None -> Err("release has no checksums asset; refusing to install an unverified download")
+      Some(url) ->
+        let? sums = get(url)
+        let file = ForgeProject.basename(tarball)
+        match expected_hash(sums, file) do
+          None -> Err(file ++ " is not listed in the checksums file; refusing unverified install")
+          Some(want) -> if Crypto.sha256(read(tarball)) == want do Ok(()) else Err("checksum mismatch for " ++ file) end
+        end
+    end
+  end
+
+  -- ── ~/.march ──────────────────────────────────────────────────────────
+
+  pfn bin_dir(home : String) : String do join(home, "bin") end
+
+  -- ~/.march/bin/march and forge run the active toolchain's.
+  pfn write_wrapper(home : String, tool : String) : Result((), String) do
+    let path = join(bin_dir(home), tool)
+    match File.write(path, "#!/bin/sh\nexec \"" ++ home ++ "/current/bin/" ++ tool ++ "\" \"$@\"\n") do
+      Ok(Ok(_)) -> run("chmod 755 " ++ quoted(path))
+      _ -> Err(path ++ ": cannot be written")
+    end
+  end
+
+  pfn write_wrappers(home : String) : Result((), String) do
+    let _ = ForgeArchives.sh("mkdir -p " ++ quoted(bin_dir(home)))
+    let? _ = write_wrapper(home, "march")
+    write_wrapper(home, "forge")
+  end
+
+  -- `current` is a relative link, made beside its place and renamed, so that
+  -- a `march` that starts meanwhile always finds one.
+  pfn set_current(home : String, tag : String) : Result((), String) do
+    let link = join(home, "current")
+    let tmp = link ++ ".tmp"
+    Authority.ignore(File.delete(tmp))
+    match File.symlink(join("versions", tag), tmp) do
+      Ok(Ok(_)) ->
+        match File.rename(tmp, link) do
+          Ok(Ok(_)) -> Ok(())
+          _ -> Err(link ++ ": cannot be written")
+        end
+      _ -> Err(tmp ++ ": cannot be written")
+    end
+  end
+
+  -- The first start of a toolchain's REPL compiles the runtime and the
+  -- stdlib, which takes most of a minute.  Do it now, in the background.
+  pfn warm_up(home : String, tag : String) : Unit do
+    let dir = ForgeToolchain.version_dir(home, tag)
+    let march = join(dir, "bin/march")
+    let wanted = match Authority.must(Process.env("MARCH_TOOLCHAIN_NO_WARMUP")) do
+      None -> true
+      Some(_) -> false
+    end
+    if !wanted || !exists(march) do ()
+    else
+      let log = join(dir, "warmup.log")
+      let stdlib = join(dir, "stdlib")
+      let env = if exists(stdlib) do "MARCH_STDLIB=" ++ quoted(stdlib) ++ " " else "" end
+      let _ = ForgeArchives.sh("( " ++ env ++ "MARCH_JIT_PRELUDE_SYNC=1 " ++ quoted(march) ++ " repl < /dev/null ) > " ++ quoted(log) ++ " 2>&1 &")
+      out("Preparing the March " ++ tag ++ " REPL in the background (log: " ++ log ++ ")")
+    end
+  end
+
+  -- ── Commands ──────────────────────────────────────────────────────────
+
+  doc "`forge toolchain use VERSION`: make an installed toolchain the active one."
+  fn use_version(home : String, version : String) : Result((), String) do
+    if !ForgeToolchain.valid_tag(version) do Err("invalid version " ++ ForgeText.quoted(version))
+    else if !exists(ForgeToolchain.version_dir(home, version)) do
+      Err("toolchain " ++ version ++ " is not installed (forge toolchain install " ++ version ++ ")")
+    else
+      let? _ = set_current(home, version)
+      let? _ = write_wrappers(home)
+      out("Now using March " ++ version)
+      warm_up(home, version)
+      Ok(())
+    end end
+  end
+
+  pfn activate(home : String, tag : String) : Result((), String) do
+    match ForgeToolchain.global_version(home) do
+      None ->
+        let? _ = set_current(home, tag)
+        out("March " ++ tag ++ " installed and set as active.")
+        Ok(())
+      Some(cur) ->
+        if cur == tag do
+          let? _ = set_current(home, tag)
+          out("March " ++ tag ++ " reinstalled (active).")
+          Ok(())
+        else
+          -- Another one is in use: installing changes nothing about that.
+          out("March " ++ tag ++ " installed. Activate it with: forge toolchain use " ++ tag)
+          Ok(())
+        end
+    end
+  end
+
+  pfn say_path(home : String) : Unit do
+    let bin = bin_dir(home)
+    let on_path = match Authority.must(Process.env("PATH")) do
+      Some(p) -> List.member(ForgeText.split_on(p, 58), bin)
+      None -> false
+    end
+    if on_path do () else out("\nAdd March to your PATH:\n\n    export PATH=\"" ++ bin ++ ":$PATH\"") end
+  end
+
+  -- The directory the archive holds.
+  pfn unpacked(tmp : String) : Option(String) do
+    let names = match Dir.list(tmp) do
+      Ok(Ok(ns)) -> ns
+      _ -> Nil
+    end
+    let dirs = List.filter(names, fn n ->
+      if !string_starts_with(n, "march-") do false
+      else
+        match Dir.exists(join(tmp, n)) do
+          Ok(b) -> b
+          Err(_) -> false
+        end
+      end)
+    match dirs do
+      Cons(d, _) -> Some(join(tmp, d))
+      Nil -> None
+    end
+  end
+
+  pfn into_place(home : String, tag : String, tmp : String, tarball_url : String, sums_url : Option(String)) : Result((), String) do
+    let versions = join(home, "versions")
+    let file = ForgeProject.basename(tarball_url)
+    let tarball = join(tmp, file)
+    note("Downloading " ++ file ++ " ...")
+    let? _ = run("curl -fsSL -o " ++ quoted(tarball) ++ " " ++ quoted(tarball_url))
+    note("Verifying checksum ...")
+    let? _ = verify(tarball, sums_url)
+    let? _ = run("tar xzf " ++ quoted(tarball) ++ " -C " ++ quoted(tmp))
+    match unpacked(tmp) do
+      None -> Err("unexpected archive layout")
+      Some(inner) ->
+        let dest = ForgeToolchain.version_dir(home, tag)
+        note("Installing to " ++ dest ++ " ...")
+        let? _ = run("rm -rf " ++ quoted(dest) ++ " && mkdir -p " ++ quoted(versions))
+        let? _ = run("mv " ++ quoted(inner) ++ " " ++ quoted(dest))
+        let? _ = write_wrappers(home)
+        let? _ = activate(home, tag)
+        say_path(home)
+        warm_up(home, tag)
+        Ok(())
+    end
+  end
+
+  doc "`forge toolchain install [VERSION]`: the newest release, the newest `nightly`, or the one named."
+  fn install(home : String, spec : Option(String)) : Result((), String) do
+    let? plat = platform()
+    note("Platform: " ++ plat)
+    let? tag = resolve_tag(spec)
+    note("Release: " ++ tag)
+    let? found = assets(tag, plat)
+    let versions = join(home, "versions")
+    let? _ = run("mkdir -p " ++ quoted(versions))
+    -- Beside its place, so that the last step is a rename.
+    let? made = capture("mktemp -d " ++ quoted(join(versions, "forge-toolchain-XXXXXX")))
+    let tmp = ForgeToml.trim(made)
+    let done = match found do (tarball_url, sums_url) -> into_place(home, tag, tmp, tarball_url, sums_url) end
+    ForgeArchives.rm_rf(tmp)
+    done
+  end
+
+  doc """
+  Install the toolchain that is pinned for `cwd` (or active) when it is
+  missing.  Nothing pinned: the `march` on PATH is used.
+  """
+  fn ensure_installed(march_home : Option(String), cwd : String) : Result((), String) do
+    match march_home do
+      None -> Ok(())
+      Some(home) ->
+        match ForgeToolchain.resolve_version(home, cwd) do
+          None -> Ok(())
+          Some(tag) ->
+            if exists(join(ForgeToolchain.version_dir(home, tag), "bin/march")) do Ok(())
+            else
+              note("March " ++ tag ++ " is pinned but not installed; installing...")
+              install(home, Some(tag))
+            end
+        end
+    end
+  end
+
+  pfn group(title : String, tags : List(String), installed : List(String)) : Unit do
+    match tags do
+      Nil -> ()
+      _ ->
+        out(title)
+        List.each(tags, fn t -> out(if List.member(installed, t) do "  ✓ " ++ t ++ " (installed)" else "    " ++ t end))
+    end
+  end
+
+  doc "`forge toolchain list --remote`: the releases there are, those that are installed marked."
+  fn list_remote(home : String) : Result((), String) do
+    let? tags = remote_tags()
+    let installed = ForgeToolchain.installed_tags(home)
+    let stable = List.filter(tags, fn t -> !is_nightly(t))
+    let nightly = List.filter(tags, fn t -> is_nightly(t))
+    if is_nil(tags) do out("No releases found.")
+    else
+      group("Stable releases:", stable, installed)
+      if is_nil(stable) || is_nil(nightly) do () else out("") end
+      group("Nightly builds:", nightly, installed)
+    end
+    Ok(())
+  end
+
+  doc "`forge upgrade`: install the newest release and make it the active one."
+  fn upgrade(home : String) : Result((), String) do
+    let? tag = resolve_tag(None)
+    if ForgeToolchain.global_version(home) == Some(tag) do
+      out("Already on the latest March (" ++ tag ++ ")")
+      Ok(())
+    else
+      note("Upgrading to March " ++ tag ++ "...")
+      let there = exists(join(ForgeToolchain.version_dir(home, tag), "bin/march"))
+      let? _ = if there do Ok(()) else install(home, Some(tag)) end
+      use_version(home, tag)
+    end
+  end
+end

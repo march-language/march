@@ -1,0 +1,134 @@
+-- ForgeCmdQuery: `forge query`: one question to the compiler about the
+-- project's build.
+--
+-- A port of forge/lib/cmd_query.ml (see forge/march/README.md), for a project
+-- with no FFI section.  forge does not know the queries: what it adds is what
+-- a build adds, so the answer is about the build `forge build` would run.
+-- Nothing is built, written or downloaded.
+mod ForgeCmdQuery do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  type FqOptions = { build : ForgeCmdBuild.FbOptions, at : Option(String), json : Bool }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(s)
+    let m = len(suffix)
+    n >= m && string_slice(s, n - m, m) == suffix
+  end
+
+  -- Flags forge gives itself, at the end, where they would win: refused.
+  pfn sets(args : List(String), name : String) : Bool do
+    List.any(args, fn a -> a == name || string_starts_with(a, name ++ "="))
+  end
+
+  pfn check_args(args : List(String)) : Result((), String) do
+    if sets(args, "--opt") do Err("forge query: --opt is set by --release (forge's build default is a dev build, -O0)")
+    else if sets(args, "--target") do Err("forge query: --target is set by forge query --target T")
+    else Ok(()) end end
+  end
+
+  pfn names_a_file(args : List(String)) : Bool do List.any(args, fn a -> ends_with(a, ".march")) end
+
+  pfn command(prefix : String, flags : String, entry : Option(String), o : FqOptions, args : List(String)) : String do
+    let file = match entry do
+      Some(e) -> " " ++ quoted(e)
+      None -> ""
+    end
+    let at = match o.at do
+      Some(p) -> " --at " ++ quoted(p)
+      None -> ""
+    end
+    prefix ++ "march query " ++ string_join(List.map(args, fn a -> quoted(a)), " ") ++ file ++ flags ++ at ++ (if o.json do " --json" else "" end)
+  end
+
+  -- The topology a build wrote for the compiler, when there is one.
+  pfn topology_flags(root : String) : String do
+    let digest = join(join(root, ".forge"), "topology.json")
+    if exists(join(root, "topology.toml")) && exists(digest) do " --topology " ++ quoted(digest) else "" end
+  end
+
+  -- The compiler's own status is the answer: `verify` ends with 1 on a finding.
+  pfn ask(cmd : String) : Result((), String) do
+    let rc = ForgeRun.status("sh", ["-c", cmd])
+    if rc == 0 do Ok(())
+    else
+      Authority.ignore(Process.exit(rc))
+      Err("march query ended with status " ++ int_to_string(rc))
+    end
+  end
+
+  pfn in_project(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, o : FqOptions, printed : List(String),
+                 proj : ForgeProject.FpProject, args : List(String)) : Result((), String) do
+    let? entry =
+      if names_a_file(args) do Ok(None)
+      else if proj.kind == "lib" do Err("this is a library: it has no entry file; name a .march file to query")
+      else
+        match ForgeProject.entry(proj, false) do
+          Ok(e) -> Ok(Some(e))
+          Err(e) -> Err(e)
+        end
+      end end
+    let release = o.build.release
+    let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(release, proj))
+    let files = ForgeBuildPaths.find_march_files(join(proj.root, "lib"))
+    let sources = match entry do
+      Some(e) -> Cons(e, files)
+      None -> files
+    end
+    let hot = if release && proj.kind != "lib" do ForgeCmdBuild.hot_reload_of(proj) else None end
+    let build = o.build
+    let? asked = match ForgeFfi.query_flags(world, cwd, printed2, build.target, ForgeBuildPaths.build_scope(release, proj), proj) do
+      (_, Err(e)) -> Err(e)
+      (printed3, Ok(f)) -> Ok((printed3, f))
+    end
+    let extra = Tuple.second(asked) ++ topology_flags(proj.root) ++ ForgePrepare.protocol_flags(proj.root, false, sources)
+    let flags = ForgeCmdBuild.compile_flags({ build with flags: extra }, proj.pin_main, hot)
+    match ForgeBuildPaths.lib_path_env(world, march_home, cwd, release, true, proj) do
+      (granted, loads) ->
+        let _ = ForgeWarn.loads(world, Tuple.first(asked), loads)
+        let? prefix = granted
+        ask(command(prefix, flags, entry, o, args))
+    end
+  end
+
+  doc """
+  `forge query ARGS`, in the project `cwd` is in.  Outside any project, a
+  file has to be named, and it is compiled on its own.
+  """
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, o : FqOptions, args : List(String)) : Result((), String) do
+    let? _ = check_args(args)
+    match ForgeProject.find_root(cwd) do
+      None ->
+        if names_a_file(args) do ask(command("", ForgeCmdBuild.compile_flags(o.build, false, None), None, o, args))
+        else Err("no forge.toml found in current directory or any parent") end
+      Some(root) ->
+        match ForgeProject.load_from_dir(root) do
+          (path, ws, loaded) ->
+            let printed = ForgeWarn.fresh(world, Nil, path, ws)
+            let? proj = loaded
+            in_project(world, march_home, cwd, o, printed, proj, args)
+        end
+    end
+  end
+end

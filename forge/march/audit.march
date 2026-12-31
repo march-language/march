@@ -374,6 +374,19 @@ mod ForgeAudit do
     end
   end
 
+  doc "The inferred set of a package in `root` that is not installed as a dependency: analyzed under its own library path."
+  fn inferred_caps_of_tree(ctx : FuCtx, printed : List(String), root : String) : (Result(List(String), String), List(String)) do
+    match ForgeProject.load_from_dir(root) do
+      (path, ws, Ok(dp)) ->
+        let printed2 = ForgeWarn.fresh(ctx.world, printed, path, ws)
+        match ForgeBuildPaths.lib_path_env(ctx.world, ctx.env.march_home, ctx.cwd, false, false, dp) do
+          (Ok(prefix), loads) -> (inferred_caps_of_dir(prefix, root), warn_loads(ctx.world, printed2, loads))
+          (Err(_), loads) -> (inferred_caps_of_dir("", root), warn_loads(ctx.world, printed2, loads))
+        end
+      (path, ws, Err(_)) -> (inferred_caps_of_dir("", root), ForgeWarn.fresh(ctx.world, printed, path, ws))
+    end
+  end
+
   pfn first_lines(lines : List(String), n : Int) : List(String) do
     match lines do
       Nil -> Nil
@@ -424,8 +437,10 @@ mod ForgeAudit do
 
   -- What a run needs from outside: the world, the check environment, the
   -- working directory, the project's root and the prefix its toolchain's
-  -- `march` runs under.
-  type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String }
+  -- `march` runs under, and what forge.lock says about where dependencies are.
+  -- With `wanted`, only the sets of those dependencies are worked out.
+  type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String,
+                 coords : List((String, String)), wanted : Option(List(String)) }
 
   -- The walk so far.  `seen` and `visited` are newest first.  `caps` is the
   -- set of each dependency already analyzed (inferred mode), `failed` each
@@ -439,6 +454,13 @@ mod ForgeAudit do
     match loads do
       Nil -> printed
       Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)
+    end
+  end
+
+  pfn is_wanted(ctx : FuCtx, name : String) : Bool do
+    match ctx.wanted do
+      None -> true
+      Some(names) -> mem(names, name)
     end
   end
 
@@ -510,10 +532,10 @@ mod ForgeAudit do
   pfn visit(ctx : FuCtx, inferred : Bool, w : FuWalk, base : String, name : String, dep : ForgeProject.FpDep) : FuWalk do
     if mem(w.seen, name) || w.stopped != None do w
     else
-      let dir = ForgeProject.dep_dir(ctx.world, base, name, dep)
+      let dir = ForgeProject.dep_dir_locked(ctx.world, ctx.coords, base, name, dep)
       let installed = is_dir(dir)
       let w1 = { w with seen: Cons(name, w.seen), visited: Cons((name, dir, installed), w.visited) }
-      let w2 = if inferred && installed do infer(ctx, w1, name, dir) else w1 end
+      let w2 = if inferred && installed && is_wanted(ctx, name) do infer(ctx, w1, name, dir) else w1 end
       match w2.stopped do
         Some(_) -> w2
         None ->
@@ -594,7 +616,7 @@ mod ForgeAudit do
     let start = { seen: Nil, visited: Nil, caps: Nil, failed: Nil, nested: Nil, printed: printed, identity: None, probed: false,
                   stopped: None }
     let w = visit_all(ctx, inferred, start, proj.root, proj.deps)
-    let visited = List.reverse(w.visited)
+    let visited = List.filter(List.reverse(w.visited), fn v -> match v do (name, _, _) -> is_wanted(ctx, name) end)
     let sets = if inferred do Some(w.caps) else declared_sets(ctx, visited) end
     match (w.stopped, sets) do
       (Some(e), _) -> (Err(e), w.printed)
@@ -742,6 +764,16 @@ mod ForgeAudit do
     end
   end
 
+  doc "`read_baseline_grants` of the baseline at `path`, with the error as it is reported."
+  fn recorded_grants(path : String, text : String) : Result(List((String, List(String))), String) do
+    match read_baseline_grants(text) do
+      Ok(grants) -> Ok(grants)
+      Err((line, msg)) ->
+        Err(ForgeProject.basename(path) ++ ":" ++ int_to_string(line) ++ ": " ++ msg
+            ++ " (cannot read the recorded grants; fix or re-record it with `forge audit --record`)")
+    end
+  end
+
   -- ── Changes ───────────────────────────────────────────────────────────
 
   doc "Whether a change is new authority: only these fail the audit."
@@ -814,7 +846,7 @@ mod ForgeAudit do
     end
   end
 
-  pfn change_dep(c : FuChange) : String do
+  fn change_dep(c : FuChange) : String do
     match c do
       FuAdded(n, _) -> n
       FuWidened(n, _) -> n
@@ -912,7 +944,7 @@ mod ForgeAudit do
     List.append(deps, ["", scope_note(inferred)])
   end
 
-  pfn say(lines : List(String)) : Unit do
+  fn say(lines : List(String)) : Unit do
     match lines do
       Nil -> ()
       Cons(l, rest) ->
@@ -923,7 +955,7 @@ mod ForgeAudit do
 
   -- ── Record and check ──────────────────────────────────────────────────
 
-  pfn baseline_path(root : String) : String do join(root, "forge.caps.lock") end
+  fn baseline_path(root : String) : String do join(root, "forge.caps.lock") end
 
   pfn carried(proj : ForgeProject.FpProject, previous : List((String, List(String))), un : List((String, String))) : List(FuDep) do
     List.flat_map(un, fn u ->
@@ -1034,10 +1066,8 @@ mod ForgeAudit do
           None -> ()
         end
         let baseline = List.filter(read_baseline(text), fn b -> match b do (n, _) -> !List.any(c.unknown, fn u -> match u do (un, _) -> un == n end) end)
-        match read_baseline_grants(text) do
-          Err((line, msg)) ->
-            Err(ForgeProject.basename(path) ++ ":" ++ int_to_string(line) ++ ": " ++ msg
-                ++ " (cannot read the recorded grants; fix or re-record it with `forge audit --record`)")
+        match recorded_grants(path, text) do
+          Err(e) -> Err(e)
           Ok(baseline_grants) ->
             let changes = diff_grants(baseline_grants, baseline, c.found, fn pair -> match pair do (olds, news) -> grant_diff(ctx.prefix, olds, news) end)
             let code = report_changes(c, changes)
@@ -1079,7 +1109,8 @@ mod ForgeAudit do
               match loaded do
                 Err(e) -> Err(e)
                 Ok(proj) ->
-                  let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix }
+                  let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix, coords: ForgeBuildPaths.coords_of(proj.root),
+                              wanted: None }
                   match collect(ctx, inferred, proj, printed) do
                     (Err(e), _) -> Err(e)
                     (Ok(None), _) -> Err("the March toolchain could not read the dependencies' `needs` declarations (`march caps --declared` failed)")

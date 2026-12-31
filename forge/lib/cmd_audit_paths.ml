@@ -1,8 +1,10 @@
 (** `forge audit --paths`: which calls into dependencies reach a capability
     they did not reach when forge.caps.lock was recorded.
 
-    The facts are [Cmd_facts.collect]'s; the rules, the report and the
-    [calls] section of forge.caps.lock are in forge/march/paths.march. *)
+    The rules, the report and the [calls] section of forge.caps.lock are in
+    forge/march/paths.march, and forge/march/dep_change.march runs them. What is
+    left here serves the OCaml versions of `forge deps`, `forge add` and `forge
+    audit --record`: a toolchain that cannot answer the March program. *)
 
 (* Dependency grants are left out of the compile: an upgrade that exceeds its
    grant is exactly what the report is for. *)
@@ -12,7 +14,7 @@ let only_args only = List.concat_map (fun p -> [ "--only"; p ]) only
 
 (** `forge audit --paths`.  Returns the exit code. *)
 let report () : (int, string) result =
-  with_facts (fun file -> Cmd_facts.run_program [ "audit-paths"; file ])
+  Cmd_facts.run_program [ "audit-paths"; "--project" ]
 
 (* The line that says what went wrong: a failed compile starts with its exit
    status, and the first error is under it. *)

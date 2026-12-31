@@ -37,53 +37,16 @@ let prepare () =
     end
 
 (** The last part of a check that passed so far: the project's own rules.
-    [Ok None] when the project has none.  [forge check] runs this also after
-    the March program has done the typechecking (forge/bin/main.ml), because
-    the facts the rules read are still collected in OCaml. *)
+    [Ok None] when the project has none. *)
 let project_rules (proj : Project.project) : (string option, string) result =
   match Cmd_facts.rules_file proj with
   | None -> Ok None
   | Some rules -> Result.map (fun () -> Some "project rules hold") (Cmd_facts.check_rules rules)
 
-(** Does the project have rules of its own?  Found without reading the
-    manifest, so nothing is printed. *)
-let has_rules () =
-  match Project.find_forge_toml () with
-  | Some root -> Sys.file_exists (Filename.concat root "rules.dl")
-  | None -> false
-
 (** [forge check] through the March program: [Some status], or [None] when
-    there is no program.
-
-    The program compares the dependencies with forge.lock itself.  It exits 3
-    when one of them has to be downloaded, which takes the registry client:
-    then the preflight runs here and the program again, told that it is done.
-    A project with rules takes that second way from the start, because the
-    facts the rules read are collected in OCaml and need the project loaded. *)
+    there is no program. *)
 let through_program () : int option =
-  let prepared () =
-    match prepare () with
-    | Error m -> Printf.eprintf "error: %s\n%!" m; Some 1
-    | Ok (proj, _, _, _) ->
-      match March_program.run [ "check"; "--deps-checked" ] with
-      | Some 0 ->
-        (match project_rules proj with
-         | Ok None -> Some 0
-         | Ok (Some held) -> Printf.printf "%s\n%!" held; Some 0
-         | Error m -> Printf.eprintf "error: %s\n%!" m; Some 1)
-      | other -> other
-  in
-  if March_program.locate () = None then None
-  else if has_rules () then prepared ()
-  else begin
-    let file = Filename.temp_file "forge_warned" ".txt" in
-    let status = March_program.run [ "check"; "--hand-back"; file ] in
-    let printed = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
-    (try Sys.remove file with Sys_error _ -> ());
-    match status with
-    | Some 3 -> Project.mark_warned printed; prepared ()
-    | other -> other
-  end
+  March_program.run_checked (March_program.Unchecked { quiet = false }) [ "check" ]
 
 let check ?(_quiet = false) () =
   let t0 = Unix.gettimeofday () in

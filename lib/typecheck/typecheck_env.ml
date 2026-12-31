@@ -2185,6 +2185,33 @@ let private_ctor_msg ~(use : [ `Build | `Match ]) (name : string) (env : env) : 
             "`%s` is a private constructor of `%s.%s`: only module `%s` can %s it.\n%s"
             ctor m t m (match use with `Build -> "build a value with" | `Match -> "match on") instead)
 
+(** The names in [public] that are a misspelling away from [member], sorted. A
+    name of one letter is no misspelling of another. *)
+let near_members ~(public : string list) (member : string) : string list =
+  List.sort_uniq compare public
+  |> List.filter (fun n ->
+      let d = edit_distance (String.lowercase_ascii member) (String.lowercase_ascii n) in
+      d <= 2 && d < String.length member)
+
+(** The public values and functions of a module of this file or of a library
+    module: neither is in the registry, and [env.local_mods] names only the
+    ones with private members. *)
+let local_mod_members (mod_name : string) (env : env) : string list =
+  let prefix = mod_name ^ "." in
+  let n = String.length prefix in
+  StrMap.fold (fun k _ acc ->
+      if String.starts_with ~prefix k then
+        let member = String.sub k n (String.length k - n) in
+        if member = "" || String.contains member '.' || String.contains member '$' then acc else member :: acc
+      else acc) env.vars []
+
+let not_exported_msg mod_name member ~public =
+  let hint = match near_members ~public member with
+    | [] -> ""
+    | ss -> " Did you mean " ^ String.concat " or " (List.map (fun s -> Printf.sprintf "`%s.%s`" mod_name s) ss) ^ "?"
+  in
+  Printf.sprintf "Module `%s` does not export `%s`.%s" mod_name member hint
+
 (** Produce an error message for a qualified name that failed to resolve. *)
 let qualified_error_msg (name : string) (env : env) : string =
   match split_qualified name with
@@ -2198,8 +2225,12 @@ let qualified_error_msg (name : string) (env : env) : string =
        the registry lookup below would misreport "Unknown module" for a module
        that plainly exists in this file.  Report the real cause instead. *)
     Printf.sprintf "Function `%s` is private to module `%s`." member mod_name
+  | Some (mod_name, member) when StrMap.mem mod_name env.local_mods ->
+    not_exported_msg mod_name member ~public:(local_mod_members mod_name env)
   | Some (mod_name, member) ->
     match March_modules.Module_registry.ensure_loaded mod_name with
+    | None when local_mod_members mod_name env <> [] ->
+      not_exported_msg mod_name member ~public:(local_mod_members mod_name env)
     | None ->
       let hint = match suggest_module_name mod_name with
         | Some s -> Printf.sprintf " Did you mean `%s`?" s
@@ -2217,14 +2248,7 @@ let qualified_error_msg (name : string) (env : env) : string =
         let public_names = List.filter_map (fun e ->
           if e.ex_public then Some e.ex_name else None
         ) exports.me_entries in
-        let suggestions = List.filter (fun n ->
-          edit_distance (String.lowercase_ascii member) (String.lowercase_ascii n) <= 2
-        ) public_names in
-        let hint = match suggestions with
-          | [] -> ""
-          | ss -> " Did you mean " ^ String.concat " or " (List.map (fun s -> Printf.sprintf "`%s.%s`" mod_name s) ss) ^ "?"
-        in
-        Printf.sprintf "Module `%s` does not export `%s`.%s" mod_name member hint
+        not_exported_msg mod_name member ~public:public_names
 
 (** The replacement text for a qualified name that failed to resolve, when
     [qualified_error_msg] names exactly one: a misspelt module (`Lsit.map` ->
@@ -2233,23 +2257,22 @@ let qualified_fix (name : string) (env : env) : string option =
   match split_qualified name with
   | None -> None
   | Some (mod_name, member) ->
-    if StrMap.mem mod_name env.local_mods then None
-    else
+    let only = function [ s ] -> Some (mod_name ^ "." ^ s) | _ -> None in
+    match StrMap.find_opt mod_name env.local_mods with
+    | Some priv ->
+      if List.mem member priv then None
+      else only (near_members ~public:(local_mod_members mod_name env) member)
+    | None ->
       match March_modules.Module_registry.ensure_loaded mod_name with
       | None ->
-        Option.map (fun s -> s ^ "." ^ member) (suggest_module_name mod_name)
+        (match local_mod_members mod_name env with
+         | [] -> Option.map (fun s -> s ^ "." ^ member) (suggest_module_name mod_name)
+         | public -> only (near_members ~public member))
       | Some exports ->
         let open March_modules.Module_registry in
         if List.exists (fun e -> e.ex_name = member) exports.me_entries then None
         else
-          match List.filter_map (fun e ->
-              if e.ex_public
-              && edit_distance (String.lowercase_ascii member)
-                   (String.lowercase_ascii e.ex_name) <= 2
-              then Some e.ex_name else None) exports.me_entries
-                |> List.sort_uniq compare with
-          | [ s ] -> Some (mod_name ^ "." ^ s)
-          | _ -> None
+          only (near_members ~public:(List.filter_map (fun e -> if e.ex_public then Some e.ex_name else None) exports.me_entries) member)
 
 (** All parent types of ctors in [env] that share [name] (multiple types may
     define the same variant). Returns list of type names (deduplicated).

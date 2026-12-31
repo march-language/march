@@ -493,6 +493,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   Lower_state._entry_file := m.mod_name.span.file;
   Lower_state._builtin_shadows := Hashtbl.create 0;
   Lower_state._library_shadows := Hashtbl.create 0;
+  let qualified_entry_refs = Lower_imports.qualified_entry_refs m in
   Lower_state._entry_builtin_shadows :=
     (let tbl = Hashtbl.create 8 in
      if shadow_builtins then begin
@@ -543,8 +544,10 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
        List.iter (fun n ->
            if n <> "main"
               && (Llvm_builtins.has_c_mapping n || Hashtbl.mem iface_methods n
-                  || Hashtbl.mem builtin_names n)
+                  || Hashtbl.mem builtin_names n
+                  || List.mem n qualified_entry_refs)
               && not (has_defaults n)
+              && Tir_names.parse_default_arg n = None
            then Hashtbl.replace tbl n (Tir_names.builtin_shadow_name n))
          entry_fns;
        (* Modules written in the entry file.  Their fns are lowered under
@@ -614,6 +617,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
        Lower_state._library_shadows := lib
      end;
      tbl);
+  Lower_imports.note_entry_members ~others:stdlib_context m;
   (* Pre-register every top-level DMod name from the combined module.
      This prevents _ensure_module_lowered from re-parsing a stdlib file with a
      relative path (e.g. "stdlib/yaml.march") when the type_map was built from
@@ -1192,6 +1196,18 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       ) decls
   in
   build_default_dispatch "" all_context_decls;
+  (* `Entry.greet(x)` picks the arity as `greet(x)` does. *)
+  List.iter (function
+      | Ast.DFn (def, sp) when String.equal sp.Ast.file !Lower_state._entry_file ->
+        (match Tir_names.parse_default_arg def.fn_name.txt with
+         | Some (base, _) ->
+           let qualified = m.mod_name.txt ^ "." ^ base in
+           (match Hashtbl.find_opt default_dispatch base with
+            | Some arities when not (Hashtbl.mem default_dispatch qualified) ->
+              Hashtbl.replace default_dispatch qualified arities
+            | _ -> ())
+         | None -> ())
+      | _ -> ()) m.mod_decls;
   _default_dispatch := default_dispatch;
   (* Pre-pass: Lower top-level DFn declarations from stdlib_context so that
      monomorphization can specialize them at user call sites.  These are

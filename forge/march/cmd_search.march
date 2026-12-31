@@ -1,0 +1,55 @@
+-- ForgeCmdSearch: `forge search`: find functions, types and lemmas in the
+-- stdlib and in the project's dependencies.
+--
+-- A port of forge/lib/cmd_search.ml (see forge/march/README.md).  The index
+-- needs the parser and the typechecker, so the compiler makes it and answers
+-- (`march search`, lib/search/search_cli.ml); this says where to look.
+mod ForgeCmdSearch do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  -- Has the compiler `march search`?
+  pfn supported(prefix : String) : Bool do
+    match Process.run("sh", ["-c", prefix ++ "march search --probe 2>/dev/null"]) do
+      Ok(Ok(r)) -> ForgeToml.trim(Process.stdout(r)) == "march-search 1"
+      _ -> false
+    end
+  end
+
+  -- The project's root, and every directory of its dependencies.  Without a
+  -- project the stdlib alone is searched.
+  pfn places(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject) : List(String) do
+    let coords = ForgeBuildPaths.coords_of(proj.root)
+    let deps = List.append(proj.deps, List.append(proj.dev_deps, List.append(proj.dev_only_deps, proj.test_deps)))
+    List.flat_map(deps, fn d ->
+      match d do (name, dep) -> ForgeBuildPaths.dep_to_lib_paths(world, coords, proj.root, name, dep) end)
+  end
+
+  doc """
+  `forge search`, with `args` for `march search` (forge has read them).
+  Gives the exit status: 3 when the project's toolchain has no such command.
+  """
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, args : List(String)) : Int do
+    let prefix = ForgeBuildPaths.toolchain_prefix(march_home, cwd)
+    if !supported(prefix) do 3
+    else
+      let place = match ForgeProject.load(cwd) do
+        (path, ws, loaded) ->
+          let _ = ForgeWarn.fresh(world, Nil, path, ws)
+          match loaded do
+            Ok(proj) -> (proj.root, places(world, proj))
+            Err(_) -> (".", Nil)
+          end
+      end
+      match place do
+        (root, dirs) ->
+          let cache = ForgeProject.concat(ForgeProject.concat(root, ".march"), "search-index.json")
+          ForgeRun.status("sh", ["-c", prefix ++ "march search --cache " ++ quoted(cache) ++ string_join(List.map(dirs, fn d -> " --dir " ++ quoted(d)), "")
+                                       ++ string_join(List.map(args, fn a -> " " ++ quoted(a)), "")])
+      end
+    end
+  end
+end
