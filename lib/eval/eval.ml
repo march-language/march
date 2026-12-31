@@ -5783,6 +5783,16 @@ let eval_test_env ~launch ~(test_module : name option) (m : module_) : env =
         ignore (eval_module_env ~launch m));
     !scope
 
+(** Evaluate a test's code [k] as code written in [test_module]: a
+    constructor in it means that module's ([effective_module_prefix]). *)
+let in_test_module (test_module : name option) (k : unit -> 'a) : 'a =
+  match test_module with
+  | None -> k ()
+  | Some name ->
+    let saved = !closure_prefix_override in
+    closure_prefix_override := Some (name.txt ^ ".");
+    Fun.protect ~finally:(fun () -> closure_prefix_override := saved) k
+
 (** The declarations of the module [test_module] of [m], else [m]'s own. *)
 let test_module_decls (test_module : name option) (m : module_) : decl list =
   match test_module with
@@ -5812,6 +5822,7 @@ let run_tests ?test_module ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?
   (* Build the module environment (registers all fns, lets, etc.).  The
      launch request of a test file is its module's `needs` line. *)
   let env = eval_test_env ~launch:(March_ast.Cap_request.test_request m) ~test_module m in
+  let eval_expr env e = in_test_module test_module (fun () -> eval_expr env e) in
   let (setup_all_opt, setup_opt, tests) =
     collect_test_decls { m with mod_decls = test_module_decls test_module m } in
   (* Apply filter *)
@@ -6103,7 +6114,9 @@ let run_doctests ?test_module ?(verbose=false) ?(quiet=false) ?(filter="")
     let result =
       (try
          let expr   = parse_expr ex.March_doctest.Doctest.ex_source in
-         let v      = under env layers (fun () -> eval_expr env expr) in
+         let v      = under env layers (fun () ->
+             in_test_module (if scope = `Library then None else test_module)
+               (fun () -> eval_expr env expr)) in
          let actual = value_to_string v in
          (match ex.March_doctest.Doctest.ex_expected with
           | March_doctest.Doctest.ExpectOutput expected ->

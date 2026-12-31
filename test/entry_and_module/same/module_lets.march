@@ -1,0 +1,62 @@
+-- Module-level lets: one whose type is not fully known, one whose value is a
+-- function, lets that read each other, and how often an initialiser runs.
+mod ModuleLets do
+  needs IO.Console
+
+  type Shape = Circle(Int) | Rect(Int, Int)
+  derive Json for Shape
+
+  fn noisy(what : String, n : Int) : Int do
+    println("init " ++ what)
+    n
+  end
+
+  let failed = Err("x")
+  let nothing = None
+  let empty = []
+  let decoded = from_json(to_json(Circle(3)))
+  let same = fn x -> x
+  let k = noisy("k", 3)
+  let twice = k + k
+  let base = [4]
+  let table = [("a", 1), ("b", 2)]
+
+  mod Inner do
+    fn sum() : Int do List.length(base) + List.length(base) end
+  end
+
+  fn failure() : Int do
+    match failed do
+    Ok(_) -> 0
+    Err(_) -> 1
+    end
+  end
+
+  fn radius() : Int do
+    match decoded do
+    Ok(Circle(r)) -> r
+    Ok(_) -> 0
+    Err(_) -> 0 - 1
+    end
+  end
+
+  fn find(key : String) : Int do
+    List.fold_left(table, 0, fn (acc, pair) -> match pair do (name, n) -> if name == key do n else acc end end)
+  end
+
+  fn is_none(o) : Bool do
+    match o do
+    Some(_) -> false
+    None -> true
+    end
+  end
+
+  fn main() do
+    println(int_to_string(k + twice + k))
+    println(int_to_string(Inner.sum()))
+    println(int_to_string(failure() + radius()))
+    println(if is_none(nothing) do "none" else "some" end)
+    println(int_to_string(List.length(empty) + find("b") + same(4)))
+    println(same("s"))
+  end
+end

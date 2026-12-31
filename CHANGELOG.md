@@ -553,6 +553,22 @@ git log is authoritative for exact commits.
   module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
+- **Code in a library, or in a second test file, behaves as it does in the file you build.** Several programs worked
+  only at the top level of the entry file:
+  - A compiled library's module-level `let` was computed again each time it was read, so `let c = spawn(Counter)` was
+    another actor at each use. It is computed once per call of the function that reads it, as in the entry file. A
+    `let` whose type is not fully known (`let e = Err("x")`) no longer stops the build with "undefined value".
+  - A nested module's `Show`, `Eq` and other impls are found from the library's outer module, and so is a constructor
+    two modules down (`C.D.Leaf`).
+  - Types that share a short name: `Some(1) == Some(1)` was false in the interpreter beside a module's own `type
+    Option`, and a compiled library could crash on two types that share a constructor name.
+- **`from_json` finds the record type by the fields you read.** `match from_json(j) do Ok(p) -> p.x ...` with several
+  types that derive Json was a build error, and the interpreter ran the wrong decoder.
+- **A `needs` clause on a function that builds a table of handlers.** `HttpServer.new(80) |> HttpServer.plug(router) |>
+  HttpServer.spawn_n(3)` in a function with `needs` was refused (`cap_bound`), because the server calls `router` out
+  of a list. It is accepted when every function in the table comes from the function itself.
+- **`forge test`: each test file's `setup` and `setup_all` run for its own tests.** The last file's ran for all of
+  them. A test file also no longer behaves differently because another one refers to it.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
 - **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
@@ -1161,6 +1177,9 @@ git log is authoritative for exact commits.
   forgepm application (4 cores) the refinement stage of a compile after an edit drops from
   9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
   Diagnostics are unchanged.
+- **Unbounded recursion that is not in tail position is an error in a library too** (`non_tail_recursion`), and the
+  warning for bounded recursion is shown there. Both were only reported in the file you build. Use an accumulator, or
+  `@[no_warn_recursion]` on a function whose depth is bounded.
 - **Refinement checking does less repeated work on large programs.** The second pass of a
   two-pass check (see the next entry) no longer evaluates the program again to reduce
   `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole

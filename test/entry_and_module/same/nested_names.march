@@ -1,0 +1,37 @@
+-- native only: JavaScript has no `spawn`
+-- Names two modules down, written from the module around them.
+mod NestedNames do
+  needs IO.Console
+
+  mod C do
+    type Tag = X | Y(Int)
+    derive Eq, Show for Tag
+    mod D do
+      type Deep = Dp(Int) | Dq
+      derive Eq, Ord, Show, Hash for Deep
+      type Rec = { a : Int, b : String }
+      let k = 41
+      fn f(n : Int) : Int do n + 1 end
+      actor Counter do
+        state { n : Int }
+        init { n: 0 }
+        on Inc() do { n: state.n + 1 } end
+      end
+      mod E do
+        fn g() : Int do f(1) + k end
+      end
+    end
+  end
+
+  fn text(d : C.D.Deep) : String do show(d) end
+  fn a_of(r : C.D.Rec) : Int do r.a end
+
+  fn main() do
+    println(text(C.D.Dp(3)) ++ " " ++ show(C.Y(1)))
+    println(if C.D.Dp(9) < C.D.Dq do "less" else "not less" end)
+    println(int_to_string(C.D.f(C.D.k) + C.D.E.g() + a_of({ a: 1, b: "b" })))
+    let c = spawn(C.D.Counter)
+    send(c, C.D.Inc())
+    println("sent")
+  end
+end

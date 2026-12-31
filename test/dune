@@ -20413,6 +20413,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff typecheck_order/expected.txt typecheck_order.out)))
 
+; ── Code in the entry file and in a module ───────────────────────────────
+; test/entry_and_module/run.sh: one program as the entry file, as a library and
+; as a test file gives the same diagnostics and output (interpreted, native, JS).
+; specs/progress/2026-12-31-entry-and-module-differ.md
+(rule
+ (targets entry_and_module.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (glob_files ../runtime/*.mjs)
+       (source_tree ../stdlib)
+       (source_tree entry_and_module))
+ (action
+  (with-stdout-to entry_and_module.out
+   (run sh entry_and_module/run.sh %{exe:../bin/main.exe} entry_and_module))))
+
+(rule
+ (alias entry-and-module)
+ (action (diff entry_and_module/expected.txt entry_and_module.out)))
+
 ; ── Library modules that refer to the entry module ───────────────────────
 ; test/entry_module/run.sh: refused in the same places by check, run, --jit,
 ; native, JS and the REPL; look-alikes accepted and run by each.
@@ -20434,7 +20453,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 (alias
  (name runtest)
- (deps (alias entry-module)))
+ (deps (alias entry-module) (alias entry-and-module)))
 
 ; ── Handlers killed while parked, holding one of every kind of value: released,
 ; and nothing main shares with them released twice (lib/tir/unwind.ml).

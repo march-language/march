@@ -11,8 +11,8 @@
     was never compiled, because Mono emits a generic function only for a call.
 
     What a function binds:
-    - for a `let` of its own module, or of a module around it, the initialiser
-      itself, with the `let`s that it reads bound once for both;
+    - for a `let` of its own module, the initialiser itself, with the `let`s
+      that it reads bound once for both;
     - for another module's `let`, or a granted package's, a call of [Mod.x].
       That code is charged to the module that wrote it ([Cap_attrib]) and runs
       under its package's grant ([Auth_rt]), so it stays in its own function.
@@ -135,9 +135,7 @@ let bind_in (lets : lets) (fn : Tir.fn_def) : Tir.fn_def =
     (* The initialiser may be put in [fn]: one module, and no grant. *)
     let own n =
       not (Hashtbl.mem Lower_state.fn_grant_tbl n)
-      && (match home, Lower_state.name_module n with
-          | Some h, Some m -> h = m || String.starts_with ~prefix:(m ^ ".") h
-          | _ -> false) in
+      && home <> None && home = Lower_state.name_module n in
     let rec closure acc n =
       if SSet.mem n acc then acc
       else

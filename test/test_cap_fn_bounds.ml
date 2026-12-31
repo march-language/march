@@ -330,6 +330,53 @@ end|} sync_bound in
   rejects "cap_bound" "a generic caller bounded by `needs ()` is still charged the impl"
     (src "needs ()")
 
+(* The second look at an untraceable call ([Cap_flow]): it is certified only
+   when every function invoked was made in the bounded function's reach. *)
+let test_traced_invocation () =
+  let src body = m ({|  type Step = Step(String, Int -> Int)
+  type Box = { f : Int -> Int }
+  fn run(steps, x) do
+    match steps do
+      Nil -> x
+      Cons(Step(_, f), rest) -> run(rest, f(x))
+    end
+  end
+  fn open_box(b : Box) : Int do
+    let f = b.f
+    f(1)
+  end
+  fn pass(b : Box) : Int do open_box(b) end
+  fn inc(n : Int) : Int do n + 1 end
+  fn shout(n : Int) : Int do
+    println("x")
+    n
+  end
+|} ^ body) in
+  let accepted = [
+    "a list built here", {|  fn g() : Int needs () do run([Step("a", inc), Step("b", fn n -> n)], 1) end|};
+    "a record, through a call", {|  fn g() : Int needs () do pass({ f: inc }) end|};
+    "a function parameter put in a table", {|  fn g(h : Int -> Int) : Int needs () do run([Step("a", h)], 1) end|};
+    "a module-level let", {|  let steps = [Step("a", inc)]
+  fn g() : Int needs () do run(steps, 1) end|};
+  ] and refused = [
+    "its capabilities still count", {|  fn g() : Int needs () do run([Step("a", shout)], 1) end|};
+    "in a module-level let", {|  let steps = [Step("a", shout)]
+  fn g() : Int needs () do run(steps, 1) end|};
+    "in a parameter's field", {|  fn g(b : Box) : Int needs () do pass(b) end|};
+    "in a parameter's list", {|  fn g(steps) needs () do run(steps, 1) end|};
+    "one of two", {|  fn g(b : Box) : Int needs () do run([Step("a", inc), Step("b", b.f)], 1) end|};
+    "the result of a function value", {|  fn g(k : Int -> Box) : Int needs () do pass(k(1)) end|};
+    "a lambda's own parameter", {|  fn g(k : (Box -> Int) -> Int) : Int needs () do k(fn b -> pass(b)) end|};
+    "a function whose callers are unknown", {|  fn g(k : (Box -> Int) -> Int) : Int needs () do k(pass) end|};
+    "a local function", {|  fn g(k : Int -> Box) : Int needs () do
+    let b = k(1)
+    fn inner(_n : Int) : Int do pass(b) end
+    inner(1)
+  end|};
+  ] in
+  List.iter (fun (name, body) -> clean name (src body)) accepted;
+  List.iter (fun (name, body) -> rejects "cap_bound" name (src body)) refused
+
 let test_iface_bound_untraceable_invocation () =
   let src = {|mod M do
   needs IO.Console
@@ -623,6 +670,7 @@ let tests =
   ; Alcotest.test_case "bound within module needs" `Quick test_bound_within_module_needs
   ; Alcotest.test_case "parent bound covers child" `Quick test_parent_bound_covers_child
   ; Alcotest.test_case "unknown capability" `Quick test_unknown_capability
+  ; Alcotest.test_case "a traced invocation" `Quick test_traced_invocation
   ; Alcotest.test_case "callback not charged" `Quick test_callback_not_charged
   ; Alcotest.test_case "untraceable invocation refused" `Quick test_untraceable_invocation_refused
   ; Alcotest.test_case "no effect on callers" `Quick test_no_effect_on_callers

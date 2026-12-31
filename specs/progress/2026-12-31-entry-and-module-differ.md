@@ -1,0 +1,64 @@
+# Code that works at the top level of a program and not in a module
+
+**Logged:** 2026-12-31. **Status:** done.
+
+The entry file is unwrapped, so its code is the program's top level. The same code in a library, or in a
+second test file, is in a module, and some of it behaved differently there. Because of that, a test run used
+the empty main module (`lib/driver/test_program.ml`) only when it had to. Now it always does, and
+`Test_program.needed` is gone.
+
+## What the todo listed, and the cause of each
+
+- **`derive Json` for two types in one module** (`test_derive_json_multi`). Not a difference: the file did not
+  compile at the top level either. `match from_json(j) do Ok(p) -> p.x` reads a field and names no type, so the
+  decoder was unknown. Compiled code stopped with "ambiguous interface-method call", and the interpreter ran the
+  last type's decoder and gave a decode error. A field read from a decoded value is now remembered
+  (`need_field`), and at the end of the declaration the one record type that derives Json and has the fields is
+  taken (`Typecheck_unify.settle_json_records`). Only types of the call's module and the modules around it count:
+  what a library's call means must not depend on the program that loads the library.
+- **Undefined `@TestDeriveJson.shape_missing_args`** (`test_derive_json`). A module's `let` is a function with
+  no parameters, and a read of it was a bare variable. Mono compiles a generic function only for a call, so a
+  `let` whose type has a variable left (`let e = Err("x")`) was dropped and its reads were not. Any library had
+  this. See "Module-level lets". The file itself still does not compile, at the top level or in a module: nothing
+  says what `shape_missing_args` decodes to.
+- **Types with one short name** (`test_same_short_name_types`). The first pass of the typechecker registered the
+  impls of a module's own level only, so a library's nested modules had none (`register_module_impls`).
+  In the interpreter, a module's own `type Option` took the builtin's `Eq` slot, so `Some(1) == Some(1)` was
+  false, and `C.Box`, written inside `Lib`, was looked up as a top-level `C` (`Eval.shared_ctor_tag`). Compiled,
+  the second one read a field at the wrong type: a crash (`Lower_state.absolute_ctor_name`).
+- **A handler table and `main needs`** (`examples/http_test.march`). The entry's `main` is not a bounded
+  function, and a library's is. The bound check refuses any call of a function value out of a list or a record.
+  It now looks again, following values through calls (`March_caps.Cap_flow`), and accepts when every function
+  invoked was made in the bounded function's reach, where it is charged already. A value from a parameter's
+  contents, a store, a message, or the result of another function value is refused as before.
+- **No `non_tail_recursion` in a library.** A library file's own functions call each other by bare names, and the
+  check looked for `Lib.f`. The error for unbounded recursion was missing too, not only the warning.
+- **The `ambiguous_constructor` hint.** An entry type named like a library type shadows it, a module's did not
+  (`all_ctors_named`).
+
+## Module-level lets
+
+Compiled, a library's `let` was computed again at every read, an entry's once per call of the function that reads
+it. `let server = start()` in a second test file was another server at each use. `lib/tir/module_lets.ml` gives a
+library's the entry's rule. The initialiser goes into the function only within one module, because a capability is
+charged to the module that wrote the code and a granted package's code runs under its grant. Another module's `let`
+stays a call, made once per function. It is computed where it is first needed, except in a test or setup block,
+which runs once and computes its lets first, as before.
+
+Computing it once per program is still open: [todo](../todos/2026-12-26-compound-module-let-computed-once.md).
+
+## Also found
+
+- A constructor two modules down (`C.D.Dp`) was unknown inside a library; so was `spawn(C.D.Counter)` in the
+  interpreter.
+- An entry `let` was computed again by a library's `main`: any function named `main` was taken for the entry's.
+- The interpreter ran a test without the module prefix that its constructors are looked up with.
+- **`setup` in several test files.** A test binary has one setup function, so `forge test` ran the last file's
+  `setup` before every file's tests, and one `setup_all`. Each test now runs its own file's, and each file's
+  `setup_all` runs once (`Lower_tests`).
+- A test's capabilities were charged to the entry module. They are charged to its own.
+
+## Tests
+
+`test/entry_and_module/run.sh`: each program as the entry file, as a library and as a test file, checked,
+interpreted, native and JavaScript. `test/test_cap_fn_bounds.ml`, "a traced invocation".
