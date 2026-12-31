@@ -1,4 +1,9 @@
-`[P2]` `Map`: an invariant over the whole trie (2026-12-31)
+`[P2]` `Map`: what the invariant over the whole trie still has to buy (2026-12-31)
+
+**The invariant itself is done** (`specs/progress/2026-12-31-map-trie-invariant.md`):
+`Map.well_formed`, true of the empty map, kept by `raw_insert` and `raw_remove`, and it gives
+`path_valid` for every key. What follows is the plan as first written; items 1 to 3 are still
+open and now have the invariant to stand on.
 
 After `specs/progress/2026-12-31-map-lookup-laws.md`. The insert laws are proved with
 `path_ok`, which is about the path of one hash. What that cannot give:

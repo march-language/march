@@ -993,6 +993,14 @@ itself under the comparator, the path of the key's hash is well formed (`Map.pat
 and for a second key with the same hash that no stored key is equal to both
 (`Map.unbridged`). Removal is proved for one bucket and one leaf, not yet for a whole trie.
 
+`Map.well_formed(m, cmp)` is the invariant of a whole trie: every leaf and bucket is where the
+hash of its keys puts it, every branch has one child per occupied slot, and no bucket holds
+two keys that are equal under `cmp`. `Map.empty_well_formed` says it of the empty map,
+`Map.insert_keeps_well_formed` and `Map.remove_keeps_well_formed` that the operations keep it,
+and `Map.well_formed_paths` that it gives `Map.path_valid` for every key. Insert needs one
+condition: the new key is equal to at most one stored key of its hash (`Map.one_match`), which
+holds for every key when the comparator's equality is transitive.
+
 ## Which lemma to call: `--refine-infer`
 
 When a call is not verified and the hint says the proof may need more unfolding of a function,

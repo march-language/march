@@ -878,7 +878,8 @@ let impl_mutation_tests =
                   Alcotest.failf "%s is not proved after an edit of a comment:\n%s" lemma out)
               [ "split_get_first"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
                 "insert_keeps_path"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths";
-                "bucket_remove_hit"; "remove_bucket_hit" ]));
+                "bucket_remove_hit"; "remove_bucket_hit"; "wf_path_ok"; "split_wf"; "insert_keeps_wf"; "remove_keeps_wf";
+                "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed"; "well_formed_paths" ]));
     law_mutation "Map: a bucket insert that keeps the old value breaks get after insert in a bucket"
       ~module_file:"map.march" ~lemmas:[ "bucket_insert_hit" ]
       ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
@@ -927,6 +928,65 @@ let impl_mutation_tests =
       ~module_file:"hamt.march" ~rows_file:"map.march" ~lemmas:[ "apart_step" ]
       ~target:"    int_and(int_shr(h, level * 5), 31)"
       ~replacement:"    int_and(int_shr(h, level * 4), 31)";
+    (* 2026-12-31: the invariant of a whole trie
+       (specs/progress/2026-12-31-map-trie-invariant.md).  A planted bug in
+       the code of insert or remove, in a bit helper, or in the invariant
+       itself must break the laws that depend on it. *)
+    law_mutation "Map: a new leaf with another hash breaks insert keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "insert_keeps_wf"; "insert_keeps_well_formed" ]
+      ~target:"    MapEmpty -> MapLeaf(h, key, val)"
+      ~replacement:"    MapEmpty -> MapLeaf(h + 1, key, val)";
+    law_mutation "Map: a bucket insert that keeps the old entry too breaks the bucket's invariant"
+      ~module_file:"map.march" ~lemmas:[ "bucket_insert_ok"; "insert_keeps_wf"; "insert_keeps_well_formed" ]
+      ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Cons((key, val), pairs)";
+    law_mutation "Map: a split that sets one slot for two children breaks the invariant of its branch"
+      ~module_file:"map.march" ~lemmas:[ "split_wf"; "insert_keeps_wf"; "insert_keeps_well_formed" ]
+      ~target:"        let bm = Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2)"
+      ~replacement:"        let bm = Hamt.bitmap_set(Hamt.bitmap_set(0, s2), s2)";
+    law_mutation "Map: a removal that keeps the old bitmap breaks remove keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_wf"; "remove_keeps_wf"; "remove_keeps_well_formed" ]
+      ~target:"            _ -> MapBranch(new_bm, new_children)"
+      ~replacement:"            _ -> MapBranch(bitmap, new_children)";
+    law_mutation "Map: a removal that pulls a lone branch up a level breaks remove keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_wf"; "remove_keeps_wf"; "remove_keeps_well_formed" ]
+      ~target:"              _ -> MapBranch(new_bm, new_children)"
+      ~replacement:"              _ -> sole";
+    law_mutation "Map: a bucket that shrinks to a leaf of another hash breaks remove keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "remove_bucket_wf"; "remove_keeps_wf"; "remove_keeps_well_formed" ]
+      ~target:"          MapLeaf(ch, ok, ov)"
+      ~replacement:"          MapLeaf(ch + 1, ok, ov)";
+    law_mutation "Map: a bucket removal that repeats the entries it passes breaks the bucket's invariant"
+      ~module_file:"map.march" ~lemmas:[ "absent_remove"; "bucket_remove_ok"; "remove_bucket_wf"; "remove_keeps_well_formed" ]
+      ~target:"      else Cons(pair, coll_remove(rest, key, cmp)) end"
+      ~replacement:"      else Cons(pair, Cons(pair, coll_remove(rest, key, cmp))) end";
+    law_mutation "Map: an invariant that forgets the child count no longer gives the path of a hash"
+      ~module_file:"map.march"
+      ~lemmas:[ "wf_shape"; "wf_path_ok"; "well_formed_paths"; "wf_replaced_from"; "wf_widened_from"; "wf_narrowed_from"; "wf_lone" ]
+      ~target:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 4294967296 && List.length(children) == int_popcount(bitmap)"
+      ~replacement:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 4294967296";
+    law_mutation "Map: an invariant the empty trie fails breaks the law of the empty map"
+      ~module_file:"map.march" ~lemmas:[ "wf_empty"; "empty_well_formed" ]
+      ~target:"    MapEmpty -> true  -- nothing to check"
+      ~replacement:"    MapEmpty -> false";
+    law_mutation "Hamt: a rank that skips slot 0 breaks the rank of the last slot, and the lone child of a branch in Map"
+      ~module_file:"hamt.march" ~lemmas:[ "bitmap_rank_step"; "bitmap_rank_all"; "bitmap_rank_top" ]
+      ~target:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))"
+      ~replacement:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 2))";
+    law_mutation "Hamt: a rank that skips slot 0 breaks the first-slot law and the invariant laws in Map"
+      ~module_file:"hamt.march" ~rows_file:"map.march"
+      ~lemmas:[ "low_slot_found"; "wf_lone"; "branch_delete_others"; "wf_single"; "wf_pair" ]
+      ~target:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))"
+      ~replacement:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 2))";
+    law_mutation "Hamt: a set that marks the next slot breaks the 32-slot bound"
+      ~module_file:"hamt.march" ~lemmas:[ "bitmap_set_below"; "bitmap_set_32" ]
+      ~target:"    int_or(bitmap, int_shl(1, idx))"
+      ~replacement:"    int_or(bitmap, int_shl(1, idx + 1))";
+    law_mutation "Hamt: a clear that sets every other slot breaks the laws of a cleared bitmap"
+      ~module_file:"hamt.march"
+      ~lemmas:[ "bitmap_clear_range"; "bitmap_popcount_clear"; "bitmap_rank_clear_higher"; "bitmap_rank_clear_lower" ]
+      ~target:"    int_and(bitmap, int_not(int_shl(1, idx)))"
+      ~replacement:"    int_or(bitmap, int_not(int_shl(1, idx)))";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -1883,7 +1943,9 @@ end
             "len_list_insert_at"; "list_insert_at_hit"; "list_insert_at_before"; "list_insert_at_after";
             "len_list_replace_at"; "list_replace_at_hit"; "list_replace_at_other"; "len_list_delete_at";
             "list_delete_at_before"; "list_delete_at_after"; "branch_insert_keeps_shape"; "branch_insert_then_get";
-            "branch_insert_keeps_others" ];
+            "branch_insert_keeps_others"; "bitmap_rank_step"; "bitmap_rank_all"; "bitmap_rank_top"; "bitmap_set_below";
+            "bitmap_set_32"; "bitmap_clear_range"; "bitmap_rank_clear_higher"; "bitmap_rank_clear_lower";
+            "bitmap_popcount_clear"; "list_insert_at_nil"; "list_insert_at_front"; "list_insert_at_back" ];
         check_file "random.march"
           [ "mask32_range"; "mask32_idempotent"; "mask32_keeps_a_word"; "mask32_drops_high_bits"; "mul32_range";
             "out_word_range"; "join52_range"; "join52_keeps_low"; "join62_range"; "sign_bit_is_a_bit";
@@ -1935,7 +1997,11 @@ end
           [ "get_leaf"; "get_bucket"; "split_get_first"; "split_get_second"; "split_get_other"; "bucket_insert_hit";
             "bucket_insert_other"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
             "insert_keeps_path"; "bucket_remove_hit"; "bucket_remove_other"; "remove_bucket_hit"; "remove_leaf_get";
-            "get_empty"; "empty_paths"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths" ];
+            "get_empty"; "empty_paths"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths";
+            "wf_path_ok"; "wf_replaced_from"; "wf_widened_from"; "wf_narrowed_from"; "bucket_insert_ok";
+            "bucket_remove_ok"; "split_wf"; "insert_keeps_wf"; "low_slot_found"; "wf_lone"; "remove_branch_wf";
+            "remove_keeps_wf"; "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed";
+            "well_formed_paths" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"

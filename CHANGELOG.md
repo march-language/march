@@ -33,6 +33,11 @@ git log is authoritative for exact commits.
   example, that it is equal to itself). Removal is proved for one bucket and one leaf, not yet for a
   whole trie. The laws are about `Map.raw_get` and `Map.raw_insert`, the code `Map.get` and
   `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
+- **`Map` has an invariant over its whole trie, proved from the code.** `Map.well_formed(m, cmp)`:
+  every leaf and bucket is where the hash of its keys puts it, every branch has one child per
+  occupied slot, and no bucket holds two equal keys. `Map.empty_well_formed`,
+  `Map.insert_keeps_well_formed` and `Map.remove_keeps_well_formed` show the map operations keep
+  it, and `Map.well_formed_paths` gives the condition of the lookup laws from it.
 - **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
   the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
   out of the logic by that clause.
