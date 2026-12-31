@@ -350,18 +350,24 @@ let run_lemma_tests ~lib_path_env (files : string list) : (unit, string) result 
          if failed = [] then []
          else [ Printf.sprintf "lemma tests: the check failed in %s" (String.concat ", " failed) ]))
 
+let preprocess proj =
+  let gen_dir = Filename.concat proj.Project.root ".forge/generated" in
+  let src_dir = Filename.concat proj.Project.root "src" in
+  let lib_dir = Filename.concat proj.Project.root "lib" in
+  let _ = Cmd_build.run_preprocessors ~proj ~src_dir ~gen_dir in
+  let _ = Cmd_build.run_preprocessors ~proj ~src_dir:lib_dir ~gen_dir in
+  ()
+
+let test_scope proj = proj.Project.deps @ proj.Project.dev_deps @ proj.Project.test_deps
+
 (** What comes before the tests of a project are compiled: the preprocessors,
     the dependency preflight and the FFI step (which may run cargo).  Gives
     the compiler flags of the [[ffi]] shims, the same ones `forge build` uses:
     without them a test that calls into native code fails to link, or to find
     its symbol in the interpreter. *)
 let prepare_project proj =
-  let gen_dir = Filename.concat proj.Project.root ".forge/generated" in
-  let src_dir = Filename.concat proj.Project.root "src" in
-  let lib_dir = Filename.concat proj.Project.root "lib" in
-  let _ = Cmd_build.run_preprocessors ~proj ~src_dir ~gen_dir in
-  let _ = Cmd_build.run_preprocessors ~proj ~src_dir:lib_dir ~gen_dir in
-  let scope = proj.Project.deps @ proj.Project.dev_deps @ proj.Project.test_deps in
+  preprocess proj;
+  let scope = test_scope proj in
   match Cmd_build.deps_preflight ~scope proj with
   | Error e -> Error e
   | Ok () -> Cmd_build.ffi_flags_full ~scope proj
@@ -467,11 +473,13 @@ let prepare ~files () =
       | Ok (Some dir) -> Sys.file_exists dir && find_test_files dir <> []
       | Ok None | Error _ -> false
   in
-  if not found then Ok ""
+  if not found then Ok (March_program.Checked, "")
   else
     match Project.load_optional () with
-    | Error _ | Ok None -> Ok ""
-    | Ok (Some proj) -> prepare_project proj
+    | Error _ | Ok None -> Ok (March_program.Checked, "")
+    | Ok (Some proj) ->
+      preprocess proj;
+      Cmd_build.before_handover ~scope:(test_scope proj) proj
 
 (** [affected]: `--affected` ([Some explain]), which runs the tests that a
     change can reach.  The choice and the record of the last run are the March
@@ -496,11 +504,11 @@ let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_proper
   | Some _ ->
     match prepare ~files () with
     | Error e -> Error e
-    | Ok ffi_flags ->
+    | Ok (deps, ffi_flags) ->
       let flag on name = if on then [ name ] else [] in
       let value v name = if v = "" then [] else [ name; v ] in
       match
-        March_program.run_result
+        March_program.run_result ~deps
           ([ "test" ] @ flag verbose "--verbose" @ flag coverage "--coverage"
            @ flag skip_properties "--skip-properties" @ flag release "--release"
            @ flag reflection_parity "--reflection-parity"

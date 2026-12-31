@@ -96,7 +96,7 @@ The most useful phase: it completes commands that are now half moved.
 | Round | Moves |
 |---|---|
 | 2a | The package hash, the archive cache, `offline_deps`, `dep_refetch` and `deps_preflight`, used by `forge check` (**done**, `specs/progress/2026-12-30-forge-dependency-check-in-march.md`) |
-| 2b | The other five commands use it when the project has no FFI section |
+| 2b | The other five commands use it when the project has no FFI section (**done**, `specs/progress/2026-12-30-forge-dependency-check-for-five-commands.md`) |
 
 Downloading an archive needs the registry client, so that one case goes back
 to the OCaml code until round 3a.

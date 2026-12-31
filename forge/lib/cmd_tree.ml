@@ -9,9 +9,11 @@
 (* Git/registry deps are installed under [~/.march/cas/deps/<name>] (see
    [Project.dep_root_dir]) — NOT under the project root. [base] is the
    directory of the project that DECLARED [dep], needed to resolve a
-   relative PathDep. *)
-let dep_dir ~base ~name ~dep =
-  match Project.dep_root_dir ~project_root:base (name, dep) with
+   relative PathDep. [coords] is what the forge.lock of the project the
+   command runs in names ([Project.dep_coords]): the cache holds every version
+   any project uses. *)
+let dep_dir ?coords ~base ~name ~dep () =
+  match Project.dep_root_dir ?coords ~project_root:base (name, dep) with
   | Some d -> d
   | None -> Filename.concat base name
 
@@ -19,12 +21,13 @@ let dep_dir ~base ~name ~dep =
    names adjacency table. Returns (root_name, deps_of). *)
 let build_adjacency proj =
   let root = proj.Project.root in
+  let coords = Project.dep_coords ~project_root:root in
   let tbl = Hashtbl.create 32 in
   let rec visit ~base ~name ~dep_opt =
     if not (Hashtbl.mem tbl name) then begin
       let dir = match dep_opt with
         | None     -> root
-        | Some dep -> dep_dir ~base ~name ~dep
+        | Some dep -> dep_dir ~coords ~base ~name ~dep ()
       in
       let deps =
         match Project.load_from_dir dir with

@@ -55,35 +55,31 @@ let has_rules () =
 (** [forge check] through the March program: [Some status], or [None] when
     there is no program.
 
-    The program compares the dependencies with forge.lock itself.  It exits 3
-    when one of them has to be downloaded, which takes the registry client:
-    then the preflight runs here and the program again, told that it is done.
-    A project with rules takes that second way from the start, because the
-    facts the rules read are collected in OCaml and need the project loaded. *)
+    The program compares the dependencies with forge.lock itself, unless the
+    project has rules: the facts those read are collected in OCaml and need
+    the project loaded, so then it is prepared here first. *)
 let through_program () : int option =
-  let prepared () =
+  let refused m = Printf.eprintf "error: %s\n%!" m; Some 1 in
+  let run deps =
+    match March_program.run_checked deps [ "check" ] with
+    | Some (Error m) -> refused m
+    | Some (Ok status) -> Some status
+    | None -> None
+  in
+  if March_program.locate () = None then None
+  else if not (has_rules ()) then
+    run (March_program.Unchecked (fun () -> Result.map ignore (prepare ())))
+  else
     match prepare () with
-    | Error m -> Printf.eprintf "error: %s\n%!" m; Some 1
+    | Error m -> refused m
     | Ok (proj, _, _, _) ->
-      match March_program.run [ "check"; "--deps-checked" ] with
+      match run March_program.Checked with
       | Some 0 ->
         (match project_rules proj with
          | Ok None -> Some 0
          | Ok (Some held) -> Printf.printf "%s\n%!" held; Some 0
-         | Error m -> Printf.eprintf "error: %s\n%!" m; Some 1)
+         | Error m -> refused m)
       | other -> other
-  in
-  if March_program.locate () = None then None
-  else if has_rules () then prepared ()
-  else begin
-    let file = Filename.temp_file "forge_warned" ".txt" in
-    let status = March_program.run [ "check"; "--hand-back"; file ] in
-    let printed = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
-    (try Sys.remove file with Sys_error _ -> ());
-    match status with
-    | Some 3 -> Project.mark_warned printed; prepared ()
-    | other -> other
-  end
 
 let check ?(_quiet = false) () =
   let t0 = Unix.gettimeofday () in
