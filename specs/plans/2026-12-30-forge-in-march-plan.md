@@ -83,7 +83,7 @@ A "round" is one pull request. Sizes are OCaml lines to port, without tests.
 
 | Round | Commands | Notes |
 |---|---|---|
-| 1a | `watch`, `phases`, `doc`, `release tag` | `watch` reruns `build`, `test` or `run`: in this round it starts forge again for each, since their first part is OCaml until phase 2. `phases` is a small local web server. |
+| 1a | `watch`, `phases`, `doc`, `release tag` | **Done** but for `phases` (`specs/progress/2026-12-30-forge-watch-release-tag-and-compiled-runs-in-march.md`). `phases` is a local web server. It must listen on 127.0.0.1 only: `HttpServer.bind_to` does that, `Socket.listen` alone does not. |
 | 1b | `fix`, `query` (**done**, `specs/progress/2026-12-30-forge-fix-and-query-in-march.md`) | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
 
 **Done when** each has a comparison case. For `phases`, compare the HTTP
@@ -117,8 +117,8 @@ message from both.
 | 3b | the version solver | A pure function (**done**, `specs/progress/2026-12-30-forge-version-solver-in-march.md`). |
 | 3c | `deps`, `deps update` | (**done**, `specs/progress/2026-12-30-forge-deps-in-march.md`) |
 | 3d | `add` and the capability gate of `add` and `deps` | (**done**, `specs/progress/2026-12-30-forge-add-in-march.md`) |
-| 3d2 | `toolchain install`, `use`, `list --remote`, `upgrade` | (**done**, `specs/progress/2026-12-30-forge-toolchain-install-and-archives-in-march.md`). Installing one before a build (`Toolchain.ensure_installed`) is still OCaml. `install <project>` (`cmd_install.ml`) is not a command: nothing calls that module. |
-| 3e | the archive commands | (**done**, same note). Running a tool's task and `notebook` are left. |
+| 3d2 | `toolchain install`, `use`, `list --remote`, `upgrade` | (**done**, `specs/progress/2026-12-30-forge-toolchain-install-and-archives-in-march.md`). Installing one before a build came later, with the start of `build`. `install <project>` (`cmd_install.ml`) is not a command: nothing calls that module. |
+| 3e | the archive commands | (**done**, same note). Running a tool's task, `doc` and `notebook` followed (**done**, `specs/progress/2026-12-30-forge-tasks-doc-and-notebook-in-march.md`). |
 | 3f | `login`, `logout` | Hidden password input and the macOS Keychain. |
 | 3g | `publish`, `retire`, `audit --release` | `publish` compares public APIs, see D1. |
 
@@ -142,7 +142,9 @@ program's environment. It goes to the client on stdin today. Test that.
 The FFI build step (native sources and Rust crates) moved out of
 `cmd_build.ml` early (**done**, `specs/progress/2026-12-30-forge-ffi-step-in-march.md`),
 which finished `run`, `test`, `interactive`, `bench` and `query` for projects
-with an FFI section. `build` still starts in OCaml.
+with an FFI section. `build` followed (**done**,
+`specs/progress/2026-12-30-forge-build-starts-in-march.md`): only the search for
+zig and the topology check (5b) come before the March program.
 
 ### Phase 5: capabilities, topology, release bundles (4,265 lines, 5 rounds)
 
@@ -151,7 +153,7 @@ with an FFI section. `build` still starts in OCaml.
 | 5a | `cap query`, `cap coverage`, `cap inspect`, `cap run` |
 | 5b | reading and checking `topology.toml` (1,524 lines, mostly pure) |
 | 5c | `topology check`, `export`, `gen` |
-| 5d | `run --compiled`, and running a topology's processes |
+| 5d | running a topology's processes (`run --compiled` is **done**) |
 | 5e | `release build` |
 
 **Done when** every command a developer runs on their own machine is March.

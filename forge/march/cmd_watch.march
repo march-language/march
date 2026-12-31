@@ -1,0 +1,123 @@
+-- ForgeCmdWatch: `forge watch`: build, test or run again whenever a source
+-- file changes.
+--
+-- A port of forge/lib/cmd_watch.ml and watcher.ml (see
+-- forge/march/README.md).
+mod ForgeCmdWatch do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(suffix)
+    len(s) >= n && string_slice(s, len(s) - n, n) == suffix
+  end
+
+  -- ── What has changed ──────────────────────────────────────────────────
+
+  -- One file as it was: when it was written (in seconds), and its hash if it was written so recently that it could change again within the
+  -- same second.
+  type WtFile = { path : String, time : Int, hash : Option(String) }
+
+  pfn hash_of(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> Crypto.sha256(text)
+      _ -> ""
+    end
+  end
+
+  -- `path` now, and is it another than `before`?  None when it is gone.
+  pfn look(now : Int, before : Option(WtFile), path : String) : Option((WtFile, Bool)) do
+    match File.mtime(path) do
+      Ok(Ok(time)) ->
+        let recent = now - time < 3
+        let known = match before do
+          Some(b) -> b.hash
+          None -> None
+        end
+        let hash = if recent || known != None do Some(hash_of(path)) else None end
+        let same = match before do
+          Some(b) -> b.time == time && (known == None || known == hash)
+          None -> false
+        end
+        Some(({ path: path, time: time, hash: (if recent do hash else None end) }, !same))
+      _ -> None
+    end
+  end
+
+  doc "Every `.march` file under lib/, src/, test/ and config/, and forge.toml."
+  fn watched(root : String) : List(String) do
+    let toml = join(root, "forge.toml")
+    let sources = List.flat_map(["lib", "src", "test", "config"], fn d ->
+      let dir = join(root, d)
+      if exists(dir) do ForgeBuildPaths.files_named(dir, false, fn n -> ends_with(n, ".march")) else Nil end)
+    if exists(toml) do Cons(toml, sources) else sources end
+  end
+
+  pfn before_of(files : List(WtFile)) : Map(String, WtFile) do
+    List.fold_left(files, Map.empty(), fn (m, f) -> Map.insert(m, f.path, f, Map.str_cmp))
+  end
+
+  doc "The files of `root` now, and is there one that changed, came or went since `before`?"
+  fn snapshot(root : String, before : List(WtFile)) : (List(WtFile), Bool) do
+    let now = Authority.must(System.now_ms()) / 1000
+    let old = before_of(before)
+    let looked = List.filter_map(watched(root), fn p -> look(now, Map.get(old, p, Map.str_cmp), p))
+    let files = List.map(looked, fn l -> Tuple.first(l))
+    (files, List.any(looked, fn l -> Tuple.second(l)) || List.length(files) != List.length(before))
+  end
+
+  -- ── The loop ──────────────────────────────────────────────────────────
+
+  -- Ctrl-C while a program ran ended that program: it ends the watch too.
+  pfn interrupted(error : String) : Bool do ends_with(error, " 130") || ends_with(error, " 130)") end
+
+  pfn once(action : String, clear : Bool, act : String -> (String, Result((), String))) : Unit do
+    if clear do Authority.ignore(IO.write("\x1b[2J\x1b[H")) else () end
+    out("[forge watch] running " ++ action ++ " ...")
+    match act(action) do
+      (label, Ok(_)) -> out("  ✓ " ++ label ++ " ok")
+      (label, Err(e)) ->
+        out("  ✗ " ++ label ++ " failed: " ++ e)
+        if interrupted(e) do Authority.ignore(Process.exit(130)) else () end
+    end
+  end
+
+  pfn loop(root : String, action : String, delay : Int, clear : Bool, before : List(WtFile), act : String -> (String, Result((), String))) : Unit do
+    sleep_ms(delay)
+    match snapshot(root, before) do
+      (files, changed) ->
+        if changed do once(action, clear, act) else () end
+        loop(root, action, delay, clear, files, act)
+    end
+  end
+
+  doc """
+  `forge watch ACTION`: do it once, then again after each change, until
+  Ctrl-C.  A failure is reported and the watch goes on.  `act` does the
+  action and gives its name with the outcome.
+  """
+  fn run(root : String, action : String, interval : Int, clear : Bool, act : String -> (String, Result((), String)) needs c) : Unit needs c do
+    let first = Tuple.first(snapshot(root, Nil))
+    out("[forge watch] watching " ++ root ++ "; press Ctrl-C to stop")
+    once(action, clear, act)
+    loop(root, action, (if interval < 50 do 50 else interval end), clear, first, act)
+  end
+end

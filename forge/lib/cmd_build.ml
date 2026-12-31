@@ -1172,9 +1172,6 @@ let ffi_flags_full ?target ?scope ?release (proj : Project.project) : (string, s
       rust_link_flags_result
   with Ffi_dependency_error error -> Error error
 
-(* The program was there when the dependencies were left to it. *)
-let program_gone = "forge-march could not be started, and the dependencies are not checked"
-
 (** Filename extension for a build's output, by target.  Shared by the project
     build and by the single-file [forge run FILE --compiled] path, which names
     a temp output the same way. *)
@@ -1382,7 +1379,7 @@ let finish_compile job =
   let (e, w) = count_diagnostics err in
   ((if moved then rc else 1), e, w)
 
-(** Find files matching a given extension under [dir], recursively. *)
+(** Find files matching a given extension under [dir], recursively, by name. *)
 let find_files_with_ext ext dir =
   let rec walk ancestors acc d =
     if not (Sys.file_exists d) then acc
@@ -1390,15 +1387,17 @@ let find_files_with_ext ext dir =
     match March_fswalk.Fswalk.enter ancestors d with
     | None -> acc
     | Some ancestors ->
+      let names = Sys.readdir d in
+      Array.sort compare names;
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
           if is_dir path then walk ancestors acc path
           else if Filename.check_suffix name ext && Sys.file_exists path
           then path :: acc
           else acc)
-        acc (Sys.readdir d)
+        acc names
   in
-  walk March_fswalk.Fswalk.root [] dir
+  List.rev (walk March_fswalk.Fswalk.root [] dir)
 
 (** Run preprocessors declared in forge.toml.
     For each [preprocessors] entry (extension → command), find matching files
@@ -1505,8 +1504,8 @@ let ensure_js_deps ~root (proj : Project.project) =
         let oc = open_out pkg_path in
         output_string oc json; close_out oc;
         Printf.printf "  [js_deps] wrote package.json\n%!"
-       with Sys_error msg ->
-         Printf.eprintf "  [js_deps] warning: could not write package.json: %s\n%!" msg)
+       with Sys_error _ ->
+         Printf.eprintf "  [js_deps] warning: could not write %s\n%!" pkg_path)
     end;
     match
       Net_gate.command ~what:"run `npm install` for [js_deps]"
@@ -1557,6 +1556,30 @@ let protocol_flags ?(emit = true) ~root (sources : string list) : string =
     ^ (if emit then " --emit-protocols " ^ Filename.quote dir else "")
   end
 
+let build_dir ~release ~target proj =
+  let base = Filename.concat proj.Project.root (Filename.concat ".march" "build") in
+  let base = match target with
+    | Some "linux/amd64" -> Filename.concat base "linux-amd64"
+    | Some "linux/arm64" -> Filename.concat base "linux-arm64"
+    | _ -> base in
+  Filename.concat base (if release then "release" else "debug")
+
+(* What a build compiles or checks: lib/, and what the preprocessors made. *)
+let built_files proj =
+  let gen = Filename.concat proj.Project.root ".forge/generated" in
+  find_march_files (Filename.concat proj.Project.root "lib")
+  @ (if Sys.file_exists gen then find_march_files gen else [])
+
+(* What a build that succeeded made: the output's path, or for a library a
+   line that says what was checked. *)
+let built_line ~release ~target ~output_suffix proj =
+  match proj.Project.project_type with
+  | Project.Lib ->
+    Printf.sprintf "checked %d file(s) in %s" (List.length (built_files proj))
+      (Filename.concat proj.Project.root "lib")
+  | Project.App | Project.Tool ->
+    Filename.concat (build_dir ~release ~target proj) (proj.Project.name ^ output_suffix ^ output_ext target)
+
 (** [topology_pools]: a topology app's build restricted to these pools
     ([march --topology-pools]); [output_suffix] names the artifact
     [<name><suffix>] so the builds of one topology do not overwrite each
@@ -1598,6 +1621,23 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
            | Some ps -> " --topology-pools " ^ Filename.quote (String.concat "," ps)
            | None -> "")
     in
+    (* From here the March program does the work when there is one
+       (forge/march/cmd_build.march). *)
+    let flag on name = if on then [ name ] else [] in
+    let value name v = if v = "" then [] else [ name; v ] in
+    match
+      March_program.run_result ~deps:(March_program.Unchecked { quiet = false })
+        ([ "build" ] @ flag release "--release" @ flag hot_reload "--hot-reload"
+         @ flag dump_phases "--dump-phases" @ flag frozen "--frozen"
+         @ (match target with Some t -> [ "--target"; t ] | None -> [])
+         @ value "--suffix" output_suffix @ value "--flags" topology_flags
+         @ (match protocol_flags_override with Some f -> [ "--protocol-flags"; f ] | None -> [])
+         @ value "--after-flags" extra_flags
+         @ [ "--started"; Printf.sprintf "%.0f" (t0 *. 1000.) ])
+    with
+    | Some (Error e) -> Error e
+    | Some (Ok ()) -> Ok (built_line ~release ~target ~output_suffix proj)
+    | None ->
     (* --frozen: a lockfile out of date with forge.toml is an error, not a
        silent re-resolve (CI reproducibility). *)
     let lock = Filename.concat proj.Project.root "forge.lock" in
@@ -1635,13 +1675,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
              ~resolved:(Toolchain.resolve_version ()) with
      | Some w -> Printf.eprintf "%s\n%!" w
      | None   -> ());
-    let mode = if release then "release" else "debug" in
-    let build_dir =
-      let base = Filename.concat proj.Project.root
-        (Filename.concat ".march" "build") in
-      let base = if target_subdir = "" then base else Filename.concat base target_subdir in
-      Filename.concat base mode
-    in
+    let build_dir = build_dir ~release ~target proj in
     Project.mkdir_p build_dir;
     let lib_dir = Filename.concat proj.Project.root "lib" in
     let src_dir = Filename.concat proj.Project.root "src" in
@@ -1649,58 +1683,25 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
     let gen_dir = Filename.concat proj.Project.root ".forge/generated" in
     let _pp_count = run_preprocessors ~proj ~src_dir ~gen_dir in
     let _pp_count2 = run_preprocessors ~proj ~src_dir:lib_dir ~gen_dir in
-    let gen_files =
-      if Sys.file_exists gen_dir then find_march_files gen_dir else []
-    in
-    let files = find_march_files lib_dir @ gen_files in
+    let files = built_files proj in
     let has_entry = proj.Project.project_type <> Project.Lib
                     && Result.is_ok (Project.entry ~js:(match target with Some ("js" | "javascript") -> true | _ -> false) proj) in
     if files = [] && not has_entry then
       Error (Printf.sprintf "no .march files found in %s" lib_dir)
     else begin
-      let js = match target with Some ("js" | "javascript") -> true | _ -> false in
-      let entry_found = proj.Project.project_type = Project.Lib || has_entry in
-      let scope = build_scope ~release proj in
-      (* The March program checks the dependencies and works out the FFI flags,
-         unless something between here and its start needs them: the npm
-         packages, or an error about the entry, which comes after the check's. *)
-      let by_program = March_program.locate () <> None && not js && entry_found in
-      let deps =
-        if by_program then March_program.Unchecked { quiet = false }
-        else March_program.Checked in
-      match (if by_program then Ok () else deps_preflight ~scope proj) with
+      match deps_preflight ~scope:(build_scope ~release proj) proj with
       | Error e -> Error e
       | Ok () ->
       (* Reads the dependencies, so not before they are checked. *)
-      let lazy_env = lazy (lib_path_env ~release proj) in
-      if not by_program then ignore (Lazy.force lazy_env);
+      let lib_path_env = lib_path_env ~release proj in
       let do_islands () =
-        let lib_path_env = Lazy.force lazy_env in
         let islands_dir = Filename.concat proj.Project.root "islands" in
         let (built, total) = build_islands ~lib_path_env ~islands_dir ~release lib_dir in
         if total > 0 then
           Printf.printf "Islands: %d/%d compiled to %s\n%!" built total islands_dir
       in
-      (* From here the March program does the work when there is one
-         (forge/march/cmd_build.march), with the flags worked out here. *)
-      let handed ~flags =
-        March_program.run_result ~deps
-          ([ "build" ] @ (if release then [ "--release" ] else [])
-           @ (if hot_reload then [ "--hot-reload" ] else [])
-           @ (if dump_phases then [ "--dump-phases" ] else [])
-           @ (match target with Some t -> [ "--target"; t ] | None -> [])
-           @ (if output_suffix = "" then [] else [ "--suffix"; output_suffix ])
-           @ (if flags = "" then [] else [ "--flags"; flags ])
-           @ [ "--started"; Printf.sprintf "%.0f" (t0 *. 1000.) ])
-      in
       match proj.Project.project_type with
       | Project.Lib ->
-        (match handed ~flags:"" with
-        | Some (Error e) -> Error e
-        | Some (Ok ()) -> Ok (Printf.sprintf "checked %d file(s) in %s" (List.length files) lib_dir)
-        | None when by_program -> Error program_gone
-        | None ->
-        let lib_path_env = Lazy.force lazy_env in
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
         let (failed, errors, warnings) = check_all ~library:true ~lib_path_env ~cache_dir files in
         print_build_summary ~t0 ~errors ~warnings;
@@ -1708,8 +1709,8 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
           Error "typecheck failed"
         else begin
           do_islands ();
-          Ok (Printf.sprintf "checked %d file(s) in %s" (List.length files) lib_dir)
-        end)
+          Ok (built_line ~release ~target ~output_suffix proj)
+        end
       | Project.App | Project.Tool ->
         match Project.entry ~js:(match target with Some ("js" | "javascript") -> true | _ -> false) proj with
         | Error e -> Error e
@@ -1726,22 +1727,21 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
           ) files
         in
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
-        let check () = check_all ~lib_path_env:(Lazy.force lazy_env) ~cache_dir orphan_files in
+        let check () = check_all ~lib_path_env ~cache_dir orphan_files in
         let check_failed (orphan_failed, te, tw) =
           if orphan_failed > 0 then begin
             print_build_summary ~t0 ~errors:te ~warnings:tw;
             true
           end else false
         in
-        let output =
-          Filename.concat build_dir (proj.Project.name ^ output_suffix ^ output_ext target) in
+        let output = built_line ~release ~target ~output_suffix proj in
         (* The steps that must succeed before the compile can start.  When one
            fails, the check still runs first, as it always did, so a broken
            orphan is still reported ahead of an FFI or npm error. *)
         let compile_setup =
           (* FFI shim flags: [[ffi]] C sources/links plus, if declared, a built
              [[ffi.rust]] staticlib archive (shared with [forge test]). *)
-          match if by_program then Ok "" else ffi_flags_full ?target ~release proj with
+          match ffi_flags_full ?target ~release proj with
           | Error msg -> Error msg
           | Ok ffi_flags ->
           (* Install npm packages declared in [js_deps] before JS compilation. *)
@@ -1767,11 +1767,6 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
             | Some f -> f
             | None -> protocol_flags ~root:proj.Project.root (entry_path :: files)
           in
-          match handed ~flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags) with
-          | Some (Error e) -> Error e
-          | Some (Ok ()) -> Ok output
-          | None when by_program -> Error program_gone
-          | None ->
           (* The orphan check and the compile run at the same time
              (specs/progress/2026-12-02-forge-build-typechecks-twice.md): the
              compile starts in the background, writing into a private staging
@@ -1780,7 +1775,7 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
              check's diagnostics, then the compile's.  A failed check stops
              the compile and leaves the previous build output untouched. *)
           let job =
-            start_compile ~lib_path_env:(Lazy.force lazy_env)
+            start_compile ~lib_path_env
               ~ffi_flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags)
               ~output ~release ~dump_phases ?target ?hcr ~pin_main:proj.Project.pin_main
               entry_path in

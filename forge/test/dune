@@ -613,10 +613,10 @@
 
 (rule
  (alias runtest)
- (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
-   (setenv FORGE_TEST_BIN %{bin:forge}
+   (setenv FORGE_TEST_BIN %{exe:../bin/main.exe}
     (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
      (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
       (run %{exe:test_task_program.exe})))))))

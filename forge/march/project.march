@@ -182,8 +182,8 @@ mod ForgeProject do
       end)
   end
 
-  -- The inline form first, then the [prefix.NAME] sections.
-  pfn deps_in(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpDep)) do
+  doc "The dependencies of a parsed forge.toml: the inline form first, then the [prefix.NAME] sections."
+  fn deps_in(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpDep)) do
     List.append(inline_deps(ForgeToml.section(toml, prefix)), section_deps(prefix, toml))
   end
 

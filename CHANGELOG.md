@@ -386,6 +386,10 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **`forge watch test` reruns when a test file changes.** It watched every source file except the tests.
+- **`forge run --compiled` in a library says that there is no program to run.** It tried to run the text
+  `checked 1 file(s) in ...` as a command.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
@@ -1051,6 +1055,11 @@ git log is authoritative for exact commits.
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
   patch it with `forge deploy hot`, build it with `forge build --hot-reload`.
+- **`forge build` starts in March.** The lockfile and toolchain checks, the preprocessors and the npm packages of a
+  JavaScript build run in `forge-march` now, and preprocessors run in the order of the file names on every machine.
+  Tools' tasks (`forge TOOL.TASK`), `forge doc` and `forge notebook` run there too.
+- **`forge watch`, `forge release tag` and `forge run --compiled` run in March**, except for an app with a
+  topology.toml. Ctrl-C ends `forge watch` also while a test or a program runs.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
   dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
   project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.
