@@ -360,7 +360,8 @@ let rec arm_whole_vars (params : StringSet.t) (smaller : StringSet.t)
 (** Verify that every call to any name in [recursive_names] within [body]
     is either in tail position OR is structurally recursive (guaranteed to
     terminate because every argument is provably smaller than a parameter).
-    Emits [Error] diagnostics only for truly unbounded non-tail recursion.
+    Emits [Error] diagnostics only for truly unbounded non-tail recursion, and
+    a warning instead unless [refuse].
     [fn_name] is the enclosing function (for readable error messages).
     [fn_params] is the set of parameter variable names for [fn_name].
 
@@ -369,6 +370,7 @@ let rec arm_whole_vars (params : StringSet.t) (smaller : StringSet.t)
     for its extent, so a call to a shadowing local is not misattributed to the
     same-named recursive function. *)
 let rec check_tail_position
+    ?(refuse = true)
     ?(display = fun (n : string) -> n)
     ?(init_smaller = StringSet.empty)
     (errors : Err.ctx)
@@ -425,7 +427,7 @@ let rec check_tail_position
                If the depth is bounded and you accept the stack use, annotate \
                the function with `@[no_warn_recursion]`."
           in
-          Err.error ~code:Err.Code.non_tail_recursion errors ~span:sp
+          (if refuse then Err.error else Err.warning) ~code:Err.Code.non_tail_recursion errors ~span:sp
             (Printf.sprintf
                "Function `%s`: recursive call to `%s` is not in tail position \
                 (%s).\n%s"
@@ -679,6 +681,14 @@ let rec check_tail_position
     at this level can mean nothing else but a local, which [check_tail_position]
     tracks.
 
+    ── What a library gets ───────────────────────────────────────────────────
+
+    Unbounded recursion that is not in tail position is an error in the entry
+    file.  In the top-level functions of a library ([library] and not
+    [nested]) it is a warning: it was never reported there, so libraries that
+    are in use have such functions, and an error would stop every program that
+    depends on one.
+
     At the TOP level ([mod_path = ""]) the second candidate is [file_mod ^ "."],
     which additionally catches a hand-written SELF-QUALIFIED call in a non-entry
     module ([Helper.boom] inside [mod Helper]) — [strip_entry_self_qual]
@@ -687,7 +697,7 @@ let rec check_tail_position
     Recognising it cannot misfire: inside [mod Helper], [Helper.boom] is
     unambiguously this module's [boom]. *)
 let rec enforce_tail_calls_in_decls
-    ?(mod_path = "") ~(file_mod : string)
+    ?(mod_path = "") ?(entry_file = "") ?(library = false) ?(nested = false) ~(file_mod : string)
     (errors : Err.ctx) (decls : Ast.decl list) : unit =
   (* Names declared in an [extern] block at this level.  An extern has no
      body, so it can never recurse; a bare call to one must not be resolved
@@ -805,7 +815,7 @@ let rec enforce_tail_calls_in_decls
            in
            let display n =
              match Hashtbl.find_opt to_bare n with Some b -> b | None -> n in
-           check_tail_position ~display ~init_smaller errors rec_set
+           check_tail_position ~refuse:(not library || nested) ~display ~init_smaller errors rec_set
              def.fn_name.txt fn_params clause.Ast.fc_body
          end
        | _ -> ())
@@ -817,7 +827,8 @@ let rec enforce_tail_calls_in_decls
           handler.ah_body
       ) (Ast.actor_body_handlers actor)
     | Ast.DMod (name, _, inner_decls, _) ->
-      enforce_tail_calls_in_decls
+      enforce_tail_calls_in_decls ~entry_file
+        ~library:(library || name.span.Ast.file <> entry_file) ~nested:library
         ~mod_path:(mod_path ^ name.txt ^ ".") ~file_mod errors inner_decls
     | _ -> ()
   ) decls

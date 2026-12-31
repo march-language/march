@@ -16437,7 +16437,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
   Tc_prof.stamp "ceiling-ghost-misc";
   (* Pass 3: tail-call enforcement *)
   check_nonregular_types errors m.Ast.mod_decls;
-  enforce_tail_calls_in_decls ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
+  enforce_tail_calls_in_decls ~entry_file:m.Ast.mod_name.span.Ast.file ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
   last_nonexhaustive_match_spans := !(final_env.nonexhaustive_match_spans);
   Tc_prof.stamp "tailcalls";
   !capture_escape_hook ~raise_on_failure:true final_env errors m.Ast.mod_decls;
@@ -17095,7 +17095,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
   last_with_env_final := { final_env with record_names_snapshot = record_names_dump () };
   (* Pass 3: tail-call enforcement *)
   check_nonregular_types errors m.Ast.mod_decls;
-  enforce_tail_calls_in_decls ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
+  enforce_tail_calls_in_decls ~entry_file:m.Ast.mod_name.span.Ast.file ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
   (* The retired capability forms (ocap phase 7b) are refused at the REPL, in
      `--shell` and in the editor's incremental check as by [check_module_core]. *)
   Typecheck_retire.check_module ~iter_expr errors m.Ast.mod_decls;

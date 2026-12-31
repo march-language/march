@@ -558,6 +558,7 @@ git log is authoritative for exact commits.
   - A compiled library's module-level `let` was computed again each time it was read, so `let c = spawn(Counter)` was
     another actor at each use. It is computed once per call of the function that reads it, as in the entry file. A
     `let` whose type is not fully known (`let e = Err("x")`) no longer stops the build with "undefined value".
+  - Interpreted, a library's `let` can read a module that is loaded later; it was an unbound variable.
   - A nested module's `Show`, `Eq` and other impls are found from the library's outer module, and so is a constructor
     two modules down (`C.D.Leaf`).
   - Types that share a short name: `Some(1) == Some(1)` was false in the interpreter beside a module's own `type
@@ -1177,9 +1178,9 @@ git log is authoritative for exact commits.
   forgepm application (4 cores) the refinement stage of a compile after an edit drops from
   9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
   Diagnostics are unchanged.
-- **Unbounded recursion that is not in tail position is an error in a library too** (`non_tail_recursion`), and the
-  warning for bounded recursion is shown there. Both were only reported in the file you build. Use an accumulator, or
-  `@[no_warn_recursion]` on a function whose depth is bounded.
+- **Recursion that is not in tail position is reported in a library's functions too** (`non_tail_recursion`). They got
+  no report at all. In a library it is always a warning, also for unbounded recursion, which is an error in the file
+  you build. Use an accumulator, or `@[no_warn_recursion]` on a function whose depth is bounded.
 - **Refinement checking does less repeated work on large programs.** The second pass of a
   two-pass check (see the next entry) no longer evaluates the program again to reduce
   `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole

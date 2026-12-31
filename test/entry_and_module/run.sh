@@ -73,7 +73,8 @@ fi
 program() { grep -Fxf first.txt "$1"; }
 (cd test; native --test -o x "${name}_test.march"; ./x) > out.txt 2>&1; echo "  test file, native: exit=$?"
 program out.txt > got.txt; same "test file, native" first.txt got.txt
-(cd test; "$EXE" test --verbose "${name}_test.march") > out.txt 2>&1; echo "  test file, interpreted: exit=$?"
+# The filter leaves out the standard library's doctests, which take longer than the rest.
+(cd test; "$EXE" test --verbose --filter=main "${name}_test.march") > out.txt 2>&1; echo "  test file, interpreted: exit=$?"
 program out.txt > got.txt; same "test file, interpreted" first.txt got.txt
 EOF
 i=0
@@ -84,6 +85,6 @@ cat ./[0-9]*.out
 # Two test files, each with names, lets and a `needs` line of its own.
 cd tests || exit 1
 summary() { "$@" > out.txt 2>&1; code=$?; echo "exit=$code"; grep -E '^\.?setup|^ *(PASS|FAIL|✓|✗)|Finished|passed|failed|\[[a-z_]*\]$|^error' out.txt | sed 's/\x1b\[[0-9;]*m//g; s/^/  /'; }
-echo "march test, both files: $(summary "$EXE" test --verbose first_test.march second_test.march)"
+echo "march test, both files: $(export MARCH_LIB_PATH=.; summary "$EXE" test --verbose first_test.march second_test.march)"
 echo "march --compile --test, both: $(export MARCH_LIB_PATH=.; summary "$EXE" --compile --test -o t first_test.march && summary ./t --verbose)"
 echo "march --compile --test, one: $(mkdir -p alone && cp second_test.march alone && cd alone && summary "$EXE" --compile --test -o t second_test.march && summary ./t --verbose)"

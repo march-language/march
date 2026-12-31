@@ -5446,7 +5446,7 @@ let eval_module_env ?launch (m : module_) : env =
      module) never sees a later run's top-level bindings, while a later run
      sees everything before it. *)
   scope_tails := [];
-  let runs = top_level_file_runs m.mod_decls in
+  let runs = List.map Module_order.sort (top_level_file_runs m.mod_decls) in
   (* The entry module's fns under their qualified names ([Entry.f]), for the
      modules of other files, which are evaluated before it, and for the
      references its own file keeps qualified ([Desugar.strip_entry_self_qual]).

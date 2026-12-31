@@ -32,7 +32,9 @@ the empty main module (`lib/driver/test_program.ml`) only when it had to. Now it
   invoked was made in the bounded function's reach, where it is charged already. A value from a parameter's
   contents, a store, a message, or the result of another function value is refused as before.
 - **No `non_tail_recursion` in a library.** A library file's own functions call each other by bare names, and the
-  check looked for `Lib.f`. The error for unbounded recursion was missing too, not only the warning.
+  check looked for `Lib.f`. The error for unbounded recursion was missing too, not only the warning. In a library
+  that one is a warning as well: `forge/march` alone has nine such functions, all with a bounded depth, and an error
+  would stop every program that depends on a library like it. This difference is left on purpose.
 - **The `ambiguous_constructor` hint.** An entry type named like a library type shadows it, a module's did not
   (`all_ctors_named`).
 
@@ -51,6 +53,8 @@ Computing it once per program is still open: [todo](../todos/2026-12-26-compound
 
 - A constructor two modules down (`C.D.Dp`) was unknown inside a library; so was `spawn(C.D.Counter)` in the
   interpreter.
+- The interpreter evaluated modules in the order they were found, so a library's `let x = Zz.start * 2` stopped the
+  run with an unbound variable. A module now comes after those that its `let`s need (`lib/eval/module_order.ml`).
 - An entry `let` was computed again by a library's `main`: any function named `main` was taken for the entry's.
 - The interpreter ran a test without the module prefix that its constructors are looked up with.
 - **`setup` in several test files.** A test binary has one setup function, so `forge test` ran the last file's

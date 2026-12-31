@@ -9,6 +9,8 @@ mod FirstTest do
 
   -- One value for the whole of a test, however often it is named.
   let stamp = System.monotonic_ns()
+  -- `ZzValues` is found after this file.
+  let base = ZzValues.start * 2
   let twice = [stamp, stamp]
   let decoded = from_json(to_json(High(2)))
   let failed = Err("no")
@@ -26,6 +28,9 @@ mod FirstTest do
     test "a let is one value" do
       assert stamp == stamp
       assert twice == [stamp, stamp]
+    end
+    test "a let that reads another module's" do
+      assert base == 200
     end
     test "a decoded variant" do
       match decoded do
