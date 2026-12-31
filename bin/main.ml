@@ -6349,21 +6349,22 @@ let compile filename =
                          tir_for_js.March_tir.Tir.tm_fns) with
               | Some entry -> March_tir.Dce.prune_unreachable ~roots:[ entry ] tir_for_js
               | None -> tir_for_js in
-          (* Collect source lines from user AST for source map generation.
-             user_ast = desugared before stdlib injection, so only user functions. *)
+          (* Collect source lines for source maps and error locations, from the
+             AST before stdlib injection: only the user's functions, the
+             entry's and its modules'. *)
           let rec collect_fn_lines prefix = function
             | [] -> []
             | March_ast.Ast.DFn (def, _) :: rest ->
               let name = prefix ^ def.fn_name.txt in
-              let line = def.fn_name.span.start_line in
-              (name, line) :: collect_fn_lines prefix rest
+              let sp = def.fn_name.span in
+              (name, (sp.file, sp.start_line)) :: collect_fn_lines prefix rest
             | March_ast.Ast.DMod (nm, _, sub, _) :: rest ->
               collect_fn_lines (prefix ^ nm.txt ^ ".") sub
               @ collect_fn_lines prefix rest
             | _ :: rest -> collect_fn_lines prefix rest
           in
           let fn_lines =
-            collect_fn_lines "" user_ast.March_ast.Ast.mod_decls
+            collect_fn_lines "" user_only_desugared.March_ast.Ast.mod_decls
           in
           let (js, map_opt) =
             (try March_tir.Js_emit.emit_module ~source_file:filename ~fn_lines ~int_check:!js_int_check tir_for_js

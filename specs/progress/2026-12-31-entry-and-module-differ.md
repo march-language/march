@@ -55,6 +55,7 @@ Computing it once per program is still open: [todo](../todos/2026-12-26-compound
   interpreter.
 - The interpreter evaluated modules in the order they were found, so a library's `let x = Zz.start * 2` stopped the
   run with an unbound variable. A module now comes after those that its `let`s need (`lib/eval/module_order.ml`).
+- `--target js`: an error location for a function in a module had no file and line (`Js_emit`'s `fn_lines`).
 - An entry `let` was computed again by a library's `main`: any function named `main` was taken for the entry's.
 - The interpreter ran a test without the module prefix that its constructors are looked up with.
 - **`setup` in several test files.** A test binary has one setup function, so `forge test` ran the last file's
