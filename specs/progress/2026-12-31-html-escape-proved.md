@@ -155,6 +155,41 @@ A string with nothing to escape is now returned as it is, without the five passe
 with something to escape pays for the check: two byte reads per input byte, each a call into
 the runtime. `~H` templates are not affected.
 
+## Cost to the checker, and the change that keeps it small
+
+These are the first stdlib functions that are both reflected and proved terminating by a
+written `@[decreases]` metric, and the stdlib is checked with every program. Their eight
+metric certificates are decided before the encoder (`early_metric_certs`), which costs every
+`march --check` about 0.3 s of 10 s here.
+
+That alone made one kind of program slower by a whole pass: a program with a lemma over a
+recursive function that has no written metric (an index loop). The metric search found its
+metric, and a search that succeeds in a pass with early certificates used to drop them and
+start the module again (`Early_certs_abandoned`), so that the search cannot depend on the
+route. `refine_check.ml` now restarts only when the search can reach an early-certified
+function: when one of them is in the set a predicate or a proof of the program reaches (the
+`needed` set the search already uses to pick its targets). Otherwise the scratch walk has the
+same equations on both routes. Measured with the same compiler and only `html.march` swapped,
+`--check` of such a program: 11.8 s before this PR, 13.6 s with the functions and the old
+rule, 12.3 s with the new rule. A program that reasons about an `Html` function restarts, as
+before.
+
+`reflect-report` cases 24 and 26 run with `MARCH_REFINE_EARLY_CERTS=0`, where every written
+metric is a late certificate: they now count the program's own re-checks, not the stdlib's
+eight. Case 24 still requires no re-check at all for a trivial program on the default route.
+Case 25 is new: the search keeps early certificates it cannot reach, drops those it can, and
+the lemma proves on both.
+
+`refine-early-certs` case 7 pinned the old rule (a successful search always costs one pass
+more than the late route). It now checks both halves on one fixture: as many passes as the late
+route when nothing reaches the early-certified function, one more when the lemma names it, and
+in both the same diagnostics, certificates and unfolded functions as the late route.
+
+Not covered by the argument: a refinement written on a type alias or a constructor field
+belongs to no function in the reach graph. If a stdlib one named an early-certified function
+and the searched cycle used that type, the two routes could search with different equations.
+Both answers would be sound; they might differ. No such type exists today.
+
 ## Run-time changes
 
 - `Html.escape` returns the same string as before for every input (the checker accepts exactly

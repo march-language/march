@@ -14542,28 +14542,35 @@ let early_certs_suite =
              \    ()\n\
              \  end\n\
               end\n"))
-  ; gated "a metric search that succeeds restarts on the late route" (fun () ->
-        (* [up] has no written metric and a lemma needs it: the search proves
-           `hi - lo`.  The early pass is thrown away, then the late route runs
-           its own passes. *)
-        let l, e, n, _ =
-          both
-            "mod M do\n\
-            \  @[decreases(n)]\n\
-            \  fn cnt(n : {Int | _ >= 0}) : Int do\n\
-            \    if n == 0 do 0 else cnt(n - 1) + 1 end\n\
-            \  end\n\
-            \  fn down(n : Int) : Int do\n\
-            \    if n <= 0 do 0 else down(n - 1) end\n\
-            \  end\n\
-            \  @[lemma]\n\
-            \  fn down_zero(n : {Int | _ <= 0}) : {Unit | down(n) == 0} do\n\
-            \    ()\n\
-            \  end\n\
-             end\n"
+  ; gated "a metric search that succeeds restarts when it can reach an early certificate" (fun () ->
+        (* [down] has no written metric and a lemma needs it: the search
+           proves `n`.  [fixture extra] is the program; [extra] goes in the
+           lemma's theorem. *)
+        let fixture extra =
+          "mod M do\n\
+          \  @[decreases(n)]\n\
+          \  fn cnt(n : {Int | _ >= 0}) : Int do\n\
+          \    if n == 0 do 0 else cnt(n - 1) + 1 end\n\
+          \  end\n\
+          \  fn down(n : Int) : Int do\n\
+          \    if n <= 0 do 0 else down(n - 1) end\n\
+          \  end\n\
+          \  @[lemma]\n\
+          \  fn down_zero(n : {Int | _ <= 0}) : {Unit | down(n) == 0" ^ extra ^ "} do\n\
+          \    ()\n\
+          \  end\n\
+           end\n"
         in
+        (* Nothing the program reasons about reaches [cnt]: the search has
+           the same equations on both routes, and the early pass is kept. *)
+        let l, e, n, _ = both (fixture "") in
         Alcotest.(check int) "[cnt] was certified early" 1 n;
-        Alcotest.(check int) "one pass more than the late route" (l + 1) e)
+        Alcotest.(check int) "apart: as many passes as the late route" l e;
+        (* The lemma names [cnt]: the early pass is thrown away, then the
+           late route runs its own passes. *)
+        let l, e, n, _ = both (fixture " && cnt(0) == 0") in
+        Alcotest.(check int) "[cnt] was certified early" 1 n;
+        Alcotest.(check int) "reached: one pass more than the late route" (l + 1) e)
   ]
 
 let pass_memo_suite =
