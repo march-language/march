@@ -1454,4 +1454,288 @@ mod Html do
     if path do path_accepts(s, o) else pct_escapes_at(s, 0, o, 0) end
   end
 
+  -- ── URL contexts: the scheme allowlist ──────────────────────────────────
+  --
+  -- A hole that is a whole URL (`href="${url}"`; MARCH_ESC_URL_WHOLE in
+  -- runtime/march_ctx_escape.h) is replaced with `about:invalid#zSoyz` unless
+  -- its scheme is on a short list, and is otherwise escaped as an attribute
+  -- value. `scheme_ok` is that test as a specification. The law below is about
+  -- a second, independent function, `browser_scheme`: what a browser would
+  -- take the scheme to be.
+
+  pfn ascii_lower(c : Int) : Int do if c >= 65 && c <= 90 do c + 32 else c end end
+  pfn ascii_alpha(c : Int) : Bool do (c >= 97 && c <= 122) || (c >= 65 && c <= 90) end
+  -- A byte a URL scheme may hold: a letter, a digit, `+`, `-` or `.`.
+  pfn scheme_byte(c : Int) : Bool do
+    ascii_alpha(c) || (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46
+  end
+
+  -- The allowed schemes as a trie. 0 is the empty prefix, 99 a prefix of none.
+  --   1 h  2 ht  3 htt  4 http  5 https     6 m  7 ma  8 mai  9 mail  10 mailt  11 mailto
+  --  12 t 13 te 14 tel                     15 f 16 ft 17 ftp
+  pfn trie_step(t : Int, c : Int) : Int do
+    if t == 0 do (if c == 104 do 1 else if c == 109 do 6 else if c == 116 do 12 else if c == 102 do 15 else 99 end end end end)
+    else if t == 1 do (if c == 116 do 2 else 99 end)
+    else if t == 2 do (if c == 116 do 3 else 99 end)
+    else if t == 3 do (if c == 112 do 4 else 99 end)
+    else if t == 4 do (if c == 115 do 5 else 99 end)
+    else if t == 6 do (if c == 97 do 7 else 99 end)
+    else if t == 7 do (if c == 105 do 8 else 99 end)
+    else if t == 8 do (if c == 108 do 9 else 99 end)
+    else if t == 9 do (if c == 116 do 10 else 99 end)
+    else if t == 10 do (if c == 111 do 11 else 99 end)
+    else if t == 12 do (if c == 101 do 13 else 99 end)
+    else if t == 13 do (if c == 108 do 14 else 99 end)
+    else if t == 15 do (if c == 116 do 16 else 99 end)
+    else if t == 16 do (if c == 112 do 17 else 99 end)
+    else 99 end end end end end end end end end end end end end end
+  end
+
+  pfn trie_allowed(t : Int) : Bool do t == 4 || t == 5 || t == 11 || t == 14 || t == 17 end
+
+  -- The escaper's test on a list of bytes: `t` is the trie state of the scheme
+  -- bytes read so far and `n` how many there are.
+  ghost pfn scheme_ok(xs : List(Int), t : Int, n : Int) : Bool do
+    match xs do
+    Nil -> true
+    Cons(c, r) ->
+      if c <= 32 || c == 127 do scheme_ok(r, t, n)
+      else if c == 58 do (if n == 0 do false else trie_allowed(t) end)
+      else if c == 47 || c == 63 || c == 35 do true
+      else if !scheme_byte(c) do true
+      else if n >= 15 do false
+      else scheme_ok(r, trie_step(t, ascii_lower(c)), n + 1) end end end end end
+    end
+  end
+
+  -- What a browser reads as the scheme (the URL standard's "scheme start" and
+  -- "scheme" states, after its two clean-up steps). It drops leading spaces
+  -- and control bytes, and tabs and newlines anywhere. Then a scheme is a
+  -- letter, then letters, digits, `+`, `-` and `.`, up to a `:`; anything else
+  -- first means the value has no scheme and is a relative reference.
+  -- `browser_scheme` gives the scheme lower-cased with its LAST byte first, or
+  -- Nil for none. `browser_rest` reads on after the first letter, with the
+  -- bytes read so far in `acc`.
+  ghost pfn browser_rest(xs : List(Int), acc : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(c, r) ->
+      if c == 9 || c == 10 || c == 13 do browser_rest(r, acc)
+      else if c == 58 do acc
+      else if scheme_byte(c) do browser_rest(r, Cons(ascii_lower(c), acc))
+      else Nil end end end
+    end
+  end
+
+  ghost pfn browser_scheme(xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(c, r) ->
+      if c <= 32 do browser_scheme(r)
+      else if ascii_alpha(c) do browser_rest(r, Cons(ascii_lower(c), Nil))
+      else Nil end end
+    end
+  end
+
+  -- In the three lemmas below, the long condition on `t` and `acc` says that
+  -- the trie state names the bytes read so far (last byte first): state 4 is
+  -- `http`, and so on. A list cannot be compared inside a function the
+  -- checker reads, so the condition is written out where it is used.
+
+  @[lemma]
+  pfn trie_step_holds(t : Int, c : Int, acc : List(Int))
+    : {Unit | !((t == 0 && acc == Nil)
+                || (t == 1 && acc == Cons(104, Nil))
+                || (t == 2 && acc == Cons(116, Cons(104, Nil)))
+                || (t == 3 && acc == Cons(116, Cons(116, Cons(104, Nil))))
+                || (t == 4 && acc == Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+                || (t == 5 && acc == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil))))))
+                || (t == 6 && acc == Cons(109, Nil))
+                || (t == 7 && acc == Cons(97, Cons(109, Nil)))
+                || (t == 8 && acc == Cons(105, Cons(97, Cons(109, Nil))))
+                || (t == 9 && acc == Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))
+                || (t == 10 && acc == Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+                || (t == 11 && acc == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))))
+                || (t == 12 && acc == Cons(116, Nil))
+                || (t == 13 && acc == Cons(101, Cons(116, Nil)))
+                || (t == 14 && acc == Cons(108, Cons(101, Cons(116, Nil))))
+                || (t == 15 && acc == Cons(102, Nil))
+                || (t == 16 && acc == Cons(116, Cons(102, Nil)))
+                || (t == 17 && acc == Cons(112, Cons(116, Cons(102, Nil))))
+                || t == 99)
+              || ((trie_step(t, c) == 0 && Cons(c, acc) == Nil)
+                  || (trie_step(t, c) == 1 && Cons(c, acc) == Cons(104, Nil))
+                  || (trie_step(t, c) == 2 && Cons(c, acc) == Cons(116, Cons(104, Nil)))
+                  || (trie_step(t, c) == 3 && Cons(c, acc) == Cons(116, Cons(116, Cons(104, Nil))))
+                  || (trie_step(t, c) == 4 && Cons(c, acc) == Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+                  || (trie_step(t, c) == 5 && Cons(c, acc) == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil))))))
+                  || (trie_step(t, c) == 6 && Cons(c, acc) == Cons(109, Nil))
+                  || (trie_step(t, c) == 7 && Cons(c, acc) == Cons(97, Cons(109, Nil)))
+                  || (trie_step(t, c) == 8 && Cons(c, acc) == Cons(105, Cons(97, Cons(109, Nil))))
+                  || (trie_step(t, c) == 9 && Cons(c, acc) == Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))
+                  || (trie_step(t, c) == 10 && Cons(c, acc) == Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+                  || (trie_step(t, c) == 11 && Cons(c, acc) == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))))
+                  || (trie_step(t, c) == 12 && Cons(c, acc) == Cons(116, Nil))
+                  || (trie_step(t, c) == 13 && Cons(c, acc) == Cons(101, Cons(116, Nil)))
+                  || (trie_step(t, c) == 14 && Cons(c, acc) == Cons(108, Cons(101, Cons(116, Nil))))
+                  || (trie_step(t, c) == 15 && Cons(c, acc) == Cons(102, Nil))
+                  || (trie_step(t, c) == 16 && Cons(c, acc) == Cons(116, Cons(102, Nil)))
+                  || (trie_step(t, c) == 17 && Cons(c, acc) == Cons(112, Cons(116, Cons(102, Nil))))
+                  || trie_step(t, c) == 99)} do () end
+
+  @[lemma]
+  pfn trie_allowed_is_allowed(t : Int, acc : List(Int))
+    : {Unit | !((t == 0 && acc == Nil)
+                || (t == 1 && acc == Cons(104, Nil))
+                || (t == 2 && acc == Cons(116, Cons(104, Nil)))
+                || (t == 3 && acc == Cons(116, Cons(116, Cons(104, Nil))))
+                || (t == 4 && acc == Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+                || (t == 5 && acc == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil))))))
+                || (t == 6 && acc == Cons(109, Nil))
+                || (t == 7 && acc == Cons(97, Cons(109, Nil)))
+                || (t == 8 && acc == Cons(105, Cons(97, Cons(109, Nil))))
+                || (t == 9 && acc == Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))
+                || (t == 10 && acc == Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+                || (t == 11 && acc == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))))
+                || (t == 12 && acc == Cons(116, Nil))
+                || (t == 13 && acc == Cons(101, Cons(116, Nil)))
+                || (t == 14 && acc == Cons(108, Cons(101, Cons(116, Nil))))
+                || (t == 15 && acc == Cons(102, Nil))
+                || (t == 16 && acc == Cons(116, Cons(102, Nil)))
+                || (t == 17 && acc == Cons(112, Cons(116, Cons(102, Nil))))
+                || t == 99)
+              || !trie_allowed(t)
+              || acc == Cons(112, Cons(116, Cons(116, Cons(104, Nil))))
+              || acc == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+              || acc == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+              || acc == Cons(108, Cons(101, Cons(116, Nil)))
+              || acc == Cons(112, Cons(116, Cons(102, Nil)))} do () end
+
+  @[lemma]
+  pfn rest_allowed(xs : List(Int), t : Int, n : {Int | _ >= 1}, acc : List(Int))
+    : {Unit | !((t == 0 && acc == Nil)
+                || (t == 1 && acc == Cons(104, Nil))
+                || (t == 2 && acc == Cons(116, Cons(104, Nil)))
+                || (t == 3 && acc == Cons(116, Cons(116, Cons(104, Nil))))
+                || (t == 4 && acc == Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+                || (t == 5 && acc == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil))))))
+                || (t == 6 && acc == Cons(109, Nil))
+                || (t == 7 && acc == Cons(97, Cons(109, Nil)))
+                || (t == 8 && acc == Cons(105, Cons(97, Cons(109, Nil))))
+                || (t == 9 && acc == Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))
+                || (t == 10 && acc == Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+                || (t == 11 && acc == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil)))))))
+                || (t == 12 && acc == Cons(116, Nil))
+                || (t == 13 && acc == Cons(101, Cons(116, Nil)))
+                || (t == 14 && acc == Cons(108, Cons(101, Cons(116, Nil))))
+                || (t == 15 && acc == Cons(102, Nil))
+                || (t == 16 && acc == Cons(116, Cons(102, Nil)))
+                || (t == 17 && acc == Cons(112, Cons(116, Cons(102, Nil))))
+                || t == 99)
+              || !scheme_ok(xs, t, n) || browser_rest(xs, acc) == Nil
+              || browser_rest(xs, acc) == Cons(112, Cons(116, Cons(116, Cons(104, Nil))))
+              || browser_rest(xs, acc) == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+              || browser_rest(xs, acc) == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+              || browser_rest(xs, acc) == Cons(108, Cons(101, Cons(116, Nil)))
+              || browser_rest(xs, acc) == Cons(112, Cons(116, Cons(102, Nil)))} do
+    match xs do
+    Nil -> ()
+    Cons(c, r) ->
+      if c == 9 || c == 10 || c == 13 do rest_allowed(r, t, n, acc)
+      else if c == 58 do trie_allowed_is_allowed(t, acc)
+      else if scheme_byte(c) do
+        trie_step_holds(t, ascii_lower(c), acc)
+        rest_allowed(r, trie_step(t, ascii_lower(c)), n + 1, Cons(ascii_lower(c), acc))
+      else () end end end
+    end
+  end
+
+  doc "If the scheme test lets a value through, then a browser reads no scheme from it, or reads `http`, `https`, `mailto`, `tel` or `ftp`: never `javascript`, `data` or `vbscript`, however the value is cased and whatever tabs, newlines or leading control bytes it carries."
+  @[lemma]
+  fn allowed_url_has_allowed_scheme(xs : List(Int))
+    : {Unit | !scheme_ok(xs, 0, 0) || browser_scheme(xs) == Nil
+              || browser_scheme(xs) == Cons(112, Cons(116, Cons(116, Cons(104, Nil))))
+              || browser_scheme(xs) == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+              || browser_scheme(xs) == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+              || browser_scheme(xs) == Cons(108, Cons(101, Cons(116, Nil)))
+              || browser_scheme(xs) == Cons(112, Cons(116, Cons(102, Nil)))} do
+    match xs do
+    Nil -> ()
+    Cons(c, r) ->
+      if c <= 32 do allowed_url_has_allowed_scheme(r)
+      else if ascii_alpha(c) do
+        trie_step_holds(0, ascii_lower(c), Nil)
+        rest_allowed(r, trie_step(0, ascii_lower(c)), 1, Cons(ascii_lower(c), Nil))
+      else () end end
+    end
+  end
+
+  -- The escaper's test on a string: the same walk as `scheme_ok`, by index.
+  @[decreases(len(s) - i)]
+  pfn scheme_ok_from(s : String, i : Int, t : Int, n : Int) : Bool do
+    if i < 0 do false
+    else if i >= string_byte_length(s) do true
+    else
+      let c = string_byte_at(s, i)
+      if c <= 32 || c == 127 do scheme_ok_from(s, i + 1, t, n)
+      else if c == 58 do (if n == 0 do false else trie_allowed(t) end)
+      else if c == 47 || c == 63 || c == 35 do true
+      else if !scheme_byte(c) do true
+      else if n >= 15 do false
+      else scheme_ok_from(s, i + 1, trie_step(t, ascii_lower(c)), n + 1) end end end end end
+    end end
+  end
+
+  @[lemma]
+  pfn scheme_ok_step(c : Int, r : List(Int), t : Int, n : Int)
+    : {Unit | scheme_ok(Cons(c, r), t, n) ==
+                (if c <= 32 || c == 127 do scheme_ok(r, t, n)
+                 else if c == 58 do (if n == 0 do false else trie_allowed(t) end)
+                 else if c == 47 || c == 63 || c == 35 do true
+                 else if !scheme_byte(c) do true
+                 else if n >= 15 do false
+                 else scheme_ok(r, trie_step(t, ascii_lower(c)), n + 1) end end end end end)} do () end
+
+  doc "The scheme test on a string is the specification's test on its bytes."
+  @[lemma]
+  fn scheme_walk_is_model(s : String, i : {Int | _ >= 0}, t : Int, n : Int)
+    : {Unit | scheme_ok_from(s, i, t, n) == scheme_ok(bytes_from(s, i), t, n)} do
+    if i >= string_byte_length(s) do ()
+    else
+      bytes_step(s, i)
+      scheme_ok_step(byte_at(s, i), bytes_from(s, i + 1), t, n)
+      scheme_walk_is_model(s, i + 1, t, n)
+      scheme_walk_is_model(s, i + 1, trie_step(t, ascii_lower(byte_at(s, i))), n + 1)
+    end
+  end
+
+  pfn is_unsafe_url_replacement(o : String) : Bool do o == "about:invalid#zSoyz" end
+
+  -- `o` is what the whole-URL escaper gives for `s`.
+  pfn url_whole_accepts(s : String, o : String) : Bool do
+    if scheme_ok_from(s, 0, 0, 0) do escapes_at(true, s, 0, o, 0) else is_unsafe_url_replacement(o) end
+  end
+
+  doc "A string the whole-URL checker accepts is `about:invalid#zSoyz` when the scheme test refuses the input, and otherwise holds exactly the attribute-value escape of the input."
+  @[lemma]
+  fn url_whole_accepts_sound(s : String, o : String)
+    : {Unit | !url_whole_accepts(s, o)
+              || (!scheme_ok(bytes_from(s, 0), 0, 0) && is_unsafe_url_replacement(o))
+              || (scheme_ok(bytes_from(s, 0), 0, 0) && bytes_from(o, 0) == esc_bytes(true, bytes_from(s, 0)))} do
+    scheme_walk_is_model(s, 0, 0, 0)
+    escapes_sound(true, s, 0, o, 0)
+  end
+
+  doc """
+  True when `o` is the escape the proved specification gives for `s` as a whole
+  URL in an attribute: `about:invalid#zSoyz` unless the scheme is allowed, and
+  the attribute-value escape of `s` when it is.
+
+  For the tests that hold the escapers of the `~H` sigil to the specification.
+  """
+  @[stdlib_internal]
+  fn url_whole_spec_accepts(s : String, o : String) : Bool do
+    url_whole_accepts(s, o)
+  end
+
 end

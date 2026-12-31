@@ -2,23 +2,24 @@
 
 **Filed:** 2026-12-31, with `specs/progress/2026-12-31-html-escape-proved.md`.
 
-1. **Six of the ten `~H` contexts have no specification.** `stdlib/html.march` specifies the
-   element-content, attribute-value, URL-component and URL-path escapers (ids 0, 1, 2, 10). The
-   others are tested (`test/test_ctxesc.ml`, `test/test_ctx_escape.c`) and not specified:
-   - Whole URL and CSS `url()` (ids 3, 8): the scheme allowlist. The law worth proving is that
-     a value the escaper lets through has no scheme a browser would read outside the list. It
-     needs a model of how a browser finds the scheme (which bytes it strips first). After the
-     scheme test, id 3 is the attribute escaper, which is specified, and id 8 is a second
-     percent-encoder with a wider set of bytes kept.
+1. **Five of the ten `~H` contexts have no specification.** `stdlib/html.march` specifies the
+   element-content, attribute-value, URL-component, whole-URL and URL-path escapers (ids 0, 1,
+   2, 3, 10). The others are tested (`test/test_ctxesc.ml`, `test/test_ctx_escape.c`) and not
+   specified:
+   - CSS `url()` (id 8): the scheme test, which is specified (`scheme_ok`), then a second
+     percent-encoder with a wider set of bytes kept. The smallest of the five.
    - JS string and JS expression (ids 5, 9): one byte at a time except U+2028 and U+2029, which
      are three bytes each, so the grammar has to follow a raw `E2 80` across two bytes.
    - CSS value and declaration (ids 4, 7): the safe-shape test with its function allowlist.
      The largest: 33 names, and nested parentheses.
 
+   Also not checked: `browser_scheme`, the model of how a browser reads a scheme, against a
+   real browser or the URL standard's test suite.
+
 2. **No proof reaches the C or the OCaml escaper.** A `~H` hole runs
    `runtime/march_ctx_escape.c` or `lib/ctxesc/escape.ml`, and
-   `test/native/h_escape_proved_spec.march` holds ids 0, 1, 2 and 10 to the specification on
-   about 6,350 strings. A proof would need the hole to run March code, or the result of each hole to
+   `test/native/h_escape_proved_spec.march` holds ids 0, 1, 2, 3 and 10 to the specification on
+   about 6,400 strings. A proof would need the hole to run March code, or the result of each hole to
    be checked as `Html.escape` checks its own. The check costs about 9 ns for each input byte
    that sits in a string with something to escape, which a template would pay on every hole.
 

@@ -67,9 +67,9 @@ run. `attr` is the attribute-value escaper, which also escapes the backtick.
 | `esc_back_is_esc` | the fallback builds exactly `esc_bytes` | a fallback that reads the wrong byte |
 
 Each slip in the last column is a mutation test in `test/test_refine_stdlib_list.ml`
-(`html_escape_tests`), with two more for the certificate itself and four for the URL laws
+(`html_escape_tests`), with two more for the certificate itself and seven for the URL laws
 below. The same file holds the tests
-of `string_byte_at` in the logic: eight laws that must prove and eight false statements that
+of `string_byte_at` in the logic: seven laws that must prove and eight false statements that
 must not.
 
 The grammar is an automaton (`ref_step`): state 0 is plain text, the other seventeen are
@@ -94,6 +94,30 @@ escaper (`MARCH_ESC_URL_PATH`): the same, except that a value of nothing but dot
 These laws need every input element to be a byte (`all_bytes`); `bytes_are_bytes` says the bytes
 of a string are.
 
+## The scheme allowlist
+
+A hole that is a whole URL (`href="${url}"`, `MARCH_ESC_URL_WHOLE`) becomes `about:invalid#zSoyz`
+unless its scheme is `http`, `https`, `mailto`, `tel` or `ftp`, or it has none. `scheme_ok` is
+that test as a specification: it skips every byte up to a space and `DEL`, lower-cases, follows
+a trie of the five names and gives up after 15 scheme bytes.
+
+The law is about a second function written independently of the test. `browser_scheme(xs)` is
+what a browser takes the scheme to be (the URL standard's scheme states after its clean-up
+steps): leading spaces and control bytes dropped, tabs and newlines dropped anywhere, then a
+letter followed by letters, digits, `+`, `-`, `.` up to a `:`.
+
+| Lemma | Guarantee | A slip it catches |
+|---|---|---|
+| `allowed_url_has_allowed_scheme` | if `scheme_ok` lets a value through, a browser reads no scheme from it or one of the five | a test that does not skip a tab (`java\tscript:`), compares case-sensitively (`JavaScript:`), or allows a name outside the trie |
+| `scheme_walk_is_model` | the test on a string (`scheme_ok_from`) is `scheme_ok` on its bytes | |
+| `url_whole_accepts_sound` | what the whole-URL checker accepts is the replacement when the test refuses, and the attribute escape of the input otherwise | |
+
+With `esc_round_trip` this is the whole chain for a URL attribute: the browser decodes the
+attribute back to the input, and the input has no scheme outside the list.
+
+`browser_scheme` is a model. It is 20 lines and follows the standard, but nothing checks it
+against a browser.
+
 ## What is trusted
 
 - The refinement checker and z3.
@@ -107,12 +131,14 @@ of a string are.
 
 A hole in a `~H` template does not call `Html.escape`. It calls the runtime's contextual escaper:
 `runtime/march_ctx_escape.c` compiled, `lib/ctxesc/escape.ml` interpreted. No proof reaches
-either. `test/native/h_escape_proved_spec.march` holds four of them to the specification by
-test, through the `@[stdlib_internal]` `Html.escape_spec_accepts` and `Html.url_spec_accepts`:
-ids 0 (element content), 1 (attribute value), 2 (URL component) and 10 (URL path segment), on
-every one-byte string, 4096 two-byte strings, 2000 pseudo-random ones and six runs of dots, each
-in both runtimes, with no disagreement. The other six contexts (whole URL, CSS, JS) have no
-specification yet: `specs/todos/2026-12-31-html-escape-proof-limits.md`.
+either. `test/native/h_escape_proved_spec.march` holds five of them to the specification by
+test, through the `@[stdlib_internal]` `Html.escape_spec_accepts`, `Html.url_spec_accepts` and
+`Html.url_whole_spec_accepts`:
+ids 0 (element content), 1 (attribute value), 2 (URL component), 3 (whole URL) and 10 (URL path
+segment), on every one-byte string, 4096 two-byte strings, 2000 pseudo-random ones, six runs of
+dots and 24 URLs with and without a scheme, each in both runtimes, with no disagreement. The
+other five contexts (CSS, JS) have no specification yet:
+`specs/todos/2026-12-31-html-escape-proof-limits.md`.
 
 ## Cost
 
@@ -133,5 +159,5 @@ the runtime. `~H` templates are not affected.
 
 - `Html.escape` returns the same string as before for every input (the checker accepts exactly
   the old answer), on all three targets. `Html.escape_attr` is still `escape`.
-- New: `Html.escape_spec_accepts` and `Html.url_spec_accepts` (both `@[stdlib_internal]`), for
-  the test above.
+- New: `Html.escape_spec_accepts`, `Html.url_spec_accepts` and `Html.url_whole_spec_accepts`
+  (all `@[stdlib_internal]`), for the test above.

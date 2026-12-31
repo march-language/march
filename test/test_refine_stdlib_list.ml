@@ -825,20 +825,15 @@ let impl_mutation_tests =
    uninterpreted function of the string and the index
    (Reflect_state.byte_sym); each application gets the range -1..255 and
    "-1 exactly outside the string".  The first list must prove; the second
-   states things that are false of some string and must not. *)
+   states things that are false of some string and must not.  The facts reach
+   a lemma and not the termination check, so a walk that stops at the first
+   -1 still needs its index compared with the length. *)
 let string_byte_src =
   {|mod StrByte do
   fn byte(s : String, i : Int) : Int do string_byte_at(s, i) end
   @[decreases(len(s) - i)]
   fn count_from(s : String, i : Int) : Int do
     if i < 0 || i >= string_byte_length(s) do 0 else 1 + count_from(s, i + 1) end
-  end
-  @[decreases(len(s) - i)]
-  fn spaces_from(s : String, i : Int) : Int do
-    if string_byte_at(s, i) < 0 do 0
-    else if i < 0 do 0
-    else if string_byte_at(s, i) == 32 do 1 + spaces_from(s, i + 1)
-    else spaces_from(s, i + 1) end end end
   end
   @[lemma]
   fn in_range(s : String, i : Int) : {Unit | byte(s, i) >= 0 - 1 && byte(s, i) <= 255} do () end
@@ -855,10 +850,6 @@ let string_byte_src =
   @[lemma]
   fn count_is_rest(s : String, i : {Int | _ >= 0}) : {Unit | i > len(s) || count_from(s, i) == len(s) - i} do
     if i >= string_byte_length(s) do () else count_is_rest(s, i + 1) end
-  end
-  @[lemma]
-  fn spaces_bounded(s : String, i : {Int | _ >= 0}) : {Unit | i > len(s) || spaces_from(s, i) <= len(s) - i} do
-    if i >= string_byte_length(s) do () else spaces_bounded(s, i + 1) end
   end
   @[lemma]
   fn false_always_a_byte(s : String, i : Int) : {Unit | byte(s, i) >= 0} do () end
@@ -906,7 +897,7 @@ let html_escape_tests =
         List.iter
           (fun n -> if not (proved_in out n) then Alcotest.failf "%s should prove:\n%s" n out)
           [ "in_range"; "inside_is_a_byte"; "outside_is_minus_one"; "a_byte_is_inside"; "same_arguments";
-            "empty_has_none"; "count_is_rest"; "spaces_bounded" ];
+            "empty_has_none"; "count_is_rest" ];
         List.iter
           (fun n -> if proved_in out n then Alcotest.failf "%s is false and must not prove:\n%s" n out)
           [ "false_always_a_byte"; "false_never_a_byte"; "false_ascii_only"; "false_all_strings_agree";
@@ -979,7 +970,19 @@ let html_escape_tests =
     order_mutation "URL escaping: a path that keeps a run of dots breaks path_is_no_dot_segment"
       ~module_file:"html.march" ~lemma:"path_is_no_dot_segment"
       ~target:"    if dot_segment(xs) do dot_replacement() else pct_bytes(xs) end"
-      ~replacement:"    pct_bytes(xs)" ]
+      ~replacement:"    pct_bytes(xs)";
+    order_mutation "URL scheme: a test that does not skip a tab breaks allowed_url_has_allowed_scheme"
+      ~module_file:"html.march" ~lemma:"allowed_url_has_allowed_scheme"
+      ~target:"      if c <= 32 || c == 127 do scheme_ok(r, t, n)"
+      ~replacement:"      if c == 32 || c == 127 do scheme_ok(r, t, n)";
+    order_mutation "URL scheme: a case-sensitive test breaks allowed_url_has_allowed_scheme"
+      ~module_file:"html.march" ~lemma:"allowed_url_has_allowed_scheme"
+      ~target:"      else scheme_ok(r, trie_step(t, ascii_lower(c)), n + 1) end end end end end"
+      ~replacement:"      else scheme_ok(r, trie_step(t, c), n + 1) end end end end end";
+    order_mutation "URL scheme: a name outside the list allowed breaks allowed_url_has_allowed_scheme"
+      ~module_file:"html.march" ~lemma:"allowed_url_has_allowed_scheme"
+      ~target:"  pfn trie_allowed(t : Int) : Bool do t == 4 || t == 5 || t == 11 || t == 14 || t == 17 end"
+      ~replacement:"  pfn trie_allowed(t : Int) : Bool do t == 4 || t == 5 || t == 11 || t == 14 || t == 17 || t == 99 end" ]
 
 (* 2026-12-24: string order in the reflected logic.  `<`, `<=`, `>`, `>=` at
    String inside a reflected function compare an uninterpreted Int key

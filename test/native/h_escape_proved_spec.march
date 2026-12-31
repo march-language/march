@@ -2,12 +2,12 @@
 -- The escapers of the ~H sigil against the proved specification.
 --
 -- stdlib/html.march proves what escaped text is (`esc_bytes`, `pct_bytes`) and
--- that `Html.escape_spec_accepts` and `Html.url_spec_accepts` are true only of
--- that escape of `s`. The escaper a `~H` hole really runs is not March: it is
+-- that `Html.escape_spec_accepts`, `Html.url_spec_accepts` and
+-- `Html.url_whole_spec_accepts` are true only of that escape of `s`. The escaper a `~H` hole really runs is not March: it is
 -- runtime/march_ctx_escape.c in a compiled program and lib/ctxesc/escape.ml in
 -- the interpreter, and no proof reaches either. This program holds both to the
 -- specification by test: escaper ids 0 (element content), 1 (attribute value),
--- 2 (URL component) and 10 (URL path segment) on every one-byte string, on every two-byte string that starts with a
+-- 2 (URL component), 3 (whole URL) and 10 (URL path segment) on every one-byte string, on every two-byte string that starts with a
 -- byte an escaper treats specially, and on pseudo-random longer ones drawn
 -- mostly from the bytes that matter.
 --
@@ -32,9 +32,35 @@ mod HEscapeProvedSpec do
     if Html.url_spec_accepts(path, s, html_escape_ctx(id, s)) do 0 else 1 end
   end
 
+  -- 1 when the runtime's whole-URL escaper disagrees with the specification on `s`.
+  fn whole_url_disagrees(s : String) : Int do
+    if Html.url_whole_spec_accepts(s, html_escape_ctx(3, s)) do 0 else 1 end
+  end
+
   fn all_checks(s : String) : Int do
     disagrees(0, false, s) + disagrees(1, true, s) + escape_differs(s)
-    + url_disagrees(2, false, s) + url_disagrees(10, true, s)
+    + url_disagrees(2, false, s) + url_disagrees(10, true, s) + whole_url_disagrees(s)
+  end
+
+  fn check_each(urls : List(String), bad : Int) : Int do
+    match urls do
+    Nil -> bad
+    Cons(u, rest) -> check_each(rest, bad + all_checks(u))
+    end
+  end
+
+  -- URLs with a scheme on the list, off it, hidden behind bytes a browser
+  -- drops, and with none.
+  fn urls() : List(String) do
+    let tab = byte_to_char(9)
+    let nl = byte_to_char(10)
+    let ctl = byte_to_char(1)
+    let del = byte_to_char(127)
+    ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "  javascript:alert(1)", "java" ++ tab ++ "script:alert(1)",
+     "java" ++ nl ++ "script:alert(1)", ctl ++ "javascript:alert(1)", "java" ++ del ++ "script:x",
+     "data:text/html,<b>", "vbscript:x", "http://example.com/a?b=c&d=e", "HTTPS://Example.com/\"q\"",
+     "mailto:a@example.com", "tel:+15550100", "ftp://example.com/f", "/a/b:c", "a:b", ":x", "?q=a:b", "#a:b",
+     "aaaaaaaaaaaaaaaa:x", "aaaaaaaaaaaaaaa/x", "httpx://a", "1http:x", "x-y+z.w:1"]
   end
 
   fn second_byte(first : String, b : Int, bad : Int) : Int do
@@ -90,6 +116,7 @@ mod HEscapeProvedSpec do
     let firsts = [38, 60, 62, 34, 39, 96, 59, 35, 97, 108, 113, 51, 57, 0, 226, 255]
     println("4096 two-byte strings, disagreements: " ++ int_to_string(two_bytes(firsts, 0)))
     println("2000 random strings, disagreements: " ++ int_to_string(random_strings(20261231, 2000, 0)))
+    println("24 URLs, disagreements: " ++ int_to_string(check_each(urls(), 0)))
     println("runs of dots, disagreements: " ++ int_to_string(all_checks(".") + all_checks("..") + all_checks("...") + all_checks(".a") + all_checks("a..") + all_checks("%2e%2e")))
     -- The specification must refuse a wrong answer, or the counts above mean nothing.
     println("unescaped `<`: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a<b")))
@@ -100,6 +127,12 @@ mod HEscapeProvedSpec do
     println("backtick in an attribute: " ++ yes_no(Html.escape_spec_accepts(true, "a`b", "a`b")))
     println("backtick escaped in an attribute: " ++ yes_no(Html.escape_spec_accepts(true, "a`b", "a&#96;b")))
     println("the right answer: " ++ yes_no(Html.escape_spec_accepts(false, "a<b & \"c\"", "a&lt;b &amp; &quot;c&quot;")))
+    println("whole url: `javascript:` kept: " ++ yes_no(Html.url_whole_spec_accepts("javascript:alert(1)", "javascript:alert(1)")))
+    println("whole url: `javascript:` replaced: " ++ yes_no(Html.url_whole_spec_accepts("javascript:alert(1)", "about:invalid#zSoyz")))
+    println("whole url: a tab inside the scheme, kept: " ++ yes_no(Html.url_whole_spec_accepts("java" ++ byte_to_char(9) ++ "script:x", "java" ++ byte_to_char(9) ++ "script:x")))
+    println("whole url: `https:` with its `&` escaped: " ++ yes_no(Html.url_whole_spec_accepts("https://a/?x=1&y=2", "https://a/?x=1&amp;y=2")))
+    println("whole url: `https:` replaced: " ++ yes_no(Html.url_whole_spec_accepts("https://a/", "about:invalid#zSoyz")))
+    println("whole url: a relative path with a colon: " ++ yes_no(Html.url_whole_spec_accepts("/a/b:c", "/a/b:c")))
     println("url: a raw space: " ++ yes_no(Html.url_spec_accepts(false, "a b", "a b")))
     println("url: lower-case hex: " ++ yes_no(Html.url_spec_accepts(false, "a/b", "a%2fb")))
     println("url: the right answer: " ++ yes_no(Html.url_spec_accepts(false, "a/b c", "a%2Fb%20c")))

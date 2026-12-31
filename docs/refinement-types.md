@@ -2692,7 +2692,8 @@ fn one_step(s : String, i : {Int | _ >= 0})
 ```
 
 A walk that counts an index up to the length needs `@[decreases(len(s) - i)]`: the metric
-search does not find it. Written directly in a predicate or as a lemma's argument,
+search does not find it. The three facts reach lemmas and predicates, not the termination
+check, so a walk that stops at the first -1 must still compare its index with the length. Written directly in a predicate or as a lemma's argument,
 `string_byte_at` is not read yet (the obligation is skipped); call it through a small
 function, as `byte` above. `stdlib/html.march` proves `Html.escape` this way.
 
