@@ -366,7 +366,25 @@ let dep_lib_paths_for_archive archive_root =
   Hashtbl.add visited (canon archive_root) ();
   deps_of archive_root
 
-(** Given a command like "bastion.new", return (task_file, lib_paths) or None.
+(** The commands whose [archive.task.NAME] section says [compile = true]. *)
+let compiled_tasks toml_path =
+  match Toml.parse (In_channel.with_open_bin toml_path In_channel.input_all) with
+  | exception (Sys_error _ | Toml.Parse_error _) -> []
+  | doc ->
+    List.filter_map (fun (section, pairs) ->
+        if String.starts_with ~prefix:"archive.task." section
+        && Toml.get_bool pairs "compile" = Some true
+        then Toml.get_string pairs "command"
+        else None)
+      doc.Toml.sections
+
+type task = {
+  task_file : string;
+  lib_paths : string list;
+  compile   : bool;  (** the archive asks for this task to be compiled *)
+}
+
+(** Given a command like "bastion.new", return its [task] or None.
     Checks project-local deps first, then global archives. *)
 let find_task command =
   (* Extract namespace = first dotted segment *)
@@ -401,7 +419,7 @@ let find_task command =
                  lib_path_env (and cases 1/2 below). *)
               let lib_paths = dep_lib_paths_for_archive project_root
                               @ lib_paths_for_root project_root in
-              Some (full_path, lib_paths)
+              Some { task_file = full_path; lib_paths; compile = List.mem command (compiled_tasks self_toml) }
             else None
         end else None
     in
@@ -426,7 +444,7 @@ let find_task command =
                  lib_path_env. *)
               let lib_paths = dep_lib_paths_for_archive dep_dir
                               @ lib_paths_for_root dep_dir in
-              Some (full_path, lib_paths)
+              Some { task_file = full_path; lib_paths; compile = List.mem command (compiled_tasks dep_toml) }
             else None
         end else None
     in
@@ -451,7 +469,7 @@ let find_task command =
             if Sys.file_exists full_path then
               let lib_paths = dep_lib_paths_for_archive archive_root
                               @ lib_paths_for_root archive_root in
-              Some (full_path, lib_paths)
+              Some { task_file = full_path; lib_paths; compile = List.mem command (compiled_tasks toml_path) }
             else None)))
 
 (** Return all (command, module_path, doc) triples for an archive directory. *)
@@ -493,8 +511,13 @@ let find_stdlib_dir () =
 
 (** Run a task module file with the given arguments.
     FORGE_TASK_ARGS carries newline-separated args; MARCH_LIB_PATH lets tasks
-    import sibling modules; MARCH_STDLIB tells tasks where the stdlib lives. *)
-let run_task task_file lib_paths args =
+    import sibling modules; MARCH_STDLIB tells tasks where the stdlib lives.
+    With [compile], runs the task's compiled program when there is one
+    ([Task_program]).  Only for a task that asks for it: a compiled
+    [Process.run] captures what the child writes to stderr, and the
+    interpreter's lets it through to the terminal, so a task written for the
+    interpreter could go silent. *)
+let run_task ?(compile = false) task_file lib_paths args =
   let args_env = String.concat "\n" args in
   let lib_path_env = match lib_paths with
     | [] -> ""
@@ -507,7 +530,22 @@ let run_task task_file lib_paths args =
   (* Same pinned-toolchain resolution as cmd_build: put the resolved toolchain
      first on PATH so the bare `march` below uses the pinned version. *)
   let toolchain_pfx = match Toolchain.path_prefix () with Ok p -> p | Error _ -> "" in
-  let cmd = Printf.sprintf "%s%s%sFORGE_TASK_ARGS=%s march %s"
-      toolchain_pfx lib_path_env stdlib_env
-      (Filename.quote args_env) (Filename.quote task_file) in
-  Sys.command cmd
+  let env_prefix = toolchain_pfx ^ lib_path_env ^ stdlib_env in
+  (* The compiled task gets the same environment: a task that starts `march`
+     or `forge` itself must reach the same toolchain either way. *)
+  let runner =
+    match
+      if compile then
+        Task_program.find ~toolchain_prefix:toolchain_pfx ~env_prefix
+          ~stdlib:(find_stdlib_dir ()) ~lib_paths task_file
+      else None
+    with
+    | Some program ->
+      Task_program.trace ("running " ^ program);
+      Filename.quote program
+    | None ->
+      Task_program.trace ("interpreting " ^ task_file);
+      "march " ^ Filename.quote task_file
+  in
+  Sys.command
+    (Printf.sprintf "%sFORGE_TASK_ARGS=%s %s" env_prefix (Filename.quote args_env) runner)

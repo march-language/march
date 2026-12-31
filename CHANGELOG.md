@@ -37,6 +37,9 @@ git log is authoritative for exact commits.
   asks would, and the newest version that every requirement allows. It also lists what the next
   `forge deps` would change, and dependencies installed against another package's requirement. A
   pre-release no longer counts as the newest release unless you are on one.
+- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
+  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
+  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -445,6 +448,10 @@ git log is authoritative for exact commits.
   They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
 - **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
   names the function, points at the call, and says why it cannot work and what to do instead.
+- **forge no longer shows `GITHUB_TOKEN`.** With the variable set, `forge toolchain install`, `forge upgrade` and
+  `forge toolchain list --remote` put the token on `curl`'s command line, and printed that command when the
+  request failed, so it could end up in a CI log. `install.sh` had it on the command line too. If a log of
+  yours holds `error: command failed: curl ... Authorization: Bearer`, replace that token.
 - **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
