@@ -15422,39 +15422,38 @@ static void *spawn_err(const char *cmd, int err) {
    Err when the pipes cannot be made or the command cannot be executed. */
 static void live_proc_reap_sweep(void);
 
-/* What a child wrote to one pipe. */
+/* What a child printed on one of its pipes. */
 typedef struct { char *buf; size_t len, cap; } spawn_capture;
 
-/* Read what is there on [fd] into [c].  1 while there may be more, 0 at the
-   end of the output (or on an error that ends it). */
-static int spawn_capture_read(int fd, spawn_capture *c) {
-    if (c->cap - c->len < 32768) {
+/* Read what is there: 1 when the pipe goes on, 0 at its end. */
+static int spawn_read_some(int fd, spawn_capture *c) {
+    if (c->len == c->cap) {
         size_t cap = c->cap ? c->cap * 2 : 65536;
-        char *nb = (char *)realloc(c->buf, cap);
-        if (!nb) {
-            fputs("march: out of memory reading a child process's output\n", stderr);
-            abort();
-        }
-        c->buf = nb;
+        char *buf = realloc(c->buf, cap);
+        if (!buf) { fputs("march: out of memory\n", stderr); exit(1); }
+        c->buf = buf;
         c->cap = cap;
     }
-    ssize_t nr = read(fd, c->buf + c->len, c->cap - c->len);
-    if (nr > 0) { c->len += (size_t)nr; return 1; }
-    return nr < 0 && (errno == EINTR || errno == EAGAIN);
+    ssize_t n = read(fd, c->buf + c->len, c->cap - c->len);
+    if (n > 0) { c->len += (size_t)n; return 1; }
+    return n < 0 && (errno == EINTR || errno == EAGAIN);
 }
 
-/* Read both pipes to their end.  They are read together: a child that fills
-   the one nobody is reading blocks, and never closes the other. */
-static void spawn_read_both(int out_fd, spawn_capture *out,
-                            int err_fd, spawn_capture *err) {
-    struct pollfd p[2] = { { out_fd, POLLIN, 0 }, { err_fd, POLLIN, 0 } };
+/* Read both pipes to their ends, whichever has something.  A pipe holds about
+   64 KiB: a child that has filled one waits, so reading one pipe to its end
+   first, or stopping early, leaves both processes waiting for each other. */
+static void spawn_read_both(int out_fd, spawn_capture *out, int err_fd, spawn_capture *err) {
+    struct pollfd p[2] = { { .fd = out_fd, .events = POLLIN }, { .fd = err_fd, .events = POLLIN } };
+    spawn_capture *into[2] = { out, err };
     while (p[0].fd >= 0 || p[1].fd >= 0) {
         if (poll(p, 2, -1) < 0) {
-            if (errno == EINTR || errno == EAGAIN) continue;
+            if (errno == EINTR) continue;
             break;
         }
-        if (p[0].fd >= 0 && p[0].revents && !spawn_capture_read(out_fd, out)) p[0].fd = -1;
-        if (p[1].fd >= 0 && p[1].revents && !spawn_capture_read(err_fd, err)) p[1].fd = -1;
+        /* poll skips a negative descriptor. */
+        for (int i = 0; i < 2; i++)
+            if (p[i].fd >= 0 && p[i].revents && !spawn_read_some(p[i].fd, into[i]))
+                p[i].fd = -1;
     }
 }
 
@@ -15481,7 +15480,7 @@ void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
         return err;
     }
     spawn_argv_free(argv);
-    spawn_capture out = { NULL, 0, 0 }, err = { NULL, 0, 0 };
+    spawn_capture out = {0}, err = {0};
     spawn_read_both(stdout_pipe[0], &out, stderr_pipe[0], &err);
     close(stdout_pipe[0]); close(stderr_pipe[0]);
     int status = 0;

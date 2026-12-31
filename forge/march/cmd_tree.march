@@ -21,7 +21,7 @@ mod ForgeCmdTree do
   -- Visit `name` once: read the manifest in `dir`, record its dependencies'
   -- names, then visit each of them.
   @[no_warn_recursion]
-  pfn visit(world : ForgeProject.FpWorld, st : FcState, dir : String, name : String) : FcState do
+  pfn visit(world : ForgeProject.FpWorld, coords : List((String, String)), st : FcState, dir : String, name : String) : FcState do
     match st do
       FcState(g, printed) ->
         if ForgeGraph.has(g, name) do st
@@ -33,7 +33,7 @@ mod ForgeCmdTree do
                 Err(_) -> Nil
               end
               let names = List.map(deps, fn d -> match d do (n, _) -> n end)
-              visit_all(world, FcState(ForgeGraph.add(g, name, names), ForgeWarn.fresh(world, printed, path, ws)), dir, deps)
+              visit_all(world, coords, FcState(ForgeGraph.add(g, name, names), ForgeWarn.fresh(world, printed, path, ws)), dir, deps)
           end
         end
     end
@@ -41,11 +41,11 @@ mod ForgeCmdTree do
 
   -- `base` is the directory of the project that declared `deps`.
   @[no_warn_recursion]
-  pfn visit_all(world : ForgeProject.FpWorld, st : FcState, base : String, deps : List((String, ForgeProject.FpDep))) : FcState do
+  pfn visit_all(world : ForgeProject.FpWorld, coords : List((String, String)), st : FcState, base : String, deps : List((String, ForgeProject.FpDep))) : FcState do
     match deps do
       Nil -> st
       Cons((name, dep), rest) ->
-        visit_all(world, visit(world, st, ForgeProject.dep_dir(world, base, name, dep), name), base, rest)
+        visit_all(world, coords, visit(world, coords, st, ForgeProject.dep_dir_locked(world, coords, base, name, dep), name), base, rest)
     end
   end
 
@@ -58,7 +58,7 @@ mod ForgeCmdTree do
         match loaded do
           Err(e) -> Err(e)
           Ok(proj) ->
-            match visit(world, FcState(ForgeGraph.empty(), printed), proj.root, proj.name) do
+            match visit(world, ForgeBuildPaths.coords_of(proj.root), FcState(ForgeGraph.empty(), printed), proj.root, proj.name) do
               FcState(g, _) -> Ok((proj.name, g))
             end
         end

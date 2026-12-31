@@ -1532,9 +1532,9 @@ task in the background, and runs the compiled program from then on. It starts in
 to the archive, a dependency or the toolchain, the next run is interpreted again. A task that does not compile
 is always interpreted.
 
-Test a task both ways before you add `compile = true`. `Process.run` differs: in the interpreter, what the child writes
-to stderr goes to the terminal, and its stdin is closed. In a compiled program, stderr is captured (`Process.stderr`),
-and the child shares the task's stdin. Use `Process.run_inherit` for a child whose output the user should see.
+Test a task both ways before you add `compile = true`. `Process.run` differs: in the interpreter the child's stdin is
+closed, and in a compiled program the child shares the task's stdin. Use `Process.run_inherit` for a child whose output
+the user should see.
 
 | Variable | Effect |
 |---|---|

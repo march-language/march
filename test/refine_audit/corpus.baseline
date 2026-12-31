@@ -724,6 +724,8 @@ native_proc_reclaim_kill_respawn: coverage audit (user + stdlib): 4204 enforced,
 native_proc_reclaim_kill_respawn: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_process_handle_leak_probe: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced
 native_process_handle_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_process_run_large_output: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced
+native_process_run_large_output: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_process_run_stream: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced
 native_process_run_stream: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_process_spawn_errors: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced

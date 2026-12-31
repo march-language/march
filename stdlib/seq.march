@@ -456,15 +456,14 @@ mod Seq do
       []
   """
   fn from_string_lines(s) do
-    -- Drop the empty lines from the front of the reversed list, not with a
-    -- recursion per line: that overflowed the stack on a long output.
-    fn drop_empty(xs) do
+    -- The last line is first in the reversed list, so this takes no stack.
+    fn without_empty(xs) do
       match xs do
-      Nil -> Nil
-      Cons(h, t) -> if h == "" do drop_empty(t) else Cons(h, t) end
+      Cons("", t) -> without_empty(t)
+      _ -> xs
       end
     end
-    from_list(rev(drop_empty(rev(string_split(s, "\n")))))
+    from_list(rev(without_empty(rev(string_split(s, "\n")))))
   end
 
   doc """

@@ -791,17 +791,32 @@ let dep_root_dir ?coords ~project_root (dep_name, dep) =
        report whether a dep is installed, so it must still name a location when
        nothing is installed yet. Returning [None] there would send them back to
        a project-relative path, which is the exact bug test_dep_dir.ml exists to
-       prevent. So: the coordinate directory when one is resolvable, else the
-       container under $HOME. *)
-    (match dep_cache_dir ?coords dep_name with
+       prevent.
+
+       That location must not be read as the package. The container
+       deps/<name> holds every version any project uses: it has no forge.toml,
+       so a walk that stopped there never saw what the package depends on, and
+       a capability a new version brought in through a dependency of its own
+       passed the audit. A version forge.lock names is that one or not
+       installed, as for a build. *)
+    (match dep_cache_dir ?coords ~strict_locked:true dep_name with
      | Some d -> Some d
      | None ->
        (match Sys.getenv_opt "HOME" with
         | None -> None
         | Some home ->
-          Some (Filename.concat home
-                  (Filename.concat ".march"
-                     (Filename.concat "cas" (Filename.concat "deps" dep_name))))))
+          let container =
+            Filename.concat home
+              (Filename.concat ".march"
+                 (Filename.concat "cas" (Filename.concat "deps" dep_name))) in
+          let holds_versions =
+            (try Sys.readdir container <> [||] with Sys_error _ -> false)
+            && not (Sys.file_exists (Filename.concat container "lib")
+                    || Sys.file_exists (Filename.concat container "forge.toml")) in
+          (match Option.bind coords (fun locked -> Hashtbl.find_opt locked dep_name) with
+           | Some coord -> Some (Filename.concat container coord)
+           | None when holds_versions -> Some (Filename.concat container "not-in-forge.lock")
+           | None -> Some container)))
 
 (** Create a directory and all its parents. *)
 let mkdir_p dir =
