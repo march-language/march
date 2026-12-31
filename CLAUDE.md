@@ -245,6 +245,7 @@ scripts/determinism-oracle.sh [--corpus small|all] [--split UNITS] [--self-test]
 scripts/units-oracle.sh [--units "2 4 module provenance auto"] [--corpus bench|native|all] [--stability]  # MARCH_UNITS split vs MARCH_UNITS=1: same exit status and stdout (`auto`: the dev default, unset); --stability: provenance units keep their functions after an edit
 scripts/units-emit-oracle.sh [--units "4 module"] [--emit-jobs N]  # MARCH_UNITS units emitted in parallel vs serially: every unit file byte-identical
 scripts/backend-oracle.sh baseline|check <dir> [--corpus bench|native|all] [--modes "dev units ..."]  # two compilers: same clang command lines (MARCH_ECHO_CC), cache behaviour and program output, per build mode
+scripts/proof-overlap-oracle.sh [--corpus errors|native|refine|all] [--only REGEX]  # one compiler, proofs first vs beside code generation: same text, exit status and IR
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;
@@ -379,6 +380,14 @@ in `lib/typecheck/` must be classified in `test/test_typecheck_layer.ml` (layer 
 or neither), or the `typecheck-layer` group of the `compiler` suite fails.
 `rm -rf ~/.march/cas/tclayers-v1/` or `forge clean --cas` empties the store.
 
+**Proofs beside code generation.** On 4 or more CPUs a `--compile` forks after inference: the child
+proves and prints the front end's diagnostics, the parent lowers and emits, and they join before the
+link (`bin/proof_overlap.ml`, `specs/features/proof-overlap.md`; `march check` does the same with its
+capability check). `MARCH_PROOF_OVERLAP=0` turns it off; `--timings` proves first unless it is `1`.
+**When you write a file a user or a later build can see, or read a proof result after inference, in
+`compile` or `Stage_backend`:** call `Proof_overlap.join ()` before the write, or add the reader's
+switch to `refine_skip_stdlib_bodies`. The parent's tables of proof results are empty.
+
 **Example (test_conduit_app):**
 ```bash
 cd /Users/80197052/code/march && \
@@ -422,6 +431,7 @@ forge audit --narrow                      # the least authority each dependency 
 
 ```
 bin/main.ml                 compiler entry point (parse→desugar→typecheck→eval)
+bin/proof_overlap.ml        the proofs in a forked child beside lowering and emission: held output, join, cancel
 bin/stage_backend.ml        the back-end stage of `compile`: LLVM emission, the clang commands, the link
 lib/ast/ast.ml              AST types (span, expr, pattern, decl, …)
 lib/lexer/lexer.mll         ocamllex lexer

@@ -8005,6 +8005,8 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
   let saved_trusted = !trusted_fn in
   let saved_enclosing = !enclosing_fn in
   let saved_abstracts = !current_abstracts in
+  let saved_fn_sorts = !fn_sorts in
+  fn_sorts := Fn_value.fn_params fd <> [];
   trusted_fn := is_trusted;
   enclosing_fn := Some fd;
   (* `p` is uninterpreted for exactly this walk (design 2026-09-20 §2a). *)
@@ -8023,6 +8025,7 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
       Hashtbl.reset const_shadowed;
       Hashtbl.iter (fun n () -> Hashtbl.replace const_shadowed n ()) saved_shadowed;
       proof_depth := saved_proof_depth;
+      fn_sorts := saved_fn_sorts;
       trusted_fn := saved_trusted;
       enclosing_fn := saved_enclosing;
       current_abstracts := saved_abstracts)
@@ -10875,7 +10878,18 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      (H1/H2): strengthen the old-record parameter before G5 lifts it. *)
   let m = Hcr_baseline.strengthen m in
   let m = Refine_anon.lift m in
-  let m = match again with Some pm -> pm.pm_module | None -> m in
+  (* What the coverage audit reads: it matches a refinement with its source by
+     the predicate's text, which the next step changes. *)
+  let audit_decls = m.A.mod_decls in
+  (* A lemma that takes a function: each call of it, as an application the
+     logic can read ([Fn_value]). *)
+  let m =
+    match again with
+    | Some pm -> pm.pm_module
+    | None ->
+      Fn_value.reset ();
+      { m with A.mod_decls = Fn_value.rewrite ~span_of:March_typecheck.Typecheck.span_of_expr m.A.mod_decls }
+  in
   March_refine.Prof.mark "prepare module";
   call_type_map := type_map;
   Hashtbl.reset ghost_fn_names;
@@ -10926,6 +10940,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   Hashtbl.reset annotated_acc_facts;
   stdlib_source_files := stdlib_files;
   let mod_name = m.A.mod_name.A.txt in
+  March_ast.Entry_module.name := mod_name;
   (* Each gate answers "is the alias still safe?"; a `false` is a WITHDRAWAL,
      and the withdrawal is what a `cap verified` diagnostic must be able to
      name.  The boolean stored is exactly the gate's own answer — this records
@@ -11299,7 +11314,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
           match reflect_blocker fd with
           (* Phase 5: a function taking functions is in the logic at each
              specialised call, with this fuel. *)
-          | Some _ when Hashtbl.mem Refine_reflect.specialised span -> ()
+          | Some _ when Hashtbl.mem Refine_reflect.specialised span || Hashtbl.mem Refine_reflect.generic_spans span -> ()
           | Some (_, txt) -> bad (Printf.sprintf "`%s` is not reflected: it %s" name (blocker_text txt))
           | None -> ()))
     (reflect_fns m.A.mod_decls);
@@ -11516,12 +11531,17 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      let g = (Lazy.force term).Refine_term.graph in
      let site_at = Hashtbl.create 64 in
      List.iter (fun (st : Refine_term.site) -> Hashtbl.replace site_at st.Refine_term.s_span st) g.Refine_term.sites;
-     let reflected u =
+     (* In a lemma nothing runs, so a function defined for any function is as
+        pure there as the function it is given, which the lemma takes to be. *)
+     let in_lemma src = List.mem "lemma" g.Refine_term.units.(src).Refine_term.u_attrs in
+     let reflected src u =
        !Reflect_state.active
-       && (not (Hashtbl.mem Refine_reflect.encoder_blocked g.Refine_term.units.(u).Refine_term.u_span))
+       && ((not (Hashtbl.mem Refine_reflect.encoder_blocked g.Refine_term.units.(u).Refine_term.u_span))
+           || (in_lemma src && Hashtbl.mem Refine_reflect.generic_units u))
        && not (List.mem "lemma" g.Refine_term.units.(u).Refine_term.u_attrs)
      in
-     let rec pure (e : A.expr) : (string * A.span) option =
+     let rec pure src (e : A.expr) : (string * A.span) option =
+       let pure = pure src in
        match e with
        | A.EVar _ | A.ELit _ -> None
        | A.EAnnot (x, _, _) -> pure x
@@ -11529,7 +11549,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
        | A.EApp (A.EVar f, args, sp) -> (
          let ok =
            match Hashtbl.find_opt site_at sp with
-           | Some { Refine_term.s_target = Refine_term.S_unit u; _ } -> reflected u
+           | Some { Refine_term.s_target = Refine_term.S_unit u; _ } -> reflected src u
            | Some { Refine_term.s_target = Refine_term.S_builtin; _ } ->
              List.mem f.A.txt Refine_reflect.table_ops || List.mem f.A.txt Refine_reflect.comparison_ops
            | _ -> false
@@ -11541,7 +11561,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
        (fun sp (lfd : A.fn_def) ->
          match Hashtbl.find_opt site_at sp with
          | Some st -> (
-           match List.find_map pure st.Refine_term.s_args with
+           match List.find_map (pure st.Refine_term.s_src) st.Refine_term.s_args with
            | Some (what, _) ->
              Err.error ~code:Err.Code.lemma_argument_impure errctx ~span:sp
                (Printf.sprintf
@@ -12301,7 +12321,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   match audit with
   | None -> ()
   | Some sink ->
-    let post_sites = Refine_audit.sites m.A.mod_decls in
+    let post_sites = Refine_audit.sites audit_decls in
     let dropped =
       match pre_desugar_decls with
       | None -> []

@@ -439,6 +439,8 @@ end
            every program: CI's test jobs doubled when Set's branch_nodes did
            (fixed by making it @[opaque]). *)
         let rechecks out = List.filter (fun l -> contains l "reflect-recheck:") (lines out) in
+        (* Without early certificates the stdlib's own metrics are late too. *)
+        let own = List.filter (fun l -> not (contains l "/stdlib/")) in
         let trivial = run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check" "mod Tv do\n  fn one() : Int do 1 end\nend\n" in
         Alcotest.(check (list string)) "no re-check for a trivial program" [] (rechecks trivial);
         let cnt =
@@ -446,9 +448,7 @@ end
             "mod Lc do\n  @[decreases(n)]\n  fn cnt(n : {Int | _ >= 0}) : Int do\n    if n == 0 do 0 else cnt(n - 1) + 1 end\n  end\nend\n"
         in
         reflected cnt "cnt";
-        (* With early certificates off, the stdlib's own written metrics
-           (Html's string walks) are late too: count the program's. *)
-        match List.filter (fun l -> contains l "reflect-recheck: m.march:") (rechecks cnt) with
+        match own (rechecks cnt) with
         | [ l ] when contains l "m.march:3:" -> ()
         | ls -> Alcotest.failf "expected one re-check naming m.march:3, got:\n%s" (String.concat "\n" ls));
     gated "a searched metric keeps the early certificates it cannot reach" (fun () ->
@@ -492,8 +492,9 @@ end
   end
 end
 |} in
-        (* The program's own: see the certificate-reuse case above. *)
-        let rechecks = List.filter (fun l -> contains l "reflect-recheck: m.march:") (lines out) in
+        let rechecks =
+          List.filter (fun l -> contains l "reflect-recheck:" && not (contains l "/stdlib/")) (lines out)
+        in
         Alcotest.(check int) "one recheck per unlocked metric" 2 (List.length rechecks);
         Test_refine_unfold.expect out ~line:15 ~callee:"countdown_base" "proved");
     gated "sites_all: Division obligations are listed (cap no_panic)" (fun () ->

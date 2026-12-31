@@ -61,6 +61,19 @@ let syms : (string, fsig) Hashtbl.t = Hashtbl.create 64
     of every channel: predicates, path conditions, `let` facts, subjects. *)
 let call_sym : (March_ast.Ast.span, string) Hashtbl.t = Hashtbl.create 256
 
+(** The walk is in a lemma that takes a function, or the definition of a
+    function is being built "for any function": a function-typed value is a
+    term, and stands for a pure function.  Off everywhere else: in program
+    code a function value may print or read a clock, and a variable that
+    holds one has no sort. *)
+let fn_sorts : bool ref = ref false
+
+(** The call sites, in the body of a program function, of a function defined
+    for any function.  They have a meaning only while [fn_sorts] is on, for
+    the body's own definition.  The check of the body itself is about the
+    program that runs, where two such calls need not agree. *)
+let definition_only : (March_ast.Ast.span, unit) Hashtbl.t = Hashtbl.create 16
+
 (** `reveal f` (todo 2026-11-06-proof-reveal-and-local-fuel): the call sites
     of an [@[opaque]] function that would otherwise be reflected, with its
     symbol and display name.  Filled only when the program has a `reveal`
@@ -116,6 +129,7 @@ let args_at (sp : March_ast.Ast.span) (args : March_ast.Ast.expr list) : March_a
 let resolve_site ?args (sp : March_ast.Ast.span) : string option =
   match args with
   | Some args when Hashtbl.mem site_args sp && args_at sp args = [] -> None
+  | _ when Hashtbl.mem definition_only sp && not !fn_sorts -> None
   | _ ->
     match Hashtbl.find_opt call_sym sp with
     | Some s -> Some s
@@ -133,6 +147,13 @@ let instances : (string, Smt.sort list * Smt.sort) Hashtbl.t = Hashtbl.create 64
     instance, Bool-valued, uninterpreted.  Registered like a reflected symbol
     with signature [(T0, T0) -> Bool]. *)
 let eq_sym = "|r:eq|"
+
+(** Function values in lemmas ([Fn_value]): the datatype of a function and the
+    symbol that applies one.  [apply(f, x)] is uninterpreted: a proof gets
+    congruence and nothing else. *)
+let fn_adt_name = "$Fn"
+
+let apply_sym = "|r:apply|"
 
 (** §2.3 (D9): one logic symbol per Float operator in a reflected body.
 
@@ -517,13 +538,14 @@ let reset () =
   Hashtbl.reset syms;
   Hashtbl.reset call_sym;
   Hashtbl.reset hidden_call_sym;
+  Hashtbl.reset definition_only;
   Hashtbl.reset site_args;
   Hashtbl.reset site_args_of;
   Hashtbl.reset instances;
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -547,6 +569,10 @@ let sig_of (f : string) : fsig option =
     Some { fs_sym = f; fs_name = f; fs_params = List.init (List.assoc f bit_syms) (fun _ -> Smt.SInt); fs_ret = Smt.SInt; fs_nvars = 0 }
   else if f = eq_sym then
     Some { fs_sym = eq_sym; fs_name = "=="; fs_params = [ Smt.SParam 0; Smt.SParam 0 ]; fs_ret = Smt.SBool; fs_nvars = 1 }
+  else if f = apply_sym then
+    Some
+      { fs_sym = f; fs_name = "a function"; fs_params = [ Smt.SData (fn_adt_name, [ Smt.SParam 0; Smt.SParam 1 ]); Smt.SParam 0 ];
+        fs_ret = Smt.SParam 1; fs_nvars = 2 }
   else
     match float_sig f with
     | Some (ps, r) -> Some { fs_sym = f; fs_name = f; fs_params = ps; fs_ret = r; fs_nvars = 0 }

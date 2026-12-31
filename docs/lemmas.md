@@ -57,6 +57,7 @@ chapter has the reference summary.
 - [Hypotheses: refined parameters](#hypotheses-refined-parameters)
 - [A fact stays in its branch](#a-fact-stays-in-its-branch)
 - [Arguments must be pure](#arguments-must-be-pure)
+- [Lemmas over functions](#lemmas-over-functions)
 - [`cap verified`: proofs required](#cap-verified-proofs-required)
 - [Lemmas from the standard library](#lemmas-from-the-standard-library)
 - [Which lemma to call: `--refine-infer`](#which-lemma-to-call---refine-infer)
@@ -845,6 +846,72 @@ mod Main do
 end
 ```
 
+## Lemmas over functions
+
+A lemma can take a function. It then says something about **every** function of that type that
+always returns and has no effect:
+
+```march
+fn insert_by(x : a, xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  match xs do
+  Nil -> Cons(x, Nil)
+  Cons(h, t) ->
+    let f = cmp(x)
+    if f(h) do Cons(x, xs) else Cons(h, insert_by(x, t, cmp)) end
+  end
+end
+
+@[lemma]
+fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)
+  : {Unit | len(insert_by(x, xs, cmp)) == len(xs) + 1} do
+  match xs do
+  Nil -> ()
+  Cons(_, t) -> insert_len(x, t, cmp)
+  end
+end
+```
+
+The checker knows one thing about `cmp`: called with equal arguments, it gives equal results.
+`cmp(x, y)` and `let f = cmp(x)` followed by `f(y)` mean the same.
+
+**Assume something about the function.** "The result is sorted" is false for a comparator that
+answers `false` both ways. Write what you need as a ghost function over the values in play, and
+put it in the theorem's condition:
+
+```march
+-- cmp puts x and every element of xs in some order
+ghost fn total_with(x : a, xs : List(a), cmp : a -> a -> Bool) : Bool do
+  match xs do
+  Nil -> true
+  Cons(h, t) -> (cmp(x, h) || cmp(h, x)) && total_with(x, t, cmp)
+  end
+end
+
+@[lemma]
+fn insert_sorted(x : a, xs : List(a), cmp : a -> a -> Bool)
+  : {Unit | if sorted_by(xs, cmp) && total_with(x, xs, cmp)
+            do sorted_by(insert_by(x, xs, cmp), cmp) else true end} do …
+```
+
+**Which functions a theorem may pass it to.** A function that takes functions, when it follows
+every other rule of [reflection]({{ site.baseurl }}/docs/refinement-types/#which-functions-are-reflected---reflect-report)
+and only calls its function parameters or passes them on. A local `fn` that uses the enclosing
+function's parameter counts too. `--reflect-report` lists such a function as `for any function`,
+or as `specialised` when its calls with a lambda also have a definition.
+
+**What it does not do:**
+
+- **It says nothing about a running program's function values.** In a program, `f` may read a
+  clock or stop the program, so two calls `g(x, f)` are not known to be equal, and calling the
+  lemma does not change that.
+- **It can't be applied to one function yet.** Inside a lemma, `insert_len(x, xs, my_cmp)` is an
+  error (L2). In a program that call is accepted but gives no facts, and a lambda there is an
+  error.
+- `@[symbolic]` lemmas can take functions as well, and accept lambdas. They check a fixed shape,
+  such as a list of two elements, not every size.
+
+---
+
 ## `cap verified`: proofs required
 
 By default an unproved lemma, and a lemma call whose hypothesis isn't proved, are warnings.
@@ -1090,11 +1157,11 @@ law coverage: M: 1 of 3 pure functions have a law (1 more only by unproved laws)
   uncovered (public)  zip  m.march:30
   unproved only  rev  m.march:8  (rev_rev)
   covered  cat  m.march:2  (cat_nil, cat_assoc)
-  higher-order (no laws possible yet)  map2  m.march:41
+  higher-order (no law)  map2  m.march:41
 ```
 
-A function that takes a function (`map2`) is listed apart and left out of the count: a lemma
-cannot yet take a function as a parameter. An `impl` method is listed under its impl when its
+A function that takes a function (`map2`) and has no law is listed apart and left out of the
+count. It can have one: see [Lemmas over functions](#lemmas-over-functions). An `impl` method is listed under its impl when its
 interface declares laws, with whether they are proved for it
 (`impl Monoid for Int: combine  covered  m.march:8  (combine_assoc (via Monoid))`, or
 `unproved only`). The report lists the file's own functions; `--law-coverage-all` lists every
@@ -1173,15 +1240,15 @@ build checks it, so a reviewer doesn't have to.
   largest value. A lemma such as `{Unit | inc(n) > n}` proves, although at the largest `Int`
   the program's `n + 1` wraps around. `forge test` flags such a lemma `overflow?`. Checking
   overflow in proofs is planned for a later phase.
-- **No function values.** A theorem can't take a function as a parameter, so laws about
-  higher-order functions (`map` composition, `filter` run twice) can't be stated yet. The
-  functions a theorem calls must be reflected, and a reflected function takes no function
-  parameter.
+- **A law about any function can't be applied to one function.** See
+  [Lemmas over functions](#lemmas-over-functions): a lemma can take a function, but calling it
+  with a named function or a lambda gives no facts yet, and a theorem can't hold a lambda (so
+  `map` composition can't be stated).
 - **Quantifiers must be bounded.** Theorem predicates and proof assertions can use
   `forall i in lo..hi, P`, `exists i in lo..hi, P`, and membership domains
   `elts(xs)` / `keys(m)`. See [Bounded quantifiers]({{ site.baseurl }}/docs/refinement-types/#bounded-quantifiers)
   for scope, indexing definedness, and checked existential candidates. Unbounded
-  quantification and higher-order theorems remain unsupported.
+  quantification remains unsupported.
 - **Only an `Int` result contract uses the facts before it.** A function whose result type
   is a refined `Int` is checked with the facts of its body: an earlier `let`, a lemma call or
   `assert` before the result, and the unfolding of a reflected call as the result.

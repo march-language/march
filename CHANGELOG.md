@@ -42,6 +42,16 @@ git log is authoritative for exact commits.
   byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
   and is -1 exactly outside the string
   ([refinement types](docs/refinement-types.md#a-byte-of-a-string-string_byte_at)).
+- **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
+  about every pure comparator, proved by induction. What the law needs of the function goes in the
+  theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
+  its elements in order and keeps each of them, and inserting into or deleting from an `OrderedMap`
+  keeps the tree balanced, for any comparator. See "Lemmas over functions" in the lemmas guide.
+- **Laws for frame replay protection, `BigInt` products and the ordered trees.**
+  `NetFrame.window_accept_exact` and `window_refuses_replay`: a sealed frame's number is accepted
+  once, and accepting one never refuses another still in the window. `BigInt.to_integer_mul`: a
+  product is exact. `SortedSet` and `OrderedMap`: rebalancing keeps the tree balanced, the stored
+  heights right, and the elements and their order unchanged.
 - **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
   two requirements on one dependency, the one nearest to your project decides; the other was
   dropped silently. The install still succeeds.
@@ -53,6 +63,9 @@ git log is authoritative for exact commits.
   asks would, and the newest version that every requirement allows. It also lists what the next
   `forge deps` would change, and dependencies installed against another package's requirement. A
   pre-release no longer counts as the newest release unless you are on one.
+- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
+  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
+  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -395,6 +408,14 @@ git log is authoritative for exact commits.
   authority requested`. They now read the version `forge.lock` names, and so do `forge tree`, `forge why`
   and `forge licenses`. Run `forge audit` once after updating forge.
 
+- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
+  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
+  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
+  and refinement contracts are checked through such a call.
+- **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
+  `f` it silently called that one, and where a parameter was named `f` it was a type error.
+- **A local recursive function named like its nested module's own function calls itself.** It
+  called the module's function instead.
 - **`Process.run` no longer hangs on a command that prints a lot.** In a compiled program, a command that printed
   more than about 64 KB made both processes wait for each other for good, and up to that size stderr was cut off
   at 16 KB. `Process.run_stream` had the same problem, and overflowed the stack at about 30,000 lines.
@@ -428,6 +449,7 @@ git log is authoritative for exact commits.
   - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
     already was without the hole. The message says what to write.
   - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **`forge cap coverage` finds the tests that reach a capability.** It reported 0% for every project.
 - **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
   was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
   attribute value no longer stops the injection.
@@ -460,6 +482,10 @@ git log is authoritative for exact commits.
   They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
 - **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
   names the function, points at the call, and says why it cannot work and what to do instead.
+- **forge no longer shows `GITHUB_TOKEN`.** With the variable set, `forge toolchain install`, `forge upgrade` and
+  `forge toolchain list --remote` put the token on `curl`'s command line, and printed that command when the
+  request failed, so it could end up in a CI log. `install.sh` had it on the command line too. If a log of
+  yours holds `error: command failed: curl ... Authorization: Bearer`, replace that token.
 - **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
@@ -997,10 +1023,20 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
+  helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
+  benchmark at `--opt 2`).
+- **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
+  compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
+  waits for them before the link; `march check` runs them beside its capability check. What they
+  print, the exit status and the binary are the same. On forgepm (4 cores) `forge build` after a
+  one-line edit took 20.7 s instead of 25.2 s, with 1.4 times the peak memory.
+  `MARCH_PROOF_OVERLAP=0` turns it off.
 - **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
   whole record every time. `@[no_alloc]` now accepts such an update.
 - **A `match` on string literals is faster.** Compiled code switches on the length and compares the
-  bytes inline, where it called the runtime once per arm.- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
+  bytes inline, where it called the runtime once per arm.
+- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
 - **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a

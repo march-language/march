@@ -89,6 +89,17 @@ let spec_params : (int, (int * string * int option) list) Hashtbl.t = Hashtbl.cr
     arguments, a specialised callee, and every lambda total and pure. *)
 let spec_sites : (A.span, spec_site) Hashtbl.t = Hashtbl.create 16
 
+(** Units with a definition for ANY total, pure function they are given
+    ([Fn_value]): every rule holds once a call through a function parameter
+    counts as an application of an unknown function.  By unit id.  The
+    definition is used only in a lemma that takes a function and in the
+    bodies of other such units ([install]'s [note]): elsewhere the function
+    may be impure, and two calls of it need not agree. *)
+let generic_units : (int, unit) Hashtbl.t = Hashtbl.create 64
+
+(** The same units, by declaring span. *)
+let generic_spans : (A.span, unit) Hashtbl.t = Hashtbl.create 64
+
 (** Specialised units by declaring span ([@[reflect]] accepts them). *)
 let specialised : (A.span, unit) Hashtbl.t = Hashtbl.create 16
 
@@ -160,7 +171,7 @@ let float_builtins = [ "float_abs", Reflect_state.float_sym "fabs"; "math_sqrt",
 let table_ops =
   [ "+"; "-"; "*"; "negate"; "not"; "&&"; "||"; "+."; "-."; "*."; "/."; "<."; "<=."; ">."; ">=.";
     "string_byte_length"; "string_byte_at"; "string_is_empty"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
-    "float_is_nan"; "float_is_infinite" ] @ List.map fst float_builtins @ bit_ops
+    "float_is_nan"; "float_is_infinite"; Fn_value.apply_name ] @ List.map fst float_builtins @ bit_ops
 
 let comparison_ops = [ "<"; "<="; ">"; ">=" ]
 let eq_ops = [ "=="; "!=" ]
@@ -661,7 +672,12 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
           let use_ok p (nm, (b : bind), e) =
             b.k_owner = p && b.k_param <> None
             && (not (List.mem nm rebound))
-            && (match ty_at0 (T.span_of_expr e) with Some t -> plain_capture_ty t | None -> false)
+            && (match ty_at0 (T.span_of_expr e) with Some t -> plain_capture_ty t || ty_is_arrow t | None -> false)
+          in
+          (* A captured function: still R1 for the function as it stands,
+             but the capture is recorded, so [generic_units] can pass it. *)
+          let captures_fn =
+            List.exists (fun (_, _, e) -> match ty_at0 (T.span_of_expr e) with Some t -> ty_is_arrow t | None -> false) firsts
           in
           let site_ok (s : RT.site) =
             s.RT.s_call
@@ -689,8 +705,8 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
                    { cap_name = nm; cap_pos = Option.get b.k_param; cap_parent = p; cap_use = e })
                  firsts);
             Hashtbl.replace RT.capture_params u.RT.u_span (List.map (fun (nm, _, _) -> nm) firsts)
-          end
-          else List.iter (fun (nm, _, e) -> emit u.RT.u_span 1 (Printf.sprintf "captures %s" nm) (T.span_of_expr e)) uses)
+          end;
+          if captures_fn || not (Hashtbl.mem fn_captures u.RT.u_span) then List.iter (fun (nm, _, e) -> emit u.RT.u_span 1 (Printf.sprintf "captures %s" nm) (T.span_of_expr e)) uses)
     g.RT.units;
   let unit_ i = g.RT.units.(i) in
   let origin_of (u : RT.unit_) =
@@ -1127,6 +1143,10 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
            This does not specialize runtime calls or reflect their bodies. *)
         | Some (A.TyArrow _), _ when List.mem "lemma" u.u_attrs
             && List.mem "symbolic" u.u_attrs -> ()
+        (* The proof walk's lemmas read a function parameter as an unknown
+           function ([Fn_value]). *)
+        | Some a, _ when ast_is_arrow a && List.mem "lemma" u.RT.u_attrs
+            && not (List.mem "by_reduction" u.RT.u_attrs) -> ()
         | Some a, _ when ast_is_arrow a -> add 7 (Printf.sprintf "takes a function-typed parameter %s" nm) sp
         | _, Some t when ty_is_arrow t -> add 7 (Printf.sprintf "takes a function-typed parameter %s" nm) sp
         | _ -> ())
@@ -1457,6 +1477,61 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
            | _ -> [])
          u.RT.u_params)
   in
+  (* Functions with a definition for any total, pure function argument
+     ([generic_units]).  The events a function value causes are set aside:
+     taking one, calling one, capturing one, and passing on a function value
+     to another function that takes one (the argument must then translate:
+     [tr_val] declines a function's own name or a lambda there).  Every other
+     event and every other dependency counts as it did, and an SCC goes in
+     whole or not at all. *)
+  let fn_event (u : RT.unit_) e =
+    let starts p = String.starts_with ~prefix:p e.ev_text in
+    (e.ev_rule = 7
+     && (starts "takes a function-typed parameter " || starts "calls through the value " || starts "passes "))
+    || (e.ev_rule = 1 && starts "captures " && Hashtbl.mem fn_captures u.RT.u_span)
+  in
+  let takes_fn (u : RT.unit_) =
+    List.exists Fun.id (List.mapi (fun i _ -> is_arrow_param u i) u.RT.u_params)
+    || match Hashtbl.find_opt fn_captures u.RT.u_span with
+       | Some caps ->
+         List.exists (fun c -> match ty_at (T.span_of_expr c.cap_use) with Some t -> ty_is_arrow t | None -> false) caps
+       | None -> false
+  in
+  let gen =
+    Array.mapi
+      (fun i (u : RT.unit_) ->
+        takes_fn u && (not (List.mem "lemma" u.RT.u_attrs)) && (not (List.mem "measure" u.RT.u_attrs))
+        && List.for_all (fn_event u) local.(i))
+      g.RT.units
+  in
+  let gen_calls = Array.make n [] in
+  List.iter
+    (fun (s : RT.site) ->
+      match s.RT.s_target with
+      | RT.S_unit v when s.RT.s_call && Hashtbl.mem spec_params v -> gen_calls.(s.RT.s_src) <- v :: gen_calls.(s.RT.s_src)
+      | _ -> ())
+    g.RT.sites;
+  let gen_ok i =
+    List.for_all (fun d -> dep_ok d || match d with `Refl v, _ -> gen.(v) | _ -> false) deps.(i)
+    && List.for_all (fun v -> gen.(v) || refl.(v)) gen_calls.(i)
+    && List.for_all (fun v -> gen.(v) || refl.(v)) g.RT.sccs.(g.RT.scc_of.(i))
+  in
+  let changed = ref true in
+  while !changed do
+    changed := false;
+    for i = 0 to n - 1 do
+      if gen.(i) && not (gen_ok i) then (gen.(i) <- false; changed := true)
+    done
+  done;
+  Hashtbl.reset generic_units;
+  Hashtbl.reset generic_spans;
+  Array.iteri
+    (fun i b ->
+      if b then begin
+        Hashtbl.replace generic_units i ();
+        Hashtbl.replace generic_spans (unit_ i).RT.u_span ()
+      end)
+    gen;
   (* ── Lemmas (§4.2): L2 and L3 over the same events ───────────────────────
      A lemma never runs, so the rules that keep a reflected body total and
      pure (R3, R4, R5, R7) apply to it, except that its `assert` is a static
@@ -1514,9 +1589,14 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
               | _ -> None)
             deps.(i)
         in
+        (* A lemma that takes a function may pass it on to a function defined
+           for any function. *)
+        let fn_lemma = is_lemma i && takes_fn u in
         let l2 =
           List.filter
-            (fun e -> List.mem e.ev_rule [ 3; 4; 5; 7 ] && e.ev_text <> "has a runtime `assert`")
+            (fun e ->
+              List.mem e.ev_rule [ 3; 4; 5; 7 ] && e.ev_text <> "has a runtime `assert`"
+              && not (fn_lemma && e.ev_rule = 7 && String.starts_with ~prefix:"passes " e.ev_text))
             local_all.(i)
           @ partial_calls
         in
@@ -1525,7 +1605,7 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
           @ List.filter_map
               (fun ((d, (s : RT.site)) as dd) ->
                 match d with
-                | `Refl v when refl.(v) || is_lemma v -> None
+                | `Refl v when refl.(v) || is_lemma v || (fn_lemma && gen.(v)) -> None
                 | `Refl v ->
                   Some { ev_rule = 6; ev_text = Printf.sprintf "calls %s, which is not reflected" (unit_ v).RT.u_name;
                          ev_span = s.RT.s_span }
@@ -1644,6 +1724,8 @@ let report_lines ?(is_user : A.span -> bool = fun _ -> true) (rows : row list) :
   in
   let line r =
     match r.r_verdict with
+    | Blocked _ when Hashtbl.mem generic_spans r.r_span ->
+      Printf.sprintf "reflect\t%s\t%s\tfor any function\tunfold, in lemmas that take a function" (span_str r.r_span) r.r_name
     | Reflected gs ->
       Printf.sprintf "reflect\t%s\t%s\treflected\tunfold%s%s" (span_str r.r_span) r.r_name
         (if gs = [] then "" else Printf.sprintf " (guard: %s)" (String.concat " && " gs))
@@ -2361,6 +2443,7 @@ let poly_sort (vars : (int * int) list ref) (t : T.ty) : Smt.sort =
     | T.TCon ("Float", []) -> Smt.SFloat
     (* D9: the opaque `$Str` with byte length and concatenation. *)
     | T.TCon ("String", []) -> RS.str_sort
+    | T.TArrow (a, b) when !RE.fn_sorts -> Smt.SData (RE.fn_adt (), [ go a; go b ])
     | T.TLin (_, b) -> go b
     | T.TVar r -> (
       match !r with
@@ -2647,6 +2730,10 @@ let rec tr_val (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : Smt.te
         match c.c_sym_of_unit fu with Some sym -> Smt.App (sym, targs) | None -> raise Decline)
       | None -> raise Decline)
     | Some t, _, _ when is_sentinel t -> raise Decline
+    (* A call through a function value, in the body of a function defined for
+       any function ([generic_units]): one application per argument. *)
+    | Some t, None, Some RT.S_value when !RE.fn_sorts && args <> [] ->
+      List.fold_left (fun f a -> Smt.App (RS.apply_sym, [ f; v a ])) t args
     (* [g]'s own recursive call, each function parameter in its own place:
        the same specialisation. *)
     | _, Some sc, Some (RT.S_unit u) when u = sc.sc_self ->
@@ -3411,7 +3498,8 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
     g.RT.units;
   Array.iter
     (fun (u : RT.unit_) ->
-      if Hashtbl.mem refl_spans u.RT.u_span || Hashtbl.mem hidden_units u.RT.u_id then begin
+      if Hashtbl.mem refl_spans u.RT.u_span || Hashtbl.mem hidden_units u.RT.u_id
+         || Hashtbl.mem generic_units u.RT.u_id then begin
         let origin = origin_of_file ~user_files u.RT.u_span.A.file in
         (* The display name is not unique on its own (an entry module's
            nested `mod X` and a library `X` both print `X.g`, review C-A):
@@ -3561,6 +3649,8 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
       | None -> ()
       | Some sym -> (
         try
+          RE.fn_sorts := Hashtbl.mem generic_units u.RT.u_id;
+          Fun.protect ~finally:(fun () -> RE.fn_sorts := false) @@ fun () ->
           let vars = ref [] in
           let ptys =
             List.map
@@ -3594,11 +3684,21 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
      axiom-tier measure is never a frontier call (I10).  Filled before the
      templates so a guard that calls a reflected function translates through
      the same rule (phase 1b). *)
+  let in_generic = Hashtbl.create 64 in
+  List.iter
+    (fun (s : RT.site) -> if Hashtbl.mem generic_units s.RT.s_src then Hashtbl.replace in_generic s.RT.s_span ())
+    g.RT.sites;
   let note sp v =
     if Hashtbl.mem g.RT.ambiguous sp then ()
+    (* A function defined for any function: only where the function it is
+       given is one the logic may treat as pure ([generic_units]). *)
+    else if Hashtbl.mem generic_units v && not (Hashtbl.mem Fn_value.lemma_calls sp || Hashtbl.mem in_generic sp) then ()
     else
     match sym_of.(v) with
     | Some sym when Hashtbl.mem RS.syms sym && not (Hashtbl.mem axiom_tier sym) ->
+      if Hashtbl.mem generic_units v && not (Hashtbl.mem Fn_value.lemma_calls sp)
+         && not (spec_perturb "fn-definition-sites") then
+        Hashtbl.replace RS.definition_only sp ();
       if Hashtbl.mem hidden_units v then
         Hashtbl.replace RS.hidden_call_sym sp (sym, g.RT.units.(v).RT.u_name)
       else Hashtbl.replace RS.call_sym sp sym
@@ -3619,6 +3719,8 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
       | _ -> ())
     g.RT.sites;
   List.iter (fun (sp, tgt) -> match tgt with RT.S_unit v -> note sp v | _ -> ()) g.RT.pred_sites;
+  (* An application of a lemma's function parameter. *)
+  Hashtbl.iter (fun sp () -> Hashtbl.replace RS.call_sym sp RS.apply_sym) Fn_value.apply_spans;
   (* An Int builtin called directly in a predicate (2026-12-24). *)
   Hashtbl.iter
     (fun sp nm -> if List.mem_assoc nm RS.int_pred_ops then Hashtbl.replace RS.call_sym sp (RS.int_sym nm))
@@ -3759,6 +3861,8 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
         (* The body: a failure leaves the symbol uninterpreted, which is
            sound (no equation is asserted), only weaker. *)
         try
+          RE.fn_sorts := Hashtbl.mem generic_units u.RT.u_id;
+          Fun.protect ~finally:(fun () -> RE.fn_sorts := false) @@ fun () ->
           let body = match u.RT.u_clauses with [ c ] -> c.RT.o_body | _ -> raise Decline in
           let names =
             List.mapi

@@ -1,16 +1,10 @@
-`[P3]` Laws for `List.zip`, `unzip`, `enumerate`, `concat` and `split_at` (2026-11-15)
+`[P3]` Laws for `Enum` and `Sort` functions that loop in a nested `go` (2026-11-15)
 
-`march --check --law-coverage stdlib/list.march` still lists these public pure functions as
-uncovered. Each loops in a nested `go` with an accumulator, and a lemma can only name a
-top-level function, so the loop has to be lifted to a top-level `pfn` first (as `take` was to
-`take_onto` and `length` to `length_onto`), then proved through accumulator lemmas like
-`reverse_onto_append`.
+`List.zip`, `unzip`, `enumerate`, `concat` and `split_at` are done (`len_zip`, `unzip_zip`,
+`split_at_parts`, `split_at_rejoin`, `concat_append` and others in `stdlib/list.march`): their
+loops were lifted to top-level `pfn`s and proved through accumulator lemmas.
 
-Laws worth having: `len(zip(xs, ys)) == min(len(xs), len(ys))`, `len(enumerate(xs)) ==
-len(xs)`, `split_at(xs, n) == (take(xs, n), drop(xs, n))`, `len(concat(xss))` as the sum of
-the lengths, and `unzip(zip(xs, ys))` when the lengths agree.
-
-The same holds for `Enum.count`, `Enum.sum`, `Enum.product`, `Enum.with_index`,
+The same is still wanted for `Enum.count`, `Enum.sum`, `Enum.product`, `Enum.with_index`,
 `Sort.reverse_list` and `Sort.append_list` (found by the 2026-11-16 coverage sweep): each loops
 in a nested `go`.
 
