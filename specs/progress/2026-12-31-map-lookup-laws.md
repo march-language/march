@@ -74,6 +74,9 @@ the module builds; the differences are listed.
   comparator, as before); their two lemmas are `get_leaf` and `get_bucket`.
 - The node type is `MapNode` with `MapEmpty`, `MapLeaf`, `MapBranch`, `MapBucket`: the checker
   tells types and constructors apart by name, and `Hamt` and `HashMap` use `HEntry`.
+  A side effect in compiled code: `Map`'s node type is no longer one of three stdlib types
+  named `HEntry`, which codegen treats as colliding (boxed, with tags from the collision
+  range). The pin in `test/test_ctor_tags.ml` lost `Map.HEntry`.
 - `Hamt`: `bitmap_set_nonneg` is new; 26 lemmas `Map` calls are public; `hash_slot` and the
   four bitmap functions have `@[reflect(fuel: 1)]`.
 
@@ -142,6 +145,12 @@ Old code against new, same compiler, `--compile --opt 2`.
   `hash`: seven more skips, in `map.march`) and `native_entry_module_named_list` (an entry
   module named `List`: 45 more skips, all inside `Map`'s lemmas; it already had 177 inside
   the lemmas of `Hamt`, `DataFrame` and other stdlib files). No line of user code changes its verdict.
+- **`scripts/oracle-base.sh ir`** (666 programs): 144 change. 95 hold `Map` or `Hamt` code.
+  The other 49 (for example `bench/binary_trees.march`) differ only in the numbers of
+  constructor tags (`33554500` became `33554496`): the tags of a program's own types are
+  numbered after those of the stdlib types it loads, and `Map`'s node type has other names
+  now. No program without `Map` code has a changed instruction, and no unchanged program
+  holds `Map` code.
 - **Tests on this machine.** Not caused by this change: `object-store 9` and
   `adversarial-regressions 54` need clang's sanitizer headers, which the container lacks.
 
