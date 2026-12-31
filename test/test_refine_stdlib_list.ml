@@ -731,6 +731,54 @@ let impl_mutation_tests =
       ~module_file:"decimal.march" ~lemma:"round_to_power_of_ten"
       ~target:"        if places < 0 do Decimal(rounded * pow10(0 - places), 0)"
       ~replacement:"        if places < 0 do Decimal(rounded * pow10(places), 0)";
+    order_mutation "NetFrame: an accepted number that is not recorded can be replayed, breaking window_accept_exact"
+      ~module_file:"net_frame.march" ~lemma:"window_accept_exact"
+      ~target:"    else Some((hi, window_mark(mask, hi - seq))) end"
+      ~replacement:"    else Some((hi, mask)) end";
+    order_mutation "NetFrame: a slide one place short breaks window_slide_moves"
+      ~module_file:"net_frame.march" ~lemma:"window_slide_moves"
+      ~target:"    if n <= 0 do mask else window_slide(window_step(mask), n - 1) end"
+      ~replacement:"    if n <= 1 do mask else window_slide(window_step(mask), n - 1) end";
+    order_mutation "NetFrame: a slid window that forgets the new number breaks window_accept_exact"
+      ~module_file:"net_frame.march" ~lemma:"window_accept_exact"
+      ~target:"      Some((seq, int_or(kept, 1)))"
+      ~replacement:"      Some((seq, kept))";
+    order_mutation "NetFrame: a window one number too wide breaks window_accept_iff_fresh"
+      ~module_file:"net_frame.march" ~lemma:"window_accept_iff_fresh"
+      ~target:"    else if hi - seq >= 32 do None"
+      ~replacement:"    else if hi - seq > 32 do None";
+    order_mutation "BigInt: a partial product at the wrong place breaks value_mul_onto"
+      ~module_file:"bigint.march" ~lemma:"value_mul_onto"
+      ~target:"    Cons(y, rest) -> mul_onto(a, rest, shift + 1, add_digits(acc, shift_left(mul_digit(a, y), shift)))"
+      ~replacement:"    Cons(y, rest) -> mul_onto(a, rest, shift + 1, add_digits(acc, mul_digit(a, y)))";
+    order_mutation "BigInt: a product with the wrong sign breaks to_integer_mul"
+      ~module_file:"bigint.march" ~lemma:"to_integer_mul"
+      ~target:"        _   -> BigInt(sa == sb, result_digits)"
+      ~replacement:"        _   -> BigInt(sa, result_digits)";
+    order_mutation "BigInt: a division that drops the remainder so far breaks value_div_go"
+      ~module_file:"bigint.march" ~lemma:"value_div_go"
+      ~target:"      else div_go(rest, d, (carry * 10000 + x) % d, Cons((carry * 10000 + x) / d, acc)) end"
+      ~replacement:"      else div_go(rest, d, x % d, Cons((carry * 10000 + x) / d, acc)) end";
+    order_mutation "SortedSet: a double rotation that is never taken breaks balance_double_branch"
+      ~module_file:"sorted_set.march" ~lemma:"balance_double_branch"
+      ~target:"          if bf(r) > 0 do"
+      ~replacement:"          if bf(r) > 1 do";
+    order_mutation "SortedSet: a node whose height forgets its right side breaks make_node_avl"
+      ~module_file:"sorted_set.march" ~lemma:"make_node_avl"
+      ~target:"    let h = if lh > rh do lh + 1 else rh + 1 end"
+      ~replacement:"    let h = lh + 1";
+    order_mutation "SortedSet: a rotation that swaps two subtrees breaks rotate_left_keeps_list"
+      ~module_file:"sorted_set.march" ~lemma:"rotate_left_keeps_list"
+      ~target:"      make_node(new_l, rk, rr)"
+      ~replacement:"      make_node(rr, rk, new_l)";
+    order_mutation "OrderedMap: a double rotation that is never taken breaks balance_double_branch"
+      ~module_file:"ordered_map.march" ~lemma:"balance_double_branch"
+      ~target:"        if balance_factor(l) < 0 do"
+      ~replacement:"        if balance_factor(l) < -1 do";
+    order_mutation "OrderedMap: removing the minimum without rebalancing breaks delete_min_avl"
+      ~module_file:"ordered_map.march" ~lemma:"delete_min_avl"
+      ~target:"    Node(l, k, v, r, _) -> balance(make_node(tree_delete_min(l), k, v, r))"
+      ~replacement:"    Node(l, k, v, r, _) -> make_node(tree_delete_min(l), k, v, r)";
     order_mutation "Crypto.secure_compare: ignoring a mismatch breaks the equality proof"
       ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
       ~target:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff + 1 end)"
@@ -1181,6 +1229,18 @@ end
         let rows = stdlib_lemma_rows ~file:"value_laws.march" out in
         if not (List.mem ("trusted", "law_list_member") rows) then
           Alcotest.fail "List.member lost its manifest dependency when checking List directly");
+    (* The driver hides every diagnostic in a stdlib file from a program that
+       only uses it, so a lemma call the checker refuses is seen only when the
+       file is the entry (found 2026-12-30: an `if` and a `/` as arguments). *)
+    gated "the modules with whole-proof lemmas check without a lemma error as the entry" (fun () ->
+        let dir = Test_helpers.march_project_root () in
+        List.iter
+          (fun m ->
+            let out = U.run_in ~dir "--check --stdlib-source" ("stdlib/" ^ m ^ ".march") in
+            List.iter
+              (fun code -> if U.has_code out code then Alcotest.failf "%s.march: %s\n%s" m code out)
+              [ "lemma_argument_impure"; "invalid_lemma"; "invalid_reflect"; "refinement_violated"; "missing_impl" ])
+          [ "bigint"; "decimal"; "hamt"; "net_frame"; "ordered_map"; "sorted_set" ]);
     order_mutation "a singleton cannot drop its element"
       ~module_file:"list.march" ~lemma:"singleton_cons"
       ~target:"    Cons(x, Nil)"
@@ -1704,7 +1764,7 @@ end
         check_file "queue.march" [ "peek_front_is_head"; "peek_back_is_last" ];
         check_file "bigint.march"
           [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
-            "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
+            "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one"; "value_div_digit" ];
         check_file "crypto.march" [ "diff_count_ge"; "diff_count_same"; "diff_count_zero_equal" ];
         check_file "authority.march"
           [ "segs_prefix_reflexive"; "segs_prefix_transitive"; "segs_prefix_antisymmetric";
@@ -1770,7 +1830,12 @@ end
             "ten_pow_positive"; "pow10_is_ten_pow"; "scale_up_value"; "add_at_own_scale"; "sub_at_own_scale";
             "compare_reflexive"; "compare_antisymmetric"; "compare_transitive"; "order_swap" ];
         check_file "tls.march" [ "config_fields"; "client_defaults"; "server_defaults"; "version_codes" ];
-        check_file "net_frame.march" [ "protocol_constants"; "overhead_parts" ];
+        check_file "net_frame.march"
+          [ "protocol_constants"; "overhead_parts"; "window_accept_iff_fresh"; "window_refuses_replay" ];
+        check_file "sorted_set.march"
+          [ "avl_height_is_depth"; "balance_keeps_list"; "balance_restores_avl"; "delete_min_avl"; "delete_min_list"; "tree_size_is_length" ];
+        check_file "ordered_map.march"
+          [ "avl_height_is_depth"; "balance_keeps_list"; "balance_restores_avl"; "delete_min_avl"; "delete_min_list"; "tree_size_is_length" ];
         check_file "json.march" [ "error_context" ];
         check_file "range.march" [ "new_endpoints"; "stop_boundary"; "first_nonzero"; "size_nonzero" ];
         check_file "map.march" [ "lookup_leaf"; "lookup_collision" ];

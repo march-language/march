@@ -28,12 +28,8 @@ Found while adding proofs for bug-prone stdlib loops
 3. **A reflected function may not call `panic`** (R4), even on a branch its precondition rules
    out. This blocks `List.last`, `List.minimum_int`, `List.maximum_int`, `Random.remove_nth`
    (and with it "`shuffle` returns a permutation").
-4. **Int-recursive functions in predicates.** `base_pow(n) = if n <= 0 do 1 else 10000 *
-   base_pow(n - 1) end` reports `reflected unfold`, but a theorem that names it is
-   `unreflectable-predicate`, and a lemma that calls it is `invalid_lemma` (L3, "not
-   reflected"). The two reports disagree. This blocks `BigInt.mul_digits`
-   (`value(shift_left(a, n)) == value(a) * base_pow(n)`), and so the public law
-   `to_integer(mul(a, b)) == to_integer(a) * to_integer(b)`.
+4. ~~Int-recursive functions in predicates~~: *done*. `BigInt.to_integer_mul` is proved
+   (`specs/progress/2026-12-30-stdlib-window-bigint-avl-laws.md`).
 5. **A lemma's recursive call with an argument bound by `let` to arithmetic gives no fact.**
    `let c = (y + carry) / 10000` then `lemma(yr, c, …)`: the call is accepted, `assert c ==
    (y + carry) / 10000` proves, but the induction hypothesis is not available. Worked around

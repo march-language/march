@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Laws for frame replay protection, `BigInt` products and the ordered trees.**
+  `NetFrame.window_accept_exact` and `window_refuses_replay`: a sealed frame's number is accepted
+  once, and accepting one never refuses another still in the window. `BigInt.to_integer_mul`: a
+  product is exact. `SortedSet` and `OrderedMap`: rebalancing keeps the tree balanced, the stored
+  heights right, and the elements and their order unchanged.
 - **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
   two requirements on one dependency, the one nearest to your project decides; the other was
   dropped silently. The install still succeeds.
@@ -997,6 +1002,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
+  helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
+  benchmark at `--opt 2`).
 - **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
   compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
   waits for them before the link; `march check` runs them beside its capability check. What they
