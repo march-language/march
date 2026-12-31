@@ -478,8 +478,10 @@ let move_decl ~root ~decl_name ~dest ~dry_run : (outcome, string) result =
               parse_string ~filename:dest dest_updated with
         | Some _, Some _ ->
           if not dry_run then begin
-            write_file src_path src_updated;
-            write_file dest dest_updated
+            (* The destination first: when it cannot be written, the declaration
+               is still where it was. *)
+            write_file dest dest_updated;
+            write_file src_path src_updated
           end;
           Ok { changes = [
               { fc_path = src_path; fc_old = src; fc_new = src_updated; fc_count = 1 };

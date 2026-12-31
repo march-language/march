@@ -787,13 +787,14 @@ forge lint --strict      # treat warnings as errors; exit 1 on any finding
 forge lint --all         # also report hint-level findings
 ```
 
-Rules are configurable via `.march-lint.toml` at the project root:
+Set the severity of a rule (`error`, `warning`, `hint` or `off`) in `.march-lint.toml` at the project
+root. The [coding standards](coding-standards.md) name every rule:
 
 ```toml
 [rules]
-snake_case_functions = "error"
-unused_let           = "warning"
-missing_doc          = "off"
+"naming/snake-case-functions"  = "error"
+"dead-code/unused-private-fn"  = "off"
+"style/doc-comment-public-fn"  = "warning"
 ```
 
 ### Watch Mode

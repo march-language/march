@@ -56,9 +56,10 @@ mod ForgeCmdRun do
 
   -- The prefix and the FFI flags a run in project `proj` gets, once its
   -- dependencies are the ones forge.lock names.
-  pfn prefix_of(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String),
+  pfn prefix_of(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String), target : Option(String),
                 proj : ForgeProject.FpProject) : Result((String, String), String) do
-    match ForgeFfi.prepare(world, cwd, printed, ForgeBuildPaths.build_scope(false, proj), proj) do
+    let? _ = ForgeToolchainInstall.ensure_installed(march_home, cwd)
+    match ForgeFfi.prepare(world, cwd, printed, target, ForgeBuildPaths.build_scope(false, proj), proj) do
       Err(e) -> Err(e)
       Ok((printed2, ffi)) ->
         match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
@@ -107,7 +108,7 @@ mod ForgeCmdRun do
                   match loaded do
                     Err(e) -> Err(e)
                     Ok(proj) ->
-                      match prefix_of(world, march_home, cwd, printed, proj) do
+                      match prefix_of(world, march_home, cwd, printed, None, proj) do
                         Err(e) -> Err(e)
                         Ok((prefix, ffi)) -> interpret(granted ++ prefix, dump_phases, ffi, Some(args), f)
                       end
@@ -125,7 +126,7 @@ mod ForgeCmdRun do
                 match ForgeProject.entry(proj, false) do
                   Err(e) -> Err(e)
                   Ok(entry) ->
-                    match prefix_of(world, march_home, cwd, printed, proj) do
+                    match prefix_of(world, march_home, cwd, printed, None, proj) do
                       Err(e) -> Err(e)
                       Ok((prefix, ffi)) ->
                         let passed = match args do
@@ -138,6 +139,66 @@ mod ForgeCmdRun do
             end
         end
     end
+  end
+
+  -- ── forge run --compiled ──────────────────────────────────────────────
+
+  -- Run what a compile made.
+  pfn execute(grant : String, target : Option(String), args : List(String), output : String) : Result((), String) do
+    let node = if ForgeCmdBuild.is_js(target) do "node " else "" end
+    let rc = shell(grant ++ node ++ string_join(List.map(Cons(output, args), fn a -> ForgeText.shell_quoted(a)), " "))
+    if rc == 0 do Ok(()) else Err("program exited with code " ++ int_to_string(rc)) end
+  end
+
+  doc "`forge run --compiled`: build the project as `o` says, and run it."
+  fn run_compiled(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, grant : Option(String), cwd : String, o : ForgeCmdBuild.FbOptions,
+                  args : List(String)) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        let? proj = loaded
+        if proj.kind == "lib" do Err("this is a library: there is no program to compile and run")
+        else
+          let? _ = ForgeCmdBuild.run({ world with warned: Cons(path, world.warned) }, env, cwd, o)
+          execute(grant_env(grant), o.target, args, ForgeCmdBuild.output_of(proj, o))
+        end
+    end
+  end
+
+  -- What the compiler gets for one file: from the project `cwd` is in.
+  pfn surroundings(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, target : Option(String)) : Result((String, String, Bool), String) do
+    match ForgeProject.find_root(cwd) do
+      None -> Ok(("", "", false))
+      Some(root) ->
+        match ForgeProject.load_from_dir(root) do
+          (path, ws, loaded) ->
+            let printed = ForgeWarn.fresh(world, Nil, path, ws)
+            let? proj = loaded
+            let? found = prefix_of(world, march_home, cwd, printed, target, proj)
+            match found do (prefix, ffi) -> Ok((prefix, ffi, proj.pin_main)) end
+        end
+    end
+  end
+
+  doc "`forge run --compiled FILE`: compile one file into a temporary directory, and run it."
+  fn run_file_compiled(world : ForgeProject.FpWorld, march_home : Option(String), grant : Option(String), cwd : String, o : ForgeCmdBuild.FbOptions,
+                       file : String, args : List(String)) : Result((), String) do
+    if !exists(file) do Err("file not found: " ++ file)
+    else if is_dir(file) do Err("not a file: " ++ file)
+    else
+      let? around = surroundings(world, march_home, cwd, o.target)
+      match (around, ForgeArchives.temp_dir()) do
+        (_, None) -> Err("no directory for temporary files")
+        ((prefix, ffi, pin_main), Some(dir)) ->
+          let output = ForgeProject.concat(dir, "forge-run" ++ ForgeCmdBuild.output_ext(o.target))
+          let flags = ForgeCmdBuild.compile_flags({ o with flags: ffi }, pin_main, None)
+          let rc = shell(ForgeCmdBuild.compile_command(prefix, output, flags, file))
+          let done = if rc == 0 do execute(grant_env(grant), o.target, args, output)
+            else Err("march compiler exited with code " ++ int_to_string(rc)) end
+          ForgeArchives.rm_rf(dir)
+          done
+      end
+    end end
   end
 
   -- ── forge compile ─────────────────────────────────────────────────────
