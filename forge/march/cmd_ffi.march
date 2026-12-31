@@ -1,0 +1,92 @@
+-- ForgeCmdFfi: `forge ffi add-rust`: a Rust crate to start a binding from.
+--
+-- A port of `add_rust` in forge/lib/cmd_ffi.ml (see forge/march/README.md).
+-- `forge ffi gen-c` works on the compiler's syntax tree and stays there.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeCmdFfi do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn cargo_toml(name : String, lib : String, march_path : String) : String do
+    "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n"
+    ++ "[lib]\nname = \"" ++ lib ++ "\"\ncrate-type = [\"staticlib\", \"lib\"]\n\n"
+    ++ "[dependencies]\nmarch = { path = \"" ++ march_path ++ "\" }   # the March FFI runtime crate (rust/march)\n\n"
+    ++ "[profile.release]\npanic = \"unwind\"   # #[march] catch_unwind needs unwinding\n"
+  end
+
+  pfn lib_rs(name : String) : String do
+    string_join([
+      "//! Rust binding for March via the `march` crate. Write idiomatic Rust; the",
+      "//! #[march] macro generates the extern \"C\" shim and `march::init!` the",
+      "//! March extern block (print it with `cargo run --bin gen_extern`).",
+      "",
+      "use march::{march, Error};",
+      "// For records/variants, add: use march::{Encoder, Decoder};",
+      "",
+      "#[march]",
+      "fn hello(name: &str) -> String {",
+      "    format!(\"Hello, {}!\", name)",
+      "}",
+      "",
+      "#[march]",
+      "fn checked_div(a: i64, b: i64) -> Result<i64, Error> {",
+      "    if b == 0 { return Err(Error::msg(\"divide by zero\")); }",
+      "    Ok(a / b)",
+      "}",
+      "",
+      "// #[derive(Encoder, Decoder)] struct/enum <-> March record/variant.",
+      "",
+      "march::init!(\"" ++ name ++ "\", [hello, checked_div]);",
+      ""], "\n")
+  end
+
+  pfn gen_extern_rs(lib : String) : String do
+    "//! Prints the March `extern` block for this binding (paste into a .march\n"
+    ++ "//! file, or redirect to one). Generated from the #[march] signatures.\n"
+    ++ "fn main() { " ++ lib ++ "::march_print_extern_block(); }\n"
+  end
+
+  pfn next_steps(crate_dir : String, lib : String) : String do
+    string_join([
+      "scaffolded Rust binding crate " ++ crate_dir,
+      "next steps:",
+      "  1. set the `march` path in " ++ crate_dir ++ "/Cargo.toml",
+      "  2. write your #[march] functions in " ++ crate_dir ++ "/src/lib.rs",
+      "  3. cargo run --bin gen_extern  >>  your_app.march   (paste the extern block)",
+      "  4. add to forge.toml so `forge build` auto-runs cargo:",
+      "       [ffi.rust]",
+      "       crate = \"" ++ crate_dir ++ "\"",
+      "       lib   = \"" ++ lib ++ "\""], "\n")
+  end
+
+  doc "`forge ffi add-rust NAME`.  A crate that is there already is not touched."
+  fn add_rust(name : String, dir : String, march_path : String) : Result((), String) do
+    let crate_dir = join(dir, name)
+    let lib = string_replace_all(name, "-", "_")
+    let src = join(crate_dir, "src/bin")
+    match List.find(["Cargo.toml", "src/lib.rs", "src/bin/gen_extern.rs"], fn f -> exists(join(crate_dir, f))) do
+      Some(f) -> Err(join(crate_dir, f) ++ " already exists")
+      None ->
+        let? _ = match Dir.mkdir_p(src) do
+          Ok(Ok(_)) -> Ok(())
+          Ok(Err(e)) -> Err("could not create " ++ src ++ ": " ++ ForgeScaffold.reason(e))
+          Err(refused) -> Err(Authority.describe(refused))
+        end
+        let? _ = ForgeScaffold.write(join(crate_dir, "Cargo.toml"), cargo_toml(name, lib, march_path))
+        let? _ = ForgeScaffold.write(join(crate_dir, "src/lib.rs"), lib_rs(name))
+        let? _ = ForgeScaffold.write(join(crate_dir, "src/bin/gen_extern.rs"), gen_extern_rs(lib))
+        Authority.ignore(println(next_steps(crate_dir, lib)))
+        Ok(())
+    end
+  end
+end

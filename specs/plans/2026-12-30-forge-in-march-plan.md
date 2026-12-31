@@ -146,7 +146,7 @@ program's environment. It goes to the client on stdin today. Test that.
 | 4a | `lint` (**done**, `specs/progress/2026-12-30-forge-lint-in-march.md`) | `march lint`: run the rules over files, one finding per line |
 | 4b | `refactor` (`rename`, `move`, `replace`, `fix`, `bundle`; **done**, `specs/progress/2026-12-30-forge-search-and-refactor-in-march.md`) | `march refactor`: change the files, one line for each |
 | 4c | `search` (**done**, same note) | `march search`: answer the query, over the directories forge names |
-| 4d | `refine` (**done**, `specs/progress/2026-12-30-forge-refine-in-march.md`), `ffi gen-c`, `ffi add-rust` | `march refine-edit`: write a proposal into a file; D1 for `gen-c` |
+| 4d | `refine` (**done**, `specs/progress/2026-12-30-forge-refine-in-march.md`), `ffi add-rust` (**done**, `specs/progress/2026-12-30-forge-ffi-add-rust-in-march.md`), `ffi gen-c` | `march refine-edit`: write a proposal into a file; D1 for `gen-c` |
 
 The FFI build step (native sources and Rust crates) moved out of
 `cmd_build.ml` early (**done**, `specs/progress/2026-12-30-forge-ffi-step-in-march.md`),
@@ -159,8 +159,8 @@ zig and the topology check (5b) come before the March program.
 
 | Round | Moves |
 |---|---|
-| 5a | `cap query`, `cap coverage`, `cap inspect`, `cap run` |
-| 5b | reading and checking `topology.toml` (1,524 lines, mostly pure) |
+| 5a | `cap query`, `cap coverage` (**done**, `specs/progress/2026-12-30-forge-cap-query-and-coverage-in-march.md`), `cap inspect`, `cap run` (not started: one is a security gate, the other a sandbox) |
+| 5b | reading and checking `topology.toml` (1,524 lines, mostly pure). Reading is **done** (`specs/progress/2026-12-30-forge-topology-reader-in-march.md`). The check needs what the sources declare (`index_project`): a compiler command, as for `cap query` |
 | 5c | `topology check`, `export`, `gen` |
 | 5d | running a topology's processes (`run --compiled` is **done**) |
 | 5e | `release build` |

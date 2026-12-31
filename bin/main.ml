@@ -7826,6 +7826,16 @@ let () =
     exit (March_refactor.Refine_apply.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
   if Array.length argv >= 2 && argv.(1) = "refactor" then
     exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  (* `march cap-scan (--under DIR | FILE...)`: what the files say about
+     capabilities, for `forge cap query` and `forge cap coverage` in March
+     (lib/caps/cap_scan.ml).  `--under`: every source file, the tests too. *)
+  if Array.length argv >= 2 && argv.(1) = "cap-scan" then begin
+    let files = match Array.to_list (Array.sub argv 2 (Array.length argv - 2)) with
+      | [ "--under"; dir ] -> March_refactor.Refactor.discover_march_files dir
+      | files -> files in
+    print_string (March_caps.Cap_scan.text files);
+    exit 0
+  end;
   (* `march lint [--rule RULE=SEVERITY]... FILE...`: the coding-standard rules
      over some files, one finding per line, for `forge lint` in March
      (lib/lint/lint.ml, [findings_text]). *)
