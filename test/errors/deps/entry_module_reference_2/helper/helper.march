@@ -1,0 +1,5 @@
+mod Helper do
+  import App
+  fn code() : Int do 1 end
+  fn of(_c : App.Colour) : Int do 2 end
+end

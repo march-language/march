@@ -4508,6 +4508,9 @@ let compile filename =
     !cap_strict && not (!dump_tir || !emit_llvm || !do_compile || !dump_phases);
   set_library_lint (filename :: !check_json_files);
   March_typecheck.Typecheck.dump_role_authority := !dump_role_authority;
+  (* A module being built is the program's entry, `main` or not. *)
+  March_typecheck.Typecheck_entry.building :=
+    not !do_check && (!dump_tir || !emit_llvm || !do_compile || !dump_phases);
   (* This pipeline runs [Panic_surface_by_proof] below, so the typechecker's
      syntactic ban must leave the contracted names to it.  Set BEFORE
      [check_module_full] — the flag is read during that call.  [run_check_cmd]
@@ -7143,6 +7146,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
      during the check, so set before it. *)
   March_typecheck.Typecheck.proof_based_panic_surface := not emit_caps;
   set_library_lint files;
+  March_typecheck.Typecheck_entry.listed_files := files;
   if !stdlib_source then
     List.iter (fun f ->
         March_typecheck.Typecheck.stdlib_source_files :=

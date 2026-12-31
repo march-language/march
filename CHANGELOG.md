@@ -517,9 +517,8 @@ git log is authoritative for exact commits.
 - **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
   `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
   native code added 1 to the string's address. The same went for a function used above its definition from an actor,
-  an `impl`, a test, a module-level `let`, a function above such a `let`, a nested module, or a library module that
-  calls into the program's entry module. The error is at the wrong
-  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, or a nested
+  module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
@@ -683,6 +682,13 @@ git log is authoritative for exact commits.
   abort with "RC underflow", crash, or free a value still in use. The interpreter stopped the
   same call with "arity mismatch: expected 1 args, got 0"; it now runs it too, with `()` for
   the parameter.
+- **A library module cannot refer to the program's entry module.** A module loaded by `app.march`
+  that called `App.bump(...)` passed `march --check`, then stopped with "unbound variable" or did not
+  compile. The reference is now a type error (`entry_module_reference`) in `march --check`,
+  `march check`, `forge`, the interpreter, `--jit`, every compile target and the REPL. This covers
+  functions, constants, types, constructors, interfaces, actors and nested modules, by any name
+  (`App.bump`, bare `bump`, `import App`, `alias App`). **Types and constructors of the entry worked
+  in a library before and are now refused too**: move them into a module that both import.
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.

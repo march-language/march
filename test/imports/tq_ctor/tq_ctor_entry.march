@@ -5,8 +5,9 @@
 -- names, so the sibling — typechecked before the entry's own DType decl is
 -- reached in pass 2 — failed to resolve `TqShape.TqDot` with
 -- "I don't know a constructor called `TqShape.TqDot`".
+-- It has no `main`: a library being checked, which its siblings may refer to
+-- (a program's entry module they may not: `entry_module_reference`).
 mod TqCtorEntry do
-  needs IO.Console
 
 type TqShape = TqDot(Int) | TqLine(Int, Int)
 
@@ -17,9 +18,7 @@ fn area(s : TqShape) : Int do
   end
 end
 
-fn main() : Unit needs IO.Console do
-  println(int_to_string(area(TqLine(3, 4)) + TqCtorSibling.dot_area()))
-  ()
-  ()
+fn total() : Int do
+  area(TqLine(3, 4)) + TqCtorSibling.dot_area()
 end
 end

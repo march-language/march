@@ -1,5 +1,7 @@
 # A library module's call into the entry module was not checked against its definition (2026-12-21)
 
+Superseded 2026-12-31: such a call is refused ([entry_module_reference](2026-12-31-library-refers-to-entry-module.md)).
+
 **Fixed 2026-12-30** by the early-use check
 (`specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md`): a call to
 `Entry.f` from a library module is remembered and compared with `f`'s definition when the

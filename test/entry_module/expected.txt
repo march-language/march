@@ -1,0 +1,223 @@
+reject/alias check=1
+  `App` is the program's entry module. A module that the program loads cannot alias it. [entry_module_reference]
+  2 |   alias App as A
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/alias_nested check=1
+  `App.Inner` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  2 |   alias App.Inner as I
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/bare check=1
+  `bump` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  3 |   fn go(n : Int) : Int do bump(n) end
+  `limit` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  4 |   fn lets(n : Int) : Int do n + limit end
+  `Inner.up` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  5 |   fn nested(n : Int) : Int do Inner.up(n) end
+  `Shade` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  6 |   fn made() do Shade(1) end
+  `Colour.Red` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  7 |   fn by_type() do Colour.Red end
+  `Colour` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  8 |   fn typed(_c : Colour) : Int do 1 end
+  `Speak` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  9 |   impl Speak(Mine) do
+  `speak` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+  12 |   fn spoken(m : Mine) : String do speak(m) end
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/chain check=1
+  `App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  2 |   fn go(n : Int) : Int do App.bump(n) end
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/dotted_entry check=1
+  `My.App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  2 |   fn go(n : Int) : Int do My.App.bump(n) end
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/import check=1
+  `App` is the program's entry module. A module that the program loads cannot import it. [entry_module_reference]
+  2 |   import App
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/import_names check=1
+  `App` is the program's entry module. A module that the program loads cannot import it. [entry_module_reference]
+  2 |   import App.{bump, Colour}
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/import_nested check=1
+  `App.Inner` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  2 |   import App.Inner
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/no_such_name check=1
+  `App.bmup` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  2 |   fn go(n : Int) : Int do App.bmup(n) end
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/qualified check=1
+  `App.Colour` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  2 |   type Wrap = Wrap(App.Colour)
+  `App.Point` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  4 |   type Holder = { at : App.Point }
+  `App.limit` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  5 |   let start = App.limit
+  `App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  6 |   fn go(n : Int) : Int do App.bump(n) end
+  `App.same` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  7 |   fn generic(n : Int) : Int do App.same(n) end
+  `App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  8 |   fn value(ns : List(Int)) : List(Int) do List.map(ns, App.bump) end
+  `App.Inner.up` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  9 |   fn nested(n : Int) : Int do App.Inner.up(n) end
+  `App.Inner.Deep` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  10 |   fn nested_type(_d : App.Inner.Deep) : Int do 1 end
+  `App.Shade` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  11 |   fn made() do App.Shade(1) end
+  `App.Red` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  14 |       App.Red -> 1
+  `App.Colour` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  19 |     let f = fn (c : App.Colour) -> n
+  `App.Box` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  22 |   fn started() do spawn(App.Box) end
+  `App.Speak` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  23 |   impl App.Speak(Mine) do
+  `App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  27 |     fn deeper(n : Int) : Int do App.bump(n) end
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/unused_sibling_runs check=1
+  `App.Colour` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  2 |   impl Show(App.Colour) do
+  `App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  7 |   fn first(n : Int) : Int do App.bump(n) end
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+reject/wrong_type check=1
+  `App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+  3 |   fn go(_n : Int) : Int do App.bump("one") end
+  run: same
+  jit: same
+  compile: same
+  js: same
+  repl :load: same
+  repl FILE: same
+  march check: same
+accept/alias_alike check=0
+  1007
+  jit: same
+  native: same
+  js: same
+  repl :load: refused=0
+  march check=0
+accept/app_as_import check=0
+  27
+  jit: same
+  native: same
+  js: same
+  repl :load: refused=0
+  march check=0
+accept/entry_itself check=0
+  2
+  12
+  7
+  3
+  jit: same
+  native: same
+  js: same
+  repl :load: refused=0
+  march check=0
+accept/library_cycle check=0
+  true
+  jit: same
+  native: same
+  js: same
+  repl :load: refused=0
+  march check=0
+accept/names_alike check=0
+  dotted 2
+  prefix 4
+  nested 9
+  own 7
+  imported 7
+  local 10
+  entry 3002
+  jit: same
+  native: same
+  js: same
+  repl :load: refused=0
+  march check=0
+accept/unused_sibling check=0
+  2
+  jit: same
+  native: same
+  js: same
+  repl :load: refused=0
+  march check=0
+library alone: exit=0 refused=0, march check: exit=0 refused=0
+app alone: exit=1 refused=1
+march check, the program that imports it: exit=0 refused=0
+march check, with the app listed: exit=1 refused=1
+march test, helper refers to the test: exit=1 refused=1
+march --compile --test, the same: exit=1 refused=1
+march --check, the same: exit=1 refused=1
+march test, imports an app: exit=0 refused=0
+march --compile --test, the same: exit=0 refused=0
+ runs

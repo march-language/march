@@ -1,0 +1,24 @@
+exit: 1
+-- NAMING ---------------------- deps/helper/helper.march
+
+`App.bump` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+
+2 |   fn twice(n : Int) : Int do App.bump(n) + bump(n) end
+                                 ^^^^^^^^
+
+    The program starts in `App`, which loads `Helper`. References go one way: from the entry module to the modules it loads.
+    hint: Move `bump` into a module of its own, in its own file, that both `App` and `Helper` import, or pass it to `Helper` as an argument.
+    run `march --explain entry_module_reference`
+
+
+-- NAMING ---------------------- deps/helper/helper.march
+
+`bump` refers to the program's entry module, `App`. A module that the program loads cannot do that. [entry_module_reference]
+
+2 |   fn twice(n : Int) : Int do App.bump(n) + bump(n) end
+                                               ^^^^
+
+    The program starts in `App`, which loads `Helper`. References go one way: from the entry module to the modules it loads.
+    hint: Move `bump` into a module of its own, in its own file, that both `App` and `Helper` import, or pass it to `Helper` as an argument.
+
+

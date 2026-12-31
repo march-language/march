@@ -80,6 +80,7 @@ let elif_keyword = "elif_keyword"
 let empty_match = "empty_match"
 let endpoints_label_invalid = "endpoints_label_invalid"
 let endpoints_name_clash = "endpoints_name_clash"
+let entry_module_reference = "entry_module_reference"
 let extern_cap_missing = "extern_cap_missing"
 let extern_needs_foreign = "extern_needs_foreign"
 let field_access_non_record = "field_access_non_record"
@@ -342,6 +343,7 @@ let all = [
   empty_match;
   endpoints_label_invalid;
   endpoints_name_clash;
+  entry_module_reference;
   extern_cap_missing;
   extern_needs_foreign;
   field_access_non_record;
@@ -569,7 +571,7 @@ let category_table : (string * string list) list = [
     template_unterminated; then_keyword ];
   "NAMING", [
     alias_shadows_module; ambiguous_constructor; ambiguous_type; dep_module_conflict; duplicate_binder; duplicate_constructor;
-    duplicate_field; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
+    duplicate_field; entry_module_reference; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
     stdlib_module_replaced; stdlib_module_reserved; unbound_variable;
     unknown_constructor; unknown_export; unknown_qualified_name;
     unknown_record_field ];

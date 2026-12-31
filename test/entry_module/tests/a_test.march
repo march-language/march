@@ -1,0 +1,7 @@
+mod ATest do
+  import Support
+  fn base() : Int do 1 end
+  test "a" do
+    assert Support.two() == 2
+  end
+end

@@ -436,6 +436,26 @@ MARCH_LIB_PATH=lib march --compile -o my_app lib/my_app.march
 
 Module names map to file paths by convention: `MyApp.Router` → `my_app/router.march`, `MyApp.Templates.Layout` → `my_app/templates/layout.march`.
 
+### The entry module
+
+The file a program is built from is its *entry module*: `lib/my_app.march` above, or the test file
+that `march test` runs. References go one way, from the entry module to the modules it loads. So
+`MyApp` may call `MyApp.Router`, but `MyApp.Router` may not refer to anything in `MyApp`:
+
+```march
+mod MyApp.Router do
+  -- Refused when `MyApp` is the entry module.
+  fn title() : String do MyApp.site_name() end
+end
+```
+
+Checking, running, compiling and the REPL all report this as
+[`entry_module_reference`]({{ site.baseurl }}/docs/errors/entry_module_reference/). Put what both
+need in a module of its own (`MyApp.Site`), or pass it to the library as an argument.
+
+Library modules may refer to each other, also in a cycle. And a file is the entry only in a build
+that starts from it: when a test imports `MyApp`, `MyApp` is a library like the others.
+
 ---
 
 ## Module Signatures
@@ -464,6 +484,7 @@ The [Error Messages tour]({{ site.baseurl }}/docs/error-messages/) walks through
 These codes have their own page, the same text `march --explain` prints:
 
 - [`unknown_qualified_name`]({{ site.baseurl }}/docs/errors/unknown_qualified_name/): a qualified name the module does not have, or a private function called from outside its module
+- [`entry_module_reference`]({{ site.baseurl }}/docs/errors/entry_module_reference/): a library module refers to the program's entry module
 - [`module_keyword`]({{ site.baseurl }}/docs/errors/module_keyword/): `module Name do` instead of `mod Name do`
 - [`cap_needs`]({{ site.baseurl }}/docs/errors/cap_needs/): a module uses a capability it does not declare with `needs`
 
