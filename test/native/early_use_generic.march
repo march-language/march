@@ -1,0 +1,75 @@
+mod EarlyUse do
+  needs IO.Console
+  needs Actor.Send
+
+  -- Generic functions used above their definitions, each at two types: from an
+  -- actor, across a module-level `let`, through a wrapper, from a nested
+  -- module, and inside a recursive group.
+  actor Box do
+    state { n : Int, s : String, f : Float }
+    init { n: 1, s: "a", f: 1.5 }
+    on Bump() do
+      let p = item_of(state.n + 1)
+      let q = item_of(state.s ++ "b")
+      let f = id(state.f) + id(state.f)
+      println("box " ++ to_string(p.item) ++ " " ++ q.item ++ " " ++ to_string(f))
+      { n: id(p.item), s: id(q.item), f: f }
+    end
+  end
+
+  mod Inner do
+    fn both() do (EarlyUse.id(4) + 1, EarlyUse.id("four") ++ "!") end
+    pfn count(_xs, k) do if k == 0 do 0 else again(k - 1) + 1 end end
+    pfn again(k) do if k == 0 do count([1], k) else count(["s"], k) end end
+    fn go() do count([true], 3) end
+  end
+
+  fn wrap(x) do id(x) end
+  fn two() do (wrap([1, 2]), wrap(["x", "y"])) end
+  let k = 1
+
+  fn is_even(xs) do
+    match xs do
+      Nil -> true
+      Cons(_, t) -> is_odd(t)
+    end
+  end
+  fn is_odd(xs) do
+    match xs do
+      Nil -> false
+      Cons(_, t) -> is_even(t)
+    end
+  end
+
+  -- Named like interface methods: this module means its own functions, above
+  -- their definitions too, while the prelude's `println` keeps the methods.
+  fn own_names() do show(Some(1)) + hash(Some(2)) + eq(Some(3), 0) + compare(Some(4), 0) end
+  let j = 1
+  fn or_zero(r) do
+    match r do
+      Some(n) -> n
+      None -> 0
+    end
+  end
+  fn show(r : Option(Int)) : Int do or_zero(r) end
+  fn hash(r : Option(Int)) : Int do or_zero(r) end
+  fn eq(r : Option(Int), n : Int) : Int do or_zero(r) + n end
+  fn compare(r : Option(Int), n : Int) : Int do or_zero(r) + n end
+
+  fn id(x) do x end
+  fn item_of(x) do { item: x } end
+
+  fn main() needs IO.Console, Actor.Send do
+    let (xs, ys) = two()
+    Authority.must(println(to_string(xs) ++ to_string(ys)))
+    let (a, b) = Inner.both()
+    Authority.must(println(to_string(a) ++ b))
+    Authority.must(println(to_string(is_even([1, 2])) ++ to_string(is_odd(["a", "b"]))))
+    Authority.must(println(to_string(k)))
+    Authority.must(println(own_names() + j))
+    let pid = spawn(Box)
+    send(pid, Bump())
+    send(pid, Bump())
+    run_until_idle()
+  end
+end

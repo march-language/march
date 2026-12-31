@@ -26,6 +26,19 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
+  about every pure comparator, proved by induction. What the law needs of the function goes in the
+  theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
+  its elements in order and keeps each of them, and inserting into or deleting from an `OrderedMap`
+  keeps the tree balanced, for any comparator. See "Lemmas over functions" in the lemmas guide.
+- **Laws for frame replay protection, `BigInt` products and the ordered trees.**
+  `NetFrame.window_accept_exact` and `window_refuses_replay`: a sealed frame's number is accepted
+  once, and accepting one never refuses another still in the window. `BigInt.to_integer_mul`: a
+  product is exact. `SortedSet` and `OrderedMap`: rebalancing keeps the tree balanced, the stored
+  heights right, and the elements and their order unchanged.
+- **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
+  two requirements on one dependency, the one nearest to your project decides; the other was
+  dropped silently. The install still succeeds.
 - **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
   build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
   before. An experiment, off by default: see `selfhost/README.md`, "The seam".
@@ -34,6 +47,9 @@ git log is authoritative for exact commits.
   asks would, and the newest version that every requirement allows. It also lists what the next
   `forge deps` would change, and dependencies installed against another package's requirement. A
   pre-release no longer counts as the newest release unless you are on one.
+- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
+  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
+  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -370,9 +386,21 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
+  one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
+  Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
+  the machine could have changed the code before it was installed.
+- **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
+  ended with status 0.
+- **The capability gate sees the packages an upgrade brings in.** When the cache held two versions of a
+  package, as it does after any upgrade, `forge deps`, `forge add` and `forge audit` did not look at what the
+  package depends on. A new version could bring in a package with, say, `IO.Network`, and forge said `no new
+  authority requested`. They now read the version `forge.lock` names, and so do `forge tree`, `forge why`
+  and `forge licenses`. Run `forge audit` once after updating forge.
+- **`forge deps` finds relative path dependencies from the project that declares them.** It looked from
+  the current directory, so it failed in a subdirectory, and for a path dependency of a dependency.
 
-- **`Process.run` returns all of a child's output.** A compiled program got at most 64 KiB of stdout and
-  16 KiB of stderr, and could wait forever for a child that wrote more.
 - **`forge lint` reads all the code in a file.** Its rules skipped lambdas, everything after a `let?` or `let*`,
   the arms of a `match do`, local functions, record fields, match guards, default arguments, `impl` methods,
   interface defaults, top-level `let`s and tests, so it can now report code it never mentioned before.
@@ -384,6 +412,21 @@ git log is authoritative for exact commits.
   from a nested module, a match guard, a default argument or by its qualified name, no longer reports functions
   the compiler generates, and no longer asks for a pipe where there is one, or in a long `++` chain. The rules
   `style/de-morgan` and `actors/no-spawn-in-handler` never reported anything; they do now.
+- **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
+  at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
+- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
+  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
+  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
+  and refinement contracts are checked through such a call.
+- **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
+  `f` it silently called that one, and where a parameter was named `f` it was a type error.
+- **A local recursive function named like its nested module's own function calls itself.** It
+  called the module's function instead.
+- **`Process.run` no longer hangs on a command that prints a lot.** In a compiled program, a command that printed
+  more than about 64 KB made both processes wait for each other for good, and up to that size stderr was cut off
+  at 16 KB. `Process.run_stream` had the same problem, and overflowed the stack at about 30,000 lines.
+- **`Process.run` captures stderr in an interpreted program too.** `Process.stderr` gave `""` there, and what the
+  command wrote appeared on the program's own stderr.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
@@ -412,6 +455,7 @@ git log is authoritative for exact commits.
   - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
     already was without the hole. The message says what to write.
   - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **`forge cap coverage` finds the tests that reach a capability.** It reported 0% for every project.
 - **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
   was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
   attribute value no longer stops the injection.
@@ -430,6 +474,9 @@ git log is authoritative for exact commits.
   was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
   `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
   warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **A misspelled function of your own module gets the right error.** `Shapes.aera(..)` said ``Unknown module
+  `Shapes` `` when `Shapes` was a library module or nested in the file. It says ``Module `Shapes` does not export
+  `aera`. Did you mean `Shapes.area`?`` now, and `forge fix` can apply it.
 - **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
@@ -441,6 +488,10 @@ git log is authoritative for exact commits.
   They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
 - **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
   names the function, points at the call, and says why it cannot work and what to do instead.
+- **forge no longer shows `GITHUB_TOKEN`.** With the variable set, `forge toolchain install`, `forge upgrade` and
+  `forge toolchain list --remote` put the token on `curl`'s command line, and printed that command when the
+  request failed, so it could end up in a CI log. `install.sh` had it on the command line too. If a log of
+  yours holds `error: command failed: curl ... Authorization: Bearer`, replace that token.
 - **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
@@ -510,6 +561,13 @@ git log is authoritative for exact commits.
 - **An error names a record type only when the field types match.** A record with the same field names as a
   declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
   now shows the pattern's own type.
+- **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
+  `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
+  native code added 1 to the string's address. The same went for a function used above its definition from an actor,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, a nested module, or a library module that
+  calls into the program's entry module. The error is at the wrong
+  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
@@ -973,10 +1031,27 @@ git log is authoritative for exact commits.
 
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
   OCaml linter still runs when that program is missing.
+- **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
+  helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
+  benchmark at `--opt 2`).
+- **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
+  compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
+  waits for them before the link; `march check` runs them beside its capability check. What they
+  print, the exit status and the binary are the same. On forgepm (4 cores) `forge build` after a
+  one-line edit took 20.7 s instead of 25.2 s, with 1.4 times the peak memory.
+  `MARCH_PROOF_OVERLAP=0` turns it off.
 - **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
   whole record every time. `@[no_alloc]` now accepts such an update.
 - **A `match` on string literals is faster.** Compiled code switches on the length and compares the
-  bytes inline, where it called the runtime once per arm.- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
+  bytes inline, where it called the runtime once per arm.
+- **`forge outdated`, `forge deps`, `forge add`, `forge toolchain install`, `forge upgrade` and the archive
+  commands (`forge install`, `uninstall`, `archives`, `update`, `verify`) run in March**, in `forge-march`. Same output, exit status and files.
+  Commands that check dependencies first now also download a damaged package in March, and work out the flags
+  for C code and Rust crates there.
+- **`forge deps` writes `forge.lock` in a fixed order**: packages as they are found, then registry
+  packages by name. The order used to be that of an internal table. The first run may move entries; what
+  they say does not change.
+- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
 - **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a

@@ -1,0 +1,305 @@
+-- ForgeFfi: the flags for a project's C code and Rust crates.
+--
+-- A port of the FFI part of forge/lib/cmd_build.ml (see
+-- forge/march/README.md).  A project's [[ffi]] sections name C files and link
+-- flags, for every system or for one.  Its [[ffi.rust]] sections name crates,
+-- which `cargo` builds here.  A section can also name dependencies whose own
+-- sections it wants.  forge/test/test_forge_march.ml holds the two equal.
+mod ForgeFfi do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- The project's own sections, or those of a dependency it names, with
+  -- whether it is one.
+  type FiOwner = FiOwner(Bool, ForgeProject.FpProject)
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- What is said about a crate: `cargo` prints to the same place.
+  pfn say(world : ForgeProject.FpWorld, line : String) : Unit do
+    if world.quiet do
+      Authority.ignore(IO.warn(line))
+      ()
+    else
+      Authority.ignore(println(line))
+      ()
+    end
+  end
+
+  doc "Does a build of the project have an FFI step?"
+  fn needed(proj : ForgeProject.FpProject) : Bool do !is_nil(proj.ffi) || !is_nil(proj.ffi_rust) end
+
+  -- ── The system built for ──────────────────────────────────────────────
+
+  pfn lowered(target : Option(String)) : Option(String) do
+    match target do
+      Some(t) -> Some(string_to_lowercase(t))
+      None -> None
+    end
+  end
+
+  pfn is_linux_cross(target : Option(String)) : Bool do
+    match lowered(target) do
+      Some(t) -> List.member(["linux/amd64", "linux/arm64", "linux/x86_64", "linux-x86_64", "linux/aarch64", "linux-arm64"], t)
+      None -> false
+    end
+  end
+
+  pfn is_browser(target : Option(String)) : Bool do
+    match lowered(target) do
+      Some(t) -> List.member(["wasm32-unknown-unknown", "wasm-browser", "browser"], t)
+      None -> false
+    end
+  end
+
+  -- This machine, as a section's `os` names it.
+  pfn native_os() : Option(String) do
+    match Process.run("uname", ["-s"]) do
+      Ok(Ok(Process.ProcessResult(_, said, _))) ->
+        match ForgeToml.trim(said) do
+          "Darwin" -> Some("macos")
+          "Linux" -> Some("linux")
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn target_os(target : Option(String)) : Option(String) do
+    if is_linux_cross(target) do Some("linux")
+    else
+      match lowered(target) do
+        None -> native_os()
+        Some("native") -> native_os()
+        Some(_) -> None
+      end
+    end
+  end
+
+  -- The sections that count for this target.
+  pfn active(target : Option(String), proj : ForgeProject.FpProject) : List(ForgeProject.FpFfi) do
+    let os = if List.any(proj.ffi, fn b -> b.os != None) do target_os(target) else None end
+    List.filter(proj.ffi, fn b -> b.os == None || (b.os == os))
+  end
+
+  -- ── The dependencies whose sections are wanted ────────────────────────
+
+  pfn failed(root : String, name : String, why : String) : String do
+    join(root, "forge.toml") ++ ": [ffi] dependency '" ++ name ++ "' " ++ why
+  end
+
+  pfn find_dir(world : ForgeProject.FpWorld, coords : List((String, String)), deps : List(ForgeBuildPaths.FbDep), name : String) : Option(String) do
+    match deps do
+      Nil -> None
+      Cons(ForgeBuildPaths.FbDep(root, n, dep), rest) ->
+        if n != name do find_dir(world, coords, rest, name)
+        else
+          match ForgeBuildPaths.installed_dep_root(world, coords, root, n, dep) do
+            Some(dir) -> Some(dir)
+            None -> find_dir(world, coords, rest, name)
+          end
+        end
+    end
+  end
+
+  pfn load_each(world : ForgeProject.FpWorld, cwd : String, root : String, coords : List((String, String)), deps : List(ForgeBuildPaths.FbDep),
+                names : List(String), seen : List(String), printed : List(String), acc : List(FiOwner)) : (List(String), Result(List(FiOwner), String)) do
+    match names do
+      Nil -> (printed, Ok(List.reverse(acc)))
+      Cons(name, rest) ->
+        if List.member(seen, name) do load_each(world, cwd, root, coords, deps, rest, seen, printed, acc)
+        else
+          match find_dir(world, coords, deps, name) do
+            None -> (printed, Err(failed(root, name, "is outside the resolved dependency graph")))
+            Some(dir) ->
+              match ForgeProject.load_from_dir(ForgeBuildPaths.real(ForgeBuildPaths.abs_path(cwd, dir))) do
+                (path, ws, loaded) ->
+                  let printed2 = ForgeWarn.fresh(world, printed, path, ws)
+                  match loaded do
+                    Err(e) ->
+                      let why = if exists(path) do e else path ++ ": No such file or directory" end
+                      (printed2, Err(failed(root, name, "could not be loaded: " ++ why)))
+                    Ok(p) -> load_each(world, cwd, root, coords, deps, rest, Cons(name, seen), printed2, Cons(FiOwner(true, p), acc))
+                  end
+              end
+          end
+        end
+    end
+  end
+
+  -- The project and the dependencies its sections name.
+  pfn owners(world : ForgeProject.FpWorld, cwd : String, printed : List(String), target : Option(String), scope : List((String, ForgeProject.FpDep)),
+             proj : ForgeProject.FpProject) : (List(String), Result(List(FiOwner), String)) do
+    match List.flat_map(active(target, proj), fn b -> b.dependencies) do
+      Nil -> (printed, Ok([FiOwner(false, proj)]))
+      names ->
+        let coords = ForgeBuildPaths.coords_of(proj.root)
+        match ForgeBuildPaths.collect_transitive_deps(world, coords, proj.root, scope) do
+          (deps, loads) ->
+            load_each(world, cwd, proj.root, coords, deps, names, Nil, ForgeWarn.loads(world, printed, loads), [FiOwner(false, proj)])
+        end
+    end
+  end
+
+  -- ── C ─────────────────────────────────────────────────────────────────
+
+  pfn from_root(root : String, path : String) : String do if ForgeProject.is_relative(path) do join(root, path) else path end end
+
+  pfn has_prefix(flag : String, prefix : String) : Bool do len(flag) > 2 && string_starts_with(flag, prefix) end
+
+  -- A link flag as the compiler gets it: a path in a dependency's section is
+  -- relative to that dependency.
+  pfn link_flag(browser : Bool, root : String, imported : Bool, flag : String) : String do
+    if flag == "" || !(imported || browser) do flag
+    else if has_prefix(flag, "-L") || (browser && has_prefix(flag, "-I")) do
+      let dir = ForgeToml.trim(string_slice(flag, 2, len(flag) - 2))
+      if !ForgeProject.is_relative(dir) do flag
+      else
+        let path = join(root, dir)
+        string_slice(flag, 0, 2) ++ (if browser do path else quoted(path) end)
+      end
+    else if !string_starts_with(flag, "-") do from_root(root, flag)
+    else flag end end end
+  end
+
+  -- One kind of flag, over every section that counts.
+  pfn each_section(target : Option(String), all : List(FiOwner), f : FiOwner -> ForgeProject.FpFfi -> List(String)) : String do
+    string_join(List.flat_map(all, fn o ->
+      match o do
+        FiOwner(_, p) -> List.flat_map(active(target, p), fn b -> f(o, b))
+      end), "")
+  end
+
+  pfn root_of(o : FiOwner) : String do
+    match o do
+      FiOwner(_, p) -> p.root
+    end
+  end
+
+  pfn is_dependency(o : FiOwner) : Bool do
+    match o do
+      FiOwner(d, _) -> d
+    end
+  end
+
+  pfn c_flags(target : Option(String), archives : String, all : List(FiOwner)) : String do
+    let browser = is_browser(target)
+    each_section(target, all, fn (o, b) -> List.map(b.sources, fn s -> " --ffi-c " ++ quoted(from_root(root_of(o), s))))
+    ++ each_section(target, all, fn (o, b) -> List.map(b.inputs, fn s -> " --ffi-input " ++ quoted(from_root(root_of(o), s))))
+    ++ archives
+    ++ each_section(target, all, fn (o, b) -> List.map(b.link, fn l -> " --ffi-link " ++ quoted(link_flag(browser, root_of(o), is_dependency(o), l))))
+  end
+
+  -- ── Rust ──────────────────────────────────────────────────────────────
+
+  -- FiCrate(of a dependency, its directory, where cargo builds it, its archive)
+  type FiCrate = FiCrate(Bool, String, String, String)
+
+  -- A dependency's crate is built in the project: the cache is shared, and
+  -- must stay as it was installed.
+  pfn crate(cwd : String, consumer : String, o : FiOwner, path : String, lib : String) : FiCrate do
+    let dir = from_root(root_of(o), path)
+    let target = if is_dependency(o) do join(join(ForgeBuildPaths.abs_path(cwd, consumer), ".march/build/ffi-rust"), md5(dir)) else join(dir, "target") end
+    FiCrate(is_dependency(o), dir, target, join(target, join("release", "lib" ++ lib ++ ".a")))
+  end
+
+  pfn crates(cwd : String, consumer : String, all : List(FiOwner)) : List(FiCrate) do
+    List.flat_map(all, fn o ->
+      match o do
+        FiOwner(_, p) -> List.map(p.ffi_rust, fn c -> match c do (path, lib) -> crate(cwd, consumer, o, path, lib) end)
+      end)
+  end
+
+  pfn archive_flag(archive : String) : String do " --ffi-link " ++ quoted(archive) end
+
+  pfn build_crates(world : ForgeProject.FpWorld, cs : List(FiCrate), acc : String) : Result(String, String) do
+    match cs do
+      Nil -> Ok(acc)
+      Cons(FiCrate(dependency, dir, target, archive), rest) ->
+        let locked = if dependency do " --locked --target-dir " ++ quoted(target) else "" end
+        let offline = if world.offline do " --offline" else "" end
+        say(world, "  [ffi.rust] cargo build --release in " ++ dir)
+        let rc = ForgeArchives.sh("cd " ++ quoted(dir) ++ " && cargo build --release" ++ offline ++ locked ++ (if world.quiet do " >&2" else " 2>&1" end))
+        if rc != 0 do Err("ffi.rust: cargo build failed (exit " ++ int_to_string(rc) ++ ")")
+        else if !exists(archive) do Err("ffi.rust: expected archive not found: " ++ archive)
+        else
+          say(world, "  [ffi.rust] linked " ++ archive)
+          build_crates(world, rest, acc ++ archive_flag(archive))
+        end end
+    end
+  end
+
+  -- ── What the commands ask for ─────────────────────────────────────────
+
+  doc """
+  The flags for a build, a run or the tests of the project, after building its
+  Rust crates.  Gives the manifests whose warnings have been printed too.
+  """
+  fn flags(world : ForgeProject.FpWorld, cwd : String, printed : List(String), target : Option(String), scope : List((String, ForgeProject.FpDep)),
+           proj : ForgeProject.FpProject) : (List(String), Result(String, String)) do
+    if !needed(proj) do (printed, Ok(""))
+    else
+      match owners(world, cwd, printed, target, scope, proj) do
+        (printed2, Err(e)) -> (printed2, Err(e))
+        (printed2, Ok(all)) ->
+          let built = match crates(cwd, proj.root, all) do
+            Nil -> Ok("")
+            cs ->
+              if is_browser(target) do Err("this project uses [ffi.rust]; Rust bindings for the browser target are not yet supported")
+              else if is_linux_cross(target) do
+                -- Cargo makes an archive for this machine here.
+                Err("this project uses [ffi.rust]; cross-compilation of Rust bindings is not yet supported. Build on Linux, or use `forge deploy hot --so`.")
+              else build_crates(world, cs, "") end end
+          end
+          match built do
+            Err(e) -> (printed2, Err(e))
+            Ok(archives) -> (printed2, Ok(c_flags(target, archives, all)))
+          end
+      end
+    end
+  end
+
+  doc "The same for a question to the compiler (`forge query`): nothing is built, and a crate that was not is left out."
+  fn query_flags(world : ForgeProject.FpWorld, cwd : String, printed : List(String), target : Option(String), scope : List((String, ForgeProject.FpDep)),
+                 proj : ForgeProject.FpProject) : (List(String), Result(String, String)) do
+    match owners(world, cwd, printed, target, scope, proj) do
+      (printed2, Err(e)) -> (printed2, Err(e))
+      (printed2, Ok(all)) ->
+        let there = if is_linux_cross(target) || is_browser(target) do Nil
+          else
+            List.flat_map(crates(cwd, proj.root, all), fn c ->
+              match c do
+                FiCrate(_, _, _, archive) -> if exists(archive) do [archive_flag(archive)] else Nil end
+              end)
+          end
+        (printed2, Ok(c_flags(target, string_join(there, ""), all)))
+    end
+  end
+
+  doc """
+  What a command does first: check the dependencies (ForgeDepsCheck.gate), then
+  work out these flags.  Neither, unless forge asks for it (`world.check_deps`).
+  """
+  fn prepare(world : ForgeProject.FpWorld, cwd : String, printed : List(String), scope : List((String, ForgeProject.FpDep)),
+             proj : ForgeProject.FpProject) : Result((List(String), String), String) do
+    let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, scope)
+    if !world.check_deps do Ok((printed2, ""))
+    else
+      match flags(world, cwd, printed2, None, scope, proj) do
+        (_, Err(e)) -> Err(e)
+        (printed3, Ok(f)) -> Ok((printed3, f))
+      end
+    end
+  end
+end

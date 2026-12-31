@@ -1,0 +1,15 @@
+-- EXPECT-ERROR: expected `String` but got `Int`
+-- The handler uses `h` before `h` is checked; `p.item` is an Int.
+mod T do
+  needs IO.Console
+  actor Box do
+    state { n : Int }
+    init { n: 0 }
+    on Bump() do
+      let p = h(state.n)
+      { n: String.byte_size(p.item) }
+    end
+  end
+  fn h(x) do { item: x } end
+  fn main() needs IO.Console do Authority.must(println("x")) end
+end

@@ -1,31 +1,44 @@
--- Process.run captures all of a child's output, however long, on both
--- streams.  The compiled runtime read at most 64 KiB of stdout and 16 KiB of
--- stderr, stdout to its end first: a child that wrote more was killed by the
--- closed pipe or waited for this process for good.
+-- Process.run with more output than a pipe holds (about 64 KiB).  The compiled
+-- runtime read at most 64 KiB of stdout, then 16 KiB of stderr: a child that
+-- printed more waited for room in the pipe, and the program waited for the
+-- child, for good.  It also read stdout to its end first, so a child that filled
+-- stderr before it closed stdout had the same end.  The interpreter let the
+-- child's stderr through and gave "" for it.
 -- specs/progress/2026-12-30-process-run-large-output.md
 mod ProcessRunLargeOutput do
   needs IO.Console
   needs IO.Process
 
-  pfn report(label : String, script : String) : () do
+  -- `n` times the letter, on stdout.
+  pfn letters(n : Int, letter : String) : String do
+    "head -c " ++ int_to_string(n) ++ " /dev/zero | tr '\\0' " ++ letter
+  end
+
+  pfn run_it(label : String, script : String) : () do
     match Authority.must(Process.run("sh", ["-c", script])) do
       Ok(r) ->
         let out = Process.stdout(r)
         let err = Process.stderr(r)
-        Authority.ignore(println(label ++ ": code=" ++ int_to_string(Process.exit_code(r))
-          ++ " out=" ++ int_to_string(string_byte_length(out)) ++ " ends " ++ to_string(string_ends_with(out, "end-out"))
-          ++ " err=" ++ int_to_string(string_byte_length(err)) ++ " ends " ++ to_string(string_ends_with(err, "end-err"))))
-        ()
+        Authority.ignore(println(label ++ ": code " ++ int_to_string(Process.exit_code(r)) ++ ", stdout " ++ int_to_string(string_byte_length(out))
+          ++ " to `" ++ last(out) ++ "`, stderr " ++ int_to_string(string_byte_length(err)) ++ " to `" ++ last(err) ++ "`"))
       Err(e) -> Authority.ignore(println(label ++ ": Err " ++ e))
     end
   end
 
+  pfn last(s : String) : String do
+    let n = string_byte_length(s)
+    if n < 3 do s else string_slice(s, n - 3, 3) end
+  end
+
   fn main() needs IO.Console, IO.Process do
-    let zeros = fn n -> "head -c " ++ int_to_string(n) ++ " /dev/zero | tr '\\0' x"
-    report("nothing", "exit 3")
-    report("exactly 64 KiB", zeros(65529) ++ "; printf end-out")
-    report("1 MB of stdout", zeros(1000000) ++ "; printf end-out; exit 4")
-    report("300 KB of stderr first", "{ " ++ zeros(300000) ++ "; printf end-err; } >&2; " ++ zeros(300000) ++ "; printf end-out")
-    report("a shell that waits for its child", "sh -c \"" ++ zeros(200000) ++ "\"; printf end-out")
+    run_it("nothing", "true")
+    run_it("one buffer, exactly", letters(65536, "a"))
+    run_it("large stdout", letters(1000000, "a") ++ "; printf end; exit 4")
+    run_it("large stderr first", "{ " ++ letters(300000, "b") ++ "; } >&2; printf out")
+    run_it("both, in turns", "for i in 1 2 3 4 5; do " ++ letters(70000, "a") ++ "; { " ++ letters(70000, "b") ++ "; } >&2; done; printf fin; printf bad >&2")
+    match Authority.must(Process.run_stream("sh", ["-c", "i=0; while [ $i -lt 30000 ]; do echo line $i; i=$((i+1)); done"])) do
+      Ok(lines) -> Authority.ignore(println("run_stream: " ++ int_to_string(List.length(Seq.to_list(lines))) ++ " lines"))
+      Err(e) -> Authority.ignore(println("run_stream: Err " ++ e))
+    end
   end
 end

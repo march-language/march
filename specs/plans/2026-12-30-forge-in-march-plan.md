@@ -84,7 +84,7 @@ A "round" is one pull request. Sizes are OCaml lines to port, without tests.
 | Round | Commands | Notes |
 |---|---|---|
 | 1a | `watch`, `phases`, `doc`, `release tag` | `watch` reruns `build`, `test` or `run`: in this round it starts forge again for each, since their first part is OCaml until phase 2. `phases` is a small local web server. |
-| 1b | `fix`, `query` | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
+| 1b | `fix`, `query` (**done**, `specs/progress/2026-12-30-forge-fix-and-query-in-march.md`) | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
 
 **Done when** each has a comparison case. For `phases`, compare the HTTP
 responses; for `watch`, a file change must trigger one rerun.
@@ -96,9 +96,9 @@ The most useful phase: it completes commands that are now half moved.
 | Round | Moves |
 |---|---|
 | 2a | The package hash, the archive cache, `offline_deps`, `dep_refetch` and `deps_preflight`, used by `forge check` (**done**, `specs/progress/2026-12-30-forge-dependency-check-in-march.md`) |
-| 2b | The other five commands use it when the project has no FFI section |
+| 2b | The other five commands use it when the project has no FFI section (**done**, `specs/progress/2026-12-30-forge-dependency-check-for-five-commands.md`) |
 
-Downloading an archive needs the registry client, so that one case goes back
+Downloading an archive needs the registry client, so that one case went back
 to the OCaml code until round 3a.
 
 The package hash must equal the OCaml one byte for byte: a different hash makes
@@ -113,11 +113,12 @@ message from both.
 
 | Round | Commands | Notes |
 |---|---|---|
-| 3a | `outdated` | Also moves the registry reader. Tests use a local registry, as `test_registry_fetch.ml` does. |
-| 3b | the version solver | A pure function. Compare thousands of generated package graphs, and the text of every "no solution" explanation. |
-| 3c | `deps`, `deps update` | Compare `forge.lock` and the installed trees. |
-| 3d | `add`, `install <project>`, `toolchain install`, `use`, `list --remote`, `upgrade` | Includes the capability gate in `cmd_audit.ml`. |
-| 3e | archives, `notebook` | |
+| 3a | `outdated` | Also moves the registry reader and the archive downloads (**done**, `specs/progress/2026-12-30-forge-outdated-in-march.md`). |
+| 3b | the version solver | A pure function (**done**, `specs/progress/2026-12-30-forge-version-solver-in-march.md`). |
+| 3c | `deps`, `deps update` | (**done**, `specs/progress/2026-12-30-forge-deps-in-march.md`) |
+| 3d | `add` and the capability gate of `add` and `deps` | (**done**, `specs/progress/2026-12-30-forge-add-in-march.md`) |
+| 3d2 | `toolchain install`, `use`, `list --remote`, `upgrade` | (**done**, `specs/progress/2026-12-30-forge-toolchain-install-and-archives-in-march.md`). Installing one before a build (`Toolchain.ensure_installed`) is still OCaml. `install <project>` (`cmd_install.ml`) is not a command: nothing calls that module. |
+| 3e | the archive commands | (**done**, same note). Running a tool's task and `notebook` are left. |
 | 3f | `login`, `logout` | Hidden password input and the macOS Keychain. |
 | 3g | `publish`, `retire`, `audit --release` | `publish` compares public APIs, see D1. |
 
@@ -138,9 +139,10 @@ program's environment. It goes to the client on stdin today. Test that.
 | 4c | `search` | return the index, or answer the query |
 | 4d | `refine`, `ffi gen-c`, `ffi add-rust` | parse and splice for `refine`; D1 for `gen-c` |
 
-This phase also moves the FFI build step (native sources and Rust crates) out
-of `cmd_build.ml`, which finishes `build`, `run`, `test`, `interactive` and
-`bench` for projects with an FFI section.
+The FFI build step (native sources and Rust crates) moved out of
+`cmd_build.ml` early (**done**, `specs/progress/2026-12-30-forge-ffi-step-in-march.md`),
+which finished `run`, `test`, `interactive`, `bench` and `query` for projects
+with an FFI section. `build` still starts in OCaml.
 
 ### Phase 5: capabilities, topology, release bundles (4,265 lines, 5 rounds)
 

@@ -96,6 +96,12 @@ include Typecheck_builtins
 include Typecheck_unify
 
 (* =================================================================
+   Early uses: a use of a function checked before the function's type is
+   final — lib/typecheck/typecheck_early.ml.
+   ================================================================= *)
+include Typecheck_early
+
+(* =================================================================
    §3  Linearity tracking
    ================================================================= *)
 
@@ -387,6 +393,8 @@ let bind_pattern_bindings scrut_expr (bindings : (string * scheme) list) env =
             | _ ->
               (match always_linear_of t' with
                | Some lin -> bind_linear ?span name lin t' acc_env
+               (* What an early use gives is judged once it is known. *)
+               | None when mentions_early_use t' -> bind_pending ?span name t' acc_env
                | None ->
                  let env1 = bind_var ?span name (Mono t') acc_env in
                  bind_linear_field_sentinels name t' env1)))
@@ -644,6 +652,8 @@ let rec judge_pending ?(defer = true) env ~scope_span entries =
          | Ast.Unrestricted ->
            (match !deferred_pending with
             | Some q when defer && has_unbound t -> q := (scope_span, le) :: !q
+            | _ when mentions_early_use t ->
+              after_early_use t (fun () -> judge_pending ~defer:false env ~scope_span [le])
             | _ -> ())
          | lin ->
            (match !(le.le_dup) with
@@ -1751,7 +1761,8 @@ let check_linear_instantiations env =
     check predates the containment rule). *)
 let check_wildcard_discards env (wilds : (Ast.span * ty) list) =
   List.iter (fun (sp, t) ->
-      if contains_linear env t then report_wildcard_discard env ~span:sp t)
+      let judge () = if contains_linear env t then report_wildcard_discard env ~span:sp t in
+      if mentions_early_use t then after_early_use t judge else judge ())
     (List.rev wilds)
 
 (** `let _ = e` where [e]'s value is a tracked linear binding whose type does
@@ -4938,6 +4949,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
       let call_need = suggest_type_at sp in
       let mark_callee = env.errors.Err.diagnostics in
       let f_ty = infer_expr env f in
+      (match f with
+       | Ast.EVar name -> note_early_args ~callee:name.span (List.map span_of_expr args)
+       | _ -> ());
       (match f, args with
        | Ast.EField (_, _, fsp), _ :: _ ->
          (match Hashtbl.find_opt field_access_keys fsp with
@@ -5691,7 +5705,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
                A row-polymorphism extension would constrain this properly. *)
             (match needed_field_ty env e_ty name.txt with
              | Some t -> t
-             | None -> fresh_var env.level)
+             | None ->
+               let t = fresh_var env.level in
+               (* The record an early use will turn out to give: ask for the
+                  field, so the read is checked when the use is settled. *)
+               if awaits_early_use e_ty then need_field ~read:true env ~span:sp e_ty name.txt t;
+               t)
           | other ->
             (* Name what the user actually wrote when we can. A bare variable
                is by far the common shape (`l.value`), and "`l` has type ..."
@@ -7254,11 +7273,13 @@ and infer_block env exprs =
        let linear_names = List.map fst bindings' in
        check_linear_all_consumed env' ~scope_span:sp linear_names);
     (* R4: a record bound here must have every linear field used by now. *)
+    let added = lin_entries_added ~before:env ~after:env' in
     List.iter (fun le ->
         if le.le_lin = Ast.Linear && not !(le.le_used)
         && String.contains le.le_name '#' then
-          report_linear_never_used env' ~scope_span:sp le)
-      (lin_entries_added ~before:env ~after:env');
+          report_linear_never_used env' ~scope_span:sp le) added;
+    (* A binding of what an early use gives: see [bind_pattern_bindings]. *)
+    judge_pending env' ~scope_span:sp added;
     (* Session-specific must-close accounting (F7 hole a): a channel binding
        whose session state is `End` MUST be closed — dropping it leaks the
        endpoint.  This is NARROWER than full linear consumption on purpose: a
@@ -7706,6 +7727,41 @@ let check_annotated_tyvar_fixings env (def : Ast.fn_def) fn_tvars =
           notes = [ note ]; code = Err.Code.annotated_tyvar_fixed; fix = None })
     (annotated_tyvar_fixings def fn_tvars)
 
+(** The path a module's own functions are registered under: the nested module
+    being checked, or the entry module. *)
+let own_path env =
+  if env.cap_qual_prefix = "" then env.current_module else env.cap_qual_prefix
+
+(** What [f]'s annotations say about it ([Typecheck_env.early_shape_of]).
+    They are read only from inside [f]'s own module, where its type names mean
+    what they mean at the definition; another module sees what pass 1 could
+    read off them, or the arity. *)
+let early_shape env (f : early_fn) : early_shape =
+  let level = open_level + 1 in
+  let env = { env with level; errors = Err.create () } in
+  let own = f.ef_module = own_path env in
+  match f.ef_def, f.ef_prebound with
+  | _, Some sch when not own -> Declared sch
+  | Some ({ Ast.fn_clauses = [ clause ]; _ } as def), _ ->
+    let all = ref own and tvars = ref [] in
+    let part = function
+      | Some ann when own ->
+        let t = with_no_caller env (fun () -> surface_ty env ~tvars ann) in
+        if Err.has_errors env.errors then begin
+          all := false; env.errors.Err.diagnostics <- []; fresh_var level
+        end else t
+      | _ -> all := false; fresh_var level in
+    let params = List.map (function
+        | Ast.FPNamed p | Ast.FPDefault (p, _) -> part p.Ast.param_ty
+        | Ast.FPPat _ -> part None) clause.Ast.fc_params in
+    let ret = part def.Ast.fn_ret_ty in
+    let sch =
+      generalize open_level (List.fold_right (fun p r -> TArrow (p, r)) params ret) in
+    if !all then Declared sch else Partly sch
+  | _ -> Partly (generalize open_level (fresh_var level))
+
+let () = Typecheck_env.early_shape_of := early_shape
+
 (** Check a function definition.
 
     Strategy:
@@ -7714,8 +7770,13 @@ let check_annotated_tyvar_fixings env (def : Ast.fn_def) fn_tvars =
     3. Bind each parameter into the env.
     4. Infer/check the body.
     5. Leave level and generalize the function type.
-    6. Return the scheme so the caller can update the env. *)
-let check_fn env (def : Ast.fn_def) fn_span : scheme =
+    6. Return the scheme so the caller can update the env.
+
+    [early] is the function's record when its module pre-bound it.  The body
+    is checked two levels up, so that a variable at [open_level], a part of the
+    type that rests on an early use, is left out of the generalization of
+    step 5; [early_define] closes the scheme. *)
+let check_fn ?early env (def : Ast.fn_def) fn_span : scheme =
   Typecheck_kernel.check env.errors def ~resolves_float:(fun ty ->
       match repr (surface_ty env ~tvars:(ref []) ty) with
       | TCon ("Float", []) -> true
@@ -7729,7 +7790,8 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
   let saved_caller = !(env.current_decl) in
   env.current_decl := qualify_ref_name env.current_module def.fn_name.txt;
   Fun.protect ~finally:(fun () -> env.current_decl := saved_caller) (fun () ->
-  let env'    = enter_level env in
+  let open_env = enter_level env in
+  let env'    = enter_level open_env in
   (* Block-`let` Vault handles in this body; settled against the parameter
      types before generalization (see [vault_pin_frames]). *)
   with_vault_pin_frame env'.level @@ fun settle_vault_pins ->
@@ -7747,28 +7809,18 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
      is already bound to a concrete type in the environment.  In that case we
      reuse the existing binding so the wrapper body can call the full function
      at a different arity without a self-type conflict. *)
-  let self_ty, env_rec, placeholder =
-    match StrMap.find_opt def.fn_name.txt env'.vars with
-    | Some (Mono (TVar _ as pv)) ->
-      (* Pass-1 forward-reference placeholder.  It is a bare [Mono (TVar _)]:
-         either still Unbound, or already Linked because an EARLIER caller in
-         this module unified its use site against it.  Either way it is the
-         placeholder (a genuine concrete binding — e.g. a default-arg wrapper's
-         full-arity sibling — is always [Mono (TArrow ..)] or [Poly _], never a
-         bare [Mono (TVar _)]).  Use a fresh self-ref for recursion and keep a
-         handle on the placeholder so we can reconcile it with the inferred type
-         after generalization (see below). *)
-      let sv = fresh_var env'.level in
-      (sv, bind_var def.fn_name.txt (Mono sv) env', Some pv)
-    | Some existing_sch ->
+  let self_ty, env_rec =
+    let sv = fresh_var env'.level in
+    match early, StrMap.find_opt def.fn_name.txt env'.vars with
+    | Some f, _ ->
+      f.ef_state <- Checking sv;
+      (sv, bind_var def.fn_name.txt (Mono sv) env')
+    | None, Some (Mono (TVar _)) | None, None ->
+      (sv, bind_var def.fn_name.txt (Mono sv) env')
+    | None, Some existing_sch ->
       (* Already concretely typed (e.g. full-arity default-arg fn) — keep it
-         so the wrapper body resolves calls at the full arity correctly.
-         Still create a self_ty for the unify at the end of check_fn. *)
-      let sv = fresh_var env'.level in
-      (sv, bind_var def.fn_name.txt existing_sch env', None)
-    | None ->
-      let sv = fresh_var env'.level in
-      (sv, bind_var def.fn_name.txt (Mono sv) env', None)
+         so the wrapper body resolves calls at the full arity correctly. *)
+      (sv, bind_var def.fn_name.txt existing_sch env')
   in
   (* The self-bind above cleared any fn_arities/local_fns entry for this name
      (shadow semantics — correct when a NESTED fn shadows a top-level fn of
@@ -8152,15 +8204,22 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
          mismatch at the call.  Skipped when the body reported an error: its
          unifications are then unreliable evidence of what the author meant. *)
       settle_fields env ~span:fn_span;
-      if not (Err.error_since env.errors diag_mark) then
+      if not (Err.error_since env.errors diag_mark) then begin
         check_annotated_tyvar_fixings env def !fn_tvars;
+        (* The uses the type rests on can still fix a variable: look again
+           once they are settled. *)
+        if !fn_tvars <> [] && not (Err.error_since env.errors diag_mark) then
+          Option.iter (fun f ->
+              f.ef_on_close <-
+                Some (fun () -> check_annotated_tyvar_fixings env def !fn_tvars)) early
+      end;
 
       (* Generalize; attach bound constraints and any when-clause class constraints *)
       let all_constraints = bound_constraints @ class_constraints in
       mark_trusted_linear_vars env def ~fn_span ~fn_tvars:!fn_tvars trusted_vars;
       settle_vault_pins param_tys;
-      let base_sch = generalize env.level fn_ty in
-      lift_pending_constraints env env.level @@
+      let base_sch = generalize open_env.level fn_ty in
+      lift_pending_constraints env open_env.level @@
       (match all_constraints with
        | [] -> base_sch
        | cs  ->
@@ -8180,7 +8239,7 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
                  (match repr tv with
                   | TVar r ->
                     (match !r with
-                     | Unbound (id, l) when l > env.level -> Some id
+                     | Unbound (id, l) when l > open_env.level -> Some id
                      | _ -> None)
                   | _ -> None)
              ) cs in
@@ -8194,35 +8253,6 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
            def.fn_name.txt);
       Mono TError
   in
-
-  (* Reconcile the pass-1 forward-reference placeholder with the inferred type.
-     During pass 1 every module function is pre-bound to a single placeholder
-     var so forward references resolve.  A caller checked BEFORE this definition
-     unified its use site against that placeholder; if we now simply discard it,
-     the caller can be left with an unresolved free type var (e.g.
-     `List('_NNNN)`).  That miscompiles: a polymorphic list is RC-handled
-     differently than its concrete instance, causing a use-after-free.
-
-     We only reconcile when this function's inferred scheme is MONOMORPHIC
-     (`Mono _`, no type parameters).  A monomorphic function has exactly one
-     type, so unifying every forward use site with it is always sound.  A
-     POLYMORPHIC function must keep its per-use instantiation (a caller may use
-     it at several types — see the "forward-ref pfn called at two element
-     types" test), so we leave the placeholder alone in that case.
-
-     Unless it is polymorphic in a record it needs fields of (a [CField]).
-     The early uses share the one placeholder, so they are one instance
-     already, and comparing them with an instance is what checks that the
-     record they pass has those fields: an actor handler that calls a
-     `fn h(s) do { s with n: "x" } end` written below the actor. *)
-  (match placeholder, sch with
-   | Some pv, Mono t ->
-     unify env' ~span:fn_span ~reason:None pv t
-   | Some pv, Poly (_, cs, _)
-     when List.exists (function CField _ -> true | _ -> false) cs ->
-     unify env ~span:fn_span ~reason:None pv (instantiate env.level env sch);
-     settle_fields env ~span:fn_span
-   | _ -> ());
 
   ignore (leave_level env');
   sch)
@@ -8682,6 +8712,15 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
     { Err.severity = Err.Error; span; message = msg; labels = bound_label; notes;
       code = Err.Code.missing_impl; fix = Err.fix_opt fix }
 
+(** Drop the fields asked of records still unknown at the end of a
+    declaration, except those an early use may still find. *)
+let drop_pending_fields env =
+  env.pending_fields :=
+    List.filter (fun n ->
+        match unknown_record_var n.need_rec with
+        | Some r -> awaits_early_use (TVar r)
+        | None -> false) !(env.pending_fields)
+
 (** Discharge all pending Num/Ord/CInterface constraints accumulated during
     inference.  Called at each declaration boundary (DFn, DLet) to verify
     that constrained type variables were unified with a compatible type.
@@ -8689,7 +8728,7 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
     for the binding about to be generalized over it. *)
 let discharge_constraints ?(keep_fields = false) env span =
   settle_fields env ~span;
-  if not keep_fields then env.pending_fields := [];
+  if not keep_fields then drop_pending_fields env;
   (* Linearity is transparent to constraint discharge: `linear T` satisfies
      exactly the constraints `T` satisfies.  impl_matches_ty already strips
      TLin (its TLin/TLin arm) and unification coerces TLin transparently —
@@ -8709,6 +8748,11 @@ let discharge_constraints ?(keep_fields = false) env span =
      Uses pp_ty on the repr'd type as a canonical string key. *)
   let seen = Hashtbl.create 16 in
   let decl_span = span in
+  let awaiting, now =
+    if !early.et_unsettled = 0 then ([], !(env.pending_constraints))
+    else List.partition (fun (c, _) ->
+        List.exists (fun t -> awaits_early_use (strip_lin t)) (constraint_types c))
+        !(env.pending_constraints) in
   List.iter (fun (c, site) ->
       (* Report at the use that needed the impl (the `<`, the call to a
          generic function), not at the enclosing declaration. *)
@@ -8835,8 +8879,12 @@ let discharge_constraints ?(keep_fields = false) env span =
              (Printf.sprintf "Expected a type-level natural number (Nat), got `%s`."
                 (pp_ty ty)))
       | CField _ -> ()   (* in [pending_fields], settled above *)
-    ) !(env.pending_constraints);
-  env.pending_constraints := []
+    ) now;
+  env.pending_constraints :=
+    List.map (fun (c, site) ->
+        (c, match site with
+          | None -> Some { cs_span = decl_span; cs_name = "" }
+          | site -> site)) awaiting
 
 (** Type one REPL expression and check the interface constraints it left
     pending ([x == y] needs [Eq] of the operand type), so a missing impl is
@@ -8988,26 +9036,13 @@ include Typecheck_reorder
 
 (* ── Dependency-ordered module groups, the typechecker side (see [Typecheck_reorder]) ── *)
 
-let order_decl_label (d : Ast.decl) : string =
-  match d with
-  | Ast.DFn (def, _) -> def.Ast.fn_name.Ast.txt
-  | Ast.DMod (n, _, _, _) -> "mod " ^ n.Ast.txt
-  | Ast.DActor (_, n, _, _) -> "actor " ^ n.Ast.txt
-  | Ast.DLet _ -> "let"
-  | Ast.DImpl _ -> "impl"
-  | Ast.DTest _ | Ast.DDescribe _ -> "test"
-  | _ -> "decl"
-
 (** The boundary of a strongly connected group of sibling modules, reached
     once its last member is checked (top level only;
     [check_decls_with_callarity]).
 
-    1. Every pass-1 placeholder of the group is unified with one instance of
-       the scheme its definition was given, so the group is one monomorphic
-       binding group: a use checked before the definition (always the case
-       for one member of a module cycle) is checked against it.  A mismatch
-       is an ordinary type error at the definition's name.  [reconcile_qkey]
-       only rebinds the key; this is what compares the two.
+    1. (A use of one member of the group checked before another is an early
+       use like any other: it was compared with the definition when that was
+       checked, see [Typecheck_early].)
     2. The group's exported schemes are closed: an [Unbound] variable left
        free in one (a [Mono] a later module could still fix, or a free
        variable beside a [Poly]'s quantified ones) is quantified.  No
@@ -9032,34 +9067,25 @@ let close_dep_group (env : env) ~(siblings : StringSet.t) (members : string list
           let pre = String.sub k 0 i in
           if StringSet.mem pre siblings then best := Some pre) k;
     !best in
-  let member_set = List.fold_left (fun s m -> StringSet.add m s) StringSet.empty members in
-  let owned k =
-    match owner_of k with Some m -> StringSet.mem m member_set | None -> false in
-  (* 1. Reconcile. *)
-  List.iter (fun p ->
-      if owned p.ph_qname then
-        match StrMap.find_opt p.ph_qname env.vars with
-        | Some (Mono t) when t == p.ph_var -> ()   (* never defined under this key *)
-        | Some sch ->
-          let linked = match p.ph_var with
-            | TVar { contents = Link _ } -> true | _ -> false in
-          let inst = instantiate env.level env sch in
-          if linked && order_trace_file () <> None then
-            order_trace [ "reconcile"; p.ph_qname; pp_ty (repr p.ph_var); pp_ty (repr inst) ];
-          (* An unlinked placeholder is unified too: a use that only
-             aliased another variable to it left it [Unbound]. *)
-          unify env ~span:p.ph_span ~reason:None p.ph_var inst;
-          settle_fields env ~span:p.ph_span
-        | None -> ())
-    (List.rev !order_placeholders);
-  (* The reconciliation links every placeholder of the group; they are not
-     "fixed by a use site" for the trace. *)
-  if !order_active <> [] then
-    order_active := List.filter (fun p -> not (owned p.ph_qname)) !order_active;
-  let free_outside ids t =
-    let found = ref false in
+  (* A variable an early use may still find is not generalized over. *)
+  let awaited = lazy (
+    let ids = Hashtbl.create 16 in
     let rec go t = match repr t with
-      | TVar { contents = Unbound (id, _) } -> if not (List.mem id ids) then found := true
+      | TVar { contents = Unbound (id, _) } -> Hashtbl.replace ids id ()
+      | TVar _ | TChan _ | TNat _ | TError -> ()
+      | TCon (_, ts) | TTuple ts -> List.iter go ts
+      | TArrow (a, b) | TNatOp (_, a, b) -> go a; go b
+      | TRecord flds -> List.iter (fun (_, t) -> go t) flds
+      | TLin (_, t) | TRefine (t, _, _) -> go t in
+    Hashtbl.iter (fun _ f ->
+        List.iter (fun u -> if not u.eu_done then go u.eu_ty) f.ef_uses) !early.et_by_id;
+    ids) in
+  let free_outside ids t =
+    let found = ref false and held = ref false in
+    let rec go t = match repr t with
+      | TVar { contents = Unbound (id, _) } ->
+        if !early.et_unsettled > 0 && Hashtbl.mem (Lazy.force awaited) id then held := true
+        else if not (List.mem id ids) then found := true
       | TVar _ -> ()
       | TCon (_, args) -> List.iter go args
       | TArrow (a, b) | TNatOp (_, a, b) -> go a; go b
@@ -9069,7 +9095,7 @@ let close_dep_group (env : env) ~(siblings : StringSet.t) (members : string list
       | TRefine (b, _, _) -> go b
       | TChan _ | TNat _ | TError -> ()
     in
-    go t; !found in
+    go t; !found && not !held in
   (* The placeholder a key is still bound to, if any. *)
   let placeholder_of k t =
     List.find_opt (fun p -> p.ph_var == t)
@@ -9092,7 +9118,7 @@ let close_dep_group (env : env) ~(siblings : StringSet.t) (members : string list
             order_trace [ "stale-placeholder"; k ];
             StrMap.remove k vars
           | Mono t when placeholder_of k t <> None ->
-            (* A fn's own key never rebound by its definition: left alone. *)
+            (* A fn's own key: its type still rests on an early use. *)
             order_trace [ "unbound-placeholder"; k ];
             vars
           | Mono t when free_outside [] t ->
@@ -9935,11 +9961,78 @@ let warn_self_recursive_impl env (idef : Ast.impl_def) =
           | _ -> ())
       idef.impl_methods
 
+(** Run [f], the check of the body of [owner], so that the early uses in it
+    are recorded as that function's. *)
+let with_early_owner (owner : early_fn option) f =
+  let t = !early in
+  let saved = t.et_owner in
+  t.et_owner <- owner;
+  Fun.protect ~finally:(fun () -> t.et_owner <- saved) f
+
+(** [owner] has been checked with type [sch]: settle what waited for it
+    ([early_define]) and return what its name is bound to from here on. *)
+let define_early env owner sch =
+  match owner with
+  | None -> sch
+  | Some f ->
+    early_define env f sch;
+    (match f.ef_state with Closed s -> s | _ -> Mono f.ef_ph)
+
+(** Pre-binds a module's own functions to their [early_fn], one call per
+    function.  The first of several functions with one name gets the binding,
+    also over a builtin or a prelude function of that name: a use above the
+    definition means the module's own function, in both backends.  Code of the
+    standard library in the same unit keeps the covered binding
+    ([with_stdlib_names]), so a program's function records what it covers. *)
+let prebind_own_fn () =
+  let seen = Hashtbl.create 16 in
+  fun ~path (def : Ast.fn_def) env ->
+    let name = def.fn_name.txt in
+    if Hashtbl.mem seen name then env
+    else begin
+      Hashtbl.replace seen name ();
+      let f = early_fn ~path ~name ~span:def.fn_name.span (Some def) in
+      (match StrMap.find_opt name env.vars with
+       | Some outer when env.cap_qual_prefix = ""
+                      && not (span_is_stdlib def.fn_name.span) ->
+         !early.et_covered <-
+           (name, outer, StrMap.find_opt name env.fn_arities) :: !early.et_covered
+       | _ -> ());
+      bind_var name (Mono f.ef_ph) env
+    end
+
+(** Check the top-level declaration [d] with [check].  The driver puts the
+    standard library's declarations and the program's into one unit, so a
+    program's function named like an interface method (`show`) is in scope in
+    the prelude's own bodies too.  They mean the method: `println` must not
+    take the type of the program's `show`.  So a declaration from a standard
+    library file is checked with what those functions cover. *)
+let with_stdlib_names env d check =
+  match !early.et_covered with
+  | [] -> check env d
+  | covered when Typecheck_builtins.file_is_stdlib (Typecheck_layer.decl_file d) ->
+    let bind name var arity env =
+      { env with
+        vars = StrMap.update name (fun _ -> var) env.vars;
+        fn_arities = StrMap.update name (fun _ -> arity) env.fn_arities } in
+    let inner = List.fold_left (fun e (name, outer, arity) ->
+        bind name (Some outer) arity e) env covered in
+    List.fold_left (fun e (name, _, _) ->
+        bind name (StrMap.find_opt name env.vars) (StrMap.find_opt name env.fn_arities) e)
+      (check inner d) covered
+  | _ -> check env d
+
 let rec check_decl env (d : Ast.decl) : env =
   check_reply_placement_decl env d;
   match d with
   | Ast.DFn (def, sp) ->
-    let sch = check_fn env def sp in
+    let early_f =
+      match Hashtbl.find_opt !early.et_by_key
+              (own_path env ^ "." ^ def.fn_name.txt, def.fn_name.span) with
+      | Some { ef_state = Unchecked; _ } as f -> f
+      | _ -> None in
+    let sch = with_early_owner early_f (fun () -> check_fn ?early:early_f env def sp) in
+    let sch = define_early env early_f sch in
     discharge_constraints env sp;
     let was_local_fn = StrMap.mem def.fn_name.txt env.local_fns in
     let env = bind_var def.fn_name.txt sch env in
@@ -9983,10 +10076,9 @@ let rec check_decl env (d : Ast.decl) : env =
        reference (`App.id`) as a dependency on the local `id`, so `id` is checked
        (and this rebind runs) BEFORE any caller.  Across sibling modules the
        same job falls to [Typecheck_reorder.dependency_order_dmod_run]
-       (callees' groups first), and a placeholder a use in the SAME group
-       pinned before this rebind is unified with an instance of [sch] at the
-       group boundary ([close_dep_group]): this rebind alone never compares
-       the two.
+       (callees' groups first).  A use that came before this definition all
+       the same (another member of a recursive group, an actor above it, a
+       module of the same cycle) is compared with it by [define_early].
 
        [prebind_mod_members] seeds a fn's qualified key under TWO prefixes,
        reconcile BOTH so no qualified key retains a decoupled scheme:
@@ -10019,7 +10111,13 @@ let rec check_decl env (d : Ast.decl) : env =
     env
 
   | Ast.DLet (_vis, b, sp) ->
-    let env' = enter_level env in
+    (* Two levels up, and an [early_fn] of its own, as for a function: its
+       type can rest on an early use too (`let r = h(1)` above `fn h`). *)
+    let open_env = enter_level env in
+    let env' = enter_level open_env in
+    let early_f = match b.bind_pat with
+      | Ast.PatVar n -> Some (early_fn ~path:(own_path env) ~name:n.txt ~span:n.span None)
+      | _ -> None in
     (* A top-level `let` binding's RHS has no enclosing function — see
        [with_no_caller]. Without this, any Call/Ctor reference in the RHS
        gets misattributed to whatever [DFn] [check_decl] happened to check
@@ -10033,6 +10131,7 @@ let rec check_decl env (d : Ast.decl) : env =
        later argument or the annotation fixes (`let r = ap2(fn s -> 0,
        S1(1))`) is judged once the binding is solved. *)
     let rhs_ty, bindings =
+      with_early_owner early_f @@ fun () ->
       with_deferred_pending env' @@ fun () ->
       let rhs_ty = with_no_caller env' (fun () ->
         infer_let_annotated env' sp b.bind_ty b.bind_expr) in
@@ -10071,14 +10170,15 @@ let rec check_decl env (d : Ast.decl) : env =
     (* Generalise simple variable bindings at module level *)
     let gen_bnd bnd = match bnd with
       | (name, Mono t) ->
-        (name, lift_pending_constraints env env.level (generalize env.level t))
+        (name, define_early env early_f
+           (lift_pending_constraints env open_env.level (generalize open_env.level t)))
       | other          -> other
     in
     let bindings' = match b.bind_pat with
       | Ast.PatVar _ -> List.map gen_bnd bindings
       | _            -> bindings
     in
-    env.pending_fields := [];
+    discharge_constraints env sp;
     (match b.bind_pat with
      | Ast.PatVar n -> Hashtbl.replace cap_module_let_names n.Ast.txt ()
      | _ -> ());
@@ -10464,6 +10564,7 @@ let rec check_decl env (d : Ast.decl) : env =
             | None -> e) env.local_fns env in
     (* Reset local_fns for this module's scope: a nested module's locally
        defined fn names shadow bulk imports inside it (see env.local_fns). *)
+    let prebind = prebind_own_fn () in
     let pre_env = List.fold_left (fun e d ->
         match d with
         | Ast.DFn (def, _) ->
@@ -10472,7 +10573,7 @@ let rec check_decl env (d : Ast.decl) : env =
           (* bind_var FIRST (it clears any shadowed fn_arities entry), then
              register this fn's own arity so the entry survives — see the
              fn_arities shadow-semantics comment on bind_var. *)
-          let e = bind_var def.fn_name.txt (Mono (fresh_var (env.level + 1))) e in
+          let e = prebind ~path:(own_path e) def e in
           { e with local_fns = StrMap.add def.fn_name.txt () e.local_fns;
                    fn_arities = StrMap.add def.fn_name.txt (arity, def.fn_name.span) e.fn_arities }
         | Ast.DActor (_, aname, actor, _) ->
@@ -11763,19 +11864,15 @@ and check_decls_with_callarity ?plan env decls =
       let groups = !last_dep_groups in
       (ordered, groups,
        List.fold_left (fun s (m, _, _, _) -> StringSet.add m s) StringSet.empty groups) in
-  let tracing = order_trace_file () <> None in
   let top_level = env.cap_qual_prefix = "" in
-  List.fold_left (fun env d ->
+  let env = List.fold_left (fun env d ->
       let env =
         if Tc_prof.on && top_level then
           Tc_prof.decl
             (match d with Ast.DMod _ -> Typecheck_layer.decl_file d | _ -> "<entry>")
-            (fun () -> check_decl env d)
+            (fun () -> with_stdlib_names env d check_decl)
+        else if top_level then with_stdlib_names env d check_decl
         else check_decl env d in
-      if tracing then
-        scan_order_placeholders
-          ~by:((if env.cap_qual_prefix <> "" then env.cap_qual_prefix
-                else env.current_module) ^ ":" ^ order_decl_label d);
       match d with
       | Ast.DMod (n, _, _, _) ->
         let env =
@@ -11786,7 +11883,14 @@ and check_decls_with_callarity ?plan env decls =
             | _ -> env in
         refresh env
       | _ -> env)
-    (refresh env) ordered
+    (refresh env) ordered in
+  if not top_level then env
+  else begin
+    let env = finish_early env in
+    if !(env.pending_constraints) <> [] || !(env.pending_fields) <> [] then
+      discharge_constraints env Ast.dummy_span;
+    env
+  end
 
 (** Emit warnings for any imports or aliases that were never referenced. *)
 let warn_unused_imports env =
@@ -15511,7 +15615,7 @@ let layer_capture ~(seed_vars : scheme StrMap.t) (e : env) =
       tbl_dump field_call_arities, !field_fn_values ),
     ( tbl_dump record_home_defs, tbl_dump Typecheck_unify.cap_result_rhs,
       tbl_dump Typecheck_nominal.used_use_spans ),
-    ( !order_placeholders, tbl_dump order_ph_by_short, !order_active, !order_prebound ),
+    ( !order_placeholders, tbl_dump order_ph_by_short, !order_prebound ),
     ( tbl_dump March_ast.Session_term.typecheck_views,
       tbl_dump March_ast.Protocol_states.protocols ) )
 
@@ -15526,7 +15630,7 @@ let layer_install ~(errors : Err.ctx) (blob : string) : env * Err.ctx * scheme S
         ( let_names, fn_leaves, discard_sites, tail_leaves ),
         ( only_call_spans, access_keys, call_arities, fn_values ),
         ( home_defs, result_rhs, use_spans ),
-        ( placeholders, ph_by_short, active, prebound ),
+        ( placeholders, ph_by_short, prebound ),
         ( session_views, protocols ) ) = Marshal.from_string blob 0 in
   if counter > !Typecheck_types._counter then Typecheck_types._counter := counter;
   tbl_load Typecheck_types._tvar_names tvar_names;
@@ -15549,7 +15653,6 @@ let layer_install ~(errors : Err.ctx) (blob : string) : env * Err.ctx * scheme S
   tbl_load Typecheck_nominal.used_use_spans use_spans;
   order_placeholders := placeholders;
   tbl_load order_ph_by_short ph_by_short;
-  order_active := active;
   order_prebound := prebound;
   tbl_load March_ast.Session_term.typecheck_views session_views;
   tbl_load March_ast.Protocol_states.protocols protocols;
@@ -15673,6 +15776,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
       | None -> base_env errors (Hashtbl.create 256)) in
   (* A fresh placeholder registry per check ([close_dep_group] reads it). *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
+  March_ast.Entry_module.name := m.Ast.mod_name.Ast.txt;
+  let outer_early = !early in
+  early := new_early_table ();
   (* Helper: recursively collect qualified "Mod.fn" names from nested DMod
      declarations so that cross-module forward references are pre-bound in
      pass 1. This mirrors the eval.ml global module_registry approach.
@@ -15704,17 +15810,22 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
                   order_prebound := qname :: !order_prebound;
                   order_trace [ "prebind"; qname; prefix; "annotated" ]
                 end;
+                (* What the annotation leaves out (a constraint) is checked
+                   once the definition has been. *)
+                let f = early_fn ~path:prefix ~name:def.fn_name.txt
+                    ~span:def.fn_name.span (Some def) in
+                if f.ef_state = Unchecked then begin
+                  f.ef_prebound <- Some s;
+                  early_register_scheme f s
+                end;
                 s
               | None ->
-                (* Level 0: a caller checked before the definition must
-                   not generalise over whatever it took from the placeholder
-                   (at level 1, `fn h() do A.f("x") end` got `forall a. a`
-                   and accepted any use).  It stays monomorphic in it until
-                   the group boundary unifies the placeholder with the
-                   definition ([close_dep_group]). *)
-                let tv = fresh_var 0 in
-                register_order_placeholder ~qname ~owner:prefix
-                  ~span:def.fn_name.span tv;
+                (* A caller checked before the definition gets an instance
+                   of its own, compared with the definition later
+                   ([Typecheck_env.use_early]). *)
+                let tv = (early_fn ~path:prefix ~name:def.fn_name.txt
+                            ~span:def.fn_name.span (Some def)).ef_ph in
+                register_order_placeholder ~qname ~owner:prefix tv;
                 Mono tv
             in
             bind_var qname sch e
@@ -15853,6 +15964,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
                    StringSet.empty sdef.Ast.sig_types in
         StrMap.add sname.Ast.txt ts m
       | _ -> m) StrMap.empty m.Ast.mod_decls in
+  let prebind = prebind_own_fn () in
   let pass1_fold init decls = List.fold_left (fun env d ->
       match d with
       | Ast.DFn (def, _) ->
@@ -15860,12 +15972,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
            its binding (local definitions shadow imports — see env.local_fns). *)
         let arity = match def.fn_clauses with
           | c :: _ -> List.length c.Ast.fc_params | [] -> 0 in
-        (* Don't shadow existing bindings (e.g., builtins) with mono forward refs.
-           bind_var FIRST (it clears any shadowed fn_arities entry), then register
+        (* bind_var FIRST (it clears any shadowed fn_arities entry), then register
            this fn's own arity so the entry survives — see bind_var's comment. *)
-        let env =
-          if StrMap.mem def.fn_name.txt env.vars then env
-          else bind_var def.fn_name.txt (Mono (fresh_var 1)) env in
+        let env = prebind ~path:m.Ast.mod_name.txt def env in
         { env with local_fns = StrMap.add def.fn_name.txt () env.local_fns;
                    fn_arities = StrMap.add def.fn_name.txt (arity, def.fn_name.span) env.fn_arities }
       | Ast.DMod (mname, Ast.Public, inner_decls, _) ->
@@ -16058,7 +16167,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
         enclosing_package =
           (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
            else pre_env.enclosing_package) } in
-  let final_env = match staged with
+  let final_env =
+    Fun.protect ~finally:(fun () -> early := outer_early) @@ fun () ->
+    match staged with
     | None -> check_decls_with_callarity pre_env m.Ast.mod_decls
     | Some (r, r_plan, _, _) -> check_decls_with_callarity ~plan:r_plan pre_env r in
   Tc_prof.stamp "pass2";
@@ -16114,6 +16225,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
      keyed starting from that nested module's own name (e.g. "Lib.Sub.f"),
      never "EntryName.Lib.Sub.f". *)
   Tc_prof.stamp "sites-races-retire";
+  (* Again: loading the stdlib seed above may have been a check of its own. *)
+  March_ast.Entry_module.name := m.Ast.mod_name.Ast.txt;
   check_module_needs final_env m.Ast.mod_name m.Ast.mod_decls
     ~cap_qname_prefix:"";
   Tc_prof.stamp "module-needs";
@@ -16669,6 +16782,9 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
      modules of this check are closed group by group too ([close_dep_group]),
      and must reconcile this check's placeholders, not an earlier one's. *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
+  March_ast.Entry_module.name := m.Ast.mod_name.Ast.txt;
+  let outer_early = !early in
+  early := new_early_table ();
   let rec prebind_mod_members_inc ?(opaque = StringSet.empty) prefix e decls =
     (* See [prebind_mod_members]: suppress bare-constructor seeding for types a
        sibling `sig` exports opaquely. *)
@@ -16685,14 +16801,10 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
           let qname = prefix ^ "." ^ def.fn_name.txt in
           if StrMap.mem qname e.vars then e
           else begin
-            let tv = fresh_var 0 in
-            (* Reconciled at the group boundary like [prebind_mod_members]'s
-               own placeholders: an unannotated fn's only.  (This path binds
-               an annotated fn to a placeholder too, where the full check
-               uses its declared scheme; a use of one at two types inside
-               its module cycle stays allowed here, as before.) *)
+            let tv = (early_fn ~path:prefix ~name:def.fn_name.txt
+                        ~span:def.fn_name.span (Some def)).ef_ph in
             if prebind_fn_scheme def = None then
-              register_order_placeholder ~qname ~owner:prefix ~span:def.fn_name.span tv;
+              register_order_placeholder ~qname ~owner:prefix tv;
             bind_var qname (Mono tv) e
           end
         | Ast.DType (vis, name, params, typedef, _)
@@ -16810,6 +16922,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
       ) e decls
   in
   (* Pass 1: forward-reference placeholders for new declarations *)
+  let prebind = prebind_own_fn () in
   let top_sub_opaque =
     List.fold_left (fun m d -> match d with
       | Ast.DSig (sname, sdef, _) ->
@@ -16820,8 +16933,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
   let pre_env = List.fold_left (fun env d ->
       match d with
       | Ast.DFn (def, _) ->
-        if StrMap.mem def.fn_name.txt env.vars then env
-        else bind_var def.fn_name.txt (Mono (fresh_var 0)) env
+        prebind ~path:(own_path env) def env
       | Ast.DMod (mname, Ast.Public, inner_decls, _) ->
         (* Register the sibling module's members, then its interface impls — an
            impl declared in a sibling must satisfy constraints unit-wide
@@ -16878,7 +16990,9 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
       always_linear_types =
         always_linear_names ~modname:m.Ast.mod_name.txt m.Ast.mod_decls
         @ pre_env.always_linear_types } in
-  let final_env = check_decls_with_callarity pre_env m.Ast.mod_decls in
+  let final_env =
+    Fun.protect ~finally:(fun () -> early := outer_early) @@ fun () ->
+    check_decls_with_callarity pre_env m.Ast.mod_decls in
   last_with_env_final := { final_env with record_names_snapshot = record_names_dump () };
   (* Pass 3: tail-call enforcement *)
   check_nonregular_types errors m.Ast.mod_decls;
@@ -16984,6 +17098,24 @@ let check_letstar_repl (env : env) (p : Ast.pattern) (e : Ast.expr) : env =
   match bindings_opt with
   | Some bindings -> bind_vars bindings env
   | None -> env
+
+(** Check one declaration as a check of its own, and return the environment
+    after it: what the REPL does with each stdlib module and each input.
+
+    The inner [check_decl] is one step of a larger check, which ends by
+    binding every name to its final type ([finish_early]).  A function whose
+    type waited for another one is bound to a placeholder until then, and only
+    this check's own table can resolve that.  So a caller that keeps the
+    environment for later checks needs this one. *)
+let check_decl env (d : Ast.decl) : env =
+  let outer_early = !early in
+  early := new_early_table ();
+  Fun.protect ~finally:(fun () -> early := outer_early) @@ fun () ->
+  let env = check_decl env d in
+  let waited = !early.et_unsettled > 0 || !early.et_later <> [] in
+  let env = finish_early env in
+  if waited then discharge_constraints env Ast.dummy_span;
+  env
 
 (* Capture sets (ocap phase 8a): the pass lives in [Capture]; re-exported
    here because [env] is only nameable through this module's interface. *)

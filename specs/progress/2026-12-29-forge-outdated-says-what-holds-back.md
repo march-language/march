@@ -20,7 +20,7 @@ what stands in the way: another package pins the dependency.
 
 **Why `forge deps` shows up in the report.** It does not combine requirements; the one nearest to
 the project decides and the others are dropped without a word
-(`specs/todos/2026-12-29-forge-deps-drops-farther-requirements.md`). "Held back" alone would say
+(`2026-12-30-forge-deps-warns-about-unmet-requirements.md`; it warns since). "Held back" alone would say
 an upgrade cannot happen that the next `forge deps` makes.
 
 **Tests.** `forge/test/test_outdated.ml`: 40 generated registries, installed with the real

@@ -1,0 +1,511 @@
+-- ForgeCmdFix: `forge fix`: apply the fixes the compiler gives with its
+-- diagnostics.
+--
+-- A port of forge/lib/cmd_fix.ml (see forge/march/README.md).
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeCmdFix do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- FiInsert(after this line, text), FiDelete(first line, last line),
+  -- FiReplace(start line, start column, end line, end column, text)
+  type FiEdit = FiInsert(Int, String) | FiDelete(Int, Int) | FiReplace(Int, Int, Int, Int, String)
+
+  -- The file it edits, the code of its diagnostic, the edit.
+  type FiFix = FiFix(String, String, FiEdit)
+
+  type FiOptions = { dry_run : Bool, contracts : Bool, codes : List(String), march_bin : Option(String) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn has(xs : List(String), x : String) : Bool do List.any(xs, fn y -> y == x) end
+
+  -- ── Reading the compiler's lines ──────────────────────────────────────
+
+  -- A code can carry a suffix: `cap_ceiling:IO.FileRead`.
+  pfn base_code(code : String) : String do
+    let i = ForgeText.index_of(code, 58)
+    if i < 0 do code else string_slice(code, 0, i) end
+  end
+
+  pfn string_at(j : Json.JsonValue, key : String) : Option(String) do
+    match Json.get(j, key) do
+      Some(Json.Str(s)) -> Some(s)
+      _ -> None
+    end
+  end
+
+  pfn int_at(j : Json.JsonValue, key : String) : Option(Int) do
+    match Json.get(j, key) do
+      Some(Json.Number(f)) -> Some(float_to_int(f))
+      _ -> None
+    end
+  end
+
+  pfn edit_of(j : Json.JsonValue) : Option(FiEdit) do
+    match string_at(j, "kind") do
+      Some("insert") ->
+        match (int_at(j, "after_line"), string_at(j, "text")) do
+          (Some(line), Some(text)) -> Some(FiInsert(line, text))
+          _ -> None
+        end
+      Some("delete") ->
+        match (int_at(j, "start_line"), int_at(j, "end_line")) do
+          (Some(a), Some(b)) -> Some(FiDelete(a, b))
+          _ -> None
+        end
+      Some("replace") ->
+        match (int_at(j, "start_line"), int_at(j, "start_col"), int_at(j, "end_line"), int_at(j, "end_col"), string_at(j, "text")) do
+          (Some(sl), Some(sc), Some(el), Some(ec), Some(text)) -> Some(FiReplace(sl, sc, el, ec, text))
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  -- An edit in another file than the diagnostic's names it.
+  pfn one_fix(file : String, code : String, j : Json.JsonValue) : Option(FiFix) do
+    let at = match string_at(j, "file") do
+      Some(f) -> f
+      None -> file
+    end
+    match edit_of(j) do
+      Some(e) -> Some(FiFix(at, code, e))
+      None -> None
+    end
+  end
+
+  -- Every edit of a fix, or none when one of them cannot be read.
+  pfn all_fixes(file : String, code : String, edits : List(Json.JsonValue), acc : List(FiFix)) : List(FiFix) do
+    match edits do
+      Nil -> List.reverse(acc)
+      Cons(j, rest) ->
+        match one_fix(file, code, j) do
+          Some(f) -> all_fixes(file, code, rest, Cons(f, acc))
+          None -> Nil
+        end
+    end
+  end
+
+  doc """
+  The edits of one line of `march --check-json`: none when it is not a
+  diagnostic with a fix.  A fix that is only a guess, or has a placeholder,
+  counts only when its code is one of `opt_in`.
+  """
+  fn parse_line(line : String, opt_in : List(String)) : List(FiFix) do
+    match Json.parse(line) do
+      Err(_) -> Nil
+      Ok(j) ->
+        let code = match string_at(j, "code") do
+          Some(c) -> c
+          None -> ""
+        end
+        match (Json.get(j, "fix"), string_at(j, "file"), string_at(j, "severity"), string_at(j, "message")) do
+          (Some(fix), Some(file), Some(_), Some(_)) ->
+            let sure = match string_at(fix, "applicability") do
+              Some(tier) -> tier == "machine-applicable"
+              None -> true
+            end
+            if !sure && !has(opt_in, base_code(code)) do Nil
+            else
+              match (string_at(fix, "kind"), Json.get(fix, "edits")) do
+                (Some("multi"), Some(Json.Array(edits))) -> all_fixes(file, code, edits, Nil)
+                (Some("multi"), _) -> Nil
+                _ -> all_fixes(file, code, [fix], Nil)
+              end
+            end
+          _ -> Nil
+        end
+    end
+  end
+
+  -- The fixes a compiler run prints, in order.
+  pfn fixes_of(cmd : String, opt_in : List(String)) : List(FiFix) do
+    match Process.run("sh", ["-c", cmd]) do
+      Ok(Ok(r)) -> List.flat_map(ForgeText.split_on(Process.stdout(r), 10), fn line -> parse_line(line, opt_in))
+      _ -> Nil
+    end
+  end
+
+  pfn march(o : FiOptions) : String do
+    match o.march_bin do
+      Some(b) -> if b == "" do "march" else quoted(b) end
+      None -> "march"
+    end
+  end
+
+  -- One compiler run for all of a project's files: it checks the program its
+  -- first file loads and prints every listed file's diagnostics.
+  pfn project_fixes(o : FiOptions, prefix : String, library : Bool, files : List(String)) : List(FiFix) do
+    let listed = string_join(List.map(files, fn f -> quoted(f)), " ")
+    fixes_of(prefix ++ march(o) ++ " --check-json" ++ (if library do " --library" else "" end) ++ " " ++ listed ++ " 2>/dev/null", o.codes)
+  end
+
+  -- A run for each file: separate programs, or the allocation contracts,
+  -- which take a compile.
+  pfn file_fixes(o : FiOptions, prefix : String, globs : List(String), files : List(String)) : List(FiFix) do
+    let scope = match globs do
+      Nil -> ""
+      _ -> " --contract-scope " ++ quoted(string_join(globs, ","))
+    end
+    let ask = if o.contracts do " --compile --report-contracts" ++ scope else " --check-json" end
+    ask_each(o, prefix ++ march(o) ++ ask ++ " ", List.reverse(files), Nil)
+  end
+
+  -- The last file is asked about first; the fixes come out in the files' order.
+  pfn ask_each(o : FiOptions, cmd : String, files : List(String), acc : List(FiFix)) : List(FiFix) do
+    match files do
+      Nil -> acc
+      Cons(f, rest) ->
+        let found = fixes_of(cmd ++ quoted(f) ++ " 2>/dev/null", o.codes)
+        ask_each(o, cmd, rest, List.append(found, acc))
+    end
+  end
+
+  -- ── Applying them ─────────────────────────────────────────────────────
+
+  pfn edit_key(e : FiEdit) : String do
+    match e do
+      FiInsert(line, text) -> "I:" ++ int_to_string(line) ++ ":" ++ text
+      FiDelete(a, b) -> "D:" ++ int_to_string(a) ++ ":" ++ int_to_string(b)
+      FiReplace(line, col, _, _, text) -> "R:" ++ int_to_string(line) ++ ":" ++ int_to_string(col) ++ ":" ++ text
+    end
+  end
+
+  pfn distinct(edits : List(FiEdit), seen : List(String), acc : List(FiEdit)) : List(FiEdit) do
+    match edits do
+      Nil -> List.reverse(acc)
+      Cons(e, rest) ->
+        let key = edit_key(e)
+        if has(seen, key) do distinct(rest, seen, acc) else distinct(rest, Cons(key, seen), Cons(e, acc)) end
+    end
+  end
+
+  -- Where an edit stands: its line, and its column.  An insert or a delete
+  -- counts as after everything on its line.
+  pfn place(e : FiEdit) : (Int, Int) do
+    match e do
+      FiInsert(line, _) -> (line, 1000000000)
+      FiDelete(_, line) -> (line, 1000000000)
+      FiReplace(line, col, _, _, _) -> (line, col)
+    end
+  end
+
+  pfn not_before(a : FiEdit, b : FiEdit) : Bool do
+    match (place(a), place(b)) do
+      ((la, ca), (lb, cb)) -> la > lb || (la == lb && ca >= cb)
+    end
+  end
+
+  pfn describe(path : String, e : FiEdit) : Unit do
+    match e do
+      FiInsert(line, text) -> out("  insert after line " ++ int_to_string(line) ++ ": " ++ text)
+      FiDelete(a, b) ->
+        if a == b do out("  delete line " ++ int_to_string(a)) else out("  delete lines " ++ int_to_string(a) ++ "-" ++ int_to_string(b)) end
+      FiReplace(line, from, _, to, text) ->
+        out("  replace " ++ path ++ ":" ++ int_to_string(line) ++ ":" ++ int_to_string(from) ++ "-" ++ int_to_string(to) ++ " with: " ++ text)
+    end
+  end
+
+  pfn clamp(n : Int, high : Int) : Int do
+    if n < 0 do 0 else if n > high do high else n end end
+  end
+
+  -- The lines after one edit, and whether it could be applied.
+  pfn apply(lines : List(String), n : Int, e : FiEdit) : (List(String), Bool) do
+    match e do
+      FiInsert(line, text) ->
+        if line >= 1 && line <= n do (List.append(List.take(lines, line), Cons(text, List.drop(lines, line))), true) else (lines, false) end
+      FiDelete(a, b) ->
+        if a >= 1 && b <= n && a <= b do (List.append(List.take(lines, a - 1), List.drop(lines, b)), true) else (lines, false) end
+      FiReplace(line, from, last, to, text) ->
+        if line < 1 || line > n || line != last do (lines, false)
+        else
+          match List.drop(lines, line - 1) do
+            Nil -> (lines, false)
+            Cons(old, rest) ->
+              let size = len(old)
+              let a = clamp(from, size)
+              let b = clamp(to, size)
+              let new = string_slice(old, 0, a) ++ text ++ string_slice(old, b, size - b)
+              (List.append(List.take(lines, line - 1), Cons(new, rest)), true)
+          end
+        end
+    end
+  end
+
+  pfn apply_all(lines : List(String), edits : List(FiEdit), count : Int) : (List(String), Int) do
+    match edits do
+      Nil -> (lines, count)
+      Cons(e, rest) ->
+        match apply(lines, List.length(lines), e) do
+          (after, true) -> apply_all(after, rest, count + 1)
+          (_, false) -> apply_all(lines, rest, count)
+        end
+    end
+  end
+
+  -- A file's lines.  A last line with no newline counts as one.
+  pfn lines_of(text : String) : List(String) do
+    let parts = ForgeText.split_on(text, 10)
+    match List.reverse(parts) do
+      Cons("", rest) -> List.reverse(rest)
+      _ -> parts
+    end
+  end
+
+  -- Written beside the file and renamed into place; through a link, to the
+  -- file it names.
+  pfn write_lines(path : String, lines : List(String)) : Unit do
+    let target = match File.read_link(path) do
+      Ok(Ok(_)) -> ForgeBuildPaths.real(path)
+      _ -> path
+    end
+    let tmp = target ++ ".fix.tmp"
+    Authority.ignore(File.write(tmp, string_join(List.map(lines, fn l -> l ++ "\n"), "")))
+    Authority.ignore(File.rename(tmp, target))
+    ()
+  end
+
+  -- How many edits were applied to the file, or would be.
+  pfn apply_to(path : String, edits : List(FiEdit), dry_run : Bool) : Int do
+    let sorted = List.sort_by(distinct(edits, Nil, Nil), fn (a, b) -> not_before(a, b))
+    match sorted do
+      Nil -> 0
+      _ ->
+        if dry_run do
+          out("would fix " ++ path ++ ":")
+          List.each(List.reverse(sorted), fn e -> describe(path, e))
+          List.length(sorted)
+        else
+          match File.read(path) do
+            Ok(Ok(text)) ->
+              match apply_all(lines_of(text), sorted, 0) do
+                (after, count) ->
+                  write_lines(path, after)
+                  count
+              end
+            _ -> 0
+          end
+        end
+    end
+  end
+
+  pfn file_of(f : FiFix) : String do
+    match f do
+      FiFix(file, _, _) -> file
+    end
+  end
+
+  pfn code_of(f : FiFix) : String do
+    match f do
+      FiFix(_, code, _) -> base_code(code)
+    end
+  end
+
+  pfn edits_of(fixes : List(FiFix), path : String) : List(FiEdit) do
+    match fixes do
+      Nil -> Nil
+      Cons(FiFix(file, _, e), rest) -> if file == path do Cons(e, edits_of(rest, path)) else edits_of(rest, path) end
+    end
+  end
+
+  pfn unique(sorted : List(String)) : List(String) do
+    match sorted do
+      Cons(a, Cons(b, rest)) -> if a == b do unique(Cons(b, rest)) else Cons(a, unique(Cons(b, rest))) end
+      _ -> sorted
+    end
+  end
+
+  pfn apply_files(paths : List(String), fixes : List(FiFix), dry_run : Bool, files : Int, count : Int) : (Int, Int) do
+    match paths do
+      Nil -> (files, count)
+      Cons(path, rest) ->
+        let n = apply_to(path, edits_of(fixes, path), dry_run)
+        if n > 0 do
+          if !dry_run do out("fixed " ++ path ++ " (" ++ int_to_string(n) ++ " change" ++ (if n == 1 do "" else "s" end) ++ ")") else () end
+          apply_files(rest, fixes, dry_run, files + 1, count + n)
+        else apply_files(rest, fixes, dry_run, files, count) end
+    end
+  end
+
+  -- The files changed and the edits applied.
+  pfn apply_items(fixes : List(FiFix), dry_run : Bool) : (Int, Int) do
+    let paths = unique(List.sort_by(List.map(fixes, fn f -> file_of(f)), fn (a, b) -> ForgeText.order(a, b) <= 0))
+    apply_files(paths, fixes, dry_run, 0, 0)
+  end
+
+  pfn wanted(o : FiOptions, fixes : List(FiFix)) : List(FiFix) do
+    match o.codes do
+      Nil -> fixes
+      asked -> List.filter(fixes, fn f -> has(asked, code_of(f)))
+    end
+  end
+
+  -- ── In a project ──────────────────────────────────────────────────────
+
+  -- A fix can uncover the next one, so after one of these kinds the project
+  -- is asked again: they are the steps of one migration.
+  pfn chains(f : FiFix) : Bool do
+    has(["call_not_a_request", "reply_untyped_rename", "reply_param_unannotated", "deprecated"], code_of(f))
+  end
+
+  pfn max_passes() : Int do 5 end
+
+  doc "Is `path` the directory `root` or inside it?  Both are real paths."
+  fn inside(root : String, path : String) : Bool do
+    path == root || string_starts_with(path, (if root == "/" do root else root ++ "/" end))
+  end
+
+  -- The file the compiler takes as the entry comes first: a library's root
+  -- module, lib/<package>.march, when it has one.
+  pfn entry_first(proj : ForgeProject.FpProject, files : List(String)) : List(String) do
+    if proj.kind != "lib" do files
+    else
+      let top = ForgeBuildPaths.real(join(join(proj.root, "lib"), proj.name ++ ".march"))
+      match List.filter(files, fn f -> ForgeBuildPaths.real(f) == top) do
+        Cons(r, _) -> Cons(r, List.filter(files, fn f -> ForgeBuildPaths.real(f) != top))
+        Nil -> files
+      end
+    end
+  end
+
+  pfn project_passes(o : FiOptions, proj : ForgeProject.FpProject, prefix : String, files : List(String), pass : Int, changed : Int, applied : Int) : (Int, Int) do
+    let found =
+      if o.contracts do file_fixes(o, prefix, proj.contracts_no_alloc, files)
+      else project_fixes(o, prefix, proj.kind == "lib", entry_first(proj, files)) end
+    let root = ForgeBuildPaths.real(proj.root)
+    let owned = List.filter(wanted(o, found), fn f -> inside(root, ForgeBuildPaths.real(file_of(f))))
+    match apply_items(owned, o.dry_run) do
+      (files_now, fixes_now) ->
+        let last = fixes_now == 0 || o.dry_run || o.contracts || pass >= max_passes() || !List.any(owned, fn f -> chains(f))
+        if last do (changed + files_now, applied + fixes_now)
+        else project_passes(o, proj, prefix, files, pass + 1, changed + files_now, applied + fixes_now) end
+    end
+  end
+
+  pfn fixes_word(n : Int) : String do int_to_string(n) ++ " fix" ++ (if n == 1 do "" else "es" end) ++ " applied" end
+
+  pfn dry_note(o : FiOptions) : String do
+    if o.dry_run do " (dry run — no files written)" else "" end
+  end
+
+  doc "`forge fix` in the project `cwd` is in."
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, o : FiOptions) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            let lib_dir = join(proj.root, "lib")
+            let files = ForgeBuildPaths.find_march_files(lib_dir)
+            let all_files =
+              if proj.kind == "lib" do files
+              else
+                match ForgeProject.entry(proj, false) do
+                  Err(_) -> files
+                  Ok(entry) ->
+                    let real = ForgeBuildPaths.real(entry)
+                    if List.any(files, fn f -> ForgeBuildPaths.real(f) == real) do files else Cons(entry, files) end
+                end
+              end
+            if List.is_empty(all_files) do Err("no .march files found in " ++ lib_dir)
+            else
+              match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
+                (granted, loads) ->
+                  let _ = ForgeWarn.loads(world, printed, loads)
+                  match granted do
+                    Err(e) -> Err(e)
+                    Ok(prefix) ->
+                      match project_passes(o, proj, prefix, all_files, 1, 0, 0) do
+                        (_, 0) ->
+                          out(if o.contracts do "no allocation contracts to add" else "no auto-fixable diagnostics found" end)
+                          Ok(())
+                        (changed, applied) ->
+                          out(int_to_string(changed) ++ " file" ++ (if changed == 1 do "" else "s" end) ++ " changed, " ++ fixes_word(applied) ++ dry_note(o))
+                          Ok(())
+                      end
+                  end
+              end
+            end
+        end
+    end
+  end
+
+  -- ── On paths ──────────────────────────────────────────────────────────
+
+  -- Every .march file under `p`, a file or a directory, without what is in
+  -- hidden directories and _build.
+  @[no_warn_recursion]
+  pfn files_under(ancestors : List(String), p : String) : List(String) do
+    if is_dir(p) do
+      let id = ForgeBuildPaths.real(p)
+      if has(ancestors, id) do Nil
+      else
+        List.flat_map(ForgeBuildPaths.sorted_entries(p), fn f ->
+          if f == "_build" || string_starts_with(f, ".") do Nil else files_under(Cons(id, ancestors), join(p, f)) end)
+      end
+    else if len(p) >= 6 && string_slice(p, len(p) - 6, 6) == ".march" && exists(p) do [p]
+    else Nil end end
+  end
+
+  -- One name for each file: a link beside its target would get every fix twice.
+  pfn one_name(files : List(String), seen : List(String)) : List(String) do
+    match files do
+      Nil -> Nil
+      Cons(f, rest) ->
+        let real = ForgeBuildPaths.real(f)
+        if has(seen, real) do one_name(rest, seen) else Cons(f, one_name(rest, Cons(real, seen))) end
+    end
+  end
+
+  pfn path_passes(o : FiOptions, files : List(String), reals : List(String), pass : Int, changed : Int, applied : Int) : (Int, Int) do
+    let asked = List.filter(wanted(o, file_fixes(o, "", Nil, files)), fn f -> has(reals, ForgeBuildPaths.real(file_of(f))))
+    match apply_items(asked, o.dry_run) do
+      (files_now, fixes_now) ->
+        if fixes_now == 0 || o.dry_run || pass >= max_passes() do (changed + files_now, applied + fixes_now)
+        else path_passes(o, files, reals, pass + 1, changed + files_now, applied + fixes_now) end
+    end
+  end
+
+  doc "`forge fix PATH...`: fix the files under these paths, outside any project."
+  fn run_paths(o : FiOptions, paths : List(String)) : Result((), String) do
+    let files = one_name(List.flat_map(paths, fn p -> files_under(Nil, p)), Nil)
+    if List.is_empty(files) do Err("no .march files under the given paths")
+    else
+      match path_passes(o, files, List.map(files, fn f -> ForgeBuildPaths.real(f)), 1, 0, 0) do
+        (_, 0) ->
+          out("no auto-fixable diagnostics found")
+          Ok(())
+        (changed, applied) ->
+          out(int_to_string(changed) ++ " file change" ++ (if changed == 1 do "" else "s" end) ++ ", " ++ fixes_word(applied) ++ dry_note(o))
+          Ok(())
+      end
+    end
+  end
+end

@@ -1233,6 +1233,15 @@ the report are about that:
 - **Installed against a requirement** lists the ones where that is so already. The build may
   still work; the package's author did not promise it.
 
+`forge deps` and `forge add` warn about the second kind when they install:
+
+```
+warning: depot 0.10.0 is installed, but web 0.10.0 (shop -> site -> web) asks for "0.9.1"
+  `forge deps` uses the requirement nearest to your project and does not check the others.
+```
+
+The install still succeeds. There is no warning for a package you override under `[patch]`.
+
 A pre-release counts as newer only when you are on one. For what an upgrade would do to your code,
 use `forge impact`.
 
@@ -1508,6 +1517,34 @@ Archive tasks are invoked as `forge <archive>.<task>`:
 ```sh
 forge march_doc.build    # run the `build` task of march_doc
 ```
+
+An archive declares each task in its `forge.toml`:
+
+```toml
+[archive.task.serve]
+command = "my_tool.serve"
+module  = "lib/tasks/serve.march"
+doc     = "Start the server"
+compile = true
+```
+
+Without `compile`, forge interprets the task's source on every run. March first checks every module the archive and
+its dependencies have, which can take ten seconds. With `compile = true`, forge interprets the first run, compiles the
+task in the background, and runs the compiled program from then on. It starts in a fraction of a second. After a change
+to the archive, a dependency or the toolchain, the next run is interpreted again. A task that does not compile
+is always interpreted.
+
+Test a task both ways before you add `compile = true`. `Process.run` differs: in the interpreter the child's stdin is
+closed, and in a compiled program the child shares the task's stdin. Use `Process.run_inherit` for a child whose output
+the user should see.
+
+| Variable | Effect |
+|---|---|
+| `FORGE_TASK_COMPILE=off` | Always interpret |
+| `FORGE_TASK_COMPILE=wait` | Compile before the first run, not behind it. Useful in tests and CI |
+| `FORGE_MARCH_TRACE=1` | Say on stderr which one forge runs |
+
+The programs are in `~/.march/cas/tasks-v1/`. forge keeps the 40 used last. You can delete the directory at any time.
 
 ---
 

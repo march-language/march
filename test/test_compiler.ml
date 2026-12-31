@@ -21652,6 +21652,200 @@ let launch_request_suite =
       Alcotest.test_case "main's needs clause is the grant" `Quick test_main_needs_is_the_grant;
       Alcotest.test_case "a scoped fn needs formats" `Quick test_scoped_fn_needs_formats ] )
 
+(* Early uses: a use of a function checked before the function's type is known
+   is compared with the definition, and a recursive group is generalized
+   together (lib/typecheck/typecheck_early.ml).
+   specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md *)
+let early_use_tests =
+  let diags body =
+    (typecheck ("mod Test do\n" ^ body ^ "\nend")).March_errors.Errors.diagnostics
+    |> List.filter (fun (d : March_errors.Errors.diagnostic) ->
+        d.severity = March_errors.Errors.Error) in
+  let messages ds =
+    String.concat " | "
+      (List.map (fun (d : March_errors.Errors.diagnostic) ->
+           Printf.sprintf "%d: %s" d.span.March_ast.Ast.start_line d.message) ds) in
+  let ok name body = Alcotest.test_case ("accepted: " ^ name) `Quick (fun () ->
+      Alcotest.(check string) "no errors" "" (messages (diags body))) in
+  (* One error, with [needle], on [line] of [body]. *)
+  let rejected name ~line needle body =
+    Alcotest.test_case ("refused: " ^ name) `Quick (fun () ->
+        match diags body with
+        | [ d ] when contains needle d.message
+                     && d.span.March_ast.Ast.start_line = line + 1 -> ()
+        | ds -> Alcotest.failf "expected one error with %S on line %d, got: %s" needle
+                  (line + 1) (messages ds)) in
+  let string_for_int = "expected `Int` but got `String`"
+  and int_for_string = "expected `String` but got `Int`" in
+  let id = "fn id(x) do x end\n" in
+  let actor body =
+    "actor Box do\nstate { n : Int, s : String }\ninit { n: 0, s: \"\" }\n\
+     on Bump() do\n" ^ body ^ "\nend\nend\n" in
+  let b = "fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end\n"
+  and a = "fn a(r, k) do if k == 0 do r else b(r, k - 1) end end\n"
+  and bad_call = "fn go() do a(\"s\", 3) end\n" in
+  let ping = "fn ping(x, n) do if n == 0 do 0 else pong(x, n - 1) + pong(\"s\", n - 1) end end\n"
+  and ping_ann = "fn ping(x : a, n : Int) : Int do if n == 0 do 0 else pong(x, n - 1) + pong(\"s\", n - 1) end end\n"
+  and pong = "fn pong(x, n) do if n == 0 do 1 else ping(x, n - 1) end end\n"
+  and pong_ann = "fn pong(x : a, n : Int) : Int do if n == 0 do 1 else ping(x, n - 1) end end\n"
+  and poly_calls = "fn go() do ping(true, 3) + ping(1, 3) + pong([], 3) + pong(\"s\", 3) end\n" in
+  let sp = "interface Sp(a) do fn sp : a -> String end\n\
+            impl Sp(Int) do fn sp(x) do \"i\" end end\n" in
+  let linear =
+    "always_linear type H = H(Int)\n\
+     fn eat(h : H) : Int do match h do H(n) -> n end end\n" in
+  (* The REPL checks one declaration at a time and uses the result in later,
+     separate checks.  A module's functions must leave their own check with
+     their final types, not a placeholder that only that check can resolve. *)
+  let session = Alcotest.test_case "a module checked alone, used by later checks" `Quick (fun () ->
+      let module T = March_typecheck.Typecheck in
+      let decls src =
+        (March_desugar.Desugar.desugar_module (parse_module ("mod Test do\n" ^ src ^ "\nend")))
+          .March_ast.Ast.mod_decls in
+      let env = T.base_env (March_errors.Errors.create ()) (Hashtbl.create 16) in
+      let env = List.fold_left T.check_decl env
+          (decls "mod M do\n\
+                  fn a(x, n) do if n == 0 do [x] else b(x, n - 1) end end\n\
+                  fn b(x, n) do if n == 0 do [x] else a(x, n - 1) end end\nend") in
+      let later src =
+        let errors = March_errors.Errors.create () in
+        let m = March_desugar.Desugar.desugar_module
+            (parse_module ("mod Later do\n" ^ src ^ "\nend")) in
+        let errs, _ = T.check_module_with_env { env with T.errors = errors } m in
+        messages (List.filter (fun (d : March_errors.Errors.diagnostic) ->
+            d.severity = March_errors.Errors.Error) errs.March_errors.Errors.diagnostics) in
+      List.iter (fun f ->
+          (match T.StrMap.find_opt ("M." ^ f) env.T.vars with
+           | Some (T.Poly ([ _ ], _, _)) -> ()
+           | _ -> Alcotest.failf "`M.%s` is not bound to its generic type" f);
+          Alcotest.(check string) "one type" ""
+            (later (Printf.sprintf "fn f() : List(Int) do M.%s(1, 2) end" f));
+          Alcotest.(check string) "another type" ""
+            (later (Printf.sprintf "fn f() : List(String) do M.%s(\"s\", 2) end" f));
+          let wrong = later (Printf.sprintf "fn f() : List(Int) do M.%s(\"s\", 2) end" f) in
+          if not (contains "String" wrong && contains "Int" wrong) then
+            Alcotest.failf "a wrong use of `M.%s` gave: %S" f wrong) [ "a"; "b" ]) in
+  [ session;
+    (* The two programs of the report. *)
+    rejected "a recursive group" ~line:3 string_for_int (b ^ a ^ bad_call);
+    rejected "a recursive group, the other order" ~line:3 string_for_int (a ^ b ^ bad_call);
+    rejected "an actor's handler, a field of the result" ~line:6 int_for_string
+      (actor "let p = h(state.n)\n{ state with n: string_byte_length(p.item) }"
+       ^ "fn h(x) do { item: x } end");
+    (* Two early uses of one generic function at two types are correct. *)
+    ok "two types from one function" ("fn f() do (id(1) + 1, id(\"s\") ++ \"t\") end\n" ^ id);
+    ok "two types from a handler" (actor "{ n: id(state.n), s: id(state.s) }" ^ id);
+    ok "two types across a let" ("fn f() do (id(1), id(\"s\")) end\nlet k = 1\n" ^ id);
+    ok "a generic wrapper across a let, at two types"
+      ("fn wrap(x) do id(x) end\nfn f() do (wrap(1), wrap(\"s\")) end\nlet k = 1\n" ^ id);
+    ok "two Float results are added"
+      ("actor A do\nstate { x : Float }\ninit { x: 1.5 }\n\
+        on U() do { x: id(state.x) + id(state.x) } end\nend\n" ^ id);
+    ok "a let that rests on an early use, at two types"
+      "let e = empty(0)\nfn empty(n) do [] end\n\
+       fn f() : List(Int) do e end\nfn g() : List(String) do e end";
+    (* Other places a use can come first. *)
+    rejected "across a let" ~line:1 int_for_string
+      ("fn f() do string_byte_length(id(1)) end\nlet k = 1\n" ^ id);
+    rejected "through a wrapper across a let" ~line:2 int_for_string
+      ("fn wrap(x) do id(x) end\nfn f() do string_byte_length(wrap(1)) end\nlet k = 1\n" ^ id);
+    rejected "a module-level let" ~line:3 int_for_string
+      "let r = h(1)\nfn h(x) do { item: x } end\nfn f() do r.item ++ \"x\" end";
+    rejected "a lambda in a module-level let" ~line:5 int_for_string
+      "let r = fn x -> h(x)\nfn h(x) do { item: x } end\nfn f() do\nlet p = r(1)\np.item ++ \"x\"\nend";
+    rejected "an impl's method" ~line:2 int_for_string
+      ("interface Sp(a) do fn sp : a -> String end\nimpl Sp(Int) do fn sp(x) do id(x) end end\n" ^ id);
+    rejected "a test" ~line:1 int_for_string
+      ("test \"t\" do assert string_byte_length(id(1)) == 0 end\n" ^ id);
+    rejected "an argument, at the argument" ~line:5 "expected `Int` but got `Bool`"
+      (actor "{ state with n: add1(state.n == 1) }" ^ "fn add1(x) do x + 1 end");
+    rejected "a function named like a builtin" ~line:5 int_for_string
+      (actor "{ state with n: string_byte_length(int_to_string(state.n)) }"
+       ^ "fn int_to_string(x) do x end");
+    (* Modules. *)
+    rejected "a group in a nested module" ~line:3 string_for_int
+      ("mod M do " ^ b ^ a ^ bad_call ^ "end");
+    rejected "a private group in a nested module" ~line:3 string_for_int
+      ("mod M do p" ^ b ^ "p" ^ a ^ bad_call ^ "end");
+    rejected "a nested module calls the entry module" ~line:1 int_for_string
+      ("mod M do fn f() do Test.id(1) ++ \"x\" end end\n" ^ id);
+    ok "a nested module calls the entry module at two types"
+      ("mod M do fn f() do (Test.id(1) + 1, Test.id(\"s\") ++ \"x\") end end\n" ^ id);
+    rejected "a cycle of modules" ~line:5 string_for_int
+      "mod A do\nfn b(r, k) do if k == 0 do r + 1 else B.a(r, k - 1) end end\nend\n\
+       mod B do fn a(r, k) do if k == 0 do r else A.b(r, k - 1) end end end\n\
+       fn go() do B.a(\"s\", 3) end";
+    (* Groups. *)
+    rejected "a group of three" ~line:4 string_for_int
+      ("fn a(r, k) do if k == 0 do r else b(r, k - 1) end end\n\
+        fn b(r, k) do if k == 0 do r else c(r, k - 1) end end\n\
+        fn c(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end\n" ^ bad_call);
+    ok "a generic group of two, at two types"
+      "fn ev(xs) do\nmatch xs do\nNil -> true\nCons(_, t) -> od(t)\nend\nend\n\
+       fn od(xs) do\nmatch xs do\nNil -> false\nCons(_, t) -> ev(t)\nend\nend\n\
+       fn f() do (ev([1]), ev([\"s\"]), od([1]), od([\"s\"])) end";
+    ok "a member used at two types inside its group"
+      "fn a(xs, k) do if k == 0 do 0 else b(k - 1) end end\n\
+       fn b(k) do if k == 0 do a([1], k) else a([\"s\"], k) end end";
+    rejected "partly annotated members" ~line:3 string_for_int
+      ("fn b(r, k : Int) do if k == 0 do r + 1 else a(r, k - 1) end end\n\
+        fn a(r, k : Int) do if k == 0 do r else b(r, k - 1) end end\n" ^ bad_call);
+    rejected "an annotation its group makes less generic" ~line:2 "is not generic"
+      (b ^ "fn a(r : x, k : Int) : x do if k == 0 do r else b(r, k - 1) end end");
+    ok "polymorphic recursion between annotated functions"
+      "fn f(x : a, n : Int) : Int do if n == 0 do 0 else g(\"s\", n - 1) + g(1, n - 1) end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f([], n - 1) end end";
+    (* One full annotation is enough, on either member and in either order. *)
+    ok "polymorphic recursion, the member used at two types is annotated, second"
+      (ping ^ pong_ann ^ poly_calls);
+    ok "polymorphic recursion, the member used at two types is annotated, first"
+      (pong_ann ^ ping ^ poly_calls);
+    ok "polymorphic recursion, the other member is annotated, second"
+      (pong ^ ping_ann ^ poly_calls);
+    ok "polymorphic recursion, the other member is annotated, first"
+      (ping_ann ^ pong ^ poly_calls);
+    ok "polymorphic recursion, one of three is annotated, last"
+      ("fn f(x, n) do if n == 0 do 0 else h(x, n - 1) + h(\"s\", n - 1) end end\n\
+        fn g(x, n) do if n == 0 do 1 else f(x, n - 1) + h(1, n - 1) end end\n\
+        fn h(x : a, n : Int) : Int do if n == 0 do 2 else g(x, n - 1) end end\n\
+        fn go() do f(true, 3) + g([], 3) + h(1.5, 3) end");
+    rejected "polymorphic recursion without an annotation" ~line:3 "expected `String` but got `Bool`"
+      (ping ^ pong ^ "fn go() do ping(true, 3) end");
+    rejected "an annotated member used at a wrong type inside its group" ~line:1 string_for_int
+      "fn f(x, n) do if n == 0 do 0 else g(x, \"s\") end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f(x, n - 1) end end";
+    rejected "an annotated member's result, through its group" ~line:3 int_for_string
+      (ping ^ pong_ann ^ "fn go() do string_byte_length(ping(true, 3)) end");
+    rejected "an annotated member that its group makes a number" ~line:2 "is not generic"
+      "fn f(x, n) do if n == 0 do x + 1 else g(x, n - 1) end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f(x, n - 1) end end";
+    rejected "a `when` bound of an annotated member" ~line:3 "does not implement interface `Sp`"
+      (sp ^ "fn f(x, n) do if n == 0 do \"\" else g(\"s\", n - 1) end end\n\
+             fn g(x : a, n : Int) : String when Sp(a) do if n == 0 do sp(x) else f(x, n - 1) end end");
+    ok "a `when` bound of an annotated member that holds"
+      (sp ^ "fn f(x, n) do if n == 0 do \"\" else g(1, n - 1) end end\n\
+             fn g(x : a, n : Int) : String when Sp(a) do if n == 0 do sp(x) else f(x, n - 1) end end\n\
+             fn go() do f(\"s\", 3) end");
+    rejected "members with needs" ~line:4 string_for_int
+      ("needs IO.Console\n\
+        fn b(r, k) needs IO.Console do if k == 0 do r + 1 else a(r, k - 1) end end\n\
+        fn a(r, k) needs IO.Console do if k == 0 do r else b(r, k - 1) end end\n\
+        fn go() needs IO.Console do a(\"s\", 3) end");
+    (* What a definition asks of its caller's type. *)
+    rejected "a `when` bound" ~line:3 "does not implement interface `Sp`"
+      (sp ^ "fn f() do say(\"s\") end\nlet k = 1\nfn say(x : a) : String when Sp(a) do sp(x) end");
+    ok "a `when` bound that holds"
+      (sp ^ "fn f() do say(1) end\nlet k = 1\nfn say(x : a) : String when Sp(a) do sp(x) end");
+    rejected "a field the definition updates" ~line:1 "does not have a field called `b`"
+      "fn f() do set({ a: 1 }) end\nlet k = 1\nfn set(r) do { r with b: 2 } end";
+    rejected "a linear value given to a function that copies it" ~line:7 "is generic in a parameter"
+      (linear ^ actor "let _ = dup(H(1))\nstate" ^ "fn dup(x) do 1 end");
+    rejected "a linear result that is dropped" ~line:7 "was never used"
+      (linear ^ actor "let h = mk(1)\nstate" ^ "fn mk(x) do H(x) end");
+    ok "a linear result that is used once"
+      (linear ^ actor "let h = mk(1)\n{ state with n: eat(h) }" ^ "fn mk(x) do H(x) end");
+  ]
+
 (* ── Fields of a record whose type is not known ───────────────────────────
    `{ r with b: 5 }` and `{ b: x }` ask an unknown record for a field and leave
    the rest of it open; the callers of a function that does so are checked.
@@ -21755,6 +21949,7 @@ let compiler_suites =
       ("unit-stability", Test_unit_stability.tests);
       ("object-store", Test_object_store.tests);
       ("emit-skip", Test_emit_skip.tests);
+      ("proof-overlap", Test_proof_overlap.tests);
       ("typecheck-layer", Test_typecheck_layer.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
@@ -23165,4 +23360,5 @@ let compiler_suites =
           Alcotest.test_case "(pair) -> Int -> Int callback: no error"          `Quick test_curried_lambda_pair_then_arg_ok;
         ] );
       ( "unknown_record_fields", unknown_record_tests );
+      ( "early_use", early_use_tests );
   ]

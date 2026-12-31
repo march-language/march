@@ -1,0 +1,17 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_70.march
+
+expected `Int` but got `Bool`. [type_mismatch]
+
+8 |     on Bump() do { n: add1(state.n == 1) } end
+                               ^^^^^^^^^^^^
+
+    This is argument #1 of `add1`, by its definition.
+
+    `add1` takes `Int` here:
+
+10 |   fn add1(x) do let _ = x + 1 
+          ^^^^
+    run `march --explain type_mismatch`
+
+

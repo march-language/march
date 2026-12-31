@@ -1,0 +1,17 @@
+exit: 1
+-- REFINEMENT ------- errors/refinement_violated_22.march
+
+refinement violation: argument `x` of `Main.pos` does not satisfy precondition `n > 0` [refinement_violated]
+note: `-3` can never satisfy `x > 0`; pass a value that does
+
+7 |     fn f() : Int do pos(1) + Main.pos(-3) end
+                                 ^^^^^^^^^^^^
+
+
+    `x` is `-3` here:
+
+7 |     fn f() : Int do pos(1) + Main.pos(-3) end
+                                          ^^
+    run `march --explain refinement_violated`
+
+

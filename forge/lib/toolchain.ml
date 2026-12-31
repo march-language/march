@@ -15,9 +15,9 @@
     bundled stdlib/ and runtime/ relative to the real version dir on every OS
     (macOS reports the invoked path; Linux resolves /proc/self/exe).
 
-    The local part (the pin, the active toolchain, the `march` constraint, and
-    `list`, `which`, `pin`, `uninstall`) is ported to March as
-    forge/march/toolchain.march (ForgeToolchain), which
+    All of it is ported to March: forge/march/toolchain.march (the pin, the
+    active toolchain, the `march` constraint, `list`, `which`, `pin`,
+    `uninstall`) and toolchain_install.march (the rest), which
     forge/test/test_forge_march.ml holds equal to this module.  A change here
     is a change there. *)
 
@@ -186,15 +186,20 @@ let toolchain_remedy =
    already installed."
 
 (* GET a URL with curl, forwarding GITHUB_TOKEN if present (API rate limit).
-   Gated by [Net_gate], like every other network access in forge. *)
+   Gated by [Net_gate], like every other network access in forge.
+
+   The token goes to curl on its stdin, from the shell's own [printf]. On the
+   command line any user of the machine could read it, and the error for a
+   command that failed used to print it. *)
+let curl_command ~with_token url =
+  let get = "curl -fsSL " ^ (if with_token then "-K - " else "") ^ Filename.quote url in
+  if with_token then {|printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" | |} ^ get else get
+
 let curl_get url =
-  let auth =
-    match Sys.getenv_opt "GITHUB_TOKEN" with
-    | Some t when t <> "" -> Printf.sprintf "-H %s " (Filename.quote ("Authorization: Bearer " ^ t))
-    | _ -> ""
-  in
+  let with_token = match Sys.getenv_opt "GITHUB_TOKEN" with Some t -> t <> "" | None -> false in
   Result.bind (Net_gate.permit ~what:("fetch " ^ url) ~remedy:toolchain_remedy)
-    (fun () -> capture (Printf.sprintf "curl -fsSL %s%s" auth (Filename.quote url)))
+    (fun () ->
+       Result.map_error (fun _ -> "could not fetch " ^ url) (capture (curl_command ~with_token url)))
 
 (* Pure platform mapping (unit-tested). *)
 let platform_of_uname os arch =

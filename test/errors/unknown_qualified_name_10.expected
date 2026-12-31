@@ -1,0 +1,12 @@
+exit: 1
+-- NAMING -------- errors/unknown_qualified_name_10.march
+
+`Main.base` can't be used here, because another `base` is in scope and hides it. [unknown_qualified_name]
+Rename one of the two.
+
+5 |   fn f(base : Int) : Int do Main.base + base end
+                                ^^^^^^^^^
+
+    run `march --explain unknown_qualified_name`
+
+
