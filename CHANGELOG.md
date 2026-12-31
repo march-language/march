@@ -26,11 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
-- **Laws for capability grants.** 33 more laws of `Authority` are proved on every build: a mock
+- **Laws for capability grants.** 36 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
-  a wider scope list admits whatever a narrower one does; the capability lattice has no cycle,
-  `kind_subsumes` is a partial order, and the run-time check agrees with the launch check on it.
+  the capability lattice has no cycle, `kind_subsumes` is a partial order, and the run-time check
+  agrees with the launch check on it.
 - **The refinement checker reads `string_starts_with` and a `match` on string literals.** A
   function that tests a prefix can be used in a predicate. The checker knows four facts about
   "starts with": a string starts with itself and with `""`, the relation is transitive, and a prefix

@@ -3,7 +3,7 @@
 **Done:** 2026-12-31. Closes most of `specs/todos/2026-12-25-authority-laws-still-blocked.md`
 (what is left is listed there).
 
-`stdlib/authority.march` had 29 lemmas. It now has 62. The 33 new ones are proved by the
+`stdlib/authority.march` had 29 lemmas. It now has 65. The 36 new ones are proved by the
 refinement checker and listed in `stdlib/lemmas.verified`. None is `@[trusted]` or admitted.
 
 ## Two changes to the checker
@@ -35,22 +35,21 @@ refinement checker and listed in `stdlib/lemmas.verified`. None is `@[trusted]` 
 | `prefixes_under_transitive`, `names_admitted_transitive` | inside is transitive |
 | `starts_with_any_step`, `starts_with_any_weaken`, `prefixes_under_weaken`, `name_admits_weaken`, `names_admitted_weaken` | steps: one more prefix or name admits no less |
 
-**A wider scope list admits whatever a narrower one does**: 4 lemmas about `any_entry`, the walk
-of `admits_in` and `mock_covers`. `any_entry_append`: a list admits exactly what one of its two
-halves admits. `any_entry_here`, `any_entry_weaken`, `any_entry_empty`.
-
-**The layered check**: 9 lemmas about `refusing_layer` (the walk of `first_refusal`, so of
-`check`, `check_layers` and `check_unmocked`) and `covering_mock` (the walk of `mock_in`).
+**The layered check**: 16 lemmas about `refusing_layer` (the decision of `first_refusal`, so of
+`check`, `check_layers` and `check_unmocked`) and `covering_mock` (the decision of `mock_in`).
 
 | Lemma | Guarantee |
 |---|---|
-| `mock_layer_never_refuses`, `refusal_is_sound` | a mock never refuses; the layer a refusal names is not a mock and did not admit |
+| `mock_layer_never_refuses`, `refusal_is_no_mock` | a mock never refuses; the layer a refusal names is not a mock |
 | `failing_layer_refuses` | a layer that does not admit the operation refuses it, whatever lies outside it |
 | `refusal_ignores_outside` | under any inner layers, the answer does not depend on the layers outside a failing one |
+| `all_pass_unrefused` | when every layer admits, nothing is refused |
 | `unmocked_keeps_refusal` | `check_unmocked` refuses whatever `check` refuses, and names the same layer |
 | `drop_mocks_no_mock`, `unrefused_all_pass` | what `check_unmocked` lets through, every real limit admitted |
 | `mocked_is_admitted` | an operation `mock_for` finds a mock for is one `check` does not refuse |
 | `no_mock_none_found` | no mock is found when none is in force |
+| `cut_keeps_refusal`, `cut_keeps_mock` | not testing the layers outside the one that decides changes neither answer |
+| `mock_layer_steps`, `mock_found_steps`, `real_layer_mock_steps`, `passing_layer_steps` | one step of each decision |
 
 **The lattice**: 8 lemmas.
 
@@ -63,65 +62,68 @@ halves admits. `any_entry_here`, `any_entry_weaken`, `any_entry_empty`.
 | `kind_chain_monotone` | an entry whose capability subsumes an admitting entry's capability admits too |
 | `has_text_cons` | a step |
 
-## What the walk laws do and do not say
+## What the layer laws do and do not say
 
-`admits_in`, `mock_covers`, `first_refusal` and `mock_in` end in `arg_admits`, which resolves
-paths against the filesystem (`cap_realpath`) and parses host scopes. The checker cannot read
-that, and a function that reads the filesystem has no fixed value to reason about. So the walks
-now take the test of one entry or one layer as a function, and each law is proved for every
-pure function in that place. Read: the walk is right whatever the test is, as long as the test
-gives one answer per entry during a check (the filesystem does not change under it).
+`first_refusal` and `mock_in` end in `arg_admits`, which resolves paths against the filesystem
+(`cap_realpath`) and parses host scopes. The checker cannot read that, and a function that reads
+the filesystem has no fixed value to reason about. So the check is now in two steps: test each
+layer (`layer_verdicts`, a list of `Bool`), then decide from the verdicts (`refusing_layer`,
+`covering_mock`). The checker reads the decision, and each law holds for every list of verdicts:
+the decision is right whatever the tests answered.
+
+`layer_verdicts` stops at the first layer that decides (`stops_walk`), as the old walk did.
+`cut_keeps_refusal` and `cut_keeps_mock` prove that the verdicts it leaves out are never read.
+The stop test is one function used by both the running code and the proof, so a wrong stop test
+breaks a law. What is not proved: that `layer_verdicts` puts the verdicts in the order of the
+layers (six lines of plain recursion), and anything about `layer_passes` itself.
+
+**A first design was dropped.** The walks first took the test as a function
+(`refusing_layer(test, layers)`), which proved the same laws and also "a wider scope list
+admits whatever a narrower one does". `lib/tir/auth_rt.ml` reads a call of a function value as
+"may do anything": every function that reaches `Authority.check` was then treated as reaching
+unknown code. `test/test_auth_rt.ml` caught it (a module initialiser got a grant frame it did
+not have before), and the lambda of the layer walk was made to carry and re-enter the authority
+in force. So no function in `Authority`'s check path takes a function.
 
 ## Refactor of the running code
 
-- `first_refusal` calls `refusing_layer(test, layers)`; `mock_in` calls `covering_mock(test, layers)`;
-  `admits_in` and `mock_covers` call `any_entry(test, scopes)`. New helpers `entry_admits`,
-  `entry_covers`, `layer_passes`, `layer_mock_id`, `mock_id`.
+- `first_refusal` is `refusing_layer(layers, layer_verdicts(layers, ..))` and `mock_in` is
+  `covering_mock(layers, layer_verdicts(layers, ..))`. New helpers: `layer_passes`,
+  `layer_verdicts`, `stops_walk`, `first_verdict`, `later_verdicts`, `layer_mock_id`, `mock_id`.
+  `admits_in` and `mock_covers` are unchanged.
 - `kind_chain` and `kind_subsumes` call `chain_up` and `subsumes_up`: the same climb written out
   for three parents, with no recursion. They had no `Int` argument to recurse on, so the checker
   could not show they end. A table deeper than three would now fail `lattice_depth` at build
   time; until fixed, the walks would refuse a far ancestor (they would not admit more).
-- No existing line moved and no panic site changed line: the new functions are at the end of the
-  module.
+- No existing function moved and no panic site changed line: the new functions are at the end of
+  the module.
 
 **Same answers.** `test/stdlib/test_authority.march` passes. A benchmark program (three layers,
 name scopes, `check_layers`, `subset`, `admits`) prints the same count against the old and the
 new module, compiled with `--opt 2`.
 
-**Cost.** Compiled with `--opt 2`, on a four-core container with other work running:
+**Cost.** Compiled with `--opt 2`, median of seven runs on an idle four-core container:
 
 | Program | Path | Before | After |
 |---|---|---|---|
-| 900,000 `check_layers` calls, three layers of 3 to 4 entries | native, the usual case: the C twin in `runtime/march_authority.c` runs, not this code | 0.14 s | 0.15 s (noise) |
-| the same | native, the March policy (the program declares a type named like one of Authority's) | 0.35 s | 0.64 s |
-| 1,000,000 `Authority.check` calls under one function frame | native, the March policy | 0.15 to 0.19 s | 0.24 s |
-| 60,000 `check_layers` calls | interpreter, start-up included | 9.3 to 9.7 s | 9.7 to 10.6 s |
+| 1,000,000 `Authority.check` calls under one function frame | native, the usual case: the C twin in `runtime/march_authority.c` runs, not this code | 0.13 s | 0.14 s |
+| 900,000 `check_layers` calls, three layers of 3 to 4 entries | the same | 0.19 s | 0.19 s |
+| 1,000,000 `Authority.check` calls under one function frame | native, the March policy (the program declares a type named like one of Authority's) | 0.24 s | 0.28 s |
+| 900,000 `check_layers` calls, three layers, one call in three refused | native, the March policy | 0.42 s | 0.72 s |
+| the same plus 300,000 `subset` and 300,000 `admits` | native, the March policy | 0.84 s | 0.91 s |
 
-`subset` and `admits` alone are unchanged (about 0.14 s and 0.1 s for 300,000 calls each). So
-the March policy's layered check costs 0.1 to 0.3 µs more per check. That code runs in the
-interpreter, on the JavaScript target, and in a native program with a colliding type name.
+So the C twin is unchanged, and the March policy's layered check costs 0.04 to 0.3 µs more per
+check: one list of `Bool` per check, built and read back. That code runs in the interpreter, on
+the JavaScript target, and in a native program with a colliding type name. `subset` and `admits`
+are unchanged. `--check` of a one-line program: median 9.1 s before, 9.3 s after, inside the
+run-to-run spread (7.8 to 10.6 s). No new function has a written `@[decreases]`.
 
-Where the time goes: each check makes one closure for the layer test and one per layer for the
-entry test, and calls each through the closure. In a program with frames the compiler also
-makes the layer closure carry the authority in force and enter it around each call
-(`lib/tir/auth_rt.ml` `captures`: a lambda that reaches a call of a function value captures).
-Entering the authority already in force changes nothing, but it is not free.
-
-A measured alternative: write `admits_in` and `mock_covers` back as plain recursion and keep
-only the layer walk as a function-taking one. That gives 0.50 s and 0.18 s on the two March
-policy rows, and no captured authority. It costs the four `any_entry` laws ("a wider scope list
-admits whatever a narrower one does"), which would then be about no code that runs. Not done;
-listed in the todo.
-
-`--check` of a one-line program: median 9.1 s before, 9.3 s after, inside the run-to-run spread
-(7.8 to 10.6 s). No new function has a written `@[decreases]`.
-
-**Lowered code (TIR snapshots).** Eleven goldens moved. The four `auth_*` ones and
-`typed_call` show the new functions and the six lambdas (two of them, the layer tests of
-`first_refusal` and `mock_in`, with the capture described above); the others renumber. The
+**Lowered code (TIR snapshots).** Eleven post-Perceus goldens moved by renumbering only. The
 whole-module counts in `test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus:
-functions 173 to 186, allocation sites 268 to 282, `inc` 67 to 80, `dec` 1365 to 1384.
-`test/test_unit_stability.ml`: the two provenance pins drop by one (89 to 88, 84 to 83).
+functions 173 to 184, allocation sites 268 to 287, `inc` 67 to 73, `dec` 1365 to 1420.
+`test/test_unit_stability.ml`: the two provenance pins rise by three (89 to 92, 84 to 87): the
+new functions get `$own` copies, which are emitted in the program's unit
+(`specs/todos/2026-12-24-own-specializations-in-program-unit.md`).
 
 The laws are about the March code. A native program runs the C twin, which these proofs do not
 cover (as before, for every `Authority` lemma).
@@ -154,12 +156,13 @@ other parts of a scope: name scopes (`name_scope_monotone`) and the capability
   two about a string-literal `match`) and 12 false ones that must not (symmetry, "a prefix is
   equal", totality, "always", "never", strictly shorter, "a shorter string is a prefix",
   "starts with `/`", two prefixes of one string, a backwards chain, two about the literal match).
-- 24 `order_mutation` cases: one source line of `authority.march` replaced by a plausible bug
+- 28 `order_mutation` cases: one source line of `authority.march` replaced by a plausible bug
   that must stop the named lemma from proving. Every new law group has at least one; two of them
-  plant a cycle and a five-step path in the lattice table.
-- the 33 names in the manifest admission list.
+  plant a cycle and a five-step path in the lattice table, two a wrong stop test.
+- the 36 names in the manifest admission list.
 
 ## Not done
 
-See `specs/todos/2026-12-25-authority-laws-still-blocked.md`: path and host scopes on real
-strings, `subset` as a whole, and the parser.
+See `specs/todos/2026-12-25-authority-laws-still-blocked.md`: "a wider scope list admits
+whatever a narrower one does" and `subset` as a whole, path and host scopes on real strings,
+and the parser.

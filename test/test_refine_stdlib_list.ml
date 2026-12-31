@@ -1289,7 +1289,7 @@ let authority_mutation_tests =
       ~lemma:"drop_mocks_keeps_limits"
       ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
       ~replacement:"    Cons(l, rest) -> drop_mocks(rest)";
-    (* 2026-12-31: name scopes, the walks of the layered check, the lattice. *)
+    (* 2026-12-31: name scopes, the decision of the layered check, the lattice. *)
     m "a prefix test with its arguments swapped breaks starts_with_any_step"
       ~lemma:"starts_with_any_step"
       ~target:"    Cons(p, rest) -> string_starts_with(n, p) || starts_with_any(n, rest)"
@@ -1310,34 +1310,38 @@ let authority_mutation_tests =
       ~lemma:"names_admitted_reflexive"
       ~target:"    has_text(ns, n) || starts_with_any(n, pre)"
       ~replacement:"    has_text(ns, n) && starts_with_any(n, pre)";
-    m "a scope list that needs every entry to admit breaks any_entry_here"
-      ~lemma:"any_entry_here"
-      ~target:"    Cons(e, rest) -> test(e) || any_entry(test, rest)"
-      ~replacement:"    Cons(e, rest) -> test(e) && any_entry(test, rest)";
-    m "a scope list that forgets its first entry breaks any_entry_append"
-      ~lemma:"any_entry_append"
-      ~target:"    Cons(e, rest) -> test(e) || any_entry(test, rest)"
-      ~replacement:"    Cons(e, rest) -> any_entry(test, rest)";
     m "a mock that refuses what it does not cover breaks mock_layer_never_refuses"
       ~lemma:"mock_layer_never_refuses"
-      ~target:"        if test(l) do None else refusing_layer(test, rest) end"
-      ~replacement:"        if test(l) do None else Some(l) end";
-    m "a mock that refuses what it does not cover breaks refusal_is_sound"
-      ~lemma:"refusal_is_sound"
-      ~target:"        if test(l) do None else refusing_layer(test, rest) end"
-      ~replacement:"        if test(l) do None else Some(l) end";
-    m "a layer test read the wrong way round breaks failing_layer_refuses"
+      ~target:"        if first_verdict(passes) do None else refusing_layer(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do None else Some(l) end";
+    m "a mock that refuses what it does not cover breaks refusal_is_no_mock"
+      ~lemma:"refusal_is_no_mock"
+      ~target:"        if first_verdict(passes) do None else refusing_layer(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do None else Some(l) end";
+    m "a layer verdict read the wrong way round breaks failing_layer_refuses"
       ~lemma:"failing_layer_refuses"
-      ~target:"        if test(l) do refusing_layer(test, rest) else Some(l) end"
-      ~replacement:"        if test(l) do Some(l) else refusing_layer(test, rest) end";
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do Some(l) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a layer verdict read the wrong way round breaks all_pass_unrefused"
+      ~lemma:"all_pass_unrefused"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do Some(l) else refusing_layer(rest, later_verdicts(passes)) end";
     m "a failing layer that leaves the answer to the layers outside breaks refusal_ignores_outside"
       ~lemma:"refusal_ignores_outside"
-      ~target:"        if test(l) do refusing_layer(test, rest) else Some(l) end"
-      ~replacement:"        if test(l) do refusing_layer(test, rest) else refusing_layer(test, rest) end";
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else refusing_layer(rest, later_verdicts(passes)) end";
     m "a failing layer that is passed over breaks unrefused_all_pass"
       ~lemma:"unrefused_all_pass"
-      ~target:"        if test(l) do refusing_layer(test, rest) else Some(l) end"
-      ~replacement:"        if test(l) do refusing_layer(test, rest) else None end";
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else None end";
+    m "a layer with no verdict that passes breaks unrefused_all_pass"
+      ~lemma:"unrefused_all_pass"
+      ~target:"    Nil -> false  -- no verdict: not passing"
+      ~replacement:"    Nil -> true";
+    m "the same verdict read for every layer breaks passing_layer_steps"
+      ~lemma:"passing_layer_steps"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, passes) else Some(l) end";
     m "real layers dropped in place of the mocks break unmocked_keeps_refusal"
       ~lemma:"unmocked_keeps_refusal"
       ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
@@ -1348,12 +1352,24 @@ let authority_mutation_tests =
       ~replacement:"    Cons(l, rest) -> Cons(l, drop_mocks(rest))";
     m "a mock found under a layer that refuses breaks mocked_is_admitted"
       ~lemma:"mocked_is_admitted"
-      ~target:"        if test(l) do covering_mock(test, rest) else None end"
-      ~replacement:"        if test(l) do covering_mock(test, rest) else covering_mock(test, rest) end";
+      ~target:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else None end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else covering_mock(rest, later_verdicts(passes)) end";
     m "a mock id made up for a layer that is not a mock breaks no_mock_none_found"
       ~lemma:"no_mock_none_found"
-      ~target:"        if test(l) do covering_mock(test, rest) else None end"
-      ~replacement:"        if test(l) do covering_mock(test, rest) else Some(0) end";
+      ~target:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else None end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else Some(0) end";
+    m "a mock that does not cover reported as found breaks mock_found_steps"
+      ~lemma:"mock_found_steps"
+      ~target:"        if first_verdict(passes) do layer_mock_id(l) else covering_mock(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else layer_mock_id(l) end";
+    m "a walk that stops at a layer that admits breaks cut_keeps_refusal"
+      ~lemma:"cut_keeps_refusal"
+      ~target:"    if is_mock_layer(l) do p else not(p) end"
+      ~replacement:"    if is_mock_layer(l) do p else p end";
+    m "a walk that stops at a mock that does not cover breaks cut_keeps_mock"
+      ~lemma:"cut_keeps_mock"
+      ~target:"    if is_mock_layer(l) do p else not(p) end"
+      ~replacement:"    if is_mock_layer(l) do not(p) else not(p) end";
     m "a cycle in the lattice table breaks lattice_depth"
       ~lemma:"lattice_depth"
       ~target:"    \"IO.Network\" -> \"IO\""
@@ -1985,8 +2001,9 @@ end
             "starts_with_any_step"; "starts_with_any_weaken"; "prefixes_under_weaken"; "prefixes_under_reflexive";
             "prefixes_under_admit"; "prefixes_under_transitive"; "names_admitted_has"; "name_scope_monotone";
             "name_admits_weaken"; "names_admitted_weaken"; "names_admitted_reflexive"; "names_admitted_transitive";
-            "any_entry_here"; "any_entry_weaken"; "any_entry_append"; "any_entry_empty";
-            "mock_layer_never_refuses"; "refusal_is_sound"; "failing_layer_refuses"; "refusal_ignores_outside";
+            "cut_keeps_refusal"; "cut_keeps_mock"; "mock_layer_steps"; "mock_found_steps";
+            "real_layer_mock_steps"; "passing_layer_steps"; "failing_layer_refuses";
+            "mock_layer_never_refuses"; "refusal_is_no_mock"; "all_pass_unrefused"; "refusal_ignores_outside";
             "unrefused_all_pass"; "unmocked_keeps_refusal"; "drop_mocks_no_mock"; "mocked_is_admitted";
             "no_mock_none_found"; "lattice_depth"; "lattice_parent_differs"; "kind_subsumes_reflexive";
             "kind_subsumes_transitive"; "kind_subsumes_antisymmetric"; "has_text_cons"; "kind_chain_is_subsumes";

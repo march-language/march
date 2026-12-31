@@ -1,5 +1,5 @@
-tir-lower    fns=264 allocs=333 stack=0 inc=0 dec=0 reuse=0 jp=12
-tir-trmc     fns=280 allocs=369 stack=0 inc=0 dec=0 reuse=0 jp=12
-tir-mono     fns=186 allocs=277 stack=0 inc=0 dec=0 reuse=0 jp=12
-tir-defun    fns=186 allocs=288 stack=0 inc=0 dec=0 reuse=0 jp=8
-tir-perceus  fns=186 allocs=282 stack=0 inc=80 dec=1384 reuse=10 jp=8
+tir-lower    fns=261 allocs=338 stack=0 inc=0 dec=0 reuse=0 jp=12
+tir-trmc     fns=278 allocs=378 stack=0 inc=0 dec=0 reuse=0 jp=12
+tir-mono     fns=184 allocs=286 stack=0 inc=0 dec=0 reuse=0 jp=12
+tir-defun    fns=184 allocs=293 stack=0 inc=0 dec=0 reuse=0 jp=8
+tir-perceus  fns=184 allocs=287 stack=0 inc=73 dec=1420 reuse=10 jp=8

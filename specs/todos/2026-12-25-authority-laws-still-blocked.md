@@ -21,21 +21,29 @@ the name-scope laws, the laws of the layered check and the lattice laws. What is
    with `string_index_of`, `string_last_index_of`, `string_slice`, `string_split`,
    `string_contains` and `string_to_lowercase`, and `all_chars` counts up to a length. Nothing
    is stated about them.
-4. **`subset` as a whole.** `covered` and `first_outside` end in `arg_subsumes`, which reaches
-   items 1 and 3. Not stated: `subset` is reflexive and transitive. (Reflexivity may be false for
-   a host scope whose spec does not parse; that has not been checked.) The walk could be given
-   its test as a function, as `refusing_layer` was, and proved a preorder when the test is one.
+4. **The scope-list walks: `admits`, `mock_covers`, `subset`.** `admits_in` and `mock_covers`
+   end in `arg_admits` (items 1 and 3), and `covered` and `first_outside` in `arg_subsumes`. Not
+   stated: a wider scope list admits whatever a narrower one does; `subset` is reflexive and
+   transitive. (Reflexivity may be false for a host scope whose spec does not parse; that has
+   not been checked.) These are facts about `any` and `all` over a list, whatever the test of
+   one entry is, but the checker reads a function only if it reads everything it calls. Two
+   ways that do not work:
+   - giving the walk its test as a function. It proves, but `lib/tir/auth_rt.ml` treats a call
+     of a function value as unknown code, so every function that reaches `Authority.check` was
+     framed and wrapped as if it called anything (`test/test_auth_rt.ml` fails);
+   - testing every entry first and deciding from a list of verdicts, as the layered check now
+     does. For entries that loses the stop at the first entry that admits, and each further
+     entry of a path scope costs `cap_realpath` calls.
+
+   What would work: a way to tell the checker "read this call as an unknown function of its
+   arguments" for a callee it cannot read. That is sound only for a callee whose answer does not
+   change between two calls, so it is a decision about trust for `arg_admits`.
 5. **The parser.** `tokenize`, `read_string`, `word_end` and `all_chars` count up to a length
    (`R2:unproved:not-decreasing`: the metric is `n - i`, and the checker tries only the first
    `Int` parameter); `parse_entries` and `parse_items` recurse on a token list returned by a
    callee. Nine entry points (`must`, `check_module`, `frame_layer`, ...) call `panic`.
 6. **The native twin.** A native program runs `runtime/march_authority.c`, not the March code
    the laws are about. Nothing ties the two together except the tests.
-7. **The cost of the walks.** The layered check of the March policy is 0.1 to 0.3 µs slower per
-   check since the walks take their test as a function (native `--opt 2`; the C twin is not
-   affected). Half of it is the per-layer closure of the entry walk, and in a program with
-   frames the layer closure also enters the authority in force around each call. Writing
-   `admits_in` and `mock_covers` back as plain recursion removes that half and the capture, and
-   gives up the four `any_entry` laws. The numbers are in
-   `specs/progress/2026-12-31-authority-grant-laws.md`. A better fix would be in the compiler:
-   specialise a function-taking walk at a call that passes a lambda.
+7. **The cost of the verdict list.** The layered check of the March policy builds one list of
+   `Bool` per check and reads it back. The numbers are in
+   `specs/progress/2026-12-31-authority-grant-laws.md`. The C twin is not affected.

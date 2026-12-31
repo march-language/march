@@ -209,11 +209,11 @@ mod Authority do
     -- A mock (ocap phase 7) never refuses. One that covers the operation
     -- admits it whatever the layers outside it say: a test may mock what
     -- it was not launched with (design §12). Layers inside it still apply.
-    -- The walk is `refusing_layer` and each layer's test `layer_passes`
-    -- (both at the end of the module, with the laws about the walk).  In a
-    -- program with frames this lambda carries the authority in force and
-    -- enters it around each call (Auth_rt.captures), which changes nothing.
-    match refusing_layer(fn l -> layer_passes(l, chain, kind, target, cwd), layers) do
+    -- Each layer is tested first (`layer_verdicts`); `refusing_layer` then
+    -- decides from the verdicts alone.  Both are at the end of the module,
+    -- with the laws about the decision.  (Not one walk that takes the test
+    -- as a function: see the note there.)
+    match refusing_layer(layers, layer_verdicts(layers, chain, kind, target, cwd)) do
     None -> Ok(())
     Some(Layer(limit, text, _)) -> Err(CapError(kind, target, limit, text))
     end
@@ -345,12 +345,12 @@ mod Authority do
   -- (`kind_chain(kind)`): a membership test per entry instead of a lattice
   -- walk per entry.
   pfn admits_in(scopes : List(CapEntry), chain : List(String), kind : String, target : String, cwd : String) : Bool do
-    -- Some entry admits: its capability is in `chain` and its scope admits
-    -- the target (`entry_admits`).  The walk is `any_entry`; both are at the
-    -- end of the module, with the law that a wider scope list admits
-    -- whatever a narrower one does.  An entry's capability subsumes `kind`
-    -- when it is in `chain`: a membership test, not a lattice walk, per entry.
-    any_entry(fn e -> entry_admits(e, chain, kind, target, cwd), scopes)
+    match scopes do
+    Nil -> false
+    Cons(CapEntry(k, arg), rest) ->
+      (has_text(chain, k) && arg_admits(arg, kind, target, cwd))
+        || admits_in(rest, chain, kind, target, cwd)
+    end
   end
 
   pfn arg_admits(arg : Arg, kind : String, target : String, cwd : String) : Bool do
@@ -1464,19 +1464,19 @@ mod Authority do
   pfn mock_in(kind : String, chain : List(String), target : String, cwd : String, layers : List(Layer)) : Option(Int) do
     -- The innermost mock whose scopes cover the operation, unless a layer
     -- inside it does not admit the operation: those limits bind a test
-    -- too.  The walk is `covering_mock` and each layer's test
-    -- `layer_passes`, as in `first_refusal`, so the two agree: an
+    -- too.  As in `first_refusal`, each layer is tested first and
+    -- `covering_mock` decides from the verdicts, so the two agree: an
     -- operation a mock is found for is one the layered check admits
     -- (the law `mocked_is_admitted`, at the end of the module).
-    covering_mock(fn l -> layer_passes(l, chain, kind, target, cwd), layers)
+    covering_mock(layers, layer_verdicts(layers, chain, kind, target, cwd))
   end
 
   pfn mock_covers(scopes : List(CapEntry), kind : String, target : String, cwd : String) : Bool do
-    -- Some entry is of exactly `kind` (a handler is per kind, so the
-    -- lattice is not consulted) and its scope admits the target
-    -- (`entry_covers`); the walk is `any_entry`, as in `admits_in`, so a
-    -- wider mock scope covers whatever a narrower one does.
-    any_entry(fn e -> entry_covers(e, kind, target, cwd), scopes)
+    match scopes do
+    Nil -> false
+    Cons(CapEntry(k, arg), rest) ->
+      (k == kind && arg_admits(arg, kind, target, cwd)) || mock_covers(rest, kind, target, cwd)
+    end
   end
 
   doc """
@@ -1572,31 +1572,19 @@ mod Authority do
     ["get", "head", "post", "put", "patch", "delete", "options"]
   end
 
-  -- ── The walks of the layered check ───────────────────────────────────
-  -- Each walk takes the test of one layer or one entry as a function, so
-  -- the laws below hold whatever that test is.  The tests themselves
-  -- (`layer_passes`, `entry_admits`, `entry_covers`) read the filesystem
-  -- through `arg_admits`, which the laws do not look into.
-
-  -- Whether `test` holds of some entry.
-  pfn any_entry(test : CapEntry -> Bool, scopes : List(CapEntry)) : Bool do
-    match scopes do
-    Nil -> false
-    Cons(e, rest) -> test(e) || any_entry(test, rest)
-    end
-  end
-
-  pfn entry_admits(e : CapEntry, chain : List(String), kind : String, target : String, cwd : String) : Bool do
-    match e do
-    CapEntry(k, arg) -> has_text(chain, k) && arg_admits(arg, kind, target, cwd)
-    end
-  end
-
-  pfn entry_covers(e : CapEntry, kind : String, target : String, cwd : String) : Bool do
-    match e do
-    CapEntry(k, arg) -> k == kind && arg_admits(arg, kind, target, cwd)
-    end
-  end
+  -- ── The decision of the layered check ────────────────────────────────
+  -- `first_refusal` and `mock_in` test every layer (`layer_verdicts`), then
+  -- decide from the verdicts (`refusing_layer`, `covering_mock`).  The test
+  -- of a layer reads the filesystem through `arg_admits`, which the
+  -- refinement checker cannot read; the decision takes the verdicts as a
+  -- list, so the laws below hold whatever the test answered.
+  --
+  -- Why not one walk that takes the test as a function: lib/tir/auth_rt.ml
+  -- reads a call of a function value as "may do anything", so every
+  -- function that reaches `Authority.check` would be framed and wrapped as
+  -- if it called unknown code.  Why not the old interleaved walk: the
+  -- checker cannot read a function that calls `arg_admits`.  The price is
+  -- one list of verdicts per check.
 
   -- The test of one layer: a mock's scopes cover the operation, any other
   -- layer's admit it.
@@ -1608,31 +1596,67 @@ mod Authority do
     end
   end
 
+  -- `layer_passes` of each layer, in order, up to and including the first
+  -- layer whose verdict decides the answer: a mock that covers the
+  -- operation, or a layer that is not a mock and does not admit it.  The
+  -- layers outside it are not tested: the laws `cut_keeps_refusal` and
+  -- `cut_keeps_mock` say their verdicts would not change the answer
+  -- (`cut_verdicts` there cuts a list at the same test, `stops_walk`).
+  pfn layer_verdicts(layers : List(Layer), chain : List(String), kind : String, target : String, cwd : String) : List(Bool) do
+    match layers do
+    Nil -> Nil
+    Cons(l, rest) ->
+      let p = layer_passes(l, chain, kind, target, cwd)
+      if stops_walk(l, p) do Cons(p, Nil)
+      else Cons(p, layer_verdicts(rest, chain, kind, target, cwd)) end
+    end
+  end
+
+  -- Whether layer `l` with verdict `p` decides the answer.
+  pfn stops_walk(l : Layer, p : Bool) : Bool do
+    if is_mock_layer(l) do p else not(p) end
+  end
+
   -- The first layer (innermost first) that refuses: one that is not a mock
-  -- and fails `test`, met before any mock that passes it.
-  pfn refusing_layer(test : Layer -> Bool, layers : List(Layer)) : Option(Layer) do
+  -- and did not pass, met before any mock that passed.  `passes` holds one
+  -- verdict per layer; a layer with none is treated as not passing.
+  pfn refusing_layer(layers : List(Layer), passes : List(Bool)) : Option(Layer) do
     match layers do
     Nil -> None
     Cons(l, rest) ->
       if is_mock_layer(l) do
-        if test(l) do None else refusing_layer(test, rest) end
+        if first_verdict(passes) do None else refusing_layer(rest, later_verdicts(passes)) end
       else
-        if test(l) do refusing_layer(test, rest) else Some(l) end
+        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end
       end
     end
   end
 
-  -- The id of the first mock that passes `test`, unless a layer that is
-  -- not a mock fails it first.
-  pfn covering_mock(test : Layer -> Bool, layers : List(Layer)) : Option(Int) do
+  -- The id of the first mock that passed, unless a layer that is not a
+  -- mock did not pass first.
+  pfn covering_mock(layers : List(Layer), passes : List(Bool)) : Option(Int) do
     match layers do
     Nil -> None
     Cons(l, rest) ->
       if is_mock_layer(l) do
-        if test(l) do layer_mock_id(l) else covering_mock(test, rest) end
+        if first_verdict(passes) do layer_mock_id(l) else covering_mock(rest, later_verdicts(passes)) end
       else
-        if test(l) do covering_mock(test, rest) else None end
+        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else None end
       end
+    end
+  end
+
+  pfn first_verdict(passes : List(Bool)) : Bool do
+    match passes do
+    Nil -> false  -- no verdict: not passing
+    Cons(p, _) -> p
+    end
+  end
+
+  pfn later_verdicts(passes : List(Bool)) : List(Bool) do
+    match passes do
+    Nil -> Nil
+    Cons(_, rest) -> rest
     end
   end
 
@@ -2254,57 +2278,27 @@ mod Authority do
     end
   end
 
-  -- ── A wider scope list admits whatever a narrower one does ──
-  -- `admits_in` and `mock_covers` are `any_entry` of a test of one entry.
-  -- The laws hold for every such test that is a function of the entry
-  -- (so: while the filesystem a path scope is resolved against stays put).
-
-  ghost pfn cons_entry(e : CapEntry, t : List(CapEntry)) : List(CapEntry) do Cons(e, t) end
-  ghost pfn holds_entry(test : CapEntry -> Bool, e : CapEntry) : Bool do test(e) end
-
-  ghost pfn append_entries(a : List(CapEntry), b : List(CapEntry)) : List(CapEntry) do
-    match a do
-    Nil -> b
-    Cons(e, rest) -> Cons(e, append_entries(rest, b))
-    end
-  end
-
-  -- An entry that admits makes its list admit, wherever it stands.
-  @[lemma]
-  pfn any_entry_here(test : CapEntry -> Bool, e : CapEntry, rest : List(CapEntry))
-    : {Unit | !holds_entry(test, e) || any_entry(test, cons_entry(e, rest))} do () end
-
-  @[lemma]
-  pfn any_entry_weaken(test : CapEntry -> Bool, scopes : List(CapEntry), e : CapEntry)
-    : {Unit | !any_entry(test, scopes) || any_entry(test, cons_entry(e, scopes))} do () end
-
-  -- A list admits exactly what one of its two halves admits: more entries
-  -- never take an admission away, and none comes from nowhere.
-  @[lemma]
-  pfn any_entry_append(test : CapEntry -> Bool, a : List(CapEntry), b : List(CapEntry))
-    : {Unit | any_entry(test, append_entries(a, b)) == (any_entry(test, a) || any_entry(test, b))} do
-    match a do
-    Nil -> ()
-    Cons(_, rest) -> any_entry_append(test, rest, b)
-    end
-  end
-
-  @[lemma]
-  pfn any_entry_empty(test : CapEntry -> Bool) : {Unit | !any_entry(test, Nil)} do () end
-
   -- ── The layered check ──
   -- `first_refusal` is `refusing_layer` and `mock_in` is `covering_mock`,
-  -- each of one test of a layer (`layer_passes`).  As above, the laws hold
-  -- for every test that is a function of the layer.
+  -- each of the layers and one verdict per layer.  The laws hold for every
+  -- list of verdicts: whatever the test of a layer answered.
 
   ghost pfn cons_layer(l : Layer, t : List(Layer)) : List(Layer) do Cons(l, t) end
   ghost pfn some_layer(l : Layer) : Option(Layer) do Some(l) end
-  ghost pfn holds_layer(test : Layer -> Bool, l : Layer) : Bool do test(l) end
+  ghost pfn cons_verdict(p : Bool, t : List(Bool)) : List(Bool) do Cons(p, t) end
 
   ghost pfn append_layers(a : List(Layer), b : List(Layer)) : List(Layer) do
     match a do
     Nil -> b
     Cons(l, rest) -> Cons(l, append_layers(rest, b))
+    end
+  end
+
+  -- The verdicts of `a` (one per layer of `a`), then `more`.
+  ghost pfn verdicts_then(a : List(Layer), pa : List(Bool), more : List(Bool)) : List(Bool) do
+    match a do
+    Nil -> more
+    Cons(_, rest) -> Cons(first_verdict(pa), verdicts_then(rest, later_verdicts(pa), more))
     end
   end
 
@@ -2315,70 +2309,215 @@ mod Authority do
     end
   end
 
-  ghost pfn all_pass(test : Layer -> Bool, layers : List(Layer)) : Bool do
+  -- Every layer has a verdict and passed.
+  ghost pfn all_pass(layers : List(Layer), passes : List(Bool)) : Bool do
     match layers do
     Nil -> true
-    Cons(l, rest) -> test(l) && all_pass(test, rest)
+    Cons(_, rest) -> first_verdict(passes) && all_pass(rest, later_verdicts(passes))
+    end
+  end
+
+  -- The verdicts of the layers `drop_mocks` keeps.
+  ghost pfn real_verdicts(layers : List(Layer), passes : List(Bool)) : List(Bool) do
+    match layers do
+    Nil -> Nil
+    Cons(l, rest) ->
+      if is_mock_layer(l) do real_verdicts(rest, later_verdicts(passes))
+      else Cons(first_verdict(passes), real_verdicts(rest, later_verdicts(passes))) end
+    end
+  end
+
+  -- `passes` cut after the first verdict that decides, as `layer_verdicts`
+  -- builds it.
+  ghost pfn cut_verdicts(layers : List(Layer), passes : List(Bool)) : List(Bool) do
+    match layers do
+    Nil -> Nil
+    Cons(l, rest) ->
+      if stops_walk(l, first_verdict(passes)) do Cons(first_verdict(passes), Nil)
+      else Cons(first_verdict(passes), cut_verdicts(rest, later_verdicts(passes))) end
+    end
+  end
+
+  -- One step of each decision, for a mock and for any other layer.
+  @[lemma]
+  pfn mock_layer_steps(m : Layer, rest : List(Layer), p : Bool, ps : List(Bool))
+    : {Unit | !is_mock_layer(m)
+              || (p && refusing_layer(cons_layer(m, rest), cons_verdict(p, ps)) == None)
+              || (!p && refusing_layer(cons_layer(m, rest), cons_verdict(p, ps)) == refusing_layer(rest, ps))} do () end
+
+  @[lemma]
+  pfn mock_found_steps(m : Layer, rest : List(Layer), p : Bool, ps : List(Bool))
+    : {Unit | !is_mock_layer(m)
+              || (p && covering_mock(cons_layer(m, rest), cons_verdict(p, ps)) == layer_mock_id(m))
+              || (!p && covering_mock(cons_layer(m, rest), cons_verdict(p, ps)) == covering_mock(rest, ps))} do () end
+
+  @[lemma]
+  pfn real_layer_mock_steps(l : Layer, rest : List(Layer), p : Bool, ps : List(Bool))
+    : {Unit | is_mock_layer(l)
+              || (p && covering_mock(cons_layer(l, rest), cons_verdict(p, ps)) == covering_mock(rest, ps))
+              || (!p && covering_mock(cons_layer(l, rest), cons_verdict(p, ps)) == None)} do () end
+
+  -- A layer that admits the operation leaves the answer to the layers
+  -- outside it, unless it is a mock.
+  @[lemma]
+  pfn passing_layer_steps(l : Layer, outside : List(Layer), p : Bool, ps : List(Bool))
+    : {Unit | is_mock_layer(l) || !p
+              || refusing_layer(cons_layer(l, outside), cons_verdict(p, ps)) == refusing_layer(outside, ps)} do () end
+
+  -- A layer that does not admit the operation refuses it, whatever lies
+  -- outside it ...
+  @[lemma]
+  pfn failing_layer_refuses(l : Layer, outside : List(Layer), ps : List(Bool))
+    : {Unit | is_mock_layer(l)
+              || refusing_layer(cons_layer(l, outside), cons_verdict(false, ps)) == some_layer(l)} do () end
+
+  -- Not testing the layers outside the one that decides changes neither
+  -- answer: the verdicts `layer_verdicts` leaves out are never read.
+  @[lemma]
+  pfn cut_keeps_refusal(layers : List(Layer), passes : List(Bool))
+    : {Unit | refusing_layer(layers, cut_verdicts(layers, passes)) == refusing_layer(layers, passes)} do
+    match layers do
+    Nil -> ()
+    Cons(top, rest) ->
+      cut_keeps_refusal(rest, later_verdicts(passes))
+      if is_mock_layer(top) do
+        if first_verdict(passes) do
+          assert stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes) == cons_verdict(true, Nil)
+          mock_layer_steps(top, rest, true, Nil)
+        else
+          assert !stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes)
+                 == cons_verdict(false, cut_verdicts(rest, later_verdicts(passes)))
+          mock_layer_steps(top, rest, false, cut_verdicts(rest, later_verdicts(passes)))
+        end
+      else
+        if first_verdict(passes) do
+          assert !stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes)
+                 == cons_verdict(true, cut_verdicts(rest, later_verdicts(passes)))
+          passing_layer_steps(top, rest, true, cut_verdicts(rest, later_verdicts(passes)))
+        else
+          assert stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes) == cons_verdict(false, Nil)
+          failing_layer_refuses(top, rest, Nil)
+        end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn cut_keeps_mock(layers : List(Layer), passes : List(Bool))
+    : {Unit | covering_mock(layers, cut_verdicts(layers, passes)) == covering_mock(layers, passes)} do
+    match layers do
+    Nil -> ()
+    Cons(top, rest) ->
+      cut_keeps_mock(rest, later_verdicts(passes))
+      if is_mock_layer(top) do
+        if first_verdict(passes) do
+          assert stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes) == cons_verdict(true, Nil)
+          mock_found_steps(top, rest, true, Nil)
+        else
+          assert !stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes)
+                 == cons_verdict(false, cut_verdicts(rest, later_verdicts(passes)))
+          mock_found_steps(top, rest, false, cut_verdicts(rest, later_verdicts(passes)))
+        end
+      else
+        if first_verdict(passes) do
+          assert !stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes)
+                 == cons_verdict(true, cut_verdicts(rest, later_verdicts(passes)))
+          real_layer_mock_steps(top, rest, true, cut_verdicts(rest, later_verdicts(passes)))
+        else
+          assert stops_walk(top, first_verdict(passes))
+          assert cut_verdicts(cons_layer(top, rest), passes) == cons_verdict(false, Nil)
+          real_layer_mock_steps(top, rest, false, Nil)
+        end
+      end
     end
   end
 
   -- A mock layer never refuses: with a mock innermost the answer is "not
   -- refused" or the answer of the layers outside it.
   @[lemma]
-  pfn mock_layer_never_refuses(test : Layer -> Bool, m : Layer, rest : List(Layer))
-    : {Unit | !is_mock_layer(m) || refusing_layer(test, cons_layer(m, rest)) == None
-              || refusing_layer(test, cons_layer(m, rest)) == refusing_layer(test, rest)} do () end
+  pfn mock_layer_never_refuses(m : Layer, rest : List(Layer), p : Bool, ps : List(Bool))
+    : {Unit | !is_mock_layer(m) || refusing_layer(cons_layer(m, rest), cons_verdict(p, ps)) == None
+              || refusing_layer(cons_layer(m, rest), cons_verdict(p, ps)) == refusing_layer(rest, ps)} do () end
 
-  -- The layer a refusal names is not a mock, and it failed the test.
+  -- The layer a refusal names is not a mock.
   @[lemma]
-  pfn refusal_is_sound(test : Layer -> Bool, layers : List(Layer), l : Layer)
-    : {Unit | refusing_layer(test, layers) != some_layer(l) || (!is_mock_layer(l) && !holds_layer(test, l))} do
+  pfn refusal_is_no_mock(layers : List(Layer), passes : List(Bool), l : Layer)
+    : {Unit | refusing_layer(layers, passes) != some_layer(l) || !is_mock_layer(l)} do
     match layers do
     Nil -> ()
-    Cons(_, rest) -> refusal_is_sound(test, rest, l)
+    Cons(_, rest) -> refusal_is_no_mock(rest, later_verdicts(passes), l)
     end
   end
 
-  -- A layer that does not admit the operation refuses it, whatever lies
-  -- outside it ...
+  -- When every layer passes, nothing is refused.
   @[lemma]
-  pfn failing_layer_refuses(test : Layer -> Bool, l : Layer, outside : List(Layer))
-    : {Unit | is_mock_layer(l) || holds_layer(test, l)
-              || refusing_layer(test, cons_layer(l, outside)) == some_layer(l)} do () end
+  pfn all_pass_unrefused(layers : List(Layer), passes : List(Bool))
+    : {Unit | !all_pass(layers, passes) || refusing_layer(layers, passes) == None} do
+    match layers do
+    Nil -> ()
+    Cons(_, rest) -> all_pass_unrefused(rest, later_verdicts(passes))
+    end
+  end
 
-  -- ... and under any layers inside it, the answer does not depend on what
-  -- lies outside it: no outer layer, mock or not, can undo the refusal.
+  -- Under any layers inside a layer that does not admit, the answer does
+  -- not depend on what lies outside it: no outer layer, mock or not, can
+  -- undo the refusal (`failing_layer_refuses`, above, is the case of no
+  -- inner layer).
   @[lemma]
-  pfn refusal_ignores_outside(test : Layer -> Bool, inside : List(Layer), l : Layer,
-                              out1 : List(Layer), out2 : List(Layer))
-    : {Unit | is_mock_layer(l) || holds_layer(test, l)
-              || refusing_layer(test, append_layers(inside, cons_layer(l, out1)))
-                 == refusing_layer(test, append_layers(inside, cons_layer(l, out2)))} do
+  pfn refusal_ignores_outside(inside : List(Layer), pi : List(Bool), l : Layer,
+                              out1 : List(Layer), p1 : List(Bool), out2 : List(Layer), p2 : List(Bool))
+    : {Unit | is_mock_layer(l)
+              || refusing_layer(append_layers(inside, cons_layer(l, out1)),
+                                verdicts_then(inside, pi, cons_verdict(false, p1)))
+                 == refusing_layer(append_layers(inside, cons_layer(l, out2)),
+                                   verdicts_then(inside, pi, cons_verdict(false, p2)))} do
     match inside do
     Nil -> ()
-    Cons(_, rest) -> refusal_ignores_outside(test, rest, l, out1, out2)
+    Cons(_, rest) -> refusal_ignores_outside(rest, later_verdicts(pi), l, out1, p1, out2, p2)
     end
   end
 
   -- With no mock in force, "not refused" means every layer admitted.
   @[lemma]
-  pfn unrefused_all_pass(test : Layer -> Bool, layers : List(Layer))
-    : {Unit | has_mock(layers) || refusing_layer(test, layers) != None || all_pass(test, layers)} do
+  pfn unrefused_all_pass(layers : List(Layer), passes : List(Bool))
+    : {Unit | has_mock(layers) || refusing_layer(layers, passes) != None || all_pass(layers, passes)} do
     match layers do
     Nil -> ()
-    Cons(_, rest) -> unrefused_all_pass(test, rest)
+    Cons(_, rest) -> unrefused_all_pass(rest, later_verdicts(passes))
     end
   end
 
   -- `check_unmocked` refuses whatever `check` refuses, and names the same
-  -- layer: dropping the mocks never loses a refusal.
+  -- layer: dropping the mocks never loses a refusal (given the same
+  -- verdicts for the layers that stay).
   @[lemma]
-  pfn unmocked_keeps_refusal(test : Layer -> Bool, layers : List(Layer), l : Layer)
-    : {Unit | refusing_layer(test, layers) != some_layer(l)
-              || refusing_layer(test, drop_mocks(layers)) == some_layer(l)} do
+  pfn unmocked_keeps_refusal(layers : List(Layer), passes : List(Bool), l : Layer)
+    : {Unit | refusing_layer(layers, passes) != some_layer(l)
+              || refusing_layer(drop_mocks(layers), real_verdicts(layers, passes)) == some_layer(l)} do
     match layers do
     Nil -> ()
-    Cons(_, rest) -> unmocked_keeps_refusal(test, rest, l)
+    Cons(top, rest) ->
+      unmocked_keeps_refusal(rest, later_verdicts(passes), l)
+      if is_mock_layer(top) do
+        assert drop_mocks(cons_layer(top, rest)) == drop_mocks(rest)
+        assert real_verdicts(cons_layer(top, rest), passes) == real_verdicts(rest, later_verdicts(passes))
+      else
+        assert drop_mocks(cons_layer(top, rest)) == cons_layer(top, drop_mocks(rest))
+        assert real_verdicts(cons_layer(top, rest), passes)
+               == cons_verdict(first_verdict(passes), real_verdicts(rest, later_verdicts(passes)))
+        if first_verdict(passes) do
+          passing_layer_steps(top, drop_mocks(rest), first_verdict(passes), real_verdicts(rest, later_verdicts(passes)))
+        else
+          failing_layer_refuses(top, drop_mocks(rest), real_verdicts(rest, later_verdicts(passes)))
+        end
+      end
     end
   end
 
@@ -2395,21 +2534,21 @@ mod Authority do
   -- `mock_for` and `check` agree: an operation a mock is found for is one
   -- the layered check does not refuse.
   @[lemma]
-  pfn mocked_is_admitted(test : Layer -> Bool, layers : List(Layer))
-    : {Unit | covering_mock(test, layers) == None || refusing_layer(test, layers) == None} do
+  pfn mocked_is_admitted(layers : List(Layer), passes : List(Bool))
+    : {Unit | covering_mock(layers, passes) == None || refusing_layer(layers, passes) == None} do
     match layers do
     Nil -> ()
-    Cons(_, rest) -> mocked_is_admitted(test, rest)
+    Cons(_, rest) -> mocked_is_admitted(rest, later_verdicts(passes))
     end
   end
 
   -- No mock is found when none is in force.
   @[lemma]
-  pfn no_mock_none_found(test : Layer -> Bool, layers : List(Layer))
-    : {Unit | has_mock(layers) || covering_mock(test, layers) == None} do
+  pfn no_mock_none_found(layers : List(Layer), passes : List(Bool))
+    : {Unit | has_mock(layers) || covering_mock(layers, passes) == None} do
     match layers do
     Nil -> ()
-    Cons(_, rest) -> no_mock_none_found(test, rest)
+    Cons(_, rest) -> no_mock_none_found(rest, later_verdicts(passes))
     end
   end
 
