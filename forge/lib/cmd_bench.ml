@@ -115,13 +115,15 @@ let run_here ?(filter = "") ?(json = false) () =
 let prepare ~filter ~json () =
   aside ~json @@ fun () ->
   match Project.load () with
-  | Error _ -> Ok ""
+  | Error _ -> Ok (March_program.Checked, "")
   | Ok proj ->
-    if not (List.exists (fun (n, _) -> matches ~filter n) (discover proj.Project.root)) then Ok ""
+    if not (List.exists (fun (n, _) -> matches ~filter n) (discover proj.Project.root)) then Ok (March_program.Checked, "")
     else
-      match Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release:false proj) proj with
-      | Error e -> Error e
-      | Ok () -> Cmd_build.ffi_flags_full proj
+      Result.map
+        (function
+          | March_program.Unchecked check, flags -> (March_program.Unchecked (fun () -> aside ~json check), flags)
+          | checked -> checked)
+        (Cmd_build.before_handover proj)
 
 let run ?(filter = "") ?(json = false) () =
   match March_program.locate () with
@@ -129,9 +131,9 @@ let run ?(filter = "") ?(json = false) () =
   | Some _ ->
     match prepare ~filter ~json () with
     | Error e -> Error e
-    | Ok ffi_flags ->
+    | Ok (deps, ffi_flags) ->
       match
-        March_program.run_result
+        March_program.run_result ~deps
           ([ "bench" ] @ (if json then [ "--json" ] else [])
            @ (if ffi_flags = "" then [] else [ "--flags"; ffi_flags ])
            @ (if filter = "" then [] else [ "--filter"; filter ]))

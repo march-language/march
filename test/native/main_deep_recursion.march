@@ -1,0 +1,29 @@
+-- `main` runs on a larger stack than other green threads
+-- (MARCH_MAIN_STACK_MAX, runtime/march_scheduler.h), so a program that
+-- recurses over its input does not die at a few thousand levels.
+--
+-- `build` and `total` are not tail recursive: each level keeps a frame. At
+-- 200,000 levels that is far past the 1 MiB every other proc gets; run with
+-- MARCH_MAIN_STACK_MB=1 this program ends in "fault in its stack guard page".
+mod MainDeepRecursion do
+  needs IO.Console
+
+  type Chain = Tip | Link(Int, Chain)
+
+  @[no_warn_recursion]
+  pfn build(n : Int) : Chain do
+    if n == 0 do Tip else Link(n, build(n - 1)) end
+  end
+
+  @[no_warn_recursion]
+  pfn total(c : Chain) : Int do
+    match c do
+      Tip -> 0
+      Link(n, rest) -> n + total(rest)
+    end
+  end
+
+  fn main() do
+    println(int_to_string(total(build(200000))))
+  end
+end

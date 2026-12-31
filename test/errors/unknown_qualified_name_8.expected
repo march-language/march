@@ -1,12 +1,19 @@
 exit: 1
 -- NAMING --------- errors/unknown_qualified_name_8.march
 
-`Main.base` can't be used here, because another `base` is in scope and hides it. [unknown_qualified_name]
-Rename one of the two.
+Module `Shapes` does not export `aera`. Did you mean `Shapes.area`? [unknown_qualified_name]
 
-5 |   fn f(base : Int) : Int do Main.base + base end
-                                ^^^^^^^^^
+12 |     println(int_to_string(Shapes.aera(2, 3)))
+                               ^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+12 -     println(int_to_string(Shapes.aera(2, 3)))
+12 +     println(int_to_string(Shapes.area(2, 3)))
 
     run `march --explain unknown_qualified_name`
 
 
+
+after fix: exit 0

@@ -20,7 +20,7 @@
 
     When it is not found, the caller runs the OCaml implementation of the
     plain forms (`forge tree`, `forge why PKG`, `forge licenses`, `forge clean`, `forge version`, `forge init`, `forge new`,
-    `forge toolchain list|which|pin|uninstall`, `forge check`, `forge run`, `forge compile`, `forge build`,
+    `forge format`, `forge toolchain list|which|pin|uninstall`, `forge check`, `forge run`, `forge compile`, `forge build`,
     `forge test`, `forge interactive`, `forge bench`, `forge audit`), kept until every way of
     shipping forge ships the program too; the two are held equal by
     forge/test/test_forge_march.ml.  `tree --cycles` and `why --explain` have
@@ -107,22 +107,48 @@ let run (args : string list) : int option =
     flush stderr;
     Some (spawn bin args)
 
+(** Who compares the project's dependencies with forge.lock before a command.
+    [Checked]: forge has.  [Unchecked check]: the program does
+    ([--check-deps], forge/march/deps_check.march), and [check] is the OCaml
+    code for the one case it gives back, a package that has to be downloaded. *)
+type deps = Checked | Unchecked of (unit -> (unit, string) result)
+
+(** {!run}, after the dependency check: the program's status, or [Error] with
+    what the check refused when forge had to do it. *)
+let run_checked (deps : deps) (args : string list) : (int, string) result option =
+  let run args = Option.map Result.ok (run args) in
+  match deps with
+  | Checked -> run args
+  | Unchecked check ->
+    let file = Filename.temp_file "forge_warned" ".txt" in
+    let first = run ("--check-deps" :: file :: args) in
+    let printed = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
+    (try Sys.remove file with Sys_error _ -> ());
+    match first with
+    | Some (Ok 3) ->
+      Project.mark_warned printed;
+      (match check () with
+       | Error e -> Some (Error e)
+       | Ok () -> run args)
+    | first -> first
+
 (** [run_result args]: like {!run}, for a command whose failure the caller
     handles as a value.  The program writes its error into the file named by
     `--error-file` and prints nothing about it. *)
-let run_result (args : string list) : (unit, string) result option =
+let run_result ?(deps = Checked) (args : string list) : (unit, string) result option =
   match locate () with
   | None -> None
   | Some _ ->
     let file = Filename.temp_file "forge_error" ".txt" in
-    let status = run (args @ [ "--error-file"; file ]) in
+    let status = run_checked deps (args @ [ "--error-file"; file ]) in
     let text = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
     (try Sys.remove file with Sys_error _ -> ());
     match status with
     | None -> None
-    | Some 0 -> Some (Ok ())
-    | Some _ when text <> "" -> Some (Error text)
-    | Some n -> Some (Error (Printf.sprintf "%s ended with status %d" program_name n))
+    | Some (Error e) -> Some (Error e)
+    | Some (Ok 0) -> Some (Ok ())
+    | Some (Ok _) when text <> "" -> Some (Error text)
+    | Some (Ok n) -> Some (Error (Printf.sprintf "%s ended with status %d" program_name n))
 
 (** [run args], or [fallback ()] when there is no March program.  Exits with
     the program's status when that is not 0. *)

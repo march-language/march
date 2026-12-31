@@ -734,4 +734,25 @@ mod ForgeDepsCheck do
         end
     end
   end
+
+  doc """
+  `preflight` for a command, unless forge has done it (`world.check_deps` is
+  None).  Gives the manifests whose warnings have been printed, or the error.
+  When a package has to be downloaded, this ends the program with status 3,
+  after writing what was printed to the file `world.check_deps` names.
+  """
+  fn gate(world : ForgeProject.FpWorld, printed : List(String), root : String, scope : List((String, ForgeProject.FpDep))) : Result(List(String), String) do
+    match world.check_deps do
+      None -> Ok(printed)
+      Some(file) ->
+        match preflight(world, printed, root, scope) do
+          (printed2, FdPassed) -> Ok(printed2)
+          (_, FdRefused(e)) -> Err(e)
+          (printed2, FdHandBack) ->
+            Authority.ignore(File.write(file, string_join(printed2, "\n")))
+            Authority.ignore(Process.exit(3))
+            Err("a dependency has to be downloaded")
+        end
+    end
+  end
 end

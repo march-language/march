@@ -320,6 +320,17 @@ let fresh_case =
 
 let sort_answer a = { a with held = List.sort compare a.held; free = List.sort compare a.free; moves = List.sort compare a.moves }
 
+(* `forge deps` warns about exactly the clashes of what it installed. *)
+let warned want text =
+  let got =
+    List.filter_map (fun l ->
+        match words l with
+        | "warning:" :: d :: v :: "is" :: "installed," :: "but" :: f :: _ -> Some (d, v, who f, List.hd (quoted l))
+        | "warning:" :: _ -> Alcotest.failf "unexpected warning %S" l
+        | _ -> None) (String.split_on_char '\n' text) in
+  if List.sort compare got <> want.clash then
+    Alcotest.failf "forge deps should warn of:\n%s\n\noutput:\n%s" (show { want with held = []; free = []; moves = []; against = [] }) text
+
 let test_generated () =
   let seen = Hashtbl.create 16 in
   let saw k = Hashtbl.replace seen k () in
@@ -328,8 +339,9 @@ let test_generated () =
     let case = fresh_case () in
     project case u.root;
     publish case (List.map (fun (n, rs) -> (n, List.filteri (fun i _ -> i < List.assoc n old) rs)) u.packages);
-    ignore (ok (run case "deps"));
+    let first = ok (run case "deps") in
     let lock = locked case in
+    warned (reference u lock) first;
     publish case u.packages;
     let text = ok (run case "outdated") in
     let want = sort_answer (reference u lock) in
@@ -346,8 +358,9 @@ let test_generated () =
             saw (match r with None -> "own" | Some No_newer -> "no newer" | Some (Lifts _) -> "lifts"
                             | Some (Lifts_held _) -> "lifts, held" | Some (Still _) -> "still")) bs) want.held;
     (* What it says of `forge deps` is what `forge deps` does. *)
-    ignore (ok (run case "deps"));
+    let again = ok (run case "deps") in
     let after = locked case in
+    warned (reference u after) again;
     let moved = List.filter_map (fun (d, _) ->
         let a = List.assoc d lock and b = List.assoc d after in
         if a = b then None else (saw "moved"; Some (d, a, b))) u.root in
@@ -424,10 +437,33 @@ let test_not_installed () =
   sh "rm -r %s/home/.march/cas/deps/web" case;
   expect (ok (run case "outdated")) [ "Not installed, so what they ask for is not known (run `forge deps`):\n  web\n" ]
 
+let test_deps_warning () =
+  let regs = [ ("web", [ rel "0.10.0" [ ("depot", "0.9.1") ] ]); ("site", [ rel "1.0.0" [ ("web", "~> 0.10") ] ]);
+               ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
+  let case = installed [ ("site", "~> 1.0"); ("depot", "0.10.0") ] ~before:regs ~after:regs in
+  let line = "warning: depot 0.10.0 is installed, but web 0.10.0 (shop -> site -> web) asks for \"0.9.1\"\n" in
+  let note = "  `forge deps` uses the requirement nearest" in
+  expect (ok (run case "deps")) [ line ^ note ];
+  expect (ok (run ~env:"FORGE_OFFLINE=1" case "deps")) [ "offline: all 3 dependencies available"; line ^ note ];
+  let plain = ok (run ~env:"FORGE_MARCH_BIN=off" case "deps") in
+  reject plain [ "warning"; "error" ];
+  (* The project says to use another one: nothing to warn about. *)
+  let toml = read (case ^ "/shop/forge.toml") in
+  let drop = Str.global_replace (Str.regexp "^depot = .*\n") "" toml in
+  mk (case ^ "/shop") "forge.toml" (drop ^ "\n[patch]\ndepot = { registry = \"forge\", version = \"0.10.0\" }\n");
+  let text = ok (run case "deps") in
+  expect text [ "depot" ];
+  reject text [ "warning"; "nearest" ];
+  (* Everyone agrees. *)
+  mk (case ^ "/shop") "forge.toml" drop;
+  reject (ok (run case "deps")) [ "warning"; "nearest" ];
+  if List.assoc "depot" (locked case) <> "0.9.1" then Alcotest.fail "depot should be back at 0.9.1"
+
 let () =
   let quick n f = Alcotest.test_case n `Quick f in
   Alcotest.run "forge outdated"
     [ ("generated", [ quick "against a reference and forge deps" test_generated ]);
       ("fixed", [ quick "the text, and without forge-march" test_text; quick "path dependencies" test_other_sources;
-                  quick "nothing to say" test_quiet; quick "a package that is not installed" test_not_installed ]) ];
+                  quick "nothing to say" test_quiet; quick "a package that is not installed" test_not_installed;
+                  quick "the warning of forge deps" test_deps_warning ]) ];
   ()

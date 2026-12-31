@@ -55,7 +55,7 @@ module's fn: `fn go(k) do .. go(k - 1) .. end` inside a module with `fn go`.
 
 `test/native/library_calls_entry` (interpreted and compiled against one
 expected file), `test/errors/refinement_violated_22`, `test/errors/cap_grant_exceeded_4`,
-`test/errors/unknown_qualified_name_8`.
+`test/errors/unknown_qualified_name_10`.
 
 Depends on `2026-12-28-early-use-of-a-generic-function-unchecked.md`: before
 it, a library's wrong-typed call into the entry was accepted, and would now run.

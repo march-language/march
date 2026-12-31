@@ -1,7 +1,14 @@
--- EXPECT-ERROR: `Main.base` can't be used here, because another `base` is in scope and hides it.
--- Only a public fn can be named through the entry module where a local hides it.
+-- EXPECT-ERROR: Module `Shapes` does not export `aera`. Did you mean `Shapes.area`?
 mod Main do
-  let base = 40
-  fn f(base : Int) : Int do Main.base + base end
-  fn main() : Int do f(1) end
+  -- A misspelled function of a module of the same file (or of a library) was
+  -- reported as ``Unknown module `Shapes` ``.
+  needs IO.Console
+
+  mod Shapes do
+    fn area(w : Int, h : Int) : Int do w * h end
+  end
+
+  fn main() needs IO.Console do
+    println(int_to_string(Shapes.aera(2, 3)))
+  end
 end

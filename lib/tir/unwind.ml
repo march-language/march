@@ -113,7 +113,7 @@ let keeps_fn name =
 (* Compiler-made release functions: nothing in them parks or panics. *)
 let is_glue n =
   List.exists (fun prefix -> String.starts_with ~prefix n)
-    [ "__drop"; Tir_names.clo_drop_fn_prefix; Tir_names.actor_drop_fn_prefix ]
+    [ "__drop"; Tir_names.update_fn_prefix; Tir_names.clo_drop_fn_prefix; Tir_names.actor_drop_fn_prefix ]
 
 let rec iter_calls f (e : Tir.expr) =
   match e with

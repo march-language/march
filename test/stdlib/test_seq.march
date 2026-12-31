@@ -668,6 +668,11 @@ end
 -- ===== Phase 5.7: source constructors and back-pressure helpers =====
 
 describe "from_string_lines" do
+  test "a hundred thousand lines, blank ones at the end dropped" do
+    let s = Seq.from_string_lines(string_repeat("a\n\nb\n", 100000) ++ "\n\n")
+    assert Seq.fold(s, 0, fn (n, _) -> n + 1) == 300000
+  end
+
   test "splits by newline and drops trailing empty" do
     let s = Seq.from_string_lines("a\nb\nc\n")
     assert (Seq.to_list(s) == ["a", "b", "c"])

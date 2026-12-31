@@ -268,6 +268,8 @@ let scalar_builtins = [
      without this entry any function that drops an owned value fails. *)
   "march_decrc_freed"; "march_decrc_local_freed";
   "march_decrc_last"; "march_free_last";
+  (* The two operations of an in-place record update ([Drop.update_fn_for]). *)
+  Tir_names.rc_unique_op; Tir_names.record_store_op;
   (* A nested child's deep drop, run inline or queued ([Drop.nest_op]). *)
   "march_drop_nested";
   "march_incrc"; "march_decrc"; "march_free";
@@ -287,6 +289,9 @@ let scalar_set : (string, unit) Hashtbl.t =
   h
 
 let base = Tir_names.strip_specialization_suffix
+
+let is_reuse_fallback (v : Tir.var) =
+  String.starts_with ~prefix:Tir_names.update_base_prefix v.Tir.v_name
 
 let builtin_allocates (name : string) : bool =
   let b = base name in
@@ -480,6 +485,9 @@ let direct_reason ~(m : Tir.tir_module) ~k_table ~fns ~externs
       | Tir.EAllocHole (None, ty, _, _) -> set (Ctor (Tir.show_ty ty))
       | Tir.ETuple (_ :: _) -> set Tuple
       | Tir.ERecord _ -> set Record
+      (* The copy an in-place update makes of a shared base: the fallback of a
+         reuse, as for [EReuse]. *)
+      | Tir.EUpdate (Tir.AVar v, _) when is_reuse_fallback v -> ()
       | Tir.EUpdate _ -> set Update
       (* A reused or stack-promoted cell still BOXES a Float it stores into an
          erased slot: that box is a fresh march_alloc_float heap cell. *)
@@ -757,6 +765,7 @@ let rec returns_fresh_expr ~m ~k_table ~fns ~returns_fresh ~carries_arg
     Some (Printf.sprintf "`%s`" (ctor_short c))
   | Tir.ETuple (_ :: _) -> Some "tuple"
   | Tir.ERecord _ -> Some "record"
+  | Tir.EUpdate (Tir.AVar v, _) when is_reuse_fallback v -> None
   | Tir.EUpdate _ -> Some "record"
   (* A reused or hole-filled CELL is not fresh — it is the caller's own object
      handed back — but a freshly allocated value stored into one of its FIELDS
