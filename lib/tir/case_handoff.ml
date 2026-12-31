@@ -64,10 +64,13 @@ let strip_scrut_decrc scrut_name body =
    The fix mirrors the leading-dec shared path: read the scrutinee RC at
    branch ENTRY (a non-consuming load — the EReuse still owns and consumes the
    box reference at the tail) and, on the shared path, IncRC each extracted
-   heap field BEFORE the body consumes them.  RC(scrut box) is invariant
-   between entry and the EReuse (the body consumes the CHILDREN, never the box
-   header), so the entry check and the EReuse check observe the same value and
-   stay consistent. *)
+   heap field BEFORE the body consumes them.
+
+   The count can FALL between entry and the EReuse: the body never touches the
+   box header itself, but it may release a parent that also held the box.  Two
+   checks can then disagree, so an arm asks once wherever it can, at its head
+   (see [reuse_is_last_mention] below).  The arms that function turns away
+   still check twice. *)
 let rec body_reuses_scrut scrut_name e =
   match e with
   | Tir.EReuse (Tir.AVar v, _, _) -> String.equal v.Tir.v_name scrut_name
@@ -99,3 +102,51 @@ let rec body_reuses_scrut scrut_name e =
            String.equal fn.Tir.fn_name scrut_name) fns)
     && body_reuses_scrut scrut_name body
   | _ -> false
+
+(* Whether [body] reaches its reuse of [scrut_name]'s cell in a straight line
+   and mentions the scrutinee nowhere else: the shape [Perceus_fbip] makes
+   when it sinks the release at an arm's head down to an allocation.
+
+   Such an arm can settle at its head who gets the cell.  A unique cell is the
+   token; a shared one is released there, where Perceus first put the release,
+   and the allocation makes a fresh cell.  Asking again at the reuse can give
+   another answer: [dec_rc t] in between may drop the parent that held the
+   other reference, and then the increments the head made for a shared cell
+   had no owner left (specs/progress/2026-12-31-reuse-asks-once-who-owns-the-cell.md).
+
+   False for a reuse inside a nested [case], or with another mention of the
+   scrutinee: a cell released at the head could be read after its free. *)
+let rec reuse_is_last_mention scrut_name e =
+  let is_scrut (v : Tir.var) = String.equal v.Tir.v_name scrut_name in
+  let mentions = Perceus_liveness.name_free_in scrut_name in
+  let takes_cell = function
+    | Tir.EReuse (Tir.AVar v, _, args) | Tir.EAllocHole (Some (Tir.AVar v), _, args, _) ->
+      is_scrut v
+      && not (List.exists (function Tir.AVar a -> is_scrut a | _ -> false) args)
+    | _ -> false
+  in
+  match e with
+  | Tir.EReuse _ | Tir.EAllocHole _ -> takes_cell e
+  | Tir.ELet (v, rhs, rest) when takes_cell rhs -> is_scrut v || not (mentions rest)
+  | Tir.ELet (v, rhs, rest) ->
+    not (is_scrut v) && not (mentions rhs) && reuse_is_last_mention scrut_name rest
+  | Tir.ESeq (e1, rest) -> not (mentions e1) && reuse_is_last_mention scrut_name rest
+  | _ -> false
+
+(* The leading releases of [body] that are not of [binders], and the rest.
+   Run before the arm asks whether its cell is shared, they let a cell that
+   only a dying parent shared be reused in place.  A binder's own release
+   stays behind: until the arm has asked, the cell may still own the field. *)
+let leading_releases ~(binders : Tir.var list) body =
+  let is_binder (v : Tir.var) =
+    List.exists (fun (b : Tir.var) -> String.equal b.Tir.v_name v.Tir.v_name) binders in
+  let rec go first kept e =
+    match e with
+    | Tir.ESeq (((Tir.EDecRC (Tir.AVar v) | Tir.EAtomicDecRC (Tir.AVar v)) as op), rest) ->
+      if is_binder v then go first (op :: kept) rest else go (op :: first) kept rest
+    | Tir.ESeq ((Tir.EApp (f, [ Tir.AVar v ]) as op), rest)
+      when Tir_names.is_drop_fn f.Tir.v_name ->
+      if is_binder v then go first (op :: kept) rest else go (op :: first) kept rest
+    | _ -> (List.rev first, List.fold_left (fun inner op -> Tir.ESeq (op, inner)) e kept)
+  in
+  go [] [] body

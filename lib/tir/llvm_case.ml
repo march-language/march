@@ -1393,6 +1393,23 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
     let scrut_name = match scrut_atom with
       | Tir.AVar v -> Some v.Tir.v_name | _ -> None
     in
+    let settles_token sn body =
+      Case_handoff.reuse_is_last_mention sn body
+      (* An actor's state is always written in place. *)
+      && not (match scrut_atom with
+          | Tir.AVar { Tir.v_ty = Tir.TCon (n, _); _ } ->
+            Kind.is_actor_struct_type ctx.Llvm_ctx.k_table n
+          | _ -> false)
+      (* Nor may the body read the cell under another name. *)
+      && not (Hashtbl.fold (fun k _ acc ->
+          acc || (not (String.equal k sn)
+                  && String.equal (Llvm_ctx.alias_root ctx k) (Llvm_ctx.alias_root ctx sn)
+                  && Perceus_liveness.name_free_in k body))
+          ctx.Llvm_ctx.let_alias false)
+      && (let root = Llvm_ctx.alias_root ctx sn in
+          String.equal root sn || not (Perceus_liveness.name_free_in root body))
+    in
+    let settled = ref None in
     let body_to_emit =
       match scrut_name, !heap_field_vals with
       | Some sn, (_ :: _ as fields) ->
@@ -1475,6 +1492,62 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
            Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" body_lbl);
            Llvm_ctx.emit_label ctx body_lbl;
            rest   (* emit the rest of the body without the leading dec_rc *)
+         | None when settles_token sn br.Tir.br_body ->
+           (* The reuse is the scrutinee's last mention, so settle here who
+              gets the cell.  The releases that lead the arm go first: one of
+              them may be the parent that holds the other reference.  Then
+              unique: the cell is the token, its fields pass to the binders.
+              Shared: as on the leading-dec path above, IncRC the fields,
+              release the cell, and hand on a null token.  See
+              [Case_handoff.reuse_is_last_mention]. *)
+           let first, rest =
+             Case_handoff.leading_releases ~binders:br.Tir.br_vars br.Tir.br_body in
+           let tail = ctx.Llvm_ctx.tco_in_tail and ret = ctx.Llvm_ctx.norm_ret_pos in
+           ctx.Llvm_ctx.tco_in_tail <- false;
+           ctx.Llvm_ctx.norm_ret_pos <- false;
+           List.iter (fun op -> ignore (emit_expr ctx op)) first;
+           ctx.Llvm_ctx.tco_in_tail <- tail;
+           ctx.Llvm_ctx.norm_ret_pos <- ret;
+           let rc = Llvm_ctx.fresh ctx "scrut_rc" in
+           Llvm_ctx.emit ctx (Printf.sprintf
+             "%s = load atomic i64, ptr %s acquire, align 8" rc scrut_val);
+           let uniq = Llvm_ctx.fresh ctx "scrut_uniq" in
+           Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 1" uniq rc);
+           let slot = Llvm_ctx.alloca_name ctx (Llvm_ctx.llvm_name sn) in
+           Hashtbl.replace ctx.Llvm_ctx.var_llvm_ty slot "ptr";
+           Llvm_ctx.emit ctx (Printf.sprintf "%%%s.addr = alloca ptr" slot);
+           Llvm_ctx.emit ctx (Printf.sprintf "store ptr %s, ptr %%%s.addr" scrut_val slot);
+           let shared_lbl = Llvm_ctx.fresh_block ctx "tok_shared" in
+           let late_lbl   = Llvm_ctx.fresh_block ctx "tok_shared_freed" in
+           let body_lbl   = Llvm_ctx.fresh_block ctx "tok_body" in
+           Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s"
+                            uniq body_lbl shared_lbl);
+           Llvm_ctx.emit_label ctx shared_lbl;
+           Llvm_ctx.emit ctx (Printf.sprintf "store ptr null, ptr %%%s.addr" slot);
+           List.iter (fun fv ->
+             Llvm_ctx.emit ctx (Printf.sprintf "call void @march_incrc(ptr %s)" fv)
+           ) fields;
+           let freed = Llvm_ctx.fresh ctx "freed" in
+           Llvm_ctx.emit ctx (Printf.sprintf "%s = call i64 @march_decrc_freed(ptr %s)"
+                       freed scrut_val);
+           let freed_bool = Llvm_ctx.fresh ctx "freed_b" in
+           Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp ne i64 %s, 0" freed_bool freed);
+           Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s"
+                            freed_bool late_lbl body_lbl);
+           (* Another thread let go in between and this release freed the
+              cell: give back its references to the fields and its boxes.
+              Out of line: inlined, the pointer tests shared with the
+              increments above cost the whole function two saved registers
+              (10% on bench/tree_transform.march). *)
+           Llvm_ctx.emit_label ctx late_lbl;
+           List.iter (fun fv ->
+             Llvm_ctx.emit ctx
+               (Printf.sprintf "call void @march_decrc(ptr %s) cold noinline" fv)
+           ) (fields @ !reuse_orphan_vals);
+           Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" body_lbl);
+           Llvm_ctx.emit_label ctx body_lbl;
+           settled := Some sn;
+           rest
          | None when body_reuses_scrut sn br.Tir.br_body ->
            (* Reuse counterpart of the leading-dec shared path.  The scrutinee
               box is NOT freed at entry — the tail EReuse consumes it.  So here
@@ -1543,7 +1616,16 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
          | _ -> br.Tir.br_body)
       | _ -> br.Tir.br_body
     in
+    (* Off for an arm that did not settle: the name may shadow one that did. *)
+    let outer_settled = match scrut_name with
+      | Some sn -> Hashtbl.mem ctx.Llvm_ctx.settled_tokens sn | None -> false in
+    let mark on = match scrut_name with
+      | Some sn when on -> Hashtbl.replace ctx.Llvm_ctx.settled_tokens sn ()
+      | Some sn -> Hashtbl.remove ctx.Llvm_ctx.settled_tokens sn
+      | None -> () in
+    mark (!settled <> None);
     let (br_ty, br_val) = emit_expr ctx body_to_emit in
+    mark outer_settled;
     (match reuse_key, prev_orphans with
      | Some k, Some prev -> Hashtbl.replace ctx.Llvm_ctx.reuse_orphan_boxes k prev
      | Some k, None -> Hashtbl.remove ctx.Llvm_ctx.reuse_orphan_boxes k
