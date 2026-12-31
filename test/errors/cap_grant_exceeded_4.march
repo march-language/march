@@ -1,0 +1,19 @@
+-- EXPECT-ERROR: `main` is granted `needs IO.Console`, but the program reaches `IO.FileRead`
+-- `Main.rd` stays qualified here, because `rd` is this nested module's own
+-- fn.  What the entry's `rd` reaches still counts against `main`'s grant.
+mod Main do
+  needs IO.Console, IO.FileRead
+  mod Inner do
+    needs IO.Console, IO.FileRead
+    fn rd() do println("mine") end
+    fn go() do
+      let _ = rd()
+      Main.rd()
+    end
+  end
+  fn rd() do
+    let _ = File.read("notes.txt")
+    println("read")
+  end
+  fn main() needs IO.Console do Inner.go() end
+end

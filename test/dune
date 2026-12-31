@@ -2952,6 +2952,34 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps native_lazy_lower_shadow_tests)
  (action (run ./native_lazy_lower_shadow_tests)))
 
+; A library module calls back into the entry module (`Entry.f`), and the entry
+; file writes `Entry.f` where the bare name is a local or a nested module's
+; own fn.  Interpreted and compiled output are held to one expected file.
+(rule
+ (targets native_library_calls_entry native_library_calls_entry.out
+          native_library_calls_entry.interp)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (glob_files_rec native/library_calls_entry/*.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_LIB_PATH native/library_calls_entry/lib
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_library_calls_entry
+         native/library_calls_entry/entry.march)
+    (with-stdout-to native_library_calls_entry.out
+         (system "./native_library_calls_entry"))
+    (with-stdout-to native_library_calls_entry.interp
+         (run %{exe:../bin/main.exe} native/library_calls_entry/entry.march))))))
+
+(rule
+ (alias runtest)
+ (action (diff native/library_calls_entry.expected native_library_calls_entry.out)))
+
+(rule
+ (alias runtest)
+ (action (diff native/library_calls_entry.expected native_library_calls_entry.interp)))
+
 ; A program with no root: the prune fails open, so every deferred body must
 ; be lowered.  The IR is compared with eager lowering's (same file name, two
 ; directories: the .ll embeds the source path).

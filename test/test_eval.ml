@@ -6498,6 +6498,39 @@ let test_grant_impl_method_eval () =
         (ends_with ~suffix:(up_refusal "/etc/box") got))
 
 
+
+(* A user `mod String` beside the stdlib's: `String.f` is the entry's own [f]
+   in the entry file's code, and the stdlib's in another module and in the
+   final environment, where the law prover evaluates the stdlib's theorems. *)
+let test_entry_sharing_a_module_name () =
+  (* Each source is a file of its own, as the driver's are. *)
+  let parse file src =
+    let lexbuf = Lexing.from_string src in
+    Lexing.set_filename lexbuf file;
+    March_parser.Parse.module_of_lexbuf lexbuf in
+  let entry = March_desugar.Desugar.desugar_module (parse "entry.march" {|mod String do
+    mod Inner do
+      fn size(_x : Int) : Int do 1 end
+      fn outer(x : Int) : Int do String.size(x) end
+    end
+    fn size(_x : Int) : Int do 99 end
+  end|}) in
+  let wrap name src =
+    let m = March_desugar.Desugar.desugar_module ~is_entry:false (parse "lib.march" src) in
+    let span = { March_ast.Ast.dummy_span with file = "lib.march" } in
+    March_ast.Ast.DMod ({ txt = name; span }, March_ast.Ast.Public,
+                        m.March_ast.Ast.mod_decls, span) in
+  let lib = wrap "String" "mod String do fn size(x : Int) : Int do x end end" in
+  let user = wrap "User" "mod User do fn go(x : Int) : Int do String.size(x) end end" in
+  let env = March_eval.Eval.eval_module_env
+      { entry with mod_decls = lib :: user :: entry.March_ast.Ast.mod_decls } in
+  let call f = match March_eval.Eval.(apply (lookup f env) [ VInt 7 ]) with
+    | March_eval.Eval.VInt n -> n
+    | _ -> Alcotest.fail (f ^ ": expected an Int") in
+  Alcotest.(check int) "final environment" 7 (call "String.size");
+  Alcotest.(check int) "another module" 7 (call "User.go");
+  Alcotest.(check int) "the entry's own code" 99 (call "Inner.outer")
+
 let eval_suites =
   [
       ( "handle primitives", [
@@ -6931,6 +6964,7 @@ let eval_suites =
           Alcotest.test_case "concat_n interp: escaped"                `Quick test_h_sigil_escapes_concat_n_interp;
           Alcotest.test_case "concat fold boundary"                    `Quick test_concat_fold_boundary;
           Alcotest.test_case "concat_n matches pairwise chain"         `Quick test_eval_concat_n_matches_chain;
+          Alcotest.test_case "entry sharing a module name"            `Quick test_entry_sharing_a_module_name;
           Alcotest.test_case "coverage hits never exceed totals"        `Quick test_coverage_hits_never_exceed_totals;
         ] );
   ]

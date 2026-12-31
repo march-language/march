@@ -1,0 +1,11 @@
+-- EXPECT-ERROR: argument `x` of `Main.pos` does not satisfy precondition
+-- `Main.pos` stays qualified here, because `pos` is this nested module's own
+-- fn.  The entry's contract still applies to the call.
+mod Main do
+  mod Inner do
+    fn pos(x : Int) : Int do x end
+    fn f() : Int do pos(1) + Main.pos(-3) end
+  end
+  fn pos(x : {n : Int | n > 0}) : Int do x end
+  fn main() : Int do Inner.f() end
+end

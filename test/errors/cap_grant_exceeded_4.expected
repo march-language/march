@@ -1,0 +1,20 @@
+exit: 1
+-- CAPABILITY --------- errors/cap_grant_exceeded_4.march
+
+`main` is granted `needs IO.Console`, but the program reaches `IO.FileRead` (reached from `main`: main → Inner.go → rd). The grant is a ceiling on the WHOLE program — declaring `needs IO.FileRead` does not raise it. [cap_grant_exceeded]
+help: add `IO.FileRead` to `main`'s request (its `needs` clause, or the module's `needs` line when `main` has no clause), or request all of `IO`, or remove the use.
+
+18 |   fn main() needs IO.Console do Inner.go() end
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+18 -   fn main() needs IO.Console do Inner.go() end
+18 +   fn main() needs IO.Console, IO.FileRead do Inner.go() end
+
+    run `march --explain cap_grant_exceeded`
+
+
+
+after fix: exit 0

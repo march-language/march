@@ -382,6 +382,14 @@ git log is authoritative for exact commits.
   authority requested`. They now read the version `forge.lock` names, and so do `forge tree`, `forge why`
   and `forge licenses`. Run `forge audit` once after updating forge.
 
+- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
+  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
+  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
+  and refinement contracts are checked through such a call.
+- **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
+  `f` it silently called that one, and where a parameter was named `f` it was a type error.
+- **A local recursive function named like its nested module's own function calls itself.** It
+  called the module's function instead.
 - **`Process.run` no longer hangs on a command that prints a lot.** In a compiled program, a command that printed
   more than about 64 KB made both processes wait for each other for good, and up to that size stderr was cut off
   at 16 KB. `Process.run_stream` had the same problem, and overflowed the stack at about 30,000 lines.
