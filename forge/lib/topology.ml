@@ -391,14 +391,19 @@ let read (m : merged) : (t, diag list) result =
                   items
               | Some (_, l) -> err l (Printf.sprintf "%s: `hosts` must be an array" where); []
             in
+            (* One after another: the diagnostics come in this order. *)
+            let start = str "start" in
+            let initiates = str_list "initiates" in
+            let caps = str_list "caps" in
+            let main = str "main" in
             Some {
               pool_name = pname;
-              start = str "start";
+              start;
               serves; serves_all;
-              initiates = str_list "initiates";
-              caps = str_list "caps";
+              initiates;
+              caps;
               isolate; public;
-              main = str "main";
+              main;
               replicas; hosts;
               pool_loc = hl;
               key_locs = List.map (fun (k, _, l) -> (k, l)) ps;

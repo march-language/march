@@ -342,7 +342,7 @@ mod App do
 end
 ```
 
-Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` will write a `package.json` and run `npm install` automatically:
+Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` puts them in `package.json` and runs `npm install` automatically. It writes that file if you have none, and otherwise only adds the entries that are missing:
 
 ```toml
 [js_deps]
@@ -1379,6 +1379,13 @@ forge licenses --strict    # exit non-zero if any dependency has no license
 Use `forge add` to add a dependency without manually editing `forge.toml`:
 
 ```sh
+# From the registry: the newest stable release that fits
+forge add depot
+
+# From the registry: a release of your choice
+forge add depot@1.4.2
+forge add 'depot@~> 1.4'
+
 # Git dependency (pinned to a tag)
 forge add depot --git https://github.com/march-language/depot --tag v1.2.0
 
@@ -1397,12 +1404,18 @@ forge add check --git https://github.com/march-language/check --tag v0.4.0 --dev
 # Test-only dependency
 forge add fixtures --path ../fixtures --test
 
-# Overwrite an existing dependency entry
+# Replace an existing entry; its `grant` stays
+forge add depot --force
 forge add depot --git https://github.com/march-language/depot --tag v1.3.0 --force
 
 # Keep a dependency that asks for capabilities forge.caps.lock does not grant
 forge add fs_helpers --path ../fs_helpers --accept-caps
 ```
+
+`forge add NAME` writes a requirement such as `~> 1.4`. It looks at what the other sections of
+`forge.toml` and the packages you have installed ask of the same package, takes the newest stable
+release that suits all of them, and says so when that is not the newest one. When none does, it
+changes nothing.
 
 With a capability baseline (`forge.caps.lock`, see
 [Capability Audit](capability-audit.md)), `forge add` refuses a dependency

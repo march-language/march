@@ -494,6 +494,34 @@ let test_pick_latest_skips_retired () =
     (Some "0.2.2")
     (Cmd_outdated.pick_latest [ rv "0.2.1" "a"; rv "0.2.2" "b"; rv "0.2.3" ~retired:true "c" ])
 
+(* ── forge add: which release, and what is written ── *)
+
+let test_add_picks () =
+  let vs = [ rv "1.0.0" "a"; rv "1.0.1" "b"; rv "1.2.0" "c"; rv "2.0.0" "d"; rv "2.1.0" ~retired:true "e"; rv "3.0.0-rc.1" "f"; rv "junk" "g" ] in
+  let pick ?(needs = []) vs =
+    match Cmd_add.choose ~name:"c" ~needs:(List.map (fun (who, want) -> Cmd_add.{ who; want }) needs) vs with
+    | Ok (want, None) -> want | Ok (want, Some said) -> want ^ " | " ^ said | Error e -> "error: " ^ e in
+  let check what want got = Alcotest.(check string) what want got in
+  check "the newest stable one" "~> 2.0" (pick vs);
+  check "a later patch release is allowed" "~> 1.4" (pick [ rv "1.4.0" "a"; rv "1.4.7" "b" ]);
+  check "before 1.0" "~> 0.3" (pick [ rv "0.1.0" "a"; rv "0.3.2" "b" ]);
+  check "held back, and `~> 1.0` would take 1.2.0" "~> 1.0.1 | c 2.0.0 is the newest release, but mid asks for ~> 1.0.0" (pick ~needs:[ ("mid", "~> 1.0.0") ] vs);
+  check "held back to one release" "1.0.0 | c 2.0.0 is the newest release, but mid asks for < 1.0.1" (pick ~needs:[ ("mid", "< 1.0.1") ] vs);
+  check "a requirement that allows it" "~> 2.0" (pick ~needs:[ ("mid", ">= 1.0") ] vs);
+  check "nothing fits" "error: no stable release of `c` fits what is asked of it already (x asks for 2.0.0, y asks for ~> 1.0); name one, as in `forge add c@2.0.0`"
+    (pick ~needs:[ ("x", "2.0.0"); ("y", "~> 1.0") ] vs);
+  check "only a pre-release" "error: `c` has no stable release; name one, as in `forge add c@3.0.0-rc.1`" (pick [ rv "3.0.0-rc.1" "f" ]);
+  check "nothing" "error: the registry lists no release of `c`" (pick [ rv "1.0.0" ~retired:true "a" ])
+
+let test_add_replaces () =
+  let dep = Project.RegistryDep { version = "~> 2.0" } in
+  let replace text = match Cmd_add.replace_entry text ~section:"deps" ~name:"c" ~dep with Ok t -> t | Error e -> "error: " ^ e in
+  Alcotest.(check string) "in its place, with its grant"
+    "[deps]\na = \"1\"\nc = { registry = \"forge\", version = \"~> 2.0\", grant = [\"IO.FileRead(\\\"/x\\\")\"] }\nd = \"1\"\n[dev-deps]\nc = \"9\"\n"
+    (replace "[deps]\na = \"1\"\nc = { version = \"1.0\", grant = [\"IO.FileRead(\\\"/x\\\")\"] }\nd = \"1\"\n[dev-deps]\nc = \"9\"\n");
+  Alcotest.(check string) "not one with a section of its own" "error: [deps] has 'c' on more than one line: edit forge.toml yourself"
+    (replace "[deps.c]\nversion = \"1.0\"\n")
+
 let test_pick_latest_empty () =
   Alcotest.(check (option string)) "no versions" None (Cmd_outdated.pick_latest [])
 
@@ -555,6 +583,10 @@ let () =
       Alcotest.test_case "~> 0.2 zero-major"          `Quick test_twiddle_wakka_zero_major;
       Alcotest.test_case "pre-release not selected"   `Quick test_pre_release_not_selected_by_non_pre_constraint;
       Alcotest.test_case "parse errors"               `Quick test_constraint_parse_errors;
+    ];
+    "forge-add", [
+      Alcotest.test_case "chooses a release"          `Quick test_add_picks;
+      Alcotest.test_case "--force replaces the entry" `Quick test_add_replaces;
     ];
     "project-deps", [
       Alcotest.test_case "registry dep toml keys"     `Quick test_project_registry_dep;

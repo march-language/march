@@ -140,7 +140,7 @@ let test_ceiling_violation_read_from_the_artifact () =
 let test_coverage_reaches_through_modules () =
   let parse name src =
     let m = March_parser.Parse.module_of_lexbuf (Lexing.from_string src) in
-    (name, m.March_ast.Ast.mod_name.txt, m.March_ast.Ast.mod_decls) in
+    (name, March_caps.Cap_scan.entries ~name:m.March_ast.Ast.mod_name.txt m.March_ast.Ast.mod_decls) in
   let files =
     [ parse "lib/files.march"
         "mod Files do\n  needs IO.FileRead\n  fn load(p : String) : String do inner(p) end\n  pfn inner(p : String) : String do p end\nend\n";
