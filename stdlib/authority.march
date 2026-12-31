@@ -210,9 +210,9 @@ mod Authority do
     -- admits it whatever the layers outside it say: a test may mock what
     -- it was not launched with (design §12). Layers inside it still apply.
     -- The walk is `refusing_layer` and each layer's test `layer_passes`
-    -- (both at the end of the module, with the laws about the walk).  The
-    -- function given here calls only named functions: a lambda that called
-    -- a function value would carry and re-enter the authority in force.
+    -- (both at the end of the module, with the laws about the walk).  In a
+    -- program with frames this lambda carries the authority in force and
+    -- enters it around each call (Auth_rt.captures), which changes nothing.
     match refusing_layer(fn l -> layer_passes(l, chain, kind, target, cwd), layers) do
     None -> Ok(())
     Some(Layer(limit, text, _)) -> Err(CapError(kind, target, limit, text))
@@ -538,12 +538,12 @@ mod Authority do
   pfn kind_subsumes(parent : String, child : String) : Bool do
     -- `subsumes_up`, at the end of the module, climbs at most three
     -- parents: the depth of the lattice (the law `lattice_depth`).  A
-    -- table that grew deeper would fail that law at build time; until it
-    -- is fixed this refuses a far ancestor, it does not admit anything.
-    -- The laws there: a partial order, and the same answer as membership
-    -- in `kind_chain` (the launch check and the run-time check agree).
+    -- deeper table would fail that law at build time, and until then this
+    -- refuses a far ancestor; it does not admit more.  The laws: a partial
+    -- order, and the same answer as membership in `kind_chain`.
     subsumes_up(parent, child)
   end
+
   -- Cap_scope.is_scopable, split by the kind of scope.
   pfn path_kind(k : String) : Bool do
     k == "IO.FileRead" || k == "IO.FileWrite" || k == "IO.FileSystem"
