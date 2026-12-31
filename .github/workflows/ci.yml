@@ -288,14 +288,13 @@ jobs:
               # $(nproc): the timing-sensitive stdlib end-to-end cases run
               # beside it for the first 20 minutes.
               MARCH_TEST_PROCS=2 MARCH_CI_RUNTEST_SPLIT=1 dune build @test/runtest @lsp/runtest ;;
-            # run_errors (golden diagnostics, ~32 CPU-min) and test_jit (~10)
-            # run here, not in `rest`: `rest` ran 50-58 min against this
-            # step's 75 and timed out on every slow runner (November 2026);
-            # `forge` ran 13-19 min. With run_errors alone moved, `rest` took
-            # 47 and `forge` 40 (PR #1271).
+            # run_errors (golden diagnostics, ~32 CPU-min) runs here, not in
+            # `rest`: `rest` ran 50-58 min against this step's 75 and timed
+            # out on every slow runner (November 2026); `forge` ran 13-19 min.
+            # With run_errors moved, `rest` took 47 and `forge` 40 (PR #1271).
             # @selfhost/runtest: the frontend pieces written in March against
             # their OCaml modules (selfhost/test, about three minutes).
-            forge)       dune build @forge/runtest @selfhost/runtest @test/runtest-run_errors @test/runtest-test_jit ;;
+            forge)       dune build @forge/runtest @selfhost/runtest @test/runtest-run_errors ;;
             # run_captures (capture sets, ocap phase 8a) is its own shard.
             # It is ~15 CPU-min of `march --check` and interpreter runs, each
             # from a cold cache. In `forge` (44-61 min on main) it took this
@@ -308,7 +307,10 @@ jobs:
             # run_cap_conformance followed in PR #1710: `forge` took 47-64 min
             # on main and hit 75 on a slow runner, with this suite, started
             # last and 40 min long there, the one still running.
-            captures)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_captures @test/runtest-run_dep_grants @test/runtest-run_cap_conformance ;;
+            # test_jit (~10 CPU-min) followed on 2026-12-30, before more forge
+            # commands move to March and their comparison tests join `forge`:
+            # that shard took 42-60 min, this one 21-32.
+            captures)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_captures @test/runtest-run_dep_grants @test/runtest-run_cap_conformance @test/runtest-test_jit ;;
             # macOS skips the suites whose answer does not depend on the OS
             # (refinecheck, golden diagnostics, LSP; see "CI sharding" in
             # test/dune), and runs only the OS-sensitive groups of the mixed

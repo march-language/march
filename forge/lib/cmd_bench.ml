@@ -109,34 +109,11 @@ let run_here ?(filter = "") ?(json = false) () =
       else Error "some benchmarks failed"
     end
 
-(** forge's part of a run the March program finishes (forge/march/cmd_bench.march):
-    the dependency preflight and the FFI step, when there is a benchmark to
-    run.  The program reports a forge.toml that cannot be read. *)
-let prepare ~filter ~json () =
-  aside ~json @@ fun () ->
-  match Project.load () with
-  | Error _ -> Ok (March_program.Checked, "")
-  | Ok proj ->
-    if not (List.exists (fun (n, _) -> matches ~filter n) (discover proj.Project.root)) then Ok (March_program.Checked, "")
-    else
-      Result.map
-        (function
-          | March_program.Unchecked check, flags -> (March_program.Unchecked (fun () -> aside ~json check), flags)
-          | checked -> checked)
-        (Cmd_build.before_handover proj)
-
+(* The March program does it when there is one (forge/march/cmd_bench.march). *)
 let run ?(filter = "") ?(json = false) () =
-  match March_program.locate () with
+  match
+    March_program.run_result ~deps:(March_program.Unchecked { quiet = json })
+      ([ "bench" ] @ (if json then [ "--json" ] else []) @ (if filter = "" then [] else [ "--filter"; filter ]))
+  with
+  | Some r -> r
   | None -> run_here ~filter ~json ()
-  | Some _ ->
-    match prepare ~filter ~json () with
-    | Error e -> Error e
-    | Ok (deps, ffi_flags) ->
-      match
-        March_program.run_result ~deps
-          ([ "bench" ] @ (if json then [ "--json" ] else [])
-           @ (if ffi_flags = "" then [] else [ "--flags"; ffi_flags ])
-           @ (if filter = "" then [] else [ "--filter"; filter ]))
-      with
-      | Some r -> r
-      | None -> run_here ~filter ~json ()

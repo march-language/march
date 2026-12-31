@@ -39,14 +39,9 @@ let context_of_project ?target proj =
 
 (** What an interpreted run needs before the March program takes over
     (forge/march/cmd_run.march): the same checks, in the same order, as
-    [resolve_entry], and the part of the context that stays here.  [Ok] is
-    who checks the dependencies, and the FFI flags; the program works out the entry and the library path. *)
+    [resolve_entry], and the part of the context that stays here: a toolchain
+    that is pinned and missing is installed. *)
 let prepare_interpreted ?file () =
-  let prepare_context proj =
-    match Toolchain.ensure_installed () with
-    | Error e -> Error e
-    | Ok () -> Cmd_build.before_handover proj
-  in
   match file with
   | Some f ->
     if not (Sys.file_exists f) then
@@ -56,20 +51,19 @@ let prepare_interpreted ?file () =
     else
       (match Project.load_optional () with
        | Error _ as e -> e
-       | Ok None -> Ok (March_program.Checked, "")
-       | Ok (Some proj) -> prepare_context proj)
+       | Ok None -> Ok ()
+       | Ok (Some _) -> Toolchain.ensure_installed ())
   | None ->
     match Project.load () with
     | Error msg -> Error msg
     | Ok proj ->
       match Project.entry proj with
       | Error e -> Error e
-      | Ok _ -> prepare_context proj
+      | Ok _ -> Toolchain.ensure_installed ()
 
 (** The March program's arguments for an interpreted run. *)
-let interpreted_handover ~dump_phases ~ffi_flags ?file ~args () =
+let interpreted_handover ~dump_phases ?file ~args () =
   [ "run" ] @ (if dump_phases then [ "--dump-phases" ] else [])
-  @ [ "--ffi-flags"; ffi_flags ]
   @ (match file with Some f -> [ "--file"; f ] | None -> [])
   @ ("--" :: args)
 
@@ -218,20 +212,18 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
   | false, _ ->
     gated @@ fun () ->
     (* Half moved: what stays here is [prepare_interpreted]; the March
-       program finds the entry, works out the library path and runs the
-       interpreter. *)
+       program does the rest. *)
     let handed =
       match March_program.locate () with
       | None -> None
       | Some _ ->
         match prepare_interpreted ?file () with
         | Error msg -> Some (Error msg)
-        | Ok (deps, ffi_flags) ->
-          match March_program.run_checked deps (interpreted_handover ~dump_phases ~ffi_flags ?file ~args ()) with
+        | Ok () ->
+          match March_program.run_checked (March_program.Unchecked { quiet = false }) (interpreted_handover ~dump_phases ?file ~args ()) with
           | None -> None
-          | Some (Error e) -> Some (Error e)
-          | Some (Ok 0) -> Some (Ok ())
-          | Some (Ok status) -> exit status
+          | Some 0 -> Some (Ok ())
+          | Some status -> exit status
     in
     (match handed with Some r -> r | None ->
     match resolve_entry ?file () with

@@ -1,0 +1,446 @@
+-- ForgeRegistry: asking the package registry.
+--
+-- A port of forge/lib/registry_query.ml and of the downloads in
+-- dep_refetch.ml (see forge/march/README.md).
+--
+-- The requests are made by the registry client, a program of its own
+-- (forge/tasks/forge_registry.march): it needs OpenSSL, and forge-march is
+-- shipped as one file that needs nothing.  forge compiles it, keeps it, and
+-- gives its path (`world.client`).
+mod ForgeRegistry do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- One published version of a package.
+  type FrVersion = { version : String, checksum : String, retired : Bool }
+
+  -- The client's path, the registry's address without a slash at the end,
+  -- and whether what is printed goes to stderr.
+  type FrClient = { path : String, base : String, quiet : Bool }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  doc "The client for `world`'s registry at `path`."
+  fn client_at(world : ForgeProject.FpWorld, path : String) : FrClient do
+    let r = world.registry
+    let n = len(r)
+    { path: path, base: (if n > 0 && at(r, n - 1) == 47 do string_slice(r, 0, n - 1) else r end), quiet: world.quiet }
+  end
+
+  doc """
+  The path of the registry client.  Compiling one takes forge (it knows the
+  compiler, and holds the client's source), so the program runs it for that:
+  `forge --registry-client FILE` says what it does as usual and writes
+  `ok <path>` or the error to FILE.
+  """
+  fn client_path(world : ForgeProject.FpWorld) : Result(String, String) do
+    match world.client do
+      ForgeProject.FpNoClient -> Err("there is no registry client")
+      ForgeProject.FpClient(path) -> Ok(path)
+      ForgeProject.FpClientFailed(why) -> Err(why)
+      ForgeProject.FpForge(forge) ->
+        match ForgeArchives.temp_dir() do
+          None -> Err("no directory for temporary files")
+          Some(dir) ->
+            let file = join(dir, "client")
+            let _ = ForgeRun.status(forge, List.append(["--registry-client", file], if world.quiet do ["--quiet"] else Nil end))
+            let said = read(file)
+            ForgeArchives.rm_rf(dir)
+            if string_starts_with(said, "ok ") do Ok(string_slice(said, 3, len(said) - 3))
+            else if said == "" do Err("registry client failed to compile")
+            else Err(said) end end
+        end
+    end
+  end
+
+  doc "Print a line about what is being done: on stdout, unless that is for a report."
+  fn say(client : FrClient, line : String) : Unit do
+    if client.quiet do
+      Authority.ignore(IO.warn(line))
+      ()
+    else
+      Authority.ignore(println(line))
+      ()
+    end
+  end
+
+  -- ── Addresses ─────────────────────────────────────────────────────────
+
+  fn metadata_url(base : String, name : String) : String do base ++ "/api/v1/packages/" ++ name end
+
+  pfn release_url(base : String, name : String, version : String) : String do
+    metadata_url(base, name) ++ "/releases/" ++ version
+  end
+
+  fn download_url(base : String, name : String, version : String) : String do release_url(base, name, version) ++ "/download" end
+
+  -- The same bytes at an address that has their checksum, so that a cache in
+  -- front of the registry can keep them for good.  Fetching it does not count
+  -- as a download, hence `count_url`.  An old registry has neither.
+  pfn tarball_url(base : String, name : String, version : String, hex : String) : String do
+    release_url(base, name, version) ++ "/" ++ hex ++ ".tar.gz"
+  end
+
+  pfn count_url(base : String, name : String, version : String) : String do release_url(base, name, version) ++ "/downloads" end
+
+  -- ── Running the client ────────────────────────────────────────────────
+
+  type FrEnd = FrExited(Int) | FrTimedOut
+
+  -- Run the client with these variables, for at most `seconds`.  `dir` is a
+  -- directory for the mark that says it took too long.  The watcher holds no
+  -- descriptor of ours, so nobody waits for it, and stops its own sleep.
+  pfn run(client : FrClient, vars : List((String, String)), seconds : Int, dir : String) : FrEnd do
+    let mark = join(dir, "timed-out")
+    let env = string_join(List.map(vars, fn v -> " " ++ Tuple.first(v) ++ "=" ++ quoted(Tuple.second(v))), "")
+    let rc = ForgeRun.status("sh", ["-c",
+      "env -u FORGE_TOKEN" ++ env ++ " " ++ quoted(client.path) ++ (if client.quiet do " >&2" else "" end) ++ " & client=$!\n"
+      ++ "( sleep " ++ int_to_string(seconds) ++ " & nap=$!; trap 'kill $nap; exit' TERM; wait $nap; echo > " ++ quoted(mark) ++ "; kill -9 $client ) > /dev/null 2>&1 < /dev/null & watcher=$!\n"
+      ++ "wait $client; status=$?; kill $watcher 2> /dev/null; exit $status"])
+    match File.exists(mark) do
+      Ok(true) ->
+        Authority.ignore(File.delete(mark))
+        FrTimedOut
+      _ -> FrExited(rc)
+    end
+  end
+
+  doc "Fetch `url` into the file `out`, with `dir` for temporary files."
+  fn fetch(client : FrClient, dir : String, url : String, out : String) : Result((), String) do
+    match run(client, [("FORGE_ACTION", "fetch"), ("FORGE_URL", url), ("FORGE_OUT", out)], 30, dir) do
+      FrExited(0) -> Ok(())
+      FrExited(4) -> Err("registry returned HTTP 4xx for " ++ url)
+      FrExited(3) -> Err("transport error fetching " ++ url)
+      FrExited(n) -> Err("fetch of " ++ url ++ " failed (exit " ++ int_to_string(n) ++ ")")
+      FrTimedOut -> Err("fetch of " ++ url ++ " timed out")
+    end
+  end
+
+  -- FrRequest(method, url, the file for the body)
+  type FrRequest = FrRequest(String, String, Option(String))
+
+  pfn plain(s : String, i : Int) : Bool do i >= len(s) || (at(s, i) > 32 && plain(s, i + 1)) end
+
+  pfn request_line(r : FrRequest) : String do
+    match r do
+      FrRequest(meth, url, out) ->
+        let to = match out do
+          Some(f) -> f
+          None -> "-"
+        end
+        meth ++ "\t" ++ url ++ "\t" ++ to ++ "\n"
+    end
+  end
+
+  pfn url_of(r : FrRequest) : String do
+    match r do
+      FrRequest(_, url, _) -> url
+    end
+  end
+
+  -- `INDEX<TAB>STATUS` lines.
+  pfn statuses(text : String) : List((Int, Int)) do
+    List.flat_map(ForgeText.split_on(text, 10), fn line ->
+      match ForgeText.split_on(line, 9) do
+        Cons(i, Cons(st, Nil)) ->
+          match (ForgeText.int_of_string(i), ForgeText.int_of_string(st)) do
+            (Some(a), Some(b)) -> [(a, b)]
+            _ -> Nil
+          end
+        _ -> Nil
+      end)
+  end
+
+  pfn status_at(found : List((Int, Int)), i : Int) : Option(Int) do
+    match found do
+      Nil -> None
+      Cons((k, st), rest) -> if k == i do Some(st) else status_at(rest, i) end
+    end
+  end
+
+  pfn in_order(found : List((Int, Int)), n : Int, i : Int) : List(Option(Int)) do
+    if i >= n do Nil else Cons(status_at(found, i), in_order(found, n, i + 1)) end
+  end
+
+  doc """
+  Send all of `reqs`, which are for one host, in one run of the client, and
+  give each one's HTTP status (None: no answer).  It never fails: it only
+  saves time, and who gets no good status asks again with `fetch`.
+  """
+  fn fetch_many(client : FrClient, dir : String, reqs : List(FrRequest)) : List(Option(Int)) do
+    let n = List.length(reqs)
+    if n == 0 || !List.all(reqs, fn r -> plain(url_of(r), 0)) do List.map(reqs, fn _ -> None)
+    else
+      let list = join(dir, "requests")
+      let result = join(dir, "statuses")
+      Authority.ignore(File.write(list, string_join(List.map(reqs, fn r -> request_line(r)), "")))
+      let ended = run(client, [("FORGE_ACTION", "fetch_many"), ("FORGE_LIST", list), ("FORGE_RESULT", result)], 30 * n, dir)
+      let found = match ended do
+        FrExited(0) -> statuses(read(result))
+        _ -> Nil
+      end
+      Authority.ignore(File.delete(list))
+      Authority.ignore(File.delete(result))
+      in_order(found, n, 0)
+    end
+  end
+
+  -- ── A package's metadata ──────────────────────────────────────────────
+
+  pfn find(s : String, needle : String, i : Int) : Option(Int) do
+    if i + len(needle) > len(s) do None
+    else if at(s, i) == at(needle, 0) && string_slice(s, i, len(needle)) == needle do Some(i + len(needle))
+    else find(s, needle, i + 1) end end
+  end
+
+  pfn skip_blanks(s : String, i : Int) : Int do
+    if i < len(s) && (at(s, i) == 32 || at(s, i) == 9) do skip_blanks(s, i + 1) else i end
+  end
+
+  pfn until(s : String, i : Int, b : Int) : Int do
+    if i >= len(s) || at(s, i) == b do i else until(s, i + 1, b) end
+  end
+
+  -- The text after `"key":` in flat JSON.  Escapes are not undone.
+  pfn text_after(s : String, key : String) : Option(String) do
+    match find(s, "\"" ++ key ++ "\":", 0) do
+      None -> None
+      Some(j) ->
+        let start = skip_blanks(s, j)
+        if start >= len(s) || at(s, start) != 34 do None
+        else
+          let stop = until(s, start + 1, 34)
+          Some(string_slice(s, start + 1, stop - start - 1))
+        end
+    end
+  end
+
+  pfn is_retired(obj : String) : Bool do
+    match find(obj, "\"retired\":", 0) do
+      None -> false
+      Some(j) -> string_starts_with(ForgeToml.trim(string_slice(obj, j, len(obj) - j)), "true")
+    end
+  end
+
+  -- The objects of the array that starts before `i`, last first.
+  pfn objects(s : String, i : Int, depth : Int, start : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do acc
+    else
+      let b = at(s, i)
+      if b == 123 do objects(s, i + 1, depth + 1, (if depth == 0 do i else start end), acc)
+      else if b == 125 do
+        if depth == 1 && start >= 0 do objects(s, i + 1, 0, -1, Cons(string_slice(s, start, i - start + 1), acc))
+        else objects(s, i + 1, depth - 1, start, acc) end
+      else if b == 93 && depth == 0 do acc
+      else objects(s, i + 1, depth, start, acc) end end end
+    end
+  end
+
+  doc "The versions in a package's metadata, in its order."
+  fn parse_versions(body : String) : List(FrVersion) do
+    match find(body, "\"versions\":", 0) do
+      None -> Nil
+      Some(j) ->
+        List.flat_map(List.reverse(objects(body, until(body, j, 91) + 1, 0, -1, Nil)), fn obj ->
+          match (text_after(obj, "version"), text_after(obj, "checksum")) do
+            (Some(v), Some(c)) -> [{ version: v, checksum: c, retired: is_retired(obj) }]
+            _ -> Nil
+          end)
+    end
+  end
+
+  -- ── Looking packages up ───────────────────────────────────────────────
+
+  pfn meta_file(dir : String, i : Int) : String do join(dir, "meta-" ++ int_to_string(i) ++ ".json") end
+
+  pfn meta_requests(client : FrClient, dir : String, names : List(String), i : Int) : List(FrRequest) do
+    match names do
+      Nil -> Nil
+      Cons(n, rest) -> Cons(FrRequest("GET", metadata_url(client.base, n), Some(meta_file(dir, i))), meta_requests(client, dir, rest, i + 1))
+    end
+  end
+
+  pfn answered(dir : String, names : List(String), found : List(Option(Int)), i : Int) : List((String, List(FrVersion))) do
+    match (names, found) do
+      (Cons(n, rest), Cons(st, more)) ->
+        let vs = if st == Some(200) do parse_versions(read(meta_file(dir, i))) else Nil end
+        Authority.ignore(File.delete(meta_file(dir, i)))
+        match vs do
+          Nil -> answered(dir, rest, more, i + 1)
+          _ -> Cons((n, vs), answered(dir, rest, more, i + 1))
+        end
+      _ -> Nil
+    end
+  end
+
+  doc """
+  Look up every one of `names` (each once) in one go, when there is more than
+  one.  A name that fails is not in the answer: `versions_of` asks for it,
+  and says what is wrong.
+  """
+  fn look_up_all(client : FrClient, dir : String, names : List(String)) : List((String, List(FrVersion))) do
+    if List.length(names) < 2 do Nil
+    else answered(dir, names, fetch_many(client, dir, meta_requests(client, dir, names, 0)), 0) end
+  end
+
+  pfn known(found : List((String, List(FrVersion))), name : String) : Option(List(FrVersion)) do
+    match found do
+      Nil -> None
+      Cons((n, vs), rest) -> if n == name do Some(vs) else known(rest, name) end
+    end
+  end
+
+  doc "The versions of `name`: from `found`, or from the registry."
+  fn versions_of(client : FrClient, dir : String, found : List((String, List(FrVersion))), name : String) : Result(List(FrVersion), String) do
+    match known(found, name) do
+      Some(vs) -> Ok(vs)
+      None ->
+        let file = join(dir, "meta.json")
+        let got = fetch(client, dir, metadata_url(client.base, name), file)
+        let vs = parse_versions(read(file))
+        Authority.ignore(File.delete(file))
+        match got do
+          Ok(_) -> Ok(vs)
+          Err(e) -> Err(e)
+        end
+    end
+  end
+
+  -- ── Downloading ───────────────────────────────────────────────────────
+
+  -- FrRelease(package, version, the checksum the registry publishes)
+  type FrRelease = FrRelease(String, String, String)
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn missing(world : ForgeProject.FpWorld, wanted : List(FrRelease)) : List(FrRelease) do
+    List.flat_map(wanted, fn w ->
+      match w do
+        FrRelease(name, version, cs) ->
+          match ForgeArchives.hex_of_checksum(cs) do
+            Some(hex) -> if exists(ForgeArchives.path_of_hex(world, hex)) do Nil else [FrRelease(name, version, hex)] end
+            None -> Nil
+          end
+      end)
+  end
+
+  pfn archive_file(dir : String, i : Int) : String do join(dir, "archive-" ++ int_to_string(i) ++ ".tar.gz") end
+
+  pfn gets(client : FrClient, dir : String, rs : List(FrRelease), i : Int) : List(FrRequest) do
+    match rs do
+      Nil -> Nil
+      Cons(FrRelease(name, version, hex), rest) ->
+        Cons(FrRequest("GET", tarball_url(client.base, name, version, hex), Some(archive_file(dir, i))), gets(client, dir, rest, i + 1))
+    end
+  end
+
+  pfn counts(client : FrClient, rs : List(FrRelease)) : List(FrRequest) do
+    List.map(rs, fn r ->
+      match r do
+        FrRelease(name, version, _) -> FrRequest("POST", count_url(client.base, name, version), None)
+      end)
+  end
+
+  pfn stored(world : ForgeProject.FpWorld, dir : String, rs : List(FrRelease), found : List(Option(Int)), i : Int) : List((String, String)) do
+    match (rs, found) do
+      (Cons(FrRelease(name, version, hex), rest), Cons(st, more)) ->
+        let file = archive_file(dir, i)
+        let kept = if st == Some(200) do
+          match ForgeArchives.store(world, hex, file) do
+            Ok(_) -> true
+            Err(_) -> false
+          end
+        else false end
+        Authority.ignore(File.delete(file))
+        let others = stored(world, dir, rest, more, i + 1)
+        if kept do Cons((name, version), others) else others end
+      _ -> Nil
+    end
+  end
+
+  doc """
+  Download the archives of `wanted` that the cache does not have, all at once,
+  and give the (package, version) pairs it stored.  What is missing after it
+  is left to `archive`, which asks one at a time and says what went wrong.
+  """
+  fn download_all(world : ForgeProject.FpWorld, client : FrClient, dir : String, wanted : List(FrRelease)) : List((String, String)) do
+    match missing(world, wanted) do
+      Nil -> Nil
+      rs ->
+        say(client, "  downloading " ++ string_join(List.map(rs, fn r ->
+          match r do
+            FrRelease(name, version, _) -> name ++ " " ++ version
+          end), ", ") ++ "...")
+        stored(world, dir, rs, fetch_many(client, dir, List.append(gets(client, dir, rs, 0), counts(client, rs))), 0)
+    end
+  end
+
+  doc """
+  The archive of a release in the cache, downloaded if need be: into a
+  temporary file, checked against the checksum the registry publishes, and
+  only then put in the cache.
+  """
+  fn archive(world : ForgeProject.FpWorld, client : FrClient, dir : String, r : FrRelease) : Result(String, String) do
+    archive_after(world, client, dir, r, download_all(world, client, dir, [r]))
+  end
+
+  doc "`archive`, after a `download_all` that covered this release and gave `fresh`."
+  fn archive_after(world : ForgeProject.FpWorld, client : FrClient, dir : String, r : FrRelease, fresh : List((String, String))) : Result(String, String) do
+    match r do
+      FrRelease(name, version, checksum) ->
+        let label = name ++ " " ++ version
+        let cached = match ForgeArchives.lookup(world, checksum) do
+          ForgeArchives.FaHit(p) -> Some(p)
+          ForgeArchives.FaMiss -> None
+          ForgeArchives.FaCorrupt(path, actual) ->
+            Authority.ignore(IO.warn(ForgeArchives.corrupt_warning(label, path, checksum, actual)))
+            None
+        end
+        match cached do
+          Some(p) ->
+            if !List.any(fresh, fn f -> f == (name, version)) do say(client, "  " ++ label ++ ": using cached tarball") else () end
+            Ok(p)
+          None ->
+            say(client, "  " ++ label ++ ": downloading...")
+            let file = join(dir, "archive.tar.gz")
+            let got = fetch(client, dir, download_url(client.base, name, version), file)
+            let bytes = read(file)
+            let result = match got do
+              Err(e) -> Err(label ++ ": " ++ e)
+              Ok(_) ->
+                let actual = Crypto.sha256(bytes)
+                let expected = match ForgeArchives.hex_of_checksum(checksum) do
+                  Some(hex) -> hex
+                  None -> checksum
+                end
+                if actual != expected do Err(label ++ ": checksum mismatch\n  expected: " ++ checksum ++ "\n  got:      " ++ actual)
+                else
+                  match ForgeArchives.store(world, checksum, file) do
+                    Ok(p) -> Ok(p)
+                    Err(e) -> Err(label ++ ": " ++ e)
+                  end
+                end
+            end
+            Authority.ignore(File.delete(file))
+            result
+        end
+    end
+  end
+end

@@ -53,8 +53,8 @@
 ; (`dune build @test/runtest-run_codegen`, ...) and runs everything else with
 ; MARCH_CI_RUNTEST_SPLIT=1 set, which drops exactly these three stanzas (exe
 ; and alias both) from `dune runtest`, along with
-; run_errors and test_jit, which CI runs in the `forge` shard, and
-; run_dep_grants and run_cap_conformance, which it runs in the `captures` shard,
+; run_errors, which CI runs in the `forge` shard, and
+; run_dep_grants, run_cap_conformance and test_jit, which it runs in the `captures` shard,
 ; and run_captures, which gives that shard its name. Unset --
 ; every local run -- nothing
 ; changes. Do not set it outside that CI job: a local `dune runtest` with it

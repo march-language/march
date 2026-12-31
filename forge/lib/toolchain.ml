@@ -15,9 +15,9 @@
     bundled stdlib/ and runtime/ relative to the real version dir on every OS
     (macOS reports the invoked path; Linux resolves /proc/self/exe).
 
-    The local part (the pin, the active toolchain, the `march` constraint, and
-    `list`, `which`, `pin`, `uninstall`) is ported to March as
-    forge/march/toolchain.march (ForgeToolchain), which
+    All of it is ported to March: forge/march/toolchain.march (the pin, the
+    active toolchain, the `march` constraint, `list`, `which`, `pin`,
+    `uninstall`) and toolchain_install.march (the rest), which
     forge/test/test_forge_march.ml holds equal to this module.  A change here
     is a change there. *)
 

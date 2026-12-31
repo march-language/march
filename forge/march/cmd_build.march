@@ -3,10 +3,11 @@
 -- `finish_compile`, `build_islands` and what they use).
 --
 -- forge's OCaml code does what comes first: the topology check, the lockfile
--- and toolchain checks, the preprocessors, the dependency preflight, the FFI
--- and npm steps and the protocol flags.  It gives this program the compiler
--- flags those steps produced.  This works out the library path, compiles the
--- entry while it checks every other file, prints the summary and builds the
+-- and toolchain checks, the preprocessors and the protocol flags, and for
+-- JavaScript also the dependency check, the FFI flags and the npm packages.  It
+-- gives this program the compiler flags those steps produced.  This does the
+-- dependency check and the FFI step when they are left to it, works out the
+-- library path, compiles the entry while it checks every other file, prints the summary and builds the
 -- islands.
 mod ForgeCmdBuild do
   needs IO.Console
@@ -130,7 +131,8 @@ mod ForgeCmdBuild do
     prefix ++ "march --compile -o " ++ ForgeText.shell_quoted(output) ++ flags ++ " " ++ ForgeText.shell_quoted(entry)
   end
 
-  pfn hot_reload_of(proj : ForgeProject.FpProject) : Option((String, String)) do
+  doc "The module prefix and the key of the project's hot reload section, when it has both."
+  fn hot_reload_of(proj : ForgeProject.FpProject) : Option((String, String)) do
     match proj.hot_reload do
       None -> None
       Some(hr) ->
@@ -363,9 +365,25 @@ mod ForgeCmdBuild do
   -- An app or a tool: compile the entry while the other files are checked.
   -- What is printed is what the two steps print one after the other.
   pfn build_app(env : ForgeCheck.FxEnv, o : FbOptions, proj : ForgeProject.FpProject, prefix : String, cache_dir : String,
-                files : List(String), entry : String) : Result((), String) do
+                files : List(String), entry : String, given : Result(String, String)) : Result((), String) do
     let real_entry = ForgeBuildPaths.real(entry)
     let others = List.filter(files, fn f -> ForgeBuildPaths.real(f) != real_entry)
+    match given do
+      -- Another file that does not typecheck is said first.
+      Err(e) ->
+        match ForgeCheck.check_all(env, false, prefix, cache_dir, others) do
+          (failed, te, tw) ->
+            if failed > 0 do
+              summary(o, te, tw)
+              Err("typecheck failed")
+            else Err(e) end
+        end
+      Ok(flags) -> compile_app(env, { o with flags: flags }, proj, prefix, cache_dir, others, entry)
+    end
+  end
+
+  pfn compile_app(env : ForgeCheck.FxEnv, o : FbOptions, proj : ForgeProject.FpProject, prefix : String, cache_dir : String,
+                  others : List(String), entry : String) : Result((), String) do
     let output = join(build_dir(proj.root, o), proj.name ++ o.suffix ++ output_ext(o.target))
     let flags = compile_flags(o, proj.pin_main, (if o.hot_reload do hot_reload_of(proj) else None end))
     match start(env, ForgeCheck.stderr_is_tty(), prefix, output, flags, entry) do
@@ -405,7 +423,7 @@ mod ForgeCmdBuild do
             let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(o.release, proj))
             match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, o.release, true, proj) do
               (granted, loads) ->
-                let _ = ForgeCheck.warn_loads(world, printed2, loads)
+                let printed3 = ForgeCheck.warn_loads(world, printed2, loads)
                 match granted do
                   Err(e) -> Err(e)
                   Ok(prefix) ->
@@ -426,7 +444,16 @@ mod ForgeCmdBuild do
                     else
                       match ForgeProject.entry(proj, is_js(o.target)) do
                         Err(e) -> Err(e)
-                        Ok(entry) -> build_app(env, o, proj, prefix, cache_dir, files, entry)
+                        Ok(entry) ->
+                          -- forge has built the Rust crates when it checked the dependencies.
+                          let flags = if !world.check_deps do Ok(o.flags)
+                            else
+                              match ForgeFfi.flags(world, cwd, printed3, o.target, ForgeBuildPaths.build_scope(o.release, proj), proj) do
+                                (_, Err(e)) -> Err(e)
+                                (_, Ok(f)) -> Ok(f ++ o.flags)
+                              end
+                            end
+                          build_app(env, o, proj, prefix, cache_dir, files, entry, flags)
                       end
                     end
                 end
