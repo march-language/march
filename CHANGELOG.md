@@ -26,6 +26,16 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Map`'s lookup laws are proved from its trie code.** `Map.get_after_insert`: the inserted key is
+  found. `Map.get_after_insert_other`: every other key keeps its answer. `Map.get_empty`, and
+  `Map.insert_keeps_paths`: insert keeps the trie well formed along the path of every key. They hold
+  for any key type and any comparator, and say in their condition what they need of the key (for
+  example, that it is equal to itself). Removal is proved for one bucket and one leaf, not yet for a
+  whole trie. The laws are about `Map.raw_get` and `Map.raw_insert`, the code `Map.get` and
+  `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
+- **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
+  the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
+  out of the logic by that clause.
 - **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
   about every pure comparator, proved by induction. What the law needs of the function goes in the
   theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
@@ -386,6 +396,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A lemma about a type that holds a list of itself can now be proved.** For
+  `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
+  types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
+- **A recursive stdlib lemma that calls a recursive lemma of another stdlib file is no longer refused**
+  as `invalid_lemma` ("cannot prove the recursion terminates") when the file is checked on its own.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.

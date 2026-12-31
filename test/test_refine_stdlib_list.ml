@@ -647,6 +647,19 @@ let order_mutation name ~module_file ~target ~replacement ~lemma =
               fn = lemma && (v = "skip" || v = "violated")) rows) then
             Alcotest.failf "%s survived the mutation:\n%s" lemma out))
 
+(* One planted bug that must break each of [lemmas]; their rows are read in
+   [rows_file] (the file the lemmas are in, when the bug is planted in another). *)
+let law_mutation ?rows_file name ~module_file ~target ~replacement ~lemmas =
+  gated name (fun () ->
+      with_stdlib_mutation ~module_file ~target ~replacement (fun env ->
+          let out = run ~env "mod Probe do\n  fn value() : Int do 0 end\nend\n" in
+          let rows = stdlib_lemma_rows ~file:(Option.value rows_file ~default:module_file) out in
+          List.iter
+            (fun lemma ->
+              if not (List.exists (fun (v, fn) -> fn = lemma && (v = "skip" || v = "violated")) rows) then
+                Alcotest.failf "%s survived the mutation:\n%s" lemma out)
+            lemmas))
+
 (* 2026-12-24: proofs about loops where an implementation bug is likely.  Each
    mutant is a plausible slip (a dropped carry, a missing borrow, a comparison
    that ignores a mismatch or a longer input) and must break its lemma. *)
@@ -850,6 +863,70 @@ let impl_mutation_tests =
       ~module_file:"hamt.march" ~lemma:"list_delete_at_after"
       ~target:"      if i == 0 do rev_onto(acc, t)"
       ~replacement:"      if i == 0 do rev_onto(acc, Nil)";
+    (* 2026-12-31: `Map`'s laws (specs/progress/2026-12-31-map-lookup-laws.md).
+       The control first: an edit that changes no code leaves the laws proved,
+       so a law that fails below fails for its planted bug. *)
+    gated "Map: an edit of a comment leaves the laws proved" (fun () ->
+        with_stdlib_mutation ~module_file:"map.march"
+          ~target:"  -- At most seven frames deep (one per level)." ~replacement:"  -- At most 7 frames deep."
+          (fun env ->
+            let out = run ~env "mod Probe do\n  fn value() : Int do 0 end\nend\n" in
+            let rows = stdlib_lemma_rows ~file:"map.march" out in
+            List.iter
+              (fun lemma ->
+                if not (List.mem ("proved", lemma) rows) || List.exists (fun (v, fn) -> fn = lemma && v <> "proved") rows then
+                  Alcotest.failf "%s is not proved after an edit of a comment:\n%s" lemma out)
+              [ "split_get_first"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
+                "insert_keeps_path"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths";
+                "bucket_remove_hit"; "remove_bucket_hit" ]));
+    law_mutation "Map: a bucket insert that keeps the old value breaks get after insert in a bucket"
+      ~module_file:"map.march" ~lemmas:[ "bucket_insert_hit" ]
+      ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Cons(pair, rest)";
+    law_mutation "Map: a bucket insert that drops the entries after it breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "bucket_insert_other" ]
+      ~target:"      else Cons(pair, coll_insert(rest, key, val, cmp)) end"
+      ~replacement:"      else Cons(pair, Cons((key, val), Nil)) end";
+    law_mutation "Map: a split that puts the higher slot's child first breaks its lookups"
+      ~module_file:"map.march" ~lemmas:[ "split_get_first"; "split_get_second" ]
+      ~target:"        if s1 < s2 do MapBranch(bm, Cons(n1, Cons(n2, Nil)))"
+      ~replacement:"        if s1 < s2 do MapBranch(bm, Cons(n2, Cons(n1, Nil)))";
+    law_mutation "Map: a split that descends with the hashes swapped breaks the path law"
+      ~module_file:"map.march" ~lemmas:[ "split_path" ]
+      ~target:"        MapBranch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil))"
+      ~replacement:"        MapBranch(Hamt.bitmap_set(0, s2), Cons(split(n1, h2, n2, h1, level + 1), Nil))";
+    law_mutation "Map: a colliding insert that forgets the stored key breaks the same-hash law"
+      ~module_file:"map.march" ~lemmas:[ "insert_same_hash"; "get_after_insert_other" ]
+      ~target:"        else MapBucket(h, Cons((lk, lv), Cons((key, val), Nil))) end"
+      ~replacement:"        else MapLeaf(h, key, val) end";
+    law_mutation "Map: a new leaf one place late breaks get after insert and the path law"
+      ~module_file:"map.march" ~lemmas:[ "insert_then_get"; "insert_keeps_path"; "get_after_insert"; "insert_keeps_paths" ]
+      ~target:"          MapBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, idx, MapLeaf(h, key, val)))"
+      ~replacement:"          MapBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, idx + 1, MapLeaf(h, key, val)))";
+    law_mutation "Map: an insert that replaces the first child breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "insert_other_hash" ]
+      ~target:"          MapBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))"
+      ~replacement:"          MapBranch(bitmap, Hamt.list_replace_at(children, 0, new_child))";
+    law_mutation "Map: a hash of 31 bits breaks its range, and the laws that need six levels"
+      ~module_file:"map.march" ~lemmas:[ "key_hash_range"; "get_after_insert" ]
+      ~target:"    int_and(hash(k), 1073741823)"
+      ~replacement:"    int_and(hash(k), 2147483647)";
+    law_mutation "Map: a lookup that starts one level down breaks get after insert"
+      ~module_file:"map.march" ~lemmas:[ "get_after_insert" ]
+      ~target:"    HamtMap(node) -> node_get(node, key, key_hash(key), cmp, 0)"
+      ~replacement:"    HamtMap(node) -> node_get(node, key, key_hash(key), cmp, 1)";
+    law_mutation "Map: a bucket removal that drops the entries after it breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "bucket_remove_other"; "remove_bucket_other" ]
+      ~target:"      if cmp_eq(cmp, k, key) do rest"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Nil";
+    law_mutation "Map: a bucket that shrinks to a leaf of another hash breaks the removal laws"
+      ~module_file:"map.march" ~lemmas:[ "remove_bucket_get_at"; "remove_bucket_other" ]
+      ~target:"          MapLeaf(ch, ok, ov)"
+      ~replacement:"          MapLeaf(ch + 1, ok, ov)";
+    law_mutation "Map: a slot of four bits (in Hamt) breaks the law that two hashes part ways"
+      ~module_file:"hamt.march" ~rows_file:"map.march" ~lemmas:[ "apart_step" ]
+      ~target:"    int_and(int_shr(h, level * 5), 31)"
+      ~replacement:"    int_and(int_shr(h, level * 4), 31)";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -1256,7 +1333,7 @@ end
             List.iter
               (fun code -> if U.has_code out code then Alcotest.failf "%s.march: %s\n%s" m code out)
               [ "lemma_argument_impure"; "invalid_lemma"; "invalid_reflect"; "refinement_violated"; "missing_impl" ])
-          [ "bigint"; "decimal"; "hamt"; "net_frame"; "ordered_map"; "sort"; "sorted_set" ]);
+          [ "bigint"; "decimal"; "hamt"; "map"; "net_frame"; "ordered_map"; "sort"; "sorted_set" ]);
     order_mutation "a singleton cannot drop its element"
       ~module_file:"list.march" ~lemma:"singleton_cons"
       ~target:"    Cons(x, Nil)"
@@ -1290,13 +1367,13 @@ end
       ~target:"      if (if r.step > 0 do re >= rs else rs >= re end) do whole + 1 else whole end"
       ~replacement:"      if (if r.step > 0 do re >= rs else rs >= re end) do whole else whole end";
     order_mutation "a hash miss must skip the collision bucket"
-      ~module_file:"map.march" ~lemma:"lookup_collision"
-      ~target:"    if lookup_hash(stored, h) do pairs else Nil end"
-      ~replacement:"    if lookup_hash(stored, h) do pairs else pairs end";
+      ~module_file:"map.march" ~lemma:"get_bucket"
+      ~target:"    MapBucket(ch, pairs) -> if ch == h do coll_find(pairs, key, cmp) else None end"
+      ~replacement:"    MapBucket(ch, pairs) -> if ch == h do coll_find(pairs, key, cmp) else coll_find(pairs, key, cmp) end";
     order_mutation "an unequal key must miss the leaf"
-      ~module_file:"map.march" ~lemma:"lookup_leaf"
-      ~target:"    if equal do Some(value) else None end"
-      ~replacement:"    if equal do Some(value) else Some(value) end";
+      ~module_file:"map.march" ~lemma:"get_leaf"
+      ~target:"        if cmp_eq(cmp, lk, key) do Some(lv) else None end"
+      ~replacement:"        if cmp_eq(cmp, lk, key) do Some(lv) else Some(lv) end";
     order_mutation "concat must keep the bytes of both operands"
       ~module_file:"string.march" ~lemma:"concat_byte_size"
       ~target:"  fn concat(a, b) do string_concat(a, b) end"
@@ -1854,7 +1931,11 @@ end
           [ "avl_height_is_depth"; "balance_keeps_list"; "balance_restores_avl"; "delete_min_avl"; "delete_min_list"; "tree_size_is_length" ];
         check_file "json.march" [ "error_context" ];
         check_file "range.march" [ "new_endpoints"; "stop_boundary"; "first_nonzero"; "size_nonzero" ];
-        check_file "map.march" [ "lookup_leaf"; "lookup_collision" ];
+        check_file "map.march"
+          [ "get_leaf"; "get_bucket"; "split_get_first"; "split_get_second"; "split_get_other"; "bucket_insert_hit";
+            "bucket_insert_other"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
+            "insert_keeps_path"; "bucket_remove_hit"; "bucket_remove_other"; "remove_bucket_hit"; "remove_leaf_get";
+            "get_empty"; "empty_paths"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"

@@ -1421,10 +1421,11 @@ to annotate.
   `todo` or runtime `assert` does not stop reflection: the function is then
   reflected only [where it does not panic](#functions-that-can-panic).
 - Every `match` in it **covers every case**, guarded arms included.
-- It calls only reflected functions, constructors, and the arithmetic,
-  comparison and Boolean operators.
+- It calls only reflected functions, constructors, the arithmetic,
+  comparison and Boolean operators, the Int bit operations and `hash`.
 - It takes no function as a parameter and makes no lambda, except as described
   under [Functions that take functions](#functions-that-take-functions) below.
+  An interface constraint (`when Hash(k)`) is not a value and does not count.
 - Its parameters and result are `Int`, `Bool`, `Float`, `String`, data types
   (lists, options, your own types), records, tuples or type variables, and it
   does not return `Unit`.
@@ -2664,6 +2665,39 @@ keeps the sign bit, so the count does not drop) and none for `int_shl` of a valu
 A record value is still a limit here. A function that builds a record whose field names
 another record type also declares (`Random.Rng` and `Gen.GenRng` both have `s0` to `s3`)
 is not reflected, whatever it computes. State such a law on a helper that returns the `Int`.
+
+### `hash`: a function of its argument, and nothing more
+
+`hash(x)` has a meaning in a reflected function body: an unknown function of `x`. The checker
+knows that the same value has the same hash, and nothing else about it.
+
+```march
+fn h(x : a) : Int when Hash(a) do hash(x) end
+
+@[lemma]
+fn same(x : a, y : a) : {Unit | x != y || h(x) == h(y)} do () end        -- proved
+
+@[lemma]
+fn injective(x : Int, y : Int) : {Unit | h(x) != h(y) || x == y} do () end   -- not proved
+
+@[lemma]
+fn not_negative(x : Int) : {Unit | h(x) >= 0} do () end                  -- not proved
+```
+
+Not known: the range of a hash, any relation between the hashes of two different values, how
+a container's hash is built from its parts, and what a program's own `impl Hash` computes
+(`h(P(n))` stays unknown even when `impl Hash(P)` is in the same file). A claim about a
+particular value, such as `h(x) == x`, is refuted by running it.
+
+This is sound because `hash` is a function of the value in every runtime: the interpreter, a
+compiled program and `--target js` each compute it from the value alone (the JS target
+computes a different number for a large hash; it is still one number per value), and a
+hand-written `impl Hash` cannot have an effect, since the `Hash` interface is bounded by
+`needs ()` (the error `cap_bound`).
+
+This is what `Map`'s lookup laws rest on: they hold for any key type, because they need only
+that a key has one hash. Call `hash` in a function and state the law about that function; a
+direct `hash(x)` in a predicate is not translated.
 
 ### What String refinements do *not* do
 
@@ -5930,7 +5964,7 @@ The rules, in the order the report checks them:
   unguarded arms do not cover.
 - **R6**: every callee is itself reflected, or a builtin the solver understands
   (`+`, `-`, `*`, comparisons on `Int` and `Float`, `&&`, `||`, `not`, the
-  length functions). `==` is allowed when every `Eq` it can reach is itself
+  length functions, the Int bit operations, and `hash` as an unknown function). `==` is allowed when every `Eq` it can reach is itself
   total and pure. Any other interface call (`show`, string interpolation, a
   user `compare`) blocks.
 - **R7**: no function values: no lambda, no function-typed parameter, no

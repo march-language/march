@@ -10535,9 +10535,48 @@ let ih_prepare ~root ?type_map (term : Refine_term.t Lazy.t) defs (decls : A.dec
     (* "May diverge" is inferred upward: an uncertified recursive SCC, or any
        SCC (recursive or not) calling a name the graph could not resolve
        ([Refine_term.calls_unresolved]: review fixes, fail closed). *)
-    let may_diverge r =
-      (recursive r && not (certified r)) || RT.calls_unresolved g r || RT.scc_diverges g r
+    (* A cycle of stdlib lemmas the manifest vouches for was certified when
+       the manifest was written, with the files it reaches as they are now
+       (that is what its digest covers).  This run does not walk such a
+       lemma, so it has no certificate for it here; without this rule a
+       recursive lemma of one stdlib file could not use its induction
+       hypothesis once it called a recursive lemma of another (`Map`'s laws
+       over `Hamt`'s, 2026-12-31). *)
+    let vouched r =
+      match g.RT.sccs.(r) with
+      | [] -> false
+      | us ->
+        List.for_all
+          (fun u ->
+            let un = g.RT.units.(u) in
+            List.mem "lemma" un.RT.u_attrs && Hashtbl.mem lemma_manifest_ok un.RT.u_span)
+          us
     in
+    let may_diverge r =
+      (recursive r && not (certified r) && not (vouched r)) || RT.calls_unresolved g r || RT.scc_diverges g r
+    in
+    (* MARCH_REFLECT_DEBUG=ih: why a recursive lemma or function may not use
+       its induction hypothesis. *)
+    if Sys.getenv_opt "MARCH_REFLECT_DEBUG" = Some "ih" then
+      List.iter
+        (fun (si, rs) ->
+          let name r = match g.RT.sccs.(r) with u :: _ -> g.RT.units.(u).RT.u_name | [] -> "?" in
+          let why =
+            (if certified si then [] else [ "its own recursion has no certificate (" ^ certs.(si) ^ ")" ])
+            @ (if RT.calls_unresolved g si then [ "it calls a name that does not resolve" ] else [])
+            @ List.filter_map
+                (fun r ->
+                  if not (may_diverge r) then None
+                  else
+                    Some
+                      (Printf.sprintf "it reaches `%s`, which %s" (name r)
+                         (if RT.calls_unresolved g r then "calls a name that does not resolve"
+                          else if RT.scc_diverges g r then "is marked as diverging"
+                          else "has no termination certificate (" ^ certs.(r) ^ ")")))
+                rs
+          in
+          Printf.eprintf "reflect-ih: %s: %s\n%!" (name si) (if why = [] then "eligible" else String.concat "; " why))
+        reach;
     List.filter_map
       (fun (si, rs) ->
         if certified si && (not (RT.calls_unresolved g si)) && not (List.exists may_diverge rs) then begin
@@ -11812,6 +11851,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
       else if is_assumed fd && not (List.mem "lemma" fd.A.fn_attrs) then
         Proof_trust.allow Proof_trust.Assumed_return name span
       else true)
+    ~settled:(fun (fd : A.fn_def) -> Hashtbl.mem lemma_manifest_ok fd.A.fn_name.A.span)
     ~ih:(fun pending ->
       let groups = ih_prepare ~root ?type_map term defs m.A.mod_decls pending in
       List.iter

@@ -309,8 +309,11 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    Lowered the same day, when `Map`, `Set` and `HashMap` began to call
    `Hamt`'s bitmap and list helpers instead of private copies: fewer
    functions in the program's unit. *)
-let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
-let provenance_hot_reload_pins = [ "body", 1, 26; "string", 1, 63; "fn", 1, 65 ]
+(* 2026-12-31: 89/84 and 26/63/65 before `Map`'s trie code lost its closures
+   and inner loops (specs/progress/2026-12-31-map-lookup-laws.md): the
+   program's unit holds fewer of `Map`'s functions for an edit to renumber. *)
+let provenance_dev_pins = [ "body", 1, 79; "string", 1, 74; "fn", 1, 4 ]
+let provenance_hot_reload_pins = [ "body", 1, 19; "string", 1, 62; "fn", 1, 64 ]
 
 let tests =
   [ Alcotest.test_case "provenance, dev build: only the program's unit changes" `Slow

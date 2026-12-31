@@ -168,10 +168,15 @@ let bit_ops = List.map fst Reflect_state.int_ops
 
 let float_builtins = [ "float_abs", Reflect_state.float_sym "fabs"; "math_sqrt", Reflect_state.float_sym "fsqrt" ]
 
+(* `hash`, by either spelling (a derived impl writes `Hash.hash`): the
+   uninterpreted [Reflect_state.hash_sym].  [MARCH_REFLECT_HASH=0] keeps it
+   out of the logic, as before 2026-12-31 (the tests' A/B switch). *)
+let hash_ops = if Sys.getenv_opt "MARCH_REFLECT_HASH" = Some "0" then [] else [ "hash"; "Hash.hash" ]
+
 let table_ops =
   [ "+"; "-"; "*"; "negate"; "not"; "&&"; "||"; "+."; "-."; "*."; "/."; "<."; "<=."; ">."; ">=.";
     "string_byte_length"; "string_is_empty"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
-    "float_is_nan"; "float_is_infinite"; Fn_value.apply_name ] @ List.map fst float_builtins @ bit_ops
+    "float_is_nan"; "float_is_infinite"; Fn_value.apply_name ] @ hash_ops @ List.map fst float_builtins @ bit_ops
 
 let comparison_ops = [ "<"; "<="; ">"; ">=" ]
 let eq_ops = [ "=="; "!=" ]
@@ -555,7 +560,7 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
     Hashtbl.replace origin owner o;
     List.iter
       (fun (c : A.fn_clause) ->
-        let plain = o = O_fn && List.length fd.A.fn_clauses = 1 && c.A.fc_guard = None in
+        let plain = o = O_fn && List.length fd.A.fn_clauses = 1 && RT.code_guard c = None in
         let simple = if plain then fst (RT.clause_params c) else [] in
         let env =
           List.fold_left
@@ -574,7 +579,7 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
           in
           match c.A.fc_body with A.EBlock (es, _) -> leading es | _ -> ()
         end;
-        Option.iter (walk ~owner ~local:false env) c.A.fc_guard;
+        Option.iter (walk ~owner ~local:false env) (RT.code_guard c);
         walk ~owner ~local:false env c.A.fc_body)
       fd.A.fn_clauses
   in
@@ -883,6 +888,9 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
           | RT.S_unit v -> deps.(u.RT.u_id) <- (`Refl v, s) :: deps.(u.RT.u_id)
           | RT.S_impls ids when List.mem nm eq_ops ->
             if ids <> [] then deps.(u.RT.u_id) <- (`Eq ids, s) :: deps.(u.RT.u_id)
+          (* `hash`: uninterpreted ([Reflect_state.hash_sym]), whichever
+             impls the call can reach. *)
+          | RT.S_impls _ when List.mem nm hash_ops -> ()
           | RT.S_impls (i :: _) when not (is_effect nm || List.mem nm fail_builtins) ->
             add 6 (Printf.sprintf "dispatches to %s (via %s)" (impl_name (unit_ i)) nm) sp
           | RT.S_impls _ | RT.S_builtin when is_effect nm || List.mem nm fail_builtins -> ()
@@ -2177,6 +2185,20 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
     end
   in
   level 1 next;
+  (* MARCH_REFLECT_DEBUG=budget: what a query that ran out of steps spent
+     them on, one line per query: the calls it started with, then the count
+     of unfoldings per function. *)
+  if !RS.budget_hit && Sys.getenv_opt "MARCH_REFLECT_DEBUG" = Some "budget" then begin
+    let by_fn = Hashtbl.create 16 in
+    List.iter
+      (fun (l, _) ->
+        let f = try Hashtbl.find RS.literal_owner l with Not_found -> l in
+        Hashtbl.replace by_fn f (1 + try Hashtbl.find by_fn f with Not_found -> 0))
+      !lits;
+    Printf.eprintf "reflect-budget: %d calls at depth 0, %d unfoldings: %s\n%!" (List.length frontier) !count
+      (String.concat ", "
+         (List.sort compare (Hashtbl.fold (fun f n acc -> Printf.sprintf "%s x%d" f n :: acc) by_fn [])))
+  end;
   (* D9: each string literal the query mentions has its byte length, and
      two literals of different content are different strings. *)
   (* Instantiate byte length and empty identities only for concatenations
@@ -2786,6 +2808,7 @@ and builtin c env nm args =
     List.fold_left (fun acc x -> Smt.App (RS.concat_sym, [ acc; v x ])) (v a) rest
   | "string_is_empty", [ a ] -> Smt.Eq (Smt.App (RE.strlen_fn, [ v a ]), Smt.IntLit 0)
   | "string_byte_length", [ a ] -> Smt.App (RE.strlen_fn, [ v a ])
+  | name, [ a ] when List.mem name hash_ops -> Smt.App (RS.hash_sym, [ v a ])
   (* IEEE class tests: `fp.isNaN` / `fp.isInfinite` of the operand. *)
   | "float_is_nan", [ a ] -> Smt.FpNaN (v a)
   | "float_is_infinite", [ a ] -> Smt.FpInf (v a)
