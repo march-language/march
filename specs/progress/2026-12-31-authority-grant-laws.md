@@ -3,7 +3,7 @@
 **Done:** 2026-12-31. Closes most of `specs/todos/2026-12-25-authority-laws-still-blocked.md`
 (what is left is listed there).
 
-`stdlib/authority.march` had 29 lemmas. It now has 65. The 36 new ones are proved by the
+`stdlib/authority.march` had 29 lemmas. It now has 67. The 38 new ones are proved by the
 refinement checker and listed in `stdlib/lemmas.verified`. None is `@[trusted]` or admitted.
 
 ## Two changes to the checker
@@ -35,7 +35,7 @@ refinement checker and listed in `stdlib/lemmas.verified`. None is `@[trusted]` 
 | `prefixes_under_transitive`, `names_admitted_transitive` | inside is transitive |
 | `starts_with_any_step`, `starts_with_any_weaken`, `prefixes_under_weaken`, `name_admits_weaken`, `names_admitted_weaken` | steps: one more prefix or name admits no less |
 
-**The layered check**: 16 lemmas about `refusing_layer` (the decision of `first_refusal`, so of
+**The layered check**: 18 lemmas about `refusing_layer` (the decision of `first_refusal`, so of
 `check`, `check_layers` and `check_unmocked`) and `covering_mock` (the decision of `mock_in`).
 
 | Lemma | Guarantee |
@@ -49,6 +49,7 @@ refinement checker and listed in `stdlib/lemmas.verified`. None is `@[trusted]` 
 | `mocked_is_admitted` | an operation `mock_for` finds a mock for is one `check` does not refuse |
 | `no_mock_none_found` | no mock is found when none is in force |
 | `cut_keeps_refusal`, `cut_keeps_mock` | not testing the layers outside the one that decides changes neither answer |
+| `no_verdict_refuses`, `no_verdict_no_mock` | a verdict list that is too short never admits: a layer with no verdict refuses, a mock with none is not found |
 | `mock_layer_steps`, `mock_found_steps`, `real_layer_mock_steps`, `passing_layer_steps` | one step of each decision |
 
 **The lattice**: 8 lemmas.
@@ -156,10 +157,11 @@ other parts of a scope: name scopes (`name_scope_monotone`) and the capability
   two about a string-literal `match`) and 12 false ones that must not (symmetry, "a prefix is
   equal", totality, "always", "never", strictly shorter, "a shorter string is a prefix",
   "starts with `/`", two prefixes of one string, a backwards chain, two about the literal match).
-- 28 `order_mutation` cases: one source line of `authority.march` replaced by a plausible bug
+- 29 `order_mutation` cases: one source line of `authority.march` replaced by a plausible bug
   that must stop the named lemma from proving. Every new law group has at least one; two of them
-  plant a cycle and a five-step path in the lattice table, two a wrong stop test.
-- the 36 names in the manifest admission list.
+  plant a cycle and a five-step path in the lattice table, two a wrong stop test, two a
+  missing verdict that counts as passed.
+- the 38 names in the manifest admission list.
 
 ## Not done
 

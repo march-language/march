@@ -2439,6 +2439,20 @@ mod Authority do
     end
   end
 
+  -- A list of verdicts that is too short never admits: a layer that is not
+  -- a mock and has no verdict refuses, and a mock with none is not found.
+  @[lemma]
+  pfn no_verdict_refuses(l : Layer, outside : List(Layer))
+    : {Unit | is_mock_layer(l) || refusing_layer(cons_layer(l, outside), Nil) == some_layer(l)} do () end
+
+  @[lemma]
+  pfn no_verdict_no_mock(layers : List(Layer)) : {Unit | covering_mock(layers, Nil) == None} do
+    match layers do
+    Nil -> ()
+    Cons(_, rest) -> no_verdict_no_mock(rest)
+    end
+  end
+
   -- A mock layer never refuses: with a mock innermost the answer is "not
   -- refused" or the answer of the layers outside it.
   @[lemma]

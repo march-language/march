@@ -1334,8 +1334,12 @@ let authority_mutation_tests =
       ~lemma:"unrefused_all_pass"
       ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
       ~replacement:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else None end";
-    m "a layer with no verdict that passes breaks unrefused_all_pass"
-      ~lemma:"unrefused_all_pass"
+    m "a layer with no verdict that passes breaks no_verdict_refuses"
+      ~lemma:"no_verdict_refuses"
+      ~target:"    Nil -> false  -- no verdict: not passing"
+      ~replacement:"    Nil -> true";
+    m "a mock with no verdict that covers breaks no_verdict_no_mock"
+      ~lemma:"no_verdict_no_mock"
       ~target:"    Nil -> false  -- no verdict: not passing"
       ~replacement:"    Nil -> true";
     m "the same verdict read for every layer breaks passing_layer_steps"
@@ -2001,7 +2005,7 @@ end
             "starts_with_any_step"; "starts_with_any_weaken"; "prefixes_under_weaken"; "prefixes_under_reflexive";
             "prefixes_under_admit"; "prefixes_under_transitive"; "names_admitted_has"; "name_scope_monotone";
             "name_admits_weaken"; "names_admitted_weaken"; "names_admitted_reflexive"; "names_admitted_transitive";
-            "cut_keeps_refusal"; "cut_keeps_mock"; "mock_layer_steps"; "mock_found_steps";
+            "cut_keeps_refusal"; "cut_keeps_mock"; "no_verdict_refuses"; "no_verdict_no_mock"; "mock_layer_steps"; "mock_found_steps";
             "real_layer_mock_steps"; "passing_layer_steps"; "failing_layer_refuses";
             "mock_layer_never_refuses"; "refusal_is_no_mock"; "all_pass_unrefused"; "refusal_ignores_outside";
             "unrefused_all_pass"; "unmocked_keeps_refusal"; "drop_mocks_no_mock"; "mocked_is_admitted";
