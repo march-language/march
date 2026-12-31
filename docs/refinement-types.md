@@ -2663,6 +2663,39 @@ A record value is still a limit here. A function that builds a record whose fiel
 another record type also declares (`Random.Rng` and `Gen.GenRng` both have `s0` to `s3`)
 is not reflected, whatever it computes. State such a law on a helper that returns the `Int`.
 
+### A byte of a string: `string_byte_at`
+
+`string_byte_at(s, i)` has a meaning in a reflected function body, so a function that walks a
+string byte by byte is no longer kept out of the logic for it. The checker knows three things
+about each call, and they are what every runtime does (compiled, interpreted, JavaScript):
+
+- the result is between -1 and 255;
+- it is 0 or more when `0 <= i < len(s)`;
+- it is -1 otherwise.
+
+It knows nothing about *which* byte a string holds, not even for a literal: equal strings and
+equal indices give equal bytes, and that is all.
+
+```march
+-- The bytes of `s` from index `i` on, as a list a lemma can reason about.
+@[decreases(len(s) - i)]
+ghost fn bytes_from(s : String, i : Int) : List(Int) do
+  if i < 0 || i >= string_byte_length(s) do Nil
+  else Cons(string_byte_at(s, i), bytes_from(s, i + 1)) end
+end
+
+fn byte(s : String, i : Int) : Int do string_byte_at(s, i) end
+
+@[lemma]
+fn one_step(s : String, i : {Int | _ >= 0})
+  : {Unit | byte(s, i) < 0 || bytes_from(s, i) == Cons(byte(s, i), bytes_from(s, i + 1))} do () end
+```
+
+A walk that counts an index up to the length needs `@[decreases(len(s) - i)]`: the metric
+search does not find it. Written directly in a predicate or as a lemma's argument,
+`string_byte_at` is not read yet (the obligation is skipped); call it through a small
+function, as `byte` above. `stdlib/html.march` proves `Html.escape` this way.
+
 ### What String refinements do *not* do
 
 The encoding models `String` as an **opaque sort** with `len` as an uninterpreted
@@ -2670,9 +2703,10 @@ function, intentionally outside any SMT string theory, so queries stay decidable
 and cheap. The consequence worth spelling out clearly:
 
 - **No prefix, suffix, contains, concatenation, or regex reasoning.** Only `len`,
-  `==`/`!=` against literals, and the order comparisons described above are understood. Any
-  other string operation in a predicate makes the obligation unreflectable, and unreflectable
-  means skipped.
+  `==`/`!=` against literals, the order comparisons and `string_byte_at` described above are
+  understood. Any other string operation in a predicate makes the obligation unreflectable,
+  and unreflectable means skipped. A law about what a string *contains* is stated on its
+  bytes (`bytes_from` above), one `string_byte_at` at a time.
 
 ### The measure soundness gate
 

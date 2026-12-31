@@ -1,0 +1,113 @@
+-- compile-flags: --stdlib-source (calls the @[stdlib_internal] Html.escape_spec_accepts; test/dune passes it, test_ir_verify.ml reads it)
+-- The escapers of the ~H sigil against the proved specification.
+--
+-- stdlib/html.march proves what escaped text is (`esc_bytes`, `pct_bytes`) and
+-- that `Html.escape_spec_accepts` and `Html.url_spec_accepts` are true only of
+-- that escape of `s`. The escaper a `~H` hole really runs is not March: it is
+-- runtime/march_ctx_escape.c in a compiled program and lib/ctxesc/escape.ml in
+-- the interpreter, and no proof reaches either. This program holds both to the
+-- specification by test: escaper ids 0 (element content), 1 (attribute value),
+-- 2 (URL component) and 10 (URL path segment) on every one-byte string, on every two-byte string that starts with a
+-- byte an escaper treats specially, and on pseudo-random longer ones drawn
+-- mostly from the bytes that matter.
+--
+-- The .expected file is the interpreter's output and the dune rule diffs the
+-- compiled binary against it, so both escapers are held to the same lines.
+-- Every count of disagreements must be 0.
+mod HEscapeProvedSpec do
+  needs IO.Console
+
+  -- 1 when the runtime's escaper `id` disagrees with the specification on `s`.
+  fn disagrees(id : Int, attr : Bool, s : String) : Int do
+    if Html.escape_spec_accepts(attr, s, html_escape_ctx(id, s)) do 0 else 1 end
+  end
+
+  -- 1 when `Html.escape` is not the element-content escaper on `s`.
+  fn escape_differs(s : String) : Int do
+    if Html.escape(s) == html_escape_ctx(0, s) do 0 else 1 end
+  end
+
+  -- 1 when the runtime's URL escaper `id` disagrees with the specification on `s`.
+  fn url_disagrees(id : Int, path : Bool, s : String) : Int do
+    if Html.url_spec_accepts(path, s, html_escape_ctx(id, s)) do 0 else 1 end
+  end
+
+  fn all_checks(s : String) : Int do
+    disagrees(0, false, s) + disagrees(1, true, s) + escape_differs(s)
+    + url_disagrees(2, false, s) + url_disagrees(10, true, s)
+  end
+
+  fn second_byte(first : String, b : Int, bad : Int) : Int do
+    if b > 255 do bad else second_byte(first, b + 1, bad + all_checks(first ++ byte_to_char(b))) end
+  end
+
+  -- Every one-byte string, and every two-byte string that starts with one of
+  -- `firsts`.
+  fn one_byte(a : Int, bad : Int) : Int do
+    if a > 255 do bad else one_byte(a + 1, bad + all_checks(byte_to_char(a))) end
+  end
+
+  fn two_bytes(firsts : List(Int), bad : Int) : Int do
+    match firsts do
+    Nil -> bad
+    Cons(a, rest) -> two_bytes(rest, second_byte(byte_to_char(a), 0, bad))
+    end
+  end
+
+  -- A small generator (a 31-bit linear congruential one), so the strings are
+  -- the same in every runtime.
+  fn next(seed : Int) : Int do int_mod(seed * 1103515245 + 12345, 2147483648) end
+
+  -- Three draws in four are one of the bytes an escaper treats specially, a
+  -- byte of a character reference or a dot; the fourth is any byte.
+  fn pick(seed : Int) : Int do
+    let r = int_mod(int_div(seed, 65536), 64)
+    if r == 0 do 38 else if r == 1 do 60 else if r == 2 do 62 else if r == 3 do 34
+    else if r == 4 do 39 else if r == 5 do 96 else if r == 6 do 59 else if r == 7 do 35
+    else if r == 8 do 97 else if r == 9 do 109 else if r == 10 do 112 else if r == 11 do 0
+    else if r < 20 do 46 else if r == 20 do 47 else if r == 21 do 37 else if r == 22 do 32
+    else if r < 48 do 38 + int_mod(r, 26)
+    else int_mod(int_div(seed, 256), 256) end end end end end end end end end end end end end end end end end
+  end
+
+  fn random_string(seed : Int, n : Int, acc : String) : String do
+    if n == 0 do acc else random_string(next(seed), n - 1, acc ++ byte_to_char(pick(seed))) end
+  end
+
+  fn random_strings(seed : Int, k : Int, bad : Int) : Int do
+    if k == 0 do bad
+    else
+      let len = 3 + int_mod(int_div(seed, 4096), 62)
+      random_strings(next(next(seed) + k), k - 1, bad + all_checks(random_string(next(seed), len, "")))
+    end
+  end
+
+  fn yes_no(b : Bool) : String do if b do "accepted" else "refused" end end
+
+  fn main() : Unit needs IO.Console do
+    println("the empty string and every one-byte string, disagreements: " ++ int_to_string(all_checks("") + one_byte(0, 0)))
+    -- & < > " ' ` and the bytes of the references, a letter, NUL and two bytes above 127.
+    let firsts = [38, 60, 62, 34, 39, 96, 59, 35, 97, 108, 113, 51, 57, 0, 226, 255]
+    println("4096 two-byte strings, disagreements: " ++ int_to_string(two_bytes(firsts, 0)))
+    println("2000 random strings, disagreements: " ++ int_to_string(random_strings(20261231, 2000, 0)))
+    println("runs of dots, disagreements: " ++ int_to_string(all_checks(".") + all_checks("..") + all_checks("...") + all_checks(".a") + all_checks("a..") + all_checks("%2e%2e")))
+    -- The specification must refuse a wrong answer, or the counts above mean nothing.
+    println("unescaped `<`: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a<b")))
+    println("wrong entity: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a&gt;b")))
+    println("extra output: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a&lt;b<script>")))
+    println("missing output: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a&lt;")))
+    println("backtick as content: " ++ yes_no(Html.escape_spec_accepts(false, "a`b", "a`b")))
+    println("backtick in an attribute: " ++ yes_no(Html.escape_spec_accepts(true, "a`b", "a`b")))
+    println("backtick escaped in an attribute: " ++ yes_no(Html.escape_spec_accepts(true, "a`b", "a&#96;b")))
+    println("the right answer: " ++ yes_no(Html.escape_spec_accepts(false, "a<b & \"c\"", "a&lt;b &amp; &quot;c&quot;")))
+    println("url: a raw space: " ++ yes_no(Html.url_spec_accepts(false, "a b", "a b")))
+    println("url: lower-case hex: " ++ yes_no(Html.url_spec_accepts(false, "a/b", "a%2fb")))
+    println("url: the right answer: " ++ yes_no(Html.url_spec_accepts(false, "a/b c", "a%2Fb%20c")))
+    println("path: `..` kept: " ++ yes_no(Html.url_spec_accepts(true, "..", "..")))
+    println("path: `..` encoded: " ++ yes_no(Html.url_spec_accepts(true, "..", "%2E%2E")))
+    println("path: `..` replaced: " ++ yes_no(Html.url_spec_accepts(true, "..", "zSoyz")))
+    println("path: `..` as a component: " ++ yes_no(Html.url_spec_accepts(false, "..", "..")))
+    println("path: a version number: " ++ yes_no(Html.url_spec_accepts(true, "0.2.3", "0.2.3")))
+    ()
+  end
+end

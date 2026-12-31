@@ -26,6 +26,20 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Html.escape` is proved.** For every string, its result has no `<`, `>`, `"` or `'`, is
+  plain text plus the references `&amp;` `&lt;` `&gt;` `&quot;` `&#39;`, and decodes back to
+  the input. `escape` now checks each result against its input before returning it, and the
+  refinement checker proves what that check means (`stdlib/html.march`, "Proved escaping").
+  The result is the same string as before. A string with nothing to escape is returned without
+  copying (about 15% faster); one with something to escape pays for the check (a 54-byte
+  string 0.77 µs, was 0.33 µs; a 6.8 kB one 61 µs, was 9 µs). `~H` templates use the runtime's
+  escapers, which are not proved. Four of them (element content, attribute value, URL
+  component, URL path) now have a proved specification in the same file and are tested against
+  it (`test/native/h_escape_proved_spec.march`).
+- **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
+  byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
+  and is -1 exactly outside the string
+  ([refinement types](docs/refinement-types.md#a-byte-of-a-string-string_byte_at)).
 - **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
   two requirements on one dependency, the one nearest to your project decides; the other was
   dropped silently. The install still succeeds.

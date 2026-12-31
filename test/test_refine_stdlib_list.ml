@@ -821,6 +821,166 @@ let impl_mutation_tests =
       ~target:"    let cc = nth_or(xs, 0, 0)"
       ~replacement:"    let cc = nth_or(xs, 1, 0)" ]
 
+(* 2026-12-31: `string_byte_at` in the reflected logic.  It is an
+   uninterpreted function of the string and the index
+   (Reflect_state.byte_sym); each application gets the range -1..255 and
+   "-1 exactly outside the string".  The first list must prove; the second
+   states things that are false of some string and must not. *)
+let string_byte_src =
+  {|mod StrByte do
+  fn byte(s : String, i : Int) : Int do string_byte_at(s, i) end
+  @[decreases(len(s) - i)]
+  fn count_from(s : String, i : Int) : Int do
+    if i < 0 || i >= string_byte_length(s) do 0 else 1 + count_from(s, i + 1) end
+  end
+  @[decreases(len(s) - i)]
+  fn spaces_from(s : String, i : Int) : Int do
+    if string_byte_at(s, i) < 0 do 0
+    else if i < 0 do 0
+    else if string_byte_at(s, i) == 32 do 1 + spaces_from(s, i + 1)
+    else spaces_from(s, i + 1) end end end
+  end
+  @[lemma]
+  fn in_range(s : String, i : Int) : {Unit | byte(s, i) >= 0 - 1 && byte(s, i) <= 255} do () end
+  @[lemma]
+  fn inside_is_a_byte(s : String, i : Int) : {Unit | i < 0 || i >= len(s) || byte(s, i) >= 0} do () end
+  @[lemma]
+  fn outside_is_minus_one(s : String, i : Int) : {Unit | (i >= 0 && i < len(s)) || byte(s, i) == 0 - 1} do () end
+  @[lemma]
+  fn a_byte_is_inside(s : String, i : Int) : {Unit | byte(s, i) < 0 || (i >= 0 && i < len(s))} do () end
+  @[lemma]
+  fn same_arguments(s : String, t : String, i : Int, j : Int) : {Unit | s != t || i != j || byte(s, i) == byte(t, j)} do () end
+  @[lemma]
+  fn empty_has_none(s : String, i : Int) : {Unit | len(s) != 0 || byte(s, i) == 0 - 1} do () end
+  @[lemma]
+  fn count_is_rest(s : String, i : {Int | _ >= 0}) : {Unit | i > len(s) || count_from(s, i) == len(s) - i} do
+    if i >= string_byte_length(s) do () else count_is_rest(s, i + 1) end
+  end
+  @[lemma]
+  fn spaces_bounded(s : String, i : {Int | _ >= 0}) : {Unit | i > len(s) || spaces_from(s, i) <= len(s) - i} do
+    if i >= string_byte_length(s) do () else spaces_bounded(s, i + 1) end
+  end
+  @[lemma]
+  fn false_always_a_byte(s : String, i : Int) : {Unit | byte(s, i) >= 0} do () end
+  @[lemma]
+  fn false_never_a_byte(s : String, i : Int) : {Unit | byte(s, i) < 0} do () end
+  @[lemma]
+  fn false_ascii_only(s : String, i : Int) : {Unit | byte(s, i) <= 127} do () end
+  @[lemma]
+  fn false_all_strings_agree(s : String, t : String, i : Int) : {Unit | byte(s, i) == byte(t, i)} do () end
+  @[lemma]
+  fn false_all_indices_agree(s : String, i : Int, j : Int) : {Unit | byte(s, i) == byte(s, j)} do () end
+  @[lemma]
+  fn false_equal_length_equal_bytes(s : String, t : String, i : Int) : {Unit | len(s) != len(t) || byte(s, i) == byte(t, i)} do () end
+  @[lemma]
+  fn false_first_byte_exists(s : String) : {Unit | byte(s, 0) >= 0} do () end
+  @[lemma]
+  fn false_literal_byte() : {Unit | byte("a", 0) == 98} do () end
+end
+|}
+
+let proved_in out name =
+  List.exists
+    (fun l ->
+      match String.split_on_char '\t' l with
+      | "proved" :: "user" :: _ :: "postcondition" :: c :: _ -> c = name
+      | _ -> false)
+    (lines out)
+
+(* A call of `certified` in stdlib/html.march: (verdict, line) of each
+   precondition row.  `Html.escape` returns through it, so each row is the
+   checker's proof that one result of `escape` is the escape of its input. *)
+let certificate_rows out =
+  List.filter_map
+    (fun l ->
+      match String.split_on_char '\t' l with
+      | v :: "stdlib" :: loc :: rest when contains loc "html.march" && List.mem "certified" rest -> Some (v, loc)
+      | _ -> None)
+    (lines out)
+
+let probe = "mod Probe do\n  fn value() : Int do 0 end\nend\n"
+
+let html_escape_tests =
+  [ gated "string_byte_at: byte laws prove, false statements do not" (fun () ->
+        let out = run string_byte_src in
+        List.iter
+          (fun n -> if not (proved_in out n) then Alcotest.failf "%s should prove:\n%s" n out)
+          [ "in_range"; "inside_is_a_byte"; "outside_is_minus_one"; "a_byte_is_inside"; "same_arguments";
+            "empty_has_none"; "count_is_rest"; "spaces_bounded" ];
+        List.iter
+          (fun n -> if proved_in out n then Alcotest.failf "%s is false and must not prove:\n%s" n out)
+          [ "false_always_a_byte"; "false_never_a_byte"; "false_ascii_only"; "false_all_strings_agree";
+            "false_all_indices_agree"; "false_equal_length_equal_bytes"; "false_first_byte_exists";
+            "false_literal_byte" ]);
+    gated "Html.escape: both checked results carry a proved certificate" (fun () ->
+        let out = run probe in
+        let rows = certificate_rows out in
+        if List.length rows <> 2 then
+          Alcotest.failf "expected the two `certified` calls of Html.escape, got %d:\n%s" (List.length rows) out;
+        List.iter
+          (fun (v, loc) -> if v <> "proved" then Alcotest.failf "certificate at %s is %s, not proved:\n%s" loc v out)
+          rows);
+    gated "Html.escape: a result returned without the check has no certificate" (fun () ->
+        with_stdlib_mutation ~module_file:"html.march"
+          ~target:"    if escapes_at(attr, s, 0, o, 0) do certified(attr, s, o)"
+          ~replacement:"    if string_byte_length(o) >= 0 do certified(attr, s, o)"
+          (fun env ->
+            let out = run ~env probe in
+            if not (List.exists (fun (v, _) -> v <> "proved") (certificate_rows out)) then
+              Alcotest.failf "the unchecked result still has a certificate:\n%s" out));
+    gated "Html.escape: a fast path that misses a byte has no certificate" (fun () ->
+        with_stdlib_mutation ~module_file:"html.march"
+          ~target:"    else if esc_width(attr, string_byte_at(s, i)) == 1 do clean_from(attr, s, i + 1)"
+          ~replacement:"    else if string_byte_at(s, i) != 38 do clean_from(attr, s, i + 1)"
+          (fun env ->
+            let out = run ~env probe in
+            if not (List.exists (fun (v, _) -> v <> "proved") (certificate_rows out)) then
+              Alcotest.failf "the wrong fast path still has a certificate:\n%s" out));
+    order_mutation "Html.escape: a checker that accepts `&gt;` for `<` breaks escapes_sound"
+      ~module_file:"html.march" ~lemma:"escapes_sound"
+      ~target:"    else if b == 60 do at4(o, j, 38, 108, 116, 59)"
+      ~replacement:"    else if b == 60 do at4(o, j, 38, 103, 116, 59)";
+    order_mutation "Html.escape: a checker that ignores trailing output breaks escapes_sound"
+      ~module_file:"html.march" ~lemma:"escapes_sound"
+      ~target:"    else if i >= string_byte_length(s) do j == string_byte_length(o)"
+      ~replacement:"    else if i >= string_byte_length(s) do j <= string_byte_length(o)";
+    order_mutation "Html.escape: an apostrophe left alone breaks esc_has_no_markup"
+      ~module_file:"html.march" ~lemma:"esc_has_no_markup"
+      ~target:"    else if b == 39 do Cons(38, Cons(35, Cons(51, Cons(57, Cons(59, rest)))))"
+      ~replacement:"    else if b == 39 do Cons(39, rest)";
+    order_mutation "Html.escape: a backtick left alone in an attribute value breaks esc_in_grammar"
+      ~module_file:"html.march" ~lemma:"esc_in_grammar"
+      ~target:"    else if attr && b == 96 do Cons(38, Cons(35, Cons(57, Cons(54, Cons(59, rest)))))"
+      ~replacement:"    else if attr && b == 96 do Cons(96, rest)";
+    order_mutation "Html.escape: `<` and `>` escaped to the same text breaks esc_round_trip"
+      ~module_file:"html.march" ~lemma:"esc_round_trip"
+      ~target:"    else if b == 62 do Cons(38, Cons(103, Cons(116, Cons(59, rest))))"
+      ~replacement:"    else if b == 62 do Cons(38, Cons(108, Cons(116, Cons(59, rest))))";
+    order_mutation "Html.escape: a fallback that reads the wrong byte breaks esc_back_is_esc"
+      ~module_file:"html.march" ~lemma:"esc_back_is_esc"
+      ~target:"    if i < 0 do acc else esc_back(attr, s, i - 1, esc_cons(attr, string_byte_at(s, i), acc)) end"
+      ~replacement:"    if i < 0 do acc else esc_back(attr, s, i - 1, esc_cons(attr, string_byte_at(s, 0), acc)) end";
+    order_mutation "Html.escape: a wrong width for `&quot;` breaks escapes_complete"
+      ~module_file:"html.march" ~lemma:"escapes_complete"
+      ~target:"    else if b == 34 do 6"
+      ~replacement:"    else if b == 34 do 5";
+    order_mutation "URL escaping: lower-case hex digits break pct_in_grammar"
+      ~module_file:"html.march" ~lemma:"pct_in_grammar"
+      ~target:"  pfn hex_char(d : Int) : Int do if d < 10 do 48 + d else 55 + d end end"
+      ~replacement:"  pfn hex_char(d : Int) : Int do if d < 10 do 48 + d else 87 + d end end";
+    order_mutation "URL escaping: the low digit written twice breaks pct_round_trip"
+      ~module_file:"html.march" ~lemma:"pct_round_trip"
+      ~target:"  pfn nib_hi(b : Int) : Int do b / 16 end"
+      ~replacement:"  pfn nib_hi(b : Int) : Int do b % 16 end";
+    order_mutation "URL escaping: a checker that lets a reserved byte through breaks pct_escapes_sound"
+      ~module_file:"html.march" ~lemma:"pct_escapes_sound"
+      ~target:"    if url_unreserved(b) do string_byte_at(o, j) == b"
+      ~replacement:"    if b != 37 do string_byte_at(o, j) == b";
+    order_mutation "URL escaping: a path that keeps a run of dots breaks path_is_no_dot_segment"
+      ~module_file:"html.march" ~lemma:"path_is_no_dot_segment"
+      ~target:"    if dot_segment(xs) do dot_replacement() else pct_bytes(xs) end"
+      ~replacement:"    pct_bytes(xs)" ]
+
 (* 2026-12-24: string order in the reflected logic.  `<`, `<=`, `>`, `>=` at
    String inside a reflected function compare an uninterpreted Int key
    (Reflect_state.key_sym).  The first list must prove; the second states
@@ -1846,7 +2006,7 @@ end
         let text = In_channel.with_open_bin out In_channel.input_all in
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
-  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests
+  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests @ html_escape_tests
   @ authority_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
