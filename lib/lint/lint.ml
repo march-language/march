@@ -707,10 +707,10 @@ let rec check_actors ~config ~file ~acc decls =
 let parse_and_check ~filename ~src =
   match
     Result.map_error
-      (fun diags -> (List.hd diags : Err.diagnostic).message)
+      (fun diags -> let d : Err.diagnostic = List.hd diags in (d.span, d.message))
       (March_parser.Parse.module_ ~filename ~stuck:"parse error" src)
   with
-  | Result.Error msg -> Result.Error msg
+  | Result.Error e -> Result.Error e
   | Result.Ok raw_ast ->
     let desugared = March_desugar.Desugar.desugar_module raw_ast in
     let (_errs, type_map) = Tc.check_module desugared in
@@ -724,11 +724,7 @@ let parse_and_check ~filename ~src =
     Parse errors are returned as a single diagnostic with rule "parse/error". *)
 let check_file ~config ~filename ~src : diagnostic list =
   match parse_and_check ~filename ~src with
-  | Result.Error msg ->
-    [ { file = filename; line = 1; col = 0;
-        end_line = 1; end_col = 0;
-        rule = "parse/error"; severity = Error;
-        message = msg } ]
+  | Result.Error (span, msg) -> [ mk_diag filename span "parse/error" Error msg ]
   | Result.Ok (desugared, type_map) ->
     let acc = ref [] in
     let decls = desugared.Ast.mod_decls in
@@ -741,3 +737,32 @@ let check_file ~config ~filename ~src : diagnostic list =
         let c = compare a.line b.line in
         if c <> 0 then c else compare a.col b.col
       ) !acc
+
+(* ------------------------------------------------------------------ *)
+(* `march lint`: the rules for a program that has no parser            *)
+(* ------------------------------------------------------------------ *)
+
+let rule_severity_of_string = function
+  | "error"   -> Some RSError
+  | "warning" -> Some RSWarning
+  | "hint"    -> Some RSHint
+  | "off"     -> Some RSOff
+  | _         -> None
+
+let severity_name = function Error -> "error" | Warning -> "warning" | Hint -> "hint"
+
+(** What `march lint` prints, which the forge written in March reads
+    (forge/march/cmd_lint.march): a first line that names the format, then one
+    finding a line, `severity<TAB>file<TAB>line<TAB>col<TAB>rule<TAB>message`,
+    the files in the order given and each file's findings by position.
+    [rules] are changes to the default severities. *)
+let findings_text ~(rules : (string * rule_severity) list) (files : string list) : string =
+  let config = default_config () in
+  List.iter (fun (rule, sev) -> Hashtbl.replace config.rules rule sev) rules;
+  let one_line s = String.map (function '\n' | '\r' -> ' ' | c -> c) s in
+  let finding d =
+    Printf.sprintf "%s\t%s\t%d\t%d\t%s\t%s\n" (severity_name d.severity) d.file d.line d.col d.rule (one_line d.message) in
+  let of_file filename =
+    let src = In_channel.with_open_bin filename In_channel.input_all in
+    String.concat "" (List.map finding (check_file ~config ~filename ~src)) in
+  "march-lint 1\n" ^ String.concat "" (List.map of_file files)

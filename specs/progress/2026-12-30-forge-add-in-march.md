@@ -21,7 +21,7 @@ starts.
 - The gate does not look at development dependencies:
   `specs/todos/2026-12-30-capability-gate-skips-development-dependencies.md`.
 - `forge add NAME` writes a requirement forge cannot read:
-  `specs/todos/2026-12-30-forge-add-from-the-registry-never-resolves.md`.
+  `specs/progress/2026-12-30-forge-add-from-the-registry.md`.
 
 ## Tests
 

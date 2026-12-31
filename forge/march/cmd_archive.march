@@ -7,8 +7,8 @@
 --   ~/.march/archives/registry.toml   what is installed, and from where
 --   ~/.march/archives/<name>/         a copy: forge.toml, forge/ and lib/
 --
--- One installed from a path is not copied: it runs from there.  Running a
--- tool's task is still OCaml (`Archive_store.run_task`).
+-- One installed from a path is not copied: it runs from there.  tasks.march
+-- runs a tool's tasks.
 -- forge/test/test_forge_march.ml holds the two equal.
 mod ForgeCmdArchive do
   needs IO.Clock
@@ -159,8 +159,17 @@ mod ForgeCmdArchive do
 
   -- ── A tool's own files ────────────────────────────────────────────────
 
-  -- The commands of the tasks whose files are there.
-  pfn tasks(dir : String) : Result(List(String), String) do
+  doc "The directory of the tool installed as `name`, if there is one."
+  fn installed_dir(world : ForgeProject.FpWorld, name : String) : Result(Option(String), String) do
+    let? entries = load(world)
+    match named(entries, name) do
+      Some(e) -> Ok(Some(dir_of(world, e)))
+      None -> Ok(None)
+    end
+  end
+
+  doc "The tasks the forge.toml in `dir` declares: each command, and its file under `dir`."
+  fn declared_tasks(dir : String) : Result(List((String, String)), String) do
     let? toml = parse_toml(join(dir, "forge.toml"))
     Ok(List.filter_map(toml, fn sec ->
       let name = ForgeToml.name_of(sec)
@@ -168,10 +177,17 @@ mod ForgeCmdArchive do
       if !string_starts_with(name, "archive.task.") || len(name) <= 13 do None
       else
         match (ForgeToml.get_string(pairs, "command"), ForgeToml.get_string(pairs, "module")) do
-          (Some(cmd), Some(file)) -> if exists(join(dir, file)) do Some(cmd) else None end
+          (Some(cmd), Some(file)) -> Some((cmd, file))
           _ -> None
         end
       end))
+  end
+
+  -- The commands of the tasks whose files are there.
+  pfn tasks(dir : String) : Result(List(String), String) do
+    let? all = declared_tasks(dir)
+    Ok(List.filter_map(all, fn t ->
+      match t do (cmd, file) -> if exists(join(dir, file)) do Some(cmd) else None end end))
   end
 
   pfn say_tasks(dir : String) : Result((), String) do

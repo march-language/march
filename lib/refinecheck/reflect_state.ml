@@ -255,6 +255,14 @@ let key_sym = "$strkey"
    gives `len(b) <= len(a)`.  Nothing else is assumed: in particular not
    that two strings are equal, nor anything about a literal's content. *)
 let prefix_sym = "$strpre"
+(* A byte of a string (2026-12-31).  `string_byte_at(s, i)` is the
+   uninterpreted [byte_sym] of the string and the index: a builtin that reads
+   an immutable value, so equal arguments give equal results, and that is all
+   the symbol says.  [Refine_reflect.unfold] adds, for each application in a
+   query, what every runtime guarantees (C, the interpreter, JS): the result
+   is in -1..255, and it is -1 exactly when the index is outside the
+   string. *)
+let byte_sym = "$strbyte"
 
 (* Int bit operations (2026-12-24).  `int_and` at two non-literal operands,
    a shift by a non-literal amount and `int_popcount` are uninterpreted Int
@@ -556,7 +564,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = prefix_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = prefix_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -573,6 +581,8 @@ let sig_of (f : string) : fsig option =
     Some { fs_sym = f; fs_name = "string order key"; fs_params = [ str_sort ]; fs_ret = Smt.SInt; fs_nvars = 0 }
   else if f = prefix_sym then
     Some { fs_sym = f; fs_name = "string_starts_with"; fs_params = [ str_sort; str_sort ]; fs_ret = Smt.SBool; fs_nvars = 0 }
+  else if f = byte_sym then
+    Some { fs_sym = f; fs_name = "string_byte_at"; fs_params = [ str_sort; Smt.SInt ]; fs_ret = Smt.SInt; fs_nvars = 0 }
   else if int_op_of_sym f <> None then
     let n = List.assoc (Option.get (int_op_of_sym f)) int_pred_ops in
     Some { fs_sym = f; fs_name = f; fs_params = List.init n (fun _ -> Smt.SInt); fs_ret = Smt.SInt; fs_nvars = 0 }
