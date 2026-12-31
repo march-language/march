@@ -93,7 +93,7 @@ other generic functions was closed the same day, and the comparison moved out of
 - What a list or a variant in a field of a record built at run time holds is not
   released with the record: its type is not known. The same goes for any erased value.
 - A Float read whose type stays unknown leaves its 24-byte box.
-- `specs/todos/2026-12-28-erased-record-equality-and-printing.md`
+- `specs/progress/2026-12-28-erased-record-equality-and-printing.md`
 - `specs/todos/2026-12-28-record-put-computed-key-keeps-type.md`
 - `specs/todos/2026-12-28-repl-let-pattern-loses-session-names.md`
 

@@ -1,0 +1,3 @@
+mod Kw do
+  type KwRec = { strategy : Int }
+end

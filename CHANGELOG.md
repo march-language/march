@@ -403,6 +403,24 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled lambda that ignores its parameter releases what it captured.** Each call of
+  `fn _ -> List.length(xs)` stored in a data type leaked `xs`.
+- **`Process.run` does the same interpreted and compiled.** The child's stdin is empty in both
+  (a compiled program shared its own), and a child ended by signal n gives code 128 + n, as a
+  shell does (it was `-1` compiled). `Process.wait_proc` gives the same code.
+- **`Msgpack.encode` of a very large array or map no longer overflows the stack** in a compiled
+  program.
+- **`==` and `to_string` work on a record whose type is not known at compile time**, such as one
+  from `record_from_list`, in a compiled program. They answered `false` and `#<tag:0>`. In the
+  interpreter, such records are equal whatever order their fields were added in.
+- **Two different actors are no longer equal in a compiled generic function.** `==` answered
+  `true` for any two pids.
+- **A record with a missing field: the error names the field** and its type. It could blame a
+  field that was fine.
+- **A keyword used as a name says so**: "`strategy` is a keyword, so it cannot be used as a field
+  name." It was a bare "I got stuck here".
+- **`forge check` run from inside `lib/` finds its cache.** Directories under `lib/` whose name
+  starts with a dot are no longer put on the library path.
 - **`forge add NAME` works for a package from the registry.** It wrote the version `*`, which forge does not accept, so
   every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
   packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of

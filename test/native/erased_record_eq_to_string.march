@@ -1,0 +1,67 @@
+-- `==` and `to_string` on records whose fields the type does not say
+-- (record_from_list, record_put).  Compiled, equal records were unequal unless
+-- they were one cell, and every one of them printed as `#<tag:0>`.
+-- specs/progress/2026-12-28-erased-record-equality-and-printing.md
+mod ErasedRecordEqToString do
+  needs IO.Console
+  needs IO.Spawn
+
+  type Shape = Dot | Box(Int, Int) | Pair(Shape, Shape)
+
+  -- An actor's struct has a shape as well, and is not a record: two actors with
+  -- equal state are two actors.
+  actor Counter do
+    state { n : Int }
+    init { n: 0 }
+    on Bump() do { n: state.n + 1 } end
+  end
+
+  fn same(a : x, b : x) : Bool do a == b end
+  fn text(a : x) : String do to_string(a) end
+
+  fn say(label : String, b : Bool) : () do
+    Authority.ignore(println(label ++ ": " ++ bool_to_string(b)))
+  end
+
+  fn main() do
+    let r = record_from_list([("a", 1), ("b", 7)])
+    say("equal", r == record_from_list([("a", 1), ("b", 7)]))
+    say("order of the pairs", r == record_from_list([("b", 7), ("a", 1)]))
+    say("another value", r == record_from_list([("a", 1), ("b", 8)]))
+    say("another name", r == record_from_list([("a", 1), ("c", 7)]))
+    say("a field less", r == record_from_list([("a", 1)]))
+    say("built by record_put", same(r, record_put(record_from_list([("a", 1)]), "b", 7)))
+    println(to_string(r))
+    println(text(record_put(r, "z", "q")))
+
+    let s = record_from_list([("n", "x\"y"), ("m", "a longer string than fifteen")])
+    println(to_string(s))
+    say("strings", s == record_from_list([("n", "x\"y"), ("m", "a longer " ++ "string than fifteen")]))
+
+    let f = record_from_list([("f", 1.5), ("g", 0.0)])
+    println(to_string(f))
+    say("floats", f == record_from_list([("f", 1.5), ("g", -0.0)]))
+
+    let l = record_from_list([("l", [1, 2]), ("e", [])])
+    println(to_string(l))
+    say("lists", l == record_from_list([("l", [1, 2]), ("e", [])]))
+    say("other lists", l == record_from_list([("l", [1, 3]), ("e", [])]))
+
+    let c = record_from_list([("c", Pair(Dot, Box(1, 2)))])
+    println(to_string(c))
+    say("variants", c == record_from_list([("c", Pair(Dot, Box(1, 2)))]))
+    say("other variants", c == record_from_list([("c", Pair(Dot, Box(1, 3)))]))
+
+    let n = record_from_list([("in", r), ("k", r)])
+    println(to_string(n))
+    say("nested", n == record_from_list([("in", record_from_list([("a", 1), ("b", 7)])), ("k", r)]))
+    say("in a list", [r] == [record_from_list([("a", 1), ("b", 7)])])
+    println(to_string([r]))
+    println(to_string(record_from_list([])))
+
+    let p = spawn(Counter)
+    let q = spawn(Counter)
+    say("two actors", same(p, q))
+    say("one actor", same(p, p))
+  end
+end

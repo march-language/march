@@ -20,3 +20,15 @@ end
 ```
 
 Fix: an accumulator (encode the elements in reverse onto the output), keeping the bytes equal.
+
+## Fixed (2026-12-31)
+
+`encode_vals` and `encode_pairs` (`stdlib/msgpack.march`) encode each element onto a
+reversed accumulator and reverse once at the end. The bytes are the same.
+
+The report's program (65,535 elements, `--opt 2`) did not overflow on the machine this was
+fixed on. The same encoder did overflow in a dev build at 1,000,000 elements, and that is
+what the test uses.
+
+Test: `test/native/msgpack_encode_large.march`. Native only: the interpreter needs over a
+minute for it.

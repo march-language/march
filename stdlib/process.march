@@ -80,7 +80,9 @@ mod Process do
   with the exit code and captured stdout/stderr, or Err(msg) when the
   command could not be started: "cannot execute <cmd>: <reason>" for a
   missing or non-executable program. A program that runs and fails is still
-  Ok, with its non-zero exit code.
+  Ok, with its non-zero exit code, or 128 + n when signal n ended it, as a
+  shell reports it. The command's stdin is empty: it cannot take input meant
+  for this program (`run_inherit` shares this program's stdin).
 
       match Process.run("git", ["status"]) do
         Ok(Ok(r))    -> println(Process.stdout(r))
@@ -270,7 +272,8 @@ mod Process do
   end
 
   doc """
-  Wait for the process to exit and return its exit code: Ok(code), or
+  Wait for the process to exit and return its exit code: Ok(code), where a
+  child that signal n ended has code 128 + n, as a shell reports it; or
   Err(Closed) when it was already waited on. Closes the process's streams
   and then the handle, so every later use of `p` is Err(Closed). Call it
   after the process exits (read_line returned Ok(None)) or after kill.
@@ -281,8 +284,8 @@ mod Process do
     r
   end
 
-  -- process_wait_proc returns -1000 (MARCH_PROCESS_NO_CHILD; outside the exit
-  -- statuses 0..255 and the negative signal results) when the child was
+  -- process_wait_proc returns -1000 (MARCH_PROCESS_NO_CHILD; never an exit
+  -- code) when the child was
   -- already reaped, by a wait_proc that raced this one past its enter.
   pfn exit_or_closed(code : Int) : Result(Int, ProcessError) do
     if code == -1000 do Err(Closed) else Ok(code) end

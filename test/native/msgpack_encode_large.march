@@ -1,0 +1,29 @@
+-- Msgpack.encode of a large Array and Map.  The encoder used one stack frame per
+-- element: a dev build died in the stack's guard page on the 1,000,000-element ones.
+-- specs/progress/2026-12-25-msgpack-encode-large-array-stack-overflow.md
+mod MsgpackEncodeLarge do
+  needs IO.Console
+
+  pfn ints(n, acc) do if n <= 0 do acc else ints(n - 1, Cons(Msgpack.int(n), acc)) end end
+  pfn pairs(n, acc) do
+    if n <= 0 do acc else pairs(n - 1, Cons((Msgpack.int(n), Msgpack.int(7)), acc)) end
+  end
+
+  pfn report(label : String, v) : () do
+    let e = Msgpack.encode(v)
+    let back = match Msgpack.decode(e) do
+      Ok(w) -> if Msgpack.encode(w) == e do "same" else "different" end
+      Err(_) -> "error"
+    end
+    Authority.ignore(println(label ++ ": " ++ int_to_string(List.length(e)) ++ " bytes, decoded and encoded again: " ++ back))
+  end
+
+  fn main() do
+    println(to_string(Msgpack.encode(Msgpack.array([Msgpack.int(1), Msgpack.str("ab"), Msgpack.array([Msgpack.int(300), Msgpack.int(2)])]))))
+    println(to_string(Msgpack.encode(Msgpack.map([(Msgpack.str("k"), Msgpack.int(1)), (Msgpack.str("l"), Msgpack.array([]))]))))
+    report("array", Msgpack.array(ints(65535, Nil)))
+    report("map", Msgpack.map(pairs(65535, Nil)))
+    println("array of a million: " ++ int_to_string(List.length(Msgpack.encode(Msgpack.array(ints(1000000, Nil))))))
+    println("map of a million: " ++ int_to_string(List.length(Msgpack.encode(Msgpack.map(pairs(1000000, Nil))))))
+  end
+end

@@ -511,6 +511,26 @@ let live_proc_release (id : int) : unit =
     negative signal values; Process.wait_proc maps it to Err(Closed). *)
 let process_no_child = -1000
 
+(** A finished child's exit code: its own, or 128 + n when signal n ended it, as
+    a shell reports it (the runtime's [child_exit_code] is the same).  OCaml
+    names the signals it knows with negative numbers of its own.  These have one
+    number on Linux and on macOS; any other signal OCaml knows is reported as
+    128. *)
+let child_exit_code (status : Unix.process_status) : int =
+  let posix_signal n =
+    if n > 0 then n
+    else if n = Sys.sighup then 1 else if n = Sys.sigint then 2
+    else if n = Sys.sigquit then 3 else if n = Sys.sigill then 4
+    else if n = Sys.sigtrap then 5 else if n = Sys.sigabrt then 6
+    else if n = Sys.sigfpe then 8 else if n = Sys.sigkill then 9
+    else if n = Sys.sigsegv then 11 else if n = Sys.sigpipe then 13
+    else if n = Sys.sigalrm then 14 else if n = Sys.sigterm then 15
+    else 0
+  in
+  match status with
+  | Unix.WEXITED n -> n
+  | Unix.WSIGNALED n | Unix.WSTOPPED n -> 128 + posix_signal n
+
 (** The Err message of a Process.* spawn builtin for a [Unix_error] raised
     by function [fn].  A command that cannot be executed (not found, not
     executable) is "cannot execute <cmd>: <strerror>", the same text the
@@ -1093,6 +1113,17 @@ and ord_compare_value (a : value) (b : value) : int option =
         | None -> None)
      | None -> None)
 
+(** Structural equality, except that a record's fields are matched by name:
+    [record_put] and [record_from_list] leave them in insertion order. *)
+let rec structural_eq (a : value) (b : value) : bool =
+  match a, b with
+  | VRecord xs, VRecord ys ->
+    let by_name = List.sort (fun (m, _) (n, _) -> String.compare m n) in
+    List.length xs = List.length ys
+    && List.for_all2 (fun (m, x) (n, y) -> m = n && structural_eq x y)
+         (by_name xs) (by_name ys)
+  | _ -> a = b
+
 (** `==` on two values: the value's [Eq] impl when it has one, structural
     equality otherwise; a 2- to 12-tuple componentwise, by the same rule (the
     prelude's [impl Eq((a, b))] .. 12-tuples are the compiled side).  A wider
@@ -1114,7 +1145,7 @@ let rec eq_value (a : value) (b : value) : bool =
     in
     (match by_impl with
      | Some (VBool r) -> r
-     | _ -> a = b)
+     | _ -> structural_eq a b)
 
 let cmp_op op_i op_f op_s op_b name = VBuiltin (name, function
     | [VInt a;    VInt b]    -> VBool (op_i a b)

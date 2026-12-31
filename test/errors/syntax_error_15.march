@@ -1,0 +1,6 @@
+mod Kw do
+  fn f() : Int do
+    let strategy = 1
+    strategy
+  end
+end

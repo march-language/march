@@ -11319,6 +11319,122 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/process_run_large_output.expected interp_process_run_large_output.out)))
 
+; ── Process.run: the child's stdin is empty and a signal is 128 + n, on both backends ──
+; specs/progress/2026-12-29-process-run-differs-between-interpreter-and-compiled.md
+(rule
+ (targets native_process_run_stdin_and_signals native_process_run_stdin_and_signals.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/process_run_stdin_and_signals.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_process_run_stdin_and_signals
+        native/process_run_stdin_and_signals.march)
+   (with-stdout-to native_process_run_stdin_and_signals.out
+        (system "echo typed | ./native_process_run_stdin_and_signals")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/process_run_stdin_and_signals.expected native_process_run_stdin_and_signals.out)))
+
+(rule
+ (targets interp_process_run_stdin_and_signals.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file native/process_run_stdin_and_signals.march)
+       (source_tree ../stdlib))
+ (action
+  (with-stdout-to interp_process_run_stdin_and_signals.out
+   (system "echo typed | %{exe:../bin/main.exe} native/process_run_stdin_and_signals.march"))))
+
+(rule
+ (alias runtest)
+ (action (diff native/process_run_stdin_and_signals.expected interp_process_run_stdin_and_signals.out)))
+
+; ── A capturing lambda that ignores its heap parameter releases its captures ──
+; specs/progress/2026-12-22-ignored-param-leaks-captures.md
+(rule
+ (targets native_ignored_param_releases_captures native_ignored_param_releases_captures.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/ignored_param_releases_captures.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_ignored_param_releases_captures
+        native/ignored_param_releases_captures.march)
+   (with-stdout-to native_ignored_param_releases_captures.out
+        (system "./native_ignored_param_releases_captures")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/ignored_param_releases_captures.expected native_ignored_param_releases_captures.out)))
+
+(rule
+ (targets interp_ignored_param_releases_captures.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file native/ignored_param_releases_captures.march)
+       (source_tree ../stdlib))
+ (action
+  (with-stdout-to interp_ignored_param_releases_captures.out
+   (run %{exe:../bin/main.exe} native/ignored_param_releases_captures.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/ignored_param_releases_captures.expected interp_ignored_param_releases_captures.out)))
+
+; ── == and to_string on records (and actors) of statically unknown type ──
+; specs/progress/2026-12-28-erased-record-equality-and-printing.md
+(rule
+ (targets native_erased_record_eq_to_string native_erased_record_eq_to_string.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/erased_record_eq_to_string.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_erased_record_eq_to_string
+        native/erased_record_eq_to_string.march)
+   (with-stdout-to native_erased_record_eq_to_string.out
+        (system "./native_erased_record_eq_to_string")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/erased_record_eq_to_string.expected native_erased_record_eq_to_string.out)))
+
+(rule
+ (targets interp_erased_record_eq_to_string.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file native/erased_record_eq_to_string.march)
+       (source_tree ../stdlib))
+ (action
+  (with-stdout-to interp_erased_record_eq_to_string.out
+   (run %{exe:../bin/main.exe} native/erased_record_eq_to_string.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/erased_record_eq_to_string.expected interp_erased_record_eq_to_string.out)))
+
+; ── Msgpack.encode of a large Array and Map, no stack frame per element ──
+; Native only: the interpreter takes a minute over it.
+; specs/progress/2026-12-25-msgpack-encode-large-array-stack-overflow.md
+(rule
+ (targets native_msgpack_encode_large native_msgpack_encode_large.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/msgpack_encode_large.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_msgpack_encode_large
+        native/msgpack_encode_large.march)
+   (with-stdout-to native_msgpack_encode_large.out
+        (system "./native_msgpack_encode_large")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/msgpack_encode_large.expected native_msgpack_encode_large.out)))
+
 ; ── Process spawning via posix_spawnp: an unexecutable command is an Err on
 ; ── both backends; capture, stdin, cwd/env and signal state are unchanged ──
 ; specs/progress/2026-10-12-process-spawn-posix-spawn.md

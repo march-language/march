@@ -1,0 +1,7 @@
+mod Miss do
+  type Opts = { name : String, fast : Bool, target : Option(String) }
+  fn label(o : Opts) : String do o.name end
+  fn missing() : String do label({ name: "a", target: None }) end
+  fn misspelt() : String do label({ name: "a", target: None, fsat: true }) end
+  fn wrong_type(o : { fast : Int, name : String, target : Option(String) }) : String do label(o) end
+end

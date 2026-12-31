@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/syntax_error_15.march","start_line":3,"start_col":8,"end_line":3,"end_col":16,"message":"`strategy` is a keyword, so it cannot be used as a variable name.","code":"syntax_error","fix":null,"labels":[],"notes":["Choose another name, such as `strategy_`."],"category":"SYNTAX"}

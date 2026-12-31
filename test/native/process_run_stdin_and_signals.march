@@ -1,0 +1,32 @@
+-- What Process.run gives a child for stdin, and what it reports for one that a
+-- signal ended.  The test runs this with "typed" on its own stdin.  Compiled,
+-- the child used to read that line; interpreted, it did not.  A child ended by
+-- SIGKILL was -1 compiled and 7 interpreted.
+-- specs/progress/2026-12-29-process-run-differs-between-interpreter-and-compiled.md
+mod ProcessRunStdinAndSignals do
+  needs IO.Console
+  needs IO.Process
+
+  pfn run_it(label : String, cmd : String, args : List(String)) : () do
+    match Authority.must(Process.run(cmd, args)) do
+      Ok(r) ->
+        Authority.ignore(println(label ++ ": code " ++ int_to_string(Process.exit_code(r)) ++ ", stdout `" ++ Process.stdout(r) ++ "`"))
+      Err(e) -> Authority.ignore(println(label ++ ": Err " ++ e))
+    end
+  end
+
+  fn main() needs IO.Console, IO.Process do
+    run_it("a child that reads stdin", "cat", [])
+    run_it("killed", "sh", ["-c", "kill -9 $$"])
+    run_it("terminated", "sh", ["-c", "kill -15 $$"])
+    run_it("an exit code", "sh", ["-c", "exit 3"])
+    match Authority.must(Process.run_stream("cat", [])) do
+      Ok(lines) -> Authority.ignore(println("run_stream: " ++ int_to_string(List.length(Seq.to_list(lines))) ++ " lines"))
+      Err(e) -> Authority.ignore(println("run_stream: Err " ++ e))
+    end
+    match Authority.must(Process.spawn_async("sh", ["-c", "kill -9 $$"])) do
+      Ok(p) -> Authority.ignore(println("wait_proc: " ++ to_string(Process.wait_proc(p))))
+      Err(_) -> Authority.ignore(println("wait_proc: not started"))
+    end
+  end
+end

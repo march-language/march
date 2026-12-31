@@ -1,0 +1,58 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_71.march
+
+expected `Opts` but got `{ name : String, target : Option(a) }`. [type_mismatch]
+
+4 |   fn missing() : String do label({ name: "a", target: None }) end
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    This is argument #1 of `label`, its parameter `o`.
+    Field `fast : Bool` is missing from the value provided.
+
+    the expected type comes from here:
+
+4 |   fn missing() : String do label({ name: "a", target: None }) end
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    run `march --explain type_mismatch`
+
+
+-- TYPE MISMATCH ---------- errors/type_mismatch_71.march
+
+expected `Opts` but got `{ fsat : Bool, name : String, target : Option(b) }`. [type_mismatch]
+
+5 |   fn misspelt() : String do label({ name: "a", target: None, fsat: true }) end
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    This is argument #1 of `label`, its parameter `o`.
+    Field `fast : Bool` is missing from the value provided.
+    Field `fsat` is present in the value provided, but the expected type has no such field.
+
+    the expected type comes from here:
+
+5 |   fn misspelt() : String do label({ name: "a", target: None, fsat: true }) end
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+-- TYPE MISMATCH ---------- errors/type_mismatch_71.march
+
+expected `{ fast : Bool, … }` but got `{ fast : Int, … }`. [type_mismatch]
+
+6 |   fn wrong_type(o : { fast : Int, name : String, target : Option(String) }) : String do label(o) end
+                                                                                                  ^
+
+    This is argument #1 of `label`, its parameter `o`.
+    The types differ here:
+        { fast : Int, … }
+                 ^^^ expected `Bool`
+
+    the expected type comes from here:
+
+6 |   fn wrong_type(o : { fast : Int, name : String, target : Option(String) }) : String do label(o) end
+                                                                                            ^^^^^^^^
+
+    `o` was bound here as `{ fast : Int, name : String, target : Option(String) }`:
+
+6 |   fn wrong_type(o : { fast : Int, name : String, target : Option(String) }) : String do label(o) end
+                    ^
+
+

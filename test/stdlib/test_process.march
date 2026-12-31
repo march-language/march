@@ -142,6 +142,17 @@ describe "Process" do
       assert (Authority.must(Process.run_inherit("sh", ["-c", "kill -15 $$"])) == Ok(143))
     end
 
+    test "run and wait_proc report a child a signal ended the same way" do
+      match Authority.must(Process.run("sh", ["-c", "kill -9 $$"])) do
+        Ok(r) -> assert (Process.exit_code(r) == 137)
+        Err(msg) -> panic(msg)
+      end
+      match Authority.must(Process.spawn_async("sh", ["-c", "kill -15 $$"])) do
+        Ok(p) -> assert (Process.wait_proc(p) == Ok(143))
+        Err(_) -> panic("sh did not start")
+      end
+    end
+
     test "run_inherit does not capture: a redirect in the child is the only way to see its output" do
       let out = "/tmp/march_tp_inherit_7c1.txt"
       assert (Authority.must(Process.run_inherit("sh", ["-c", "echo seen > " ++ out])) == Ok(0))

@@ -1,0 +1,6 @@
+a child that reads stdin: code 0, stdout ``
+killed: code 137, stdout ``
+terminated: code 143, stdout ``
+an exit code: code 3, stdout ``
+run_stream: 0 lines
+wait_proc: Ok(137)

@@ -1,0 +1,25 @@
+equal: true
+order of the pairs: true
+another value: false
+another name: false
+a field less: false
+built by record_put: true
+{ a: 1, b: 7 }
+{ a: 1, b: 7, z: "q" }
+{ m: "a longer string than fifteen", n: "x\"y" }
+strings: true
+{ f: 1.5, g: 0. }
+floats: true
+{ e: [], l: [1, 2] }
+lists: true
+other lists: false
+{ c: Pair(Dot, Box(1, 2)) }
+variants: true
+other variants: false
+{ in: { a: 1, b: 7 }, k: { a: 1, b: 7 } }
+nested: true
+in a list: true
+[{ a: 1, b: 7 }]
+{  }
+two actors: false
+one actor: true

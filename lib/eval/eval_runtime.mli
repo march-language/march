@@ -264,6 +264,9 @@ val live_proc_close : int -> int option
 (** process_wait_proc's result for a child already reaped (-1000). *)
 val process_no_child : int
 
+(** A finished child's exit code: its own, or 128 + n when signal n ended it. *)
+val child_exit_code : Unix.process_status -> int
+
 (** Err message of a Process.* spawn builtin for a [Unix_error (err, fn, _)]:
     ["cannot execute <cmd>: <strerror>"] when the command could not be
     executed, the bare message otherwise.  Matches the compiled runtime. *)

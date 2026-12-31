@@ -60,7 +60,7 @@ with and without a toolchain, and with a `[refine]` limit.
 ## Filed
 
 - A function named with a keyword (`within`) gives the bare parse error:
-  added to `specs/todos/2026-12-25-keyword-as-record-field-bare-parse-error.md`.
+  added to `specs/progress/2026-12-25-keyword-as-record-field-bare-parse-error.md`.
 
 ## Deliberate breaks
 

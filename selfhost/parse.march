@@ -894,6 +894,35 @@ mod MarchParse do
     end
   end
 
+  -- A keyword where a name belongs: the message, when the word `w` at column
+  -- `c` of `text` is one and what stands around it says a name was meant.
+  -- `prev` is the byte before it (an earlier line's when it starts its own).
+  pfn keyword_as_name(text : String, c : Int, w : String, prev : Int) : Option(String) do
+    if Option.is_none(MarchToken.keyword(w)) do None
+    else
+      let j = indent_from(text, c + len(w))
+      let next = at(text, j)
+      let next2 = at(text, j + 1)
+      let before = last_word(sub(text, 0, c))
+      let typed = next == 58 && next2 != 58
+      let what =
+        if (before == "fn" || before == "pfn") && next == 40 do "a function name"
+        else if before == "let" && ((next == 61 && next2 != 61) || typed) do "a variable name"
+        else if typed && prev == 123 do "a field name"
+        else if typed && prev == 40 do "a parameter name"
+        -- A field or a parameter: the line does not say which.
+        else if typed && prev == 44 do "a name"
+        else "" end end end end end
+      if what == "" do None else Some("`" ++ w ++ "` is a keyword, so it cannot be used as " ++ what ++ ".") end
+    end
+  end
+
+  -- What follows the last space of `s`, trimmed.
+  pfn last_word(s : String) : String do
+    let t = trim(s)
+    Option.unwrap_or(nth(List.reverse(string_split(t, " ")), 0), "")
+  end
+
   pfn syntax_patterns(file0 : String, lines : List(String), generic : Bool, d : ParseDiag) : Option(ParseDiag) do
     let sp = diag_span(d)
     let file = if file0 != "" do file0 else sp.file end
@@ -903,12 +932,16 @@ mod MarchParse do
     let n = len(text)
     let trimmed = trim(text)
     let prev = prev_char(lines, ln, c - 1)
+    let word = if c <= n do sub(text, c, word_end(text, c) - c) else "" end
+    let as_name = if generic do keyword_as_name(text, c, word, byte_before(lines, prev)) else None end
     let fn_do = has_prefix(diag_message(d), "I was expecting `do` to start the function body")
     if !generic && !fn_do do None
     else if at(text, c) == 45 && at(text, c + 1) == 62 do
       Some(remake(d, sp, "A function's return type comes after a colon, `: Int`, not an arrow `-> Int`:",
                   Cons("fn name(x : Int) : Int do\n    ...\nend", Nil), Some(FixReplace(span_of(file, ln, c, c + 2), ":"))))
     else if !generic do None
+    else if Option.is_some(as_name) do
+      Some(remake(d, sp, Option.unwrap_or(as_name, ""), Cons("Choose another name, such as `" ++ word ++ "_`.", Nil), None))
     else if at(text, c) == 123 && trim(sub(text, c + 1, n - c - 1)) == "" do
       let open_edit = FixReplace(span_of(file, ln, c, c + 1), "do")
       let f = match find_close_brace(lines, ln + 1, List.length(lines), indent_of(text)) do
@@ -945,13 +978,13 @@ mod MarchParse do
       end
     else if has_prefix(trimmed, "def ") || has_prefix(trimmed, "defp ") || has_prefix(trimmed, "function ")
             || has_prefix(trimmed, "func ") || has_prefix(trimmed, "fun ") do
-      let w = if c <= n do sub(text, c, word_end(text, c) - c) else "" end
+      let w = word
       if w == "def" || w == "defp" || w == "function" || w == "func" || w == "fun" do
         Some(remake(d, sp, "Functions are declared with `fn` (`pfn` for a private one), not `" ++ w ++ "`:",
                     Cons("fn name(params) do\n    body\nend", Nil),
                     Some(FixReplace(span_of(file, ln, c, c + len(w)), if w == "defp" do "pfn" else "fn" end))))
       else None end
-    else unclosed_bracket(file, lines, d, ln, c) end end end end end end end end
+    else unclosed_bracket(file, lines, d, ln, c) end end end end end end end end end
   end
 
   -- `prev` is on line `ln` and the byte there is `b`.

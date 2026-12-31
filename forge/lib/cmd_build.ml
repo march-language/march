@@ -66,8 +66,14 @@ let find_march_files dir =
     so each one becomes an independent entry on MARCH_LIB_PATH.
 
     Entries are sorted so MARCH_LIB_PATH order is deterministic across
-    machines (raw [Sys.readdir] order is filesystem-dependent). *)
+    machines (raw [Sys.readdir] order is filesystem-dependent).
+
+    A directory whose name starts with a dot is passed over, as in the
+    compiler's own walk: it holds tools' files, not modules.  `forge check` run
+    from under lib/ leaves `.march/` there, and each new directory in it
+    changed the library path and so missed the check's cache. *)
 let collect_lib_dirs dir =
+  let is_dot name = String.length name > 0 && name.[0] = '.' in
   let rec walk ancestors acc d =
     if not (Sys.file_exists d && Sys.is_directory d) then acc
     else
@@ -79,7 +85,8 @@ let collect_lib_dirs dir =
       Array.sort compare entries;
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if is_dir path then walk ancestors acc path else acc)
+          if is_dot name then acc
+          else if is_dir path then walk ancestors acc path else acc)
         acc entries
   in
   List.rev (walk March_fswalk.Fswalk.root [] dir)

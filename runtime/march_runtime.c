@@ -15417,8 +15417,28 @@ static void *spawn_err(const char *cmd, int err) {
     return mk_err_cstr(msg);
 }
 
+/* A finished child's exit code: its own, or 128 + n when signal n ended it, as
+   a shell reports it.  Every wait goes through this (the interpreter's
+   child_exit_code in lib/eval/eval_builtins.ml is the same). */
+static int64_t child_exit_code(int status) {
+    return WIFEXITED(status) ? WEXITSTATUS(status)
+         : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+}
+
+/* /dev/null for a child's stdin: close-on-exec and above stdio, as
+   spawn_child wants its descriptors.  -1 with errno set on failure. */
+static int spawn_open_null(void) {
+    int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int up = spawn_fd_above_stdio(fd);
+    if (up < 0) { int e = errno; close(fd); errno = e; }
+    return up;
+}
+
 /* process_spawn_sync(command, args) → Result(ProcessResult, String)
    ProcessResult = ProcessResult(Int, String, String) (exit_code, stdout, stderr)
+   The child's stdin is /dev/null, so it cannot take input meant for this
+   program (process_spawn_inherit is the one that shares it).
    Err when the pipes cannot be made or the command cannot be executed. */
 static void live_proc_reap_sweep(void);
 
@@ -15470,8 +15490,18 @@ void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
         spawn_argv_free(argv);
         return mk_err_cstr("pipe failed");
     }
+    int in_fd = spawn_open_null();
+    if (in_fd < 0) {
+        int e = errno;
+        close(stdout_pipe[0]); close(stdout_pipe[1]);
+        close(stderr_pipe[0]); close(stderr_pipe[1]);
+        void *err = spawn_err(argv[0], e);
+        spawn_argv_free(argv);
+        return err;
+    }
     pid_t pid = -1;
-    int rc = spawn_child(argv, -1, stdout_pipe[1], stderr_pipe[1], &pid);
+    int rc = spawn_child(argv, in_fd, stdout_pipe[1], stderr_pipe[1], &pid);
+    close(in_fd);
     close(stdout_pipe[1]); close(stderr_pipe[1]);
     if (rc != 0) {
         close(stdout_pipe[0]); close(stderr_pipe[0]);
@@ -15485,7 +15515,7 @@ void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
     close(stdout_pipe[0]); close(stderr_pipe[0]);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
-    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    int64_t exit_code = child_exit_code(status);
     /* Build ProcessResult(exit_code, stdout, stderr): tag=0, 3 fields */
     void *out_str = march_string_lit(out.buf ? out.buf : "", (int64_t)out.len);
     void *err_str = march_string_lit(err.buf ? err.buf : "", (int64_t)err.len);
@@ -15554,8 +15584,7 @@ void *march_process_spawn_inherit(void *cmd_obj, void *args_list) {
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
     inherit_sig_leave();
-    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
-                  : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+    int64_t exit_code = child_exit_code(status);
     void *pr = march_alloc(16 + 24);
     MARCH_FIELD(pr, 0) = exit_code;
     MARCH_FIELD(pr, 1) = (int64_t)march_string_lit("", 0);
@@ -15880,9 +15909,8 @@ void march_process_release_handle(int64_t handle) {
 
 /* process_wait_proc(lp) → Int.  Closes the streams (a stream a reader or
    writer is still inside is closed when it leaves) and releases the slot;
-   the handle is stale afterwards.  Returns the exit status (0..255), -1 for
-   a child that did not exit normally (killed by a signal), or
-   MARCH_PROCESS_NO_CHILD (-1000, outside both ranges) when waitpid fails:
+   the handle is stale afterwards.  Returns the exit code (child_exit_code), or
+   MARCH_PROCESS_NO_CHILD (-1000, never an exit code) when waitpid fails:
    the child was already reaped, by a wait_proc that raced this one.
    Process.wait_proc maps that to Err(Closed). */
 #define MARCH_PROCESS_NO_CHILD (-1000)
@@ -15894,7 +15922,7 @@ int64_t march_process_wait_proc(void *lp_obj) {
     pid_t r;
     do { r = waitpid((pid_t)pid, &status, 0); } while (r < 0 && errno == EINTR);
     if (r < 0) return MARCH_PROCESS_NO_CHILD;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return child_exit_code(status);
 }
 
 /* ── CSV builtins ───────────────────────────────────────────────────── */
@@ -17017,6 +17045,10 @@ void *march_value_to_string_mode(void *v, int repr) {
      * only once some compilation unit has registered its descriptor. */
     if (tag >= 0 && march_render_dyn_hook) {
         void *r = march_render_dyn_hook(v, repr);
+        if (r) return r;
+    }
+    if (tag == 0) {
+        void *r = march_record_to_string_erased(v);
         if (r) return r;
     }
     char buf[128];

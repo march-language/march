@@ -1,0 +1,59 @@
+-- A lambda that captures a heap value and ignores its heap parameter.  The
+-- parameter's release was put in front of the capture reads, and the pass that
+-- releases the captures with the environment no longer knew the body: each
+-- call left the captured list live (200 objects for 100 calls).
+-- specs/progress/2026-12-22-ignored-param-leaks-captures.md
+mod IgnoredParamReleasesCaptures do
+  needs IO.Console
+
+  type T1 = T1(String -> Int)
+  type T2 = T2(String -> String -> Int)
+
+  fn call1(t : T1, s : String) : Int do match t do T1(f) -> f(s) end end
+  fn call2(t : T2, a : String, b : String) : Int do match t do T2(f) -> f(a, b) end end
+
+  fn one(n : Int, acc : Int) : Int do
+    if n <= 0 do acc else
+      let xs = [int_to_string(n)]
+      one(n - 1, acc + call1(T1(fn _ -> List.length(xs)), int_to_string(n)))
+    end
+  end
+
+  -- Two captures; one parameter read, one not.
+  fn two(n : Int, acc : Int) : Int do
+    if n <= 0 do acc else
+      let xs = [int_to_string(n)]
+      let s = int_to_string(n) ++ "!"
+      let f = T2(fn (_, b) -> List.length(xs) + String.byte_size(s) + String.byte_size(b))
+      two(n - 1, acc + call2(f, int_to_string(n), "z"))
+    end
+  end
+
+  -- The same environment called twice: the first call must not free the captures.
+  fn twice(n : Int, acc : Int) : Int do
+    if n <= 0 do acc else
+      let xs = [int_to_string(n), "b"]
+      let f = fn _ -> List.length(xs)
+      twice(n - 1, acc + List.fold_left(["p" ++ int_to_string(n), "q" ++ int_to_string(n)], 0, fn (a, s) -> a + call1(T1(f), s)))
+    end
+  end
+
+  fn report(label : String, left : Int, r : Int) : () do
+    Authority.ignore(println(label ++ ": " ++ int_to_string(r) ++ ", left " ++ int_to_string(left)))
+  end
+
+  -- What one run of 100 calls leaves live, after a first run and a first print.
+  fn main() do
+    report("warm-up", 0, one(1, 0) + two(1, 0) + twice(1, 0))
+    let a = live_allocs()
+    let r1 = one(100, 0)
+    let b = live_allocs()
+    let r2 = two(100, 0)
+    let c = live_allocs()
+    let r3 = twice(100, 0)
+    let d = live_allocs()
+    report("one", b - a, r1)
+    report("two", c - b, r2)
+    report("twice", d - c, r3)
+  end
+end

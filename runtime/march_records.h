@@ -128,7 +128,7 @@ static void *rec_none_k(char kind) {
  * results are fresh +1.  Any heap value aliased into a result gets incrc'd.
  */
 
-typedef struct {
+typedef struct march_record_shape {
     int32_t   nfields;
     char    **names;      /* sorted ascending, NUL-terminated */
     int64_t  *name_lens;
@@ -327,6 +327,24 @@ void march_decrc_erased_local(void *p) {
 static int64_t rec_field_raw(void *rec, int32_t i) {
     return *(int64_t *)((char *)rec + 16 + (size_t)i * 8);
 }
+
+/* A record cell as march_ctor_desc.h reads one whose static type is unknown:
+ * [rec_view_shape] is its shape, or NULL for a cell that is no record.  An
+ * actor's struct carries a shape too (get_actor_field); its bookkeeping fields
+ * start with '$', which no March name does, and it is never a record: two
+ * actors with equal state are two actors. */
+static const march_record_shape *rec_view_shape(const void *cell) {
+    const march_hdr *h = (const march_hdr *)cell;
+    if (h->tag != 0 || h->pad <= 0) return NULL;
+    const march_record_shape *s = rec_shape_of((void *)(uintptr_t)cell);
+    if (!s) return NULL;
+    for (int32_t i = 0; i < s->nfields; i++)
+        if (s->names[i][0] == '$') return NULL;
+    return s;
+}
+static int32_t rec_view_nfields(const march_record_shape *s) { return s->nfields; }
+static const char *rec_view_name(const march_record_shape *s, int32_t i) { return s->names[i]; }
+static char rec_view_kind(const march_record_shape *s, int32_t i) { return s->kinds[i]; }
 
 static void rec_field_set(void *rec, int32_t i, int64_t bits) {
     *(int64_t *)((char *)rec + 16 + (size_t)i * 8) = bits;

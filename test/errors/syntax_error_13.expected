@@ -1,0 +1,9 @@
+exit: 1
+-- SYNTAX ------------------ errors/syntax_error_13.march
+
+`within` is a keyword, so it cannot be used as a function name. [syntax_error]
+
+2 |   pfn within(root, dir) do 1 end
+          ^^^^^^
+
+    Choose another name, such as `within_`.

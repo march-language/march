@@ -251,6 +251,18 @@ and dup_field_values (k_table : Kind.table) (e : Tir.expr) : Tir.expr =
   | Tir.ESeq (e1, e2) -> Tir.ESeq (e1, dup_field_values k_table e2)
   | _ -> e
 
+(** Whether [e] reads [$clo]: the right-hand side of a binding of an apply fn's
+    capture prefix (a [$clo.$fvN] read or the self-binding alias), with or
+    without the protective [inc_rc $clo] RC insertion puts in front of it. *)
+let rec is_clo_source (e : Tir.expr) : bool =
+  let clo = Tir_names.clo_param_name in
+  match e with
+  | Tir.EAtom (Tir.AVar src) -> String.equal src.Tir.v_name clo
+  | Tir.EField (Tir.AVar src, _) -> String.equal src.Tir.v_name clo
+  | Tir.ESeq ((Tir.EIncRC (Tir.AVar src) | Tir.EAtomicIncRC (Tir.AVar src)), inner)
+    when String.equal src.Tir.v_name clo -> is_clo_source inner
+  | _ -> false
+
 (** Emit the callee-side ownership drop of [$clo] for an apply function whose
     closure parameter is ALREADY owned per the borrow map.
 
@@ -332,14 +344,6 @@ let insert_apply_fn_clo_drop ~(repl : bool) (body : Tir.expr) : Tir.expr =
   let clo = Tir_names.clo_param_name in
   let clo_var =
     { Tir.v_name = clo; Tir.v_ty = Tir.TPtr Tir.TUnit; Tir.v_lin = Tir.Unr }
-  in
-  let rec is_clo_source (e : Tir.expr) : bool =
-    match e with
-    | Tir.EAtom (Tir.AVar src) -> String.equal src.Tir.v_name clo
-    | Tir.EField (Tir.AVar src, _) -> String.equal src.Tir.v_name clo
-    | Tir.ESeq ((Tir.EIncRC (Tir.AVar src) | Tir.EAtomicIncRC (Tir.AVar src)), inner)
-      when String.equal src.Tir.v_name clo -> is_clo_source inner
-    | _ -> false
   in
   (* A SELF-BINDING is a prefix let whose RHS resolves to plain [$clo] (via
      [is_clo_source]'s EAtom/ESeq-unwrap arms) rather than an [EField]
@@ -838,8 +842,13 @@ let insert_owned_aggregate_param_drops (env : env) (borrowed : StringSet.t)
     reference.  RC insertion releases a parameter at its last use, but a
     parameter with no use at all ([fn _ -> 0], [fn (acc, _) -> acc]) has no
     last use to hang the release on, so without this the reference leaked once
-    per call.  The drop goes at entry: nothing reads the value, and a drop in
-    front of the body leaves every tail call in tail position.
+    per call.  The drop goes near entry: nothing reads the value, and a drop
+    before the work leaves every tail call in tail position.  It goes AFTER the
+    capture prefix and its [dec_rc $clo], not in front of them:
+    [Drop.rewrite_apply_clo_drop] pairs the captures' releases with the
+    environment's only when the body starts with that prefix, so a drop in
+    front of it leaked every capture
+    (specs/progress/2026-12-22-ignored-param-leaks-captures.md).
 
     [$clo] (param 0) is excluded: its release is [insert_apply_fn_clo_drop]'s,
     and a capture-free native apply fn is called with an immortal static
@@ -850,14 +859,27 @@ let insert_dead_apply_param_drops (env : env) (borrowed : StringSet.t)
   else
     let user_params = match fn.Tir.fn_params with _ :: ps -> ps | [] -> [] in
     let free = Dce.free_vars body in
-    List.fold_left (fun acc p ->
-        if (needs_rc env p.Tir.v_ty || is_aggregate_ty env p.Tir.v_ty)
-           && not (StringSet.mem p.Tir.v_name borrowed)
-           && not (StringSet.mem p.Tir.v_name env.closure_fvs)
-           && not (StringSet.mem p.Tir.v_name free)
-        then Tir.ESeq (decrc_for env p (Tir.AVar p), acc)
-        else acc)
-      body user_params
+    let dead = List.filter (fun p ->
+        (needs_rc env p.Tir.v_ty || is_aggregate_ty env p.Tir.v_ty)
+        && not (StringSet.mem p.Tir.v_name borrowed)
+        && not (StringSet.mem p.Tir.v_name env.closure_fvs)
+        && not (StringSet.mem p.Tir.v_name free)) user_params in
+    let drops ps e =
+      List.fold_left (fun acc p -> Tir.ESeq (decrc_for env p (Tir.AVar p), acc)) e ps in
+    (* A parameter the prefix shadows must be dropped before the binding that
+       takes its name: past it, the name is the capture. *)
+    let rec at_prefix_end ps (e : Tir.expr) : Tir.expr =
+      match e with
+      | Tir.ELet (v, e1, rest) when is_clo_source e1 ->
+        let shadowed, ps =
+          List.partition (fun p -> String.equal p.Tir.v_name v.Tir.v_name) ps in
+        drops shadowed (Tir.ELet (v, e1, at_prefix_end ps rest))
+      | Tir.ESeq (Tir.EDecRC (Tir.AVar v) as d, rest)
+        when String.equal v.Tir.v_name Tir_names.clo_param_name ->
+        Tir.ESeq (d, drops ps rest)
+      | _ -> drops ps e
+    in
+    if dead = [] then body else at_prefix_end dead body
 
 (** [insert_rc ~module_env ~borrowed fn] runs Phase 2 (RC insertion) over one
     function.  [module_env] carries the module-scoped fields (borrow_map,

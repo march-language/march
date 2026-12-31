@@ -1380,6 +1380,8 @@ static void *wasm_generic_to_string(void *v, int repr) {
     if (tag == MARCH_ATOM_TAG) return march_atom_value_to_string(v);
     void *named = ctor_render_dyn(v, repr);
     if (named) return named;
+    named = march_record_to_string_erased(v);
+    if (named) return named;
     ctor_buf b = { NULL, 0, 0 };
     cb_putz(&b, "#<tag:");
     cb_put_i64(&b, tag);

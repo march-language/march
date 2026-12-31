@@ -155,14 +155,15 @@ mod ForgeBuildPaths do
       Nil -> acc
       Cons(name, rest) ->
         let path = join(d, name)
-        dirs_each(ancestors, (if is_dir(path) do dirs_walk(ancestors, acc, path) else acc end), d, rest)
+        dirs_each(ancestors, (if !String.starts_with(name, ".") && is_dir(path) do dirs_walk(ancestors, acc, path) else acc end), d, rest)
     end
   end
 
   doc """
   `dir` and every directory under it, each before what it holds.  The
   compiler looks in each directory on its library path but not below it, so
-  a library root goes on the path with all its subdirectories.
+  a library root goes on the path with all its subdirectories.  A directory
+  whose name starts with a dot is passed over, as the compiler does.
   """
   fn collect_lib_dirs(dir : String) : List(String) do
     List.reverse(dirs_walk(Nil, Nil, dir))

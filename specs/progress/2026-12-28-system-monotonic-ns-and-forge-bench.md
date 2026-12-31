@@ -40,7 +40,7 @@ What the test compares: `forge/march/README.md`, case 15.
 ## Filed
 
 - `specs/todos/2026-12-28-bench-json-mixed-with-program-output.md`
-- `specs/todos/2026-12-28-missing-record-field-not-named.md`
+- `specs/progress/2026-12-28-missing-record-field-not-named.md`
 
 ## Deliberate breaks
 

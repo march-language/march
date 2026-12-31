@@ -222,21 +222,35 @@ mod Msgpack do
     end
   end
 
-  pfn encode_vals(xs) do
+  pfn encode_vals(xs) do reverse_onto(vals_reversed(xs, Nil), Nil) end
+
+  pfn encode_pairs(kvs) do reverse_onto(pairs_reversed(kvs, Nil), Nil) end
+
+  -- The elements' bytes in reverse, in front of `acc`. An accumulator, so that a
+  -- large Array or Map does not use one stack frame per element.
+  pfn vals_reversed(xs, acc) do
     match xs do
-    Nil -> Nil
-    Cons(h, t) -> list_append(encode_val(h), encode_vals(t))
+    Nil -> acc
+    Cons(h, t) -> vals_reversed(t, reverse_onto(encode_val(h), acc))
     end
   end
 
-  pfn encode_pairs(kvs) do
+  pfn pairs_reversed(kvs, acc) do
     match kvs do
-    Nil -> Nil
+    Nil -> acc
     Cons(kv, rest) ->
       match kv do
       (k, v) ->
-        list_append(encode_val(k), list_append(encode_val(v), encode_pairs(rest)))
+        pairs_reversed(rest, reverse_onto(encode_val(v), reverse_onto(encode_val(k), acc)))
       end
+    end
+  end
+
+  -- `xs` in reverse, in front of `acc`.
+  pfn reverse_onto(xs, acc) do
+    match xs do
+    Nil -> acc
+    Cons(h, t) -> reverse_onto(t, Cons(h, acc))
     end
   end
 

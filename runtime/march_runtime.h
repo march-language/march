@@ -315,6 +315,10 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
 /* Structural equality of two Atom values (== on Atom, compiled);
  * march_ctor_desc.h, beside the renderer that reads the same descriptors. */
 int64_t march_atom_eq(void *a, void *b);
+/* == and to_string of a record whose static type is unknown, by the shape in
+ * its header; same file.  0 and NULL for a cell that carries none. */
+int64_t march_record_eq_erased(void *a, void *b);
+void   *march_record_to_string_erased(void *v);
 /* show/to_string of an Atom value: ":name" for a nullary atom, "name(p, ...)"
  * for a payload atom, as the interpreter prints them. */
 void   *march_atom_value_to_string(void *a);

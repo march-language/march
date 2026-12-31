@@ -36,3 +36,16 @@ diagnostic for a library file as for the entry file.
 The same happens for a function named with a keyword: `pfn within(root, dir)`
 stops at `within` with the bare "I got stuck here". Found porting
 `Cmd_build.within` (`forge/march/build_paths.march`, where it is `is_under`).
+
+## Fixed (2026-12-31)
+
+A keyword where a name is expected now gives "`strategy` is a keyword, so it cannot be used
+as a field name.", at the keyword, with the note "Choose another name, such as
+`strategy_`." (`keyword_as_name` in `lib/parser/parse.ml`, and its port in
+`selfhost/parse.march`). It covers field, function, variable and parameter names. After a
+comma the parser cannot tell which kind it is, and says "a name".
+
+A library file prints the same sentence on its `[lib] FILE:LINE: parse error:` line, now
+with the keyword's own line. It still prints one line and not a full diagnostic.
+
+Tests: `test/errors/syntax_error_12` to `syntax_error_15`.

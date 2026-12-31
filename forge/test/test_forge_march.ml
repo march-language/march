@@ -2653,6 +2653,7 @@ let check_trees =
     ("a library with no files", "p", all [ check_file "p/forge.toml" (lib "p"); "mkdir -p p/lib"; check_file "p/lib/notes.txt" "x" ]);
     ("test files only", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/test_p.march" (good "TestP") ]);
     ("run from a subdirectory", "p/lib/sub", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P"); check_file "p/lib/sub/q.march" (warns "Q") ]);
+    ("a dot directory under lib/", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P"); "mkdir -p p/lib/.march/cas/vc/8c p/lib/sub/.cache" ]);
     ( "a path dependency with an unknown key, used by the library", "p",
       all [ check_file "p/forge.toml" (lib "p" ^ "colour = 1\n[deps]\nd = { path = \"../d\" }\n");
             check_file "p/lib/p.march" "mod P do\n  fn two() : Int do D.one() + 1 end\nend\n";
@@ -2777,11 +2778,10 @@ let test_check_agrees () =
   if !passed < 8 then Alcotest.failf "only %d trees passed the check" !passed;
   if !failed < 6 then Alcotest.failf "only %d trees failed it" !failed;
   if !warned < 4 then Alcotest.failf "only %d trees had a warning" !warned;
-  (* The check run from inside lib/ uses the stand-in compiler.  With the
-     real one and z3 installed, the compiler leaves its proof cache in the
-     working directory, forge puts those directories on the library path, and
-     the second check misses
-     (specs/todos/2026-12-26-forge-check-from-lib-misses-its-cache.md). *)
+  (* The check run from inside lib/ uses the stand-in compiler.  The real one,
+     with z3 installed, leaves its proof cache in the working directory; the
+     tree "a dot directory under lib/" pins that forge passes over it
+     (specs/progress/2026-12-26-forge-check-from-lib-misses-its-cache.md). *)
   if !ran_once < 8 then Alcotest.failf "only %d trees ran the compiler once for two checks" !ran_once;
   if !replayed < 3 then
     Alcotest.failf "only %d trees printed a stored warning again:\n%s" !replayed (String.concat "\n" (List.rev !shown));

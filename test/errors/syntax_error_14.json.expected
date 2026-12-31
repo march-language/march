@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/syntax_error_14.march","start_line":3,"start_col":11,"end_line":3,"end_col":17,"message":"`within` is a keyword, so it cannot be used as a name.","code":"syntax_error","fix":null,"labels":[],"notes":["Choose another name, such as `within_`."],"category":"SYNTAX"}

@@ -334,22 +334,22 @@ let emit_int_cmp ~emit_atom ctx (f : Tir.var) (a : Tir.atom) (b : Tir.atom)
           | Some _ as t -> t
           | None -> atom_adt_ty b
         in
-        (match adt_ty_opt with
-         | Some adt_ty ->
-           (match ensure_adt_eq_fn ctx adt_ty with
-            | Some eq_fn ->
-              let r = fresh ctx "ar" in
-              let va_ptr = coerce ctx ty_a va "ptr" in
-              let vb_ptr = coerce ctx ty_b vb "ptr" in
-              emit ctx (Printf.sprintf "%s = call i64 @%s(ptr %s, ptr %s)" r eq_fn va_ptr vb_ptr);
-              if f.Tir.v_name = "!=" then begin
-                let nr = fresh ctx "nr" in
-                emit ctx (Printf.sprintf "%s = xor i64 %s, 1" nr r);
-                ("i64", nr)
-              end else
-                ("i64", r)
-            | None -> fallback_cmp ())
+        (match Option.bind adt_ty_opt (ensure_adt_eq_fn ctx) with
+         | Some eq_fn ->
+           let r = fresh ctx "ar" in
+           let va_ptr = coerce ctx ty_a va "ptr" in
+           let vb_ptr = coerce ctx ty_b vb "ptr" in
+           emit ctx (Printf.sprintf "%s = call i64 @%s(ptr %s, ptr %s)" r eq_fn va_ptr vb_ptr);
+           if f.Tir.v_name = "!=" then begin
+             let nr = fresh ctx "nr" in
+             emit ctx (Printf.sprintf "%s = xor i64 %s, 1" nr r);
+             ("i64", nr)
+           end else
+             ("i64", r)
          | None ->
+           (* Also a type constructor with no declaration to walk (Pid, Task):
+              fallback_cmp's march_poly_compare answers 0, "equal", for any two
+              values it cannot order, so two different actors were equal. *)
            (* Polymorphic ptr comparison: the TIR type is TVar (e.g. the result
               of a polymorphic function like root_hash).  Pointer identity
               (fallback_cmp) compares addresses, not content — always false for

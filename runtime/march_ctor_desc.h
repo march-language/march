@@ -394,6 +394,15 @@ static void cb_put_escaped(ctor_buf *b, const char *d, int64_t n) {
  * overflow. */
 #define CTOR_MAX_DEPTH 24
 
+/* A record whose static type is unknown (record_from_list, record_put) is
+ * described by the shape in its header (march_records.h, which defines these;
+ * the browser runtime includes it after this file). */
+typedef struct march_record_shape march_record_shape;
+static const march_record_shape *rec_view_shape(const void *cell);
+static int32_t rec_view_nfields(const march_record_shape *s);
+static const char *rec_view_name(const march_record_shape *s, int32_t i);
+static char rec_view_kind(const march_record_shape *s, int32_t i);
+
 static void ctor_render(ctor_buf *b, void *v, int32_t type_id, int depth, int repr);
 static void atom_render(ctor_buf *b, int64_t a, int depth);
 
@@ -764,6 +773,8 @@ typedef struct {
     char kind;                   /* EV_NODE: the type's descriptor kind */
     const march_ctor_row *rows;  /* EV_NODE: the constructor's row; for a
                                     record, its first field's row */
+    const march_record_shape *shape; /* EV_NODE of kind 'S': a record known
+                                    only by its shape; [rows] is NULL */
     int32_t nfields;             /* EV_NODE */
 } eq_view;
 
@@ -773,7 +784,7 @@ int64_t march_atom_eq(void *ap, void *bp);
 /* A slot whose static type is unknown: classify by the word and its header,
  * as ctor_render_field's default arm does. */
 static eq_view eq_view_erased(int64_t raw) {
-    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, 0 };
+    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, NULL, 0 };
     void *v = (void *)(uintptr_t)raw;
     if (raw & 1) { r.cls = EV_IMM; return r; }
     if (v && CD_IS_STRING(v)) { r.cls = EV_STR; return r; }
@@ -787,6 +798,11 @@ static eq_view eq_view_erased(int64_t raw) {
     else if (tag >= 0) {
         int32_t dyn = ctor_type_index_for_hdr(v);
         if (dyn > 0) return eq_view_typed(raw, dyn);
+        const march_record_shape *shape = rec_view_shape(v);
+        if (shape) {
+            r.cls = EV_NODE; r.kind = 'S'; r.shape = shape;
+            r.nfields = rec_view_nfields(shape);
+        }
     }
     return r;
 }
@@ -794,7 +810,7 @@ static eq_view eq_view_erased(int64_t raw) {
 /* A slot the descriptor says holds a value of type [type_id]: the same
  * decisions, in the same order, as ctor_render. */
 static eq_view eq_view_typed(int64_t raw, int32_t type_id) {
-    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, 0 };
+    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, NULL, 0 };
     void *v = (void *)(uintptr_t)raw;
     if (type_id <= 0 || type_id > ctor_type_count) return eq_view_erased(raw);
     const march_ctor_type *t = &ctor_types[type_id - 1];
@@ -836,7 +852,7 @@ static eq_view eq_view_typed(int64_t raw, int32_t type_id) {
 
 /* A slot read by its field token (the alphabet of ctor_render_field). */
 static eq_view eq_view_field(int64_t raw, march_ctor_field f) {
-    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, 0 };
+    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, NULL, 0 };
     switch (f.kind) {
         case 'i': r.cls = EV_INT;  r.n = raw; return r;
         case 'I': r.cls = EV_INT;  r.n = CD_SLOT_INT(raw); return r;
@@ -857,22 +873,38 @@ static eq_view eq_view_child(const eq_view *v, int32_t i) {
     if (v->kind == 'N' || v->kind == 'X') return eq_view_field(v->raw, v->rows->fields[0]);
     const void *cell = (const void *)(uintptr_t)v->raw;
     march_ctor_field f = { 'p', 0 };
+    if (v->kind == 'S') {
+        char k = rec_view_kind(v->shape, i);
+        if (k == 'i') {
+            /* An Int, Bool, Unit or Atom, the shape does not say which: an
+             * immediate that takes the other side's reading. */
+            eq_view r = { EV_IMM, ctor_slot(cell, i, 'i') * 2 + 1, 0, 0.0, 0, NULL, NULL, 0 };
+            return r;
+        }
+        if (k == 'f') f.kind = 'f';
+        return eq_view_field(ctor_slot(cell, i, f.kind), f);
+    }
     if (v->kind != 'R') f = v->rows->fields[i];
     else if (v->rows[i].nfields > 0) f = v->rows[i].fields[0];
     return eq_view_field(ctor_slot(cell, i, f.kind), f);
+}
+
+static const char *eq_view_field_name(const eq_view *v, int32_t i) {
+    return v->kind == 'S' ? rec_view_name(v->shape, i) : v->rows[i].name;
 }
 
 /* Do two nodes have the same constructor (or both be tuples, or records with
  * the same field names), with the same number of fields? */
 static int eq_same_node(const eq_view *a, const eq_view *b) {
     if (a->nfields != b->nfields) return 0;
-    int a_ctor = a->kind != 'R' && a->kind != 'U';
-    int b_ctor = b->kind != 'R' && b->kind != 'U';
-    if (a_ctor != b_ctor || (!a_ctor && a->kind != b->kind)) return 0;
-    if (a->rows == b->rows || a->kind == 'U') return 1;
+    int a_rec = a->kind == 'R' || a->kind == 'S', b_rec = b->kind == 'R' || b->kind == 'S';
+    int a_ctor = !a_rec && a->kind != 'U';
+    int b_ctor = !b_rec && b->kind != 'U';
+    if (a_ctor != b_ctor || a_rec != b_rec) return 0;
+    if ((a->rows == b->rows && a->shape == b->shape) || a->kind == 'U') return 1;
     if (a_ctor) return cd_streq(a->rows->name, b->rows->name);
     for (int32_t i = 0; i < a->nfields; i++)
-        if (!cd_streq(a->rows[i].name, b->rows[i].name)) return 0;
+        if (!cd_streq(eq_view_field_name(a, i), eq_view_field_name(b, i))) return 0;
     return 1;
 }
 
@@ -951,6 +983,36 @@ int64_t march_atom_eq(void *ap, void *bp) {
         if (!eq_views(eq_view_atom_field(fa, i, da), eq_view_atom_field(fb, i, db)))
             return 0;
     return 1;
+}
+
+/* `==` on two erased cells that are both records known by their shape
+ * (march_poly_eq's last question); 0 for any others, which it cannot read. */
+int64_t march_record_eq_erased(void *a, void *b) {
+    if (!rec_view_shape(a) || !rec_view_shape(b)) return 0;
+    return eq_views(eq_view_erased((int64_t)(uintptr_t)a), eq_view_erased((int64_t)(uintptr_t)b));
+}
+
+/* to_string of a record known only by its shape, as the interpreter prints a
+ * record; NULL for any other cell.  A field the shape calls an immediate is
+ * printed as an Int: nothing records that it was a Bool. */
+void *march_record_to_string_erased(void *v) {
+    const march_record_shape *s = rec_view_shape(v);
+    if (!s) return NULL;
+    ctor_buf b = { NULL, 0, 0 };
+    cb_putz(&b, "{ ");
+    int32_t n = rec_view_nfields(s);
+    for (int32_t i = 0; i < n; i++) {
+        if (i) cb_putz(&b, ", ");
+        cb_putz(&b, rec_view_name(s, i));
+        cb_putz(&b, ": ");
+        char k = rec_view_kind(s, i);
+        march_ctor_field f = { k == 'i' || k == 'f' ? k : 'p', 0 };
+        ctor_render_field(&b, ctor_slot(v, i, f.kind), f, 1, 1);
+    }
+    cb_putz(&b, " }");
+    void *r = march_string_lit(b.p, (int64_t)b.len);
+    CD_FREE(b.p);
+    return r;
 }
 
 /* to_string / a `~H` hole on a value whose STATIC type named a registered

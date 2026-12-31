@@ -1,0 +1,6 @@
+mod Kw do
+  fn total(price : Int,
+           within : Int) : Int do
+    price + within
+  end
+end

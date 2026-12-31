@@ -4790,11 +4790,7 @@ let base_env : env =
              in
              read_both [ (Unix.descr_of_in_channel ic, out); (Unix.descr_of_in_channel ec, err) ];
              let status = Unix.close_process_full (ic, oc, ec) in
-             let code = match status with
-               | Unix.WEXITED n  -> n
-               | Unix.WSIGNALED n -> -n
-               | Unix.WSTOPPED  n -> -n
-             in
+             let code = child_exit_code status in
              VCon ("Ok", [VCon ("ProcessResult",
                [VInt code; VString (Buffer.contents out); VString (Buffer.contents err)])])
            with Unix.Unix_error (err, fn, _) ->
@@ -4831,23 +4827,7 @@ let base_env : env =
                try snd (Unix.waitpid [] pid)
                with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
              in
-             (* OCaml names the signals it knows with negative numbers of
-                its own.  These have one number on Linux and on macOS; any
-                other signal OCaml knows is reported as 128. *)
-             let posix_signal n =
-               if n > 0 then n
-               else if n = Sys.sighup then 1 else if n = Sys.sigint then 2
-               else if n = Sys.sigquit then 3 else if n = Sys.sigill then 4
-               else if n = Sys.sigtrap then 5 else if n = Sys.sigabrt then 6
-               else if n = Sys.sigfpe then 8 else if n = Sys.sigkill then 9
-               else if n = Sys.sigsegv then 11 else if n = Sys.sigpipe then 13
-               else if n = Sys.sigalrm then 14 else if n = Sys.sigterm then 15
-               else 0
-             in
-             let code = match wait () with
-               | Unix.WEXITED n -> n
-               | Unix.WSIGNALED n | Unix.WSTOPPED n -> 128 + posix_signal n
-             in
+             let code = child_exit_code (wait ()) in
              VCon ("Ok", [VCon ("ProcessResult", [VInt code; VString ""; VString ""])])
            with Unix.Unix_error (err, fn, _) ->
              VCon ("Err", [VString (process_spawn_error cmd fn err)]))
@@ -4950,9 +4930,7 @@ let base_env : env =
           ignore (live_proc_close id);
           let rec wait () =
             match Unix.waitpid [] pid with
-            | (_, Unix.WEXITED n) -> VInt n
-            | (_, Unix.WSIGNALED n) -> VInt (- n)
-            | (_, Unix.WSTOPPED n) -> VInt (- n)
+            | (_, status) -> VInt (child_exit_code status)
             | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
             (* Already reaped (a racing wait_proc): march_process_wait_proc's
                MARCH_PROCESS_NO_CHILD. *)

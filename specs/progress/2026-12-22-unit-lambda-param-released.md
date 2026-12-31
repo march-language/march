@@ -57,7 +57,7 @@ of reading garbage, as before. Read from the emitted IR; no WASM program was run
   compiled. That is `specs/todos/2026-10-12-function-arity-not-in-types.md` (arity is not in the
   type), and unit cannot stand in for the argument.
 - A capturing lambda that ignores a heap or erased parameter leaks its captures on every call:
-  `specs/todos/2026-12-22-ignored-param-leaks-captures.md`. Older than this fix.
+  `specs/progress/2026-12-22-ignored-param-leaks-captures.md`. Older than this fix.
 - `f(())` on a `fn -> e` value runs compiled and is an arity error interpreted.
 
 ## Tests

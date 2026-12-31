@@ -837,6 +837,9 @@ let test_walks_stop_at_symlink_cycles () =
   write (Filename.concat dir "foo.march");
   write (Filename.concat dir "test_foo.march");
   Unix.mkdir (Filename.concat dir "sub_dir") 0o755;
+  (* A dot directory is no part of the library path (`.march/`, a cache). *)
+  Unix.mkdir (Filename.concat dir ".march") 0o755;
+  Unix.mkdir (Filename.concat dir ".march/cas") 0o755;
   Unix.symlink "." (Filename.concat dir "sub");
   Unix.symlink "." (Filename.concat dir "again");
   Unix.symlink ".." (Filename.concat dir "sub_dir/up");

@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/syntax_error_12.march","start_line":2,"start_col":17,"end_line":2,"end_col":25,"message":"`strategy` is a keyword, so it cannot be used as a field name.","code":"syntax_error","fix":null,"labels":[],"notes":["Choose another name, such as `strategy_`."],"category":"SYNTAX"}

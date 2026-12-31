@@ -1,0 +1,9 @@
+exit: 1
+-- SYNTAX ------------------ errors/syntax_error_15.march
+
+`strategy` is a keyword, so it cannot be used as a variable name. [syntax_error]
+
+3 |     let strategy = 1
+            ^^^^^^^^
+
+    Choose another name, such as `strategy_`.

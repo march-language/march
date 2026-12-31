@@ -19,7 +19,7 @@ key.
   interpreted start.
 - **It is opt-in.** A program can behave differently compiled: a child of `Process.run`
   shares its stdin there, and gets a closed one in the interpreter (see
-  `specs/todos/2026-12-29-process-run-differs-between-interpreter-and-compiled.md`).
+  `specs/progress/2026-12-29-process-run-differs-between-interpreter-and-compiled.md`).
   The author of a task has to test it compiled first.
 - **It is OCaml** because `run_task` still is; it can move with it.
 

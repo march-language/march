@@ -285,7 +285,8 @@ int64_t march_string_eq(void *a, void *b) {
  *   - any tagged immediate (low bit set) or non-heap value -> compare by value
  *     (handled by the identity check above; differing immediates are not equal);
  *   - two heap strings (MARCH_STRING_TAG) -> compare by content;
- *   - other heap values (nested ADTs/records reached through an erased slot) ->
+ *   - two records that carry a shape (march_records.h) -> field by field;
+ *   - other heap values (nested ADTs reached through an erased slot) ->
  *     fall back to identity, since a full structural compare needs static type
  *     info unavailable here.  This is no worse than the previous pointer compare
  *     and fixes the common case of generic containers of strings. */
@@ -314,6 +315,8 @@ int64_t march_poly_eq(void *a, void *b) {
     /* Two payload atoms (`:ok(7)`) reached through an erased slot. */
     if (ta == MARCH_ATOM_TAG && tb == MARCH_ATOM_TAG)
         return march_atom_eq(a, b);
+    /* Two records of unknown static type: by their shapes, field by field. */
+    if (ta == 0 && tb == 0) return march_record_eq_erased(a, b);
     return 0;
 }
 

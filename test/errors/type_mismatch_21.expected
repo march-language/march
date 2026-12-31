@@ -10,6 +10,7 @@ expected `Pid({ x : Int })` but got `Pid({ s : String })`. [type_mismatch]
     The types differ here:
         Pid({ s : String })
             ^^^^^^^^^^^^^^ expected `{ x : Int }`
+    Field `x : Int` is missing from the value provided.
     Field `s` is present in the value provided, but the expected type has no such field.
     run `march --explain type_mismatch`
 

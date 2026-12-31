@@ -1,0 +1,6 @@
+[147, 1, 162, 97, 98, 146, 205, 1, 44, 2]
+[130, 161, 107, 1, 161, 108, 144]
+array: 196226 bytes, decoded and encoded again: same
+map: 261761 bytes, decoded and encoded again: same
+array of a million: 4868553
+map of a million: 5868553

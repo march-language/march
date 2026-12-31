@@ -53,6 +53,6 @@ conflict is found from the other); written both ways, it fails.
 
 ## Filed
 
-`specs/todos/2026-12-25-keyword-as-record-field-bare-parse-error.md`:
+`specs/progress/2026-12-25-keyword-as-record-field-bare-parse-error.md`:
 `strategy` is a keyword, and a record field of that name gives a parse error
 that does not say so. The hot-reload fields are named `hr_...`.

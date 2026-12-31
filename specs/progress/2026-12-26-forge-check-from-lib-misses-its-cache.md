@@ -37,3 +37,12 @@ machine without z3 ran it once.
 Ways to fix it: pass over dot directories in `collect_lib_dirs` (the
 compiler's own walk of a library directory already skips dot entries), in
 both implementations; or run the compiler from the project root.
+
+## Fixed (2026-12-31)
+
+`Cmd_build.collect_lib_dirs` and its port in `forge/march/build_paths.march` skip
+directories whose name starts with a dot, as the compiler's own walk does.
+
+Tests: a `.march/cas` directory in the symlink-cycle test of
+`forge/test/test_build_check.ml`, and the tree "a dot directory under lib/" in
+`forge/test/test_forge_march.ml`.

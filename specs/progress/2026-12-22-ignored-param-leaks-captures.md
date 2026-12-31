@@ -20,3 +20,12 @@ puts `dec_rc _` in front of the body, so the body no longer starts with
 leaves the environment's release a plain `dec_rc $clo`, which frees the cell and not its
 captures. A handler killed while parked in such a lambda leaks them too. Putting the parameter
 drop after the closure prefix would keep the shape.
+
+## Fixed (2026-12-31)
+
+The cause was the suspected one. `Perceus.insert_dead_apply_param_drops` now puts the
+drop of a dead parameter after the capture prefix and its `dec_rc $clo`, so
+`Drop.rewrite_apply_clo_drop` still finds the shape it looks for. A dead parameter that
+a capture shadows is dropped just before the binding that shadows it.
+
+Test: `test/native/ignored_param_releases_captures.march`, compiled and interpreted.

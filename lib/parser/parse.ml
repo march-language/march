@@ -288,6 +288,32 @@ let scan_open ~src ~stop_ln ~stop_c =
 let binary_operators =
   [ "++"; "+"; "-"; "*"; "/"; "%"; "&&"; "||"; "=="; "!="; "<="; ">="; "<"; ">"; "|>" ]
 
+(* A keyword where a name belongs: the message, when the word [w] at column [c]
+   of [text] is one and what stands around it says a name was meant.  [prev] is
+   the character before it (an earlier line's when it starts its own). *)
+let keyword_as_name ~text ~c ~w ~prev =
+  if not (Hashtbl.mem Lexer.keyword_table w) then None
+  else
+    let n = String.length text in
+    let rec skip i = if i < n && (text.[i] = ' ' || text.[i] = '\t') then skip (i + 1) else i in
+    let j = skip (c + String.length w) in
+    let next = if j < n then text.[j] else '\000' in
+    let next2 = if j + 1 < n then text.[j + 1] else '\000' in
+    (* The word just before it on the same line. *)
+    let before =
+      let t = String.trim (String.sub text 0 c) in
+      match List.rev (String.split_on_char ' ' t) with b :: _ -> b | [] -> "" in
+    let typed = next = ':' && next2 <> ':' in
+    let what =
+      if (before = "fn" || before = "pfn") && next = '(' then Some "a function name"
+      else if before = "let" && ((next = '=' && next2 <> '=') || typed) then Some "a variable name"
+      else if typed && prev = '{' then Some "a field name"
+      else if typed && prev = '(' then Some "a parameter name"
+      (* A field or a parameter: the line does not say which. *)
+      else if typed && prev = ',' then Some "a name"
+      else None in
+    Option.map (Printf.sprintf "`%s` is a keyword, so it cannot be used as %s." w) what
+
 let syntax_patterns ~filename ~src ~generic (d : Errors.diagnostic) =
   let lines = src_lines src in
   let sp = d.Errors.span in
@@ -324,8 +350,14 @@ let syntax_patterns ~filename ~src ~generic (d : Errors.diagnostic) =
       ~notes:[ "fn name(x : Int) : Int do\n    ...\nend" ]
       "A function's return type comes after a colon, `: Int`, not an arrow `-> Int`:"
   else if not generic then None
+  else match keyword_as_name ~text ~c ~w:(word_at c)
+               ~prev:(match prev_char ln (c - 1) with
+                   | Some (l, j) -> (line_text lines l).[j] | None -> '\000') with
+  | Some msg ->
+    mk ~notes:[ Printf.sprintf "Choose another name, such as `%s_`." (word_at c) ] msg
+  | None ->
   (* Braces for a block: `fn f() {` / `if x > 0 {`. *)
-  else if at c = '{' && String.trim (String.sub text (c + 1) (n - c - 1)) = "" then begin
+  if at c = '{' && String.trim (String.sub text (c + 1) (n - c - 1)) = "" then begin
     let ind = indent_of text in
     let close =
       let rec find k =

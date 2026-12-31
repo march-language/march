@@ -1,0 +1,9 @@
+exit: 1
+-- SYNTAX ------------------ errors/syntax_error_14.march
+
+`within` is a keyword, so it cannot be used as a name. [syntax_error]
+
+3 |            within : Int) : Int do
+               ^^^^^^
+
+    Choose another name, such as `within_`.

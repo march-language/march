@@ -65,34 +65,56 @@ let format_ty_for_error t =
     "\n    " ^ String.concat "\n    " (String.split_on_char '\n' (pp_ty_pretty ~indent:4 ~width:60 t))
   else "`" ^ flat ^ "`"
 
-(** The first field that differs between a provided and a required record. *)
+(** What differs between the fields of a provided and a required record.  The
+    two sets of names come first: a field that is missing, or that the type does
+    not have, is the mistake whatever the shared fields' types look like, and a
+    shared field can print differently and still fit ([Option(a)] with [a]
+    unsolved where [Option(String)] is wanted).  A shared field is blamed only
+    when the names agree, and one that cannot fit before one that might. *)
 let record_fields_note provided_flds required_flds =
   (* [report_type_mismatch]'s [expected] holds what was PROVIDED and its
-     [found] what was REQUIRED — hence these names.  Getting this backwards is why an extra field used to be reported as a
-     missing one ("present in the expected type but missing in the found
-     type" for a field that was in the provided value and absent from the
-     required type).  Report both directions, surplus first, and name the
-     two sides in words rather than reusing the overloaded
-     "expected"/"found" pair. *)
-  let surplus = List.filter_map (fun (name, t1) ->
-    match List.assoc_opt name required_flds with
-    | Some t2 when pp_ty t1 <> pp_ty t2 ->
-      Some (Printf.sprintf "Field `%s` mismatches: expected `%s` but got `%s`."
-        name (pp_ty t2) (pp_ty t1))
-    | None ->
-      Some (Printf.sprintf
-              "Field `%s` is present in the value provided, but the \
-               expected type has no such field." name)
-    | _ -> None) provided_flds
+     [found] what was REQUIRED, hence these names. *)
+  let not_in others = List.filter (fun (name, _) -> not (List.mem_assoc name others)) in
+  let names ~typed flds =
+    String.concat ", " (List.map (fun (name, t) ->
+        if typed then Printf.sprintf "`%s : %s`" name (pp_ty t)
+        else Printf.sprintf "`%s`" name) flds) in
+  let missing = match not_in provided_flds required_flds with
+    | [] -> []
+    | [f] -> [ Printf.sprintf "Field %s is missing from the value provided." (names ~typed:true [f]) ]
+    | fs -> [ Printf.sprintf "Fields %s are missing from the value provided." (names ~typed:true fs) ]
   in
-  let absent = List.filter_map (fun (name, _) ->
-    if List.mem_assoc name provided_flds then None
-    else
-      Some (Printf.sprintf
-              "Field `%s` is required by the expected type, but the value \
-               provided has no such field." name)) required_flds
+  let surplus = match not_in required_flds provided_flds with
+    | [] -> []
+    | [f] ->
+      [ Printf.sprintf "Field %s is present in the value provided, but the \
+                        expected type has no such field." (names ~typed:false [f]) ]
+    | fs ->
+      [ Printf.sprintf "Fields %s are present in the value provided, but the \
+                        expected type has no such fields." (names ~typed:false fs) ]
   in
-  match surplus @ absent with n :: _ -> [n] | [] -> []
+  match missing @ surplus with
+  | _ :: _ as notes -> notes
+  | [] ->
+    let rec fits t1 t2 =
+      match repr t1, repr t2 with
+      | TVar _, _ | _, TVar _ -> true
+      | TCon (n1, a1), TCon (n2, a2) ->
+        n1 = n2 && List.length a1 = List.length a2 && List.for_all2 fits a1 a2
+      | t1, t2 -> pp_ty t1 = pp_ty t2
+    in
+    let differs ok (name, t1) =
+      match List.assoc_opt name required_flds with
+      | Some t2 when ok t1 t2 ->
+        Some (Printf.sprintf "Field `%s` mismatches: expected `%s` but got `%s`."
+                name (pp_ty t2) (pp_ty t1))
+      | _ -> None
+    in
+    let first ok = List.find_map (differs ok) provided_flds in
+    Option.to_list
+      (match first (fun t1 t2 -> not (fits t1 t2)) with
+       | Some _ as n -> n
+       | None -> first (fun t1 t2 -> pp_ty t1 <> pp_ty t2))
 
 (** A hint for a frequently confused pair, [provided] where [required] was needed. *)
 let common_mismatch_hint provided required =
