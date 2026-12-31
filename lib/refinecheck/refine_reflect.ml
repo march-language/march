@@ -170,7 +170,7 @@ let float_builtins = [ "float_abs", Reflect_state.float_sym "fabs"; "math_sqrt",
 
 let table_ops =
   [ "+"; "-"; "*"; "negate"; "not"; "&&"; "||"; "+."; "-."; "*."; "/."; "<."; "<=."; ">."; ">=.";
-    "string_byte_length"; "string_is_empty"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
+    "string_byte_length"; "string_is_empty"; "string_starts_with"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
     "float_is_nan"; "float_is_infinite"; Fn_value.apply_name ] @ List.map fst float_builtins @ bit_ops
 
 let comparison_ops = [ "<"; "<="; ">"; ">=" ]
@@ -2036,6 +2036,10 @@ let decided_arm (st : facts) (cases : (Smt.term list * Smt.term) list) : (Smt.te
    asserted behind one assumption literal, which names the function in the
    unsat core (the [uses:] note).  At most [budget] unfoldings per query
    (§3.9). *)
+(* How many `string_starts_with` applications a query may hold and still get
+   a transitivity step for every two of them ([unfold]). *)
+let prefix_pair_cap = 24
+
 let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : Smt.term list) =
   let seen = ref [] in
   let frontier =
@@ -2182,6 +2186,7 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
   (* Instantiate byte length and empty identities only for concatenations
      in this query. Never lift an application out of its quantifier. *)
   let cats = ref [] in
+  let pres = ref [] in
   let keyed = ref [] in
   let bits = ref [] in
   let strs =
@@ -2189,6 +2194,7 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
     let rec walk ground (t : Smt.term) =
       (match t with
        | Smt.App (f, [ a; b ]) when ground && f = RS.concat_sym -> cats := (t, a, b) :: !cats
+       | Smt.App (f, [ a; b ]) when ground && f = RS.prefix_sym -> if not (List.mem (a, b) !pres) then pres := (a, b) :: !pres
        | Smt.App (f, [ a ]) when ground && f = RS.key_sym -> if not (List.mem a !keyed) then keyed := a :: !keyed
        | Smt.App (f, _) when ground && List.mem_assoc f RS.bit_syms -> if not (List.mem t !bits) then bits := t :: !bits
        | Smt.App (f, []) when Hashtbl.mem RS.str_lits f && not (List.mem f !acc) -> acc := f :: !acc
@@ -2214,6 +2220,42 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
         Implies (Eq (len a, IntLit 0), Eq (t, b));
         Implies (Eq (len b, IntLit 0), Eq (t, a)) ])
       (List.sort_uniq compare !cats)
+  in
+  (* `string_starts_with` ([RS.prefix_sym]; why each fact is true of every
+     runtime is said there).  Ground instances, as above.  For each
+     application `starts(a, b)` in the query: it gives `len(b) <= len(a)`,
+     and it holds when `a` and `b` are one string or `b` is empty.  For each
+     two applications `starts(a, b)` and `starts(c, d)` with `b` and `c` one
+     string: both give `starts(a, d)`.  The applications a transitivity
+     step names are new terms: they get the first three facts and no
+     further step.  Past [prefix_pair_cap] applications a step is stated
+     only where the middle strings are the same term, so a query grows by
+     at most the square of the cap. *)
+  let prefix_facts =
+    let open Smt in
+    let len x = App (RE.strlen_fn, [ x ]) in
+    let pre a b = App (RS.prefix_sym, [ a; b ]) in
+    let apps = List.sort_uniq compare !pres in
+    let wide = List.length apps <= prefix_pair_cap in
+    let steps =
+      List.concat_map
+        (fun (a, b) ->
+          List.filter_map
+            (fun (c, d) ->
+              if b = c then Some ((a, d), Implies (And (pre a b, pre c d), pre a d))
+              else if wide then Some ((a, d), Implies (And (And (pre a b, pre c d), Eq (b, c)), pre a d))
+              else None)
+            apps)
+        apps
+    in
+    let fresh = List.filter (fun p -> not (List.mem p apps)) (List.sort_uniq compare (List.map fst steps)) in
+    List.concat_map
+      (fun (a, b) ->
+        [ Implies (pre a b, Le (len b, len a));
+          Implies (Eq (len b, IntLit 0), pre a b) ]
+        @ (if a = b then [ pre a b ] else [ Implies (Eq (a, b), pre a b) ]))
+      (apps @ fresh)
+    @ List.map snd steps
   in
   (* String order, only when the query compares strings.  Ground instances,
      as above: two compared strings with one key are one string (so the
@@ -2304,7 +2346,7 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
     let halved = List.filter (fun h -> not (List.mem h terms)) (List.sort_uniq compare (List.map fst steps)) in
     List.concat_map bounds (terms @ halved) @ List.map snd steps
   in
-  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ key_facts @ bit_facts)
+  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ prefix_facts @ key_facts @ bit_facts)
 
 (* ── Sorts of a signature (§3.2, §3.3) ──────────────────────────────────── *)
 
@@ -2786,6 +2828,8 @@ and builtin c env nm args =
     List.fold_left (fun acc x -> Smt.App (RS.concat_sym, [ acc; v x ])) (v a) rest
   | "string_is_empty", [ a ] -> Smt.Eq (Smt.App (RE.strlen_fn, [ v a ]), Smt.IntLit 0)
   | "string_byte_length", [ a ] -> Smt.App (RE.strlen_fn, [ v a ])
+  (* An uninterpreted relation; [unfold] states what holds of it. *)
+  | "string_starts_with", [ a; b ] -> Smt.App (RS.prefix_sym, [ v a; v b ])
   (* IEEE class tests: `fp.isNaN` / `fp.isInfinite` of the operand. *)
   | "float_is_nan", [ a ] -> Smt.FpNaN (v a)
   | "float_is_infinite", [ a ] -> Smt.FpInf (v a)
@@ -2974,6 +3018,10 @@ and pat ?(adt : string option) (p : A.pattern) (s : Smt.term) : Smt.term list * 
     (cs, (x.A.txt, s) :: bs)
   | A.PatLit (A.LitInt n, _) -> ([ Smt.Eq (s, Smt.IntLit n) ], [])
   | A.PatLit (A.LitBool b, _) -> ([ (if b then s else Smt.Not s) ], [])
+  (* A string literal matches the strings equal to it: the test `s == "lit"`
+     of an `if` chain, which every backend runs for this pattern.  The
+     literal is the constant a body's literal is ([RS.str_lit_sym]). *)
+  | A.PatLit (A.LitString lit, _) -> ([ Smt.Eq (s, Smt.App (RS.str_lit_sym lit, [])) ], [])
   | A.PatCon (ctor, ps) when RE.is_source_ctor ctor.A.txt ->
     let _, k = resolve_ctor ?adt ctor.A.txt in
     let n = List.length (try Hashtbl.find RE.ctor_field_sorts k with Not_found -> raise Decline) in

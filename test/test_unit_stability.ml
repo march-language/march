@@ -308,8 +308,13 @@ let check_pins ?(units = "module") ~label ~flags pins () =
 
    Lowered the same day, when `Map`, `Set` and `HashMap` began to call
    `Hamt`'s bitmap and list helpers instead of private copies: fewer
-   functions in the program's unit. *)
-let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
+   functions in the program's unit.
+
+   Lowered by one on 2026-12-31 (89 to 88, 84 to 83) when `Authority`'s
+   layer and entry walks and its two lattice walks were rewritten
+   (specs/progress/2026-12-31-authority-grant-laws.md): one function fewer
+   changes in the program's unit.  Which one was not traced. *)
+let provenance_dev_pins = [ "body", 1, 88; "string", 1, 83; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 26; "string", 1, 63; "fn", 1, 65 ]
 
 let tests =
