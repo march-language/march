@@ -142,7 +142,9 @@ mod ForgeCmdNotebook do
   pfn open_input(cwd : String, input : Option(String)) : Result((String, Bool), String) do
     match input do
       Some(p) ->
-        let path = ForgeBuildPaths.abs_path(cwd, p)
+        let given = ForgeBuildPaths.abs_path(cwd, p)
+        -- Without `..`: the project is looked for in the directories above.
+        let path = join(ForgeBuildPaths.real(ForgeProject.dirname(given)), ForgeProject.basename(given))
         if exists(path) do Ok((path, false))
         else
           let? _ = write(path, starter(without_extension(ForgeProject.basename(path))))

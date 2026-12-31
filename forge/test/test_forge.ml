@@ -2449,9 +2449,9 @@ let test_load_or_build_index_rebuilds_on_stale_version () =
        output_string oc
          {|{"version":1,"generated_at":"2020-01-01T00:00:00Z","entries":[]}|};
        close_out oc;
-       match Cmd_search.load_or_build_index ~verbose:false ~root:tmpdir [] with
-       | Error msg -> Alcotest.fail msg
-       | Ok idx ->
+       Out_channel.with_open_bin (March_search.Search_cli.stamp_path cache_path) (fun oc ->
+           output_string oc (March_search.Search_cli.stamp ~dirs:[]));
+       let idx = March_search.Search_cli.load_or_build ~dirs:[] ~cache:cache_path in
          Alcotest.(check bool) "stale v1 cache is rebuilt to the current version" true
            (idx.March_search.Search.version = March_search.Search.current_index_version);
          Alcotest.(check bool) "rebuilt index has real entries, not the stale empty stub" true
@@ -2477,16 +2477,38 @@ let test_load_or_build_index_reuses_fresh_cache () =
            references = refs;
            entries = [];
          } in
-       let oc = open_out cache_path in
-       output_string oc (March_search.Search.index_to_json idx);
-       close_out oc;
-       match Cmd_search.load_or_build_index ~verbose:false ~root:tmpdir [] with
-       | Error msg -> Alcotest.fail msg
-       | Ok idx2 ->
+       March_search.Search_cli.save ~dirs:[] ~cache:cache_path idx;
+       let idx2 = March_search.Search_cli.load_or_build ~dirs:[] ~cache:cache_path in
          Alcotest.(check int) "fresh cache loaded as-is (not rebuilt over)" 0
            (List.length idx2.March_search.Search.entries);
          Alcotest.(check int) "fresh cache's references survive the load" 1
            (List.length (March_search.Search.callers_of idx2 "A.helper")))
+
+(** The index follows the files it was made of: a new dependency, a changed
+    file, a removed one. It used to be kept until `--rebuild`. *)
+let test_search_index_follows_its_files () =
+  let tmpdir = Filename.temp_dir "test_search_follows_" "" in
+  Fun.protect
+    ~finally:(fun () -> ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote tmpdir))))
+    (fun () ->
+       let cache = Cmd_search.index_cache_path tmpdir in
+       let dir = Filename.concat tmpdir "dep" in
+       Project.mkdir_p dir;
+       let write name fn =
+         Out_channel.with_open_bin (Filename.concat dir (name ^ ".march")) (fun oc ->
+             Printf.fprintf oc "mod %s do\n  fn %s(x : Int) : Int do x end\nend\n" (String.capitalize_ascii name) fn) in
+       let finds ?(dirs = [ dir ]) fn =
+         List.exists (fun (e : March_search.Search.entry) -> e.name = fn)
+           (March_search.Search_cli.load_or_build ~dirs ~cache).March_search.Search.entries in
+       write "one" "zebra_one";
+       Alcotest.(check bool) "without the dependency" false (finds ~dirs:[] "zebra_one");
+       Alcotest.(check bool) "with the dependency" true (finds "zebra_one");
+       write "one" "zebra_changed";
+       Alcotest.(check bool) "a changed file" true (finds "zebra_changed");
+       write "two" "zebra_two";
+       Alcotest.(check bool) "a new file" true (finds "zebra_two");
+       Sys.remove (Filename.concat dir "one.march");
+       Alcotest.(check bool) "a removed file" false (finds "zebra_changed"))
 
 (** Final-review Important 6: `--limit` was applied to the name/type/doc
     search path (via [print_results]'s [take]) but never to the `--callers`
@@ -2520,9 +2542,7 @@ let test_callers_respects_limit () =
            references = refs;
            entries = [];
          } in
-       let oc = open_out cache_path in
-       output_string oc (March_search.Search.index_to_json idx);
-       close_out oc;
+       March_search.Search_cli.save ~dirs:[] ~cache:cache_path idx;
        (* Capture stdout: [Cmd_search.run] prints directly rather than
           returning a value. *)
        let out_path = Filename.temp_file "test_search_limit_stdout_" ".json" in
@@ -4045,6 +4065,8 @@ let () =
         test_load_or_build_index_rebuilds_on_stale_version;
       Alcotest.test_case "fresh version cache is reused" `Quick
         test_load_or_build_index_reuses_fresh_cache;
+      Alcotest.test_case "the index follows the files it was made of" `Quick
+        test_search_index_follows_its_files;
       Alcotest.test_case "--callers respects --limit" `Quick
         test_callers_respects_limit;
     ];

@@ -387,15 +387,20 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
-- **`forge lint` is fast again on a project of many modules.** For each name it could not resolve it read the
-  whole standard library again to look for a similar one. Linting an 80-file library took minutes; it takes
-  6 seconds.
+- **`forge refactor move` no longer loses a declaration.** When the new file could not be written, for example in a
+  directory that does not exist, the declaration was removed from its old file all the same.
+- **`forge search` finds functions in packages from the registry**, and sees added, updated and removed dependencies
+  without `--rebuild`. `--json` without a query prints only JSON.
+- **`forge notebook serve ../elsewhere/x.scrollmd`** no longer runs the notebook in the project you are in.
 - **`forge watch test` reruns when a test file changes.** It watched every source file except the tests.
 - **`forge run --compiled` in a library says that there is no program to run.** It tried to run the text
   `checked 1 file(s) in ...` as a command.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **`forge lint` is fast again on a project of many modules.** For each name it could not resolve it read the
+  whole standard library again to look for a similar one. Linting an 80-file library took minutes; it takes
+  6 seconds.
 - **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
   the machine could have changed the code before it was installed.
 - **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
@@ -1061,6 +1066,9 @@ git log is authoritative for exact commits.
 - **`forge build` starts in March.** The lockfile and toolchain checks, the preprocessors and the npm packages of a
   JavaScript build run in `forge-march` now, and preprocessors run in the order of the file names on every machine.
   Tools' tasks (`forge TOOL.TASK`), `forge doc` and `forge notebook` run there too.
+- **`forge search`, `forge refactor`, `forge refine` and all of `forge facts` run in March**, with the compiler of the toolchain your project pins.
+- **`forge lint` uses the rules of the toolchain your project pins**, through a new command, `march lint FILE...`,
+  and runs in March. A file that does not parse is reported at the place where the parser stopped, not at line 1.
 - **`forge watch`, `forge release tag` and `forge run --compiled` run in March**, except for an app with a
   topology.toml. Ctrl-C ends `forge watch` also while a test or a program runs.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the

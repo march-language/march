@@ -218,6 +218,11 @@ let serve_here ~input ~port ~no_open () =
       (tmp, true)
     | Some p ->
       let abs = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p in
+      (* Without `..`: the project is looked for in the directories above. *)
+      let abs =
+        match Unix.realpath (Filename.dirname abs) with
+        | dir -> Filename.concat dir (Filename.basename abs)
+        | exception Unix.Unix_error _ -> abs in
       if not (Sys.file_exists abs) then begin
         (* Create with starter template using the base name as title *)
         let name = Filename.remove_extension (Filename.basename abs) in
