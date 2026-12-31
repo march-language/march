@@ -3224,9 +3224,26 @@ let schema_hash (env : env) (name : string) : string =
     | Some r -> Some r
     | None -> StrMap.find_opt (short n) env.records
   in
+  (* The hash covers every key a constructor is known under, so a key added for
+     lookups alone would change the wire schema.  `App.Msgs.Cold`, the entry
+     module's nested `Msgs.Cold` as another file spells it, is one
+     ([Typecheck.under_entry_name]). *)
+  let entry_spelling c =
+    env.entry_file <> ""
+    && (match String.split_on_char '.' c with
+        | _ :: _ :: _ :: _ ->
+          let entry = env.current_module ^ "." in
+          String.starts_with ~prefix:entry c
+          && (let n = String.length entry in
+              let below = String.sub c n (String.length c - n) in
+              match String.index_opt below '.' with
+              | Some i -> is_program_module (entry ^ String.sub below 0 i)
+              | None -> false)
+        | _ -> false) in
   let ctors_of n =
     let s = short n in
     StrMap.fold (fun c infos acc ->
+        if entry_spelling c then acc else
         match List.find_opt (fun ci -> ci.ci_type = s) infos with
         | Some ci -> (c, ci.ci_arg_tys) :: acc
         | None -> acc) env.ctors []

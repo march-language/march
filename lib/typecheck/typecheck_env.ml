@@ -2143,6 +2143,10 @@ let note_program_members ~(entry : string) ~(entry_file : string) (decls : Ast.d
         go [ n.Ast.txt ] inner
       | _ -> ()) decls
 
+let forget_program_members () = Hashtbl.reset program_members
+
+let is_program_module (path : string) : bool = Hashtbl.mem program_members path
+
 let program_member (path : string) (member : string) : member_kind option =
   List.assoc_opt member (Hashtbl.find_all program_members path)
 

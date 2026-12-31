@@ -16858,6 +16858,10 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
      and must reconcile this check's placeholders, not an earlier one's. *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
   let entry_file = note_entry m in
+  (* Without a source file this is a REPL input or load, a part of a program:
+     what its modules do not declare says nothing about the session's, and
+     `Mod.method` is a spelling the REPL runs. *)
+  if entry_file = "" then forget_program_members ();
   let env = { env with entry_file; entry_fns = [] } in
   let env =
     if entry_file = "" then env else { env with current_module = m.Ast.mod_name.txt } in

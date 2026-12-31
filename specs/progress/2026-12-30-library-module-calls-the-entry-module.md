@@ -58,6 +58,14 @@ the bare name cannot work: the calling module may have its own `f`, or a paramet
 `App.limit` stays an error, as it is between two library modules in a cycle: an unannotated `let` has a type
 only once its module is checked. The message now says so and gives the two fixes.
 
+## Two things to keep in mind
+
+- `under_entry_name` adds constructor keys (`App.Msgs.Cold`). `Typecheck_caps.schema_hash` folds over every key
+  a constructor has, so it skips these; otherwise a message type in a nested module of the entry would get another
+  wire schema than a build without this change gives it. `test/entry_module/accept/wire_schema` pins the hashes.
+- A module that the compiler generates for the entry's declarations (an `@[remote]` actor's, a protocol's) has no
+  source file. It is the entry's (`Typecheck_layer.from_other_file`).
+
 ## Relation to the early-use check
 
 `specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md` compares a call into the entry module

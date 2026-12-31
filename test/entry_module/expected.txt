@@ -46,6 +46,24 @@ accept/library_cycle check=0
   native: same as interpreted
   jit: same as interpreted
   js: same as interpreted
+accept/wire_schema check=0
+  d14b883f08906a00893eadc945d222d1
+  8b8ed64a838991ea3f2710bbcbd7e79a
+  aa3eed85d562ef8a052eeed485a9a6b4
+  native: same as interpreted
+  jit: DIFFERS
+1,3c1,6
+< d14b883f08906a00893eadc945d222d1
+< 8b8ed64a838991ea3f2710bbcbd7e79a
+< aa3eed85d562ef8a052eeed485a9a6b4
+---
+> -- RUNTIME ---------------------------- stdlib/node.march
+> 
+> The program panicked: Node.schema_of: this call was not resolved by the compiler [panic]
+> 
+>     at stdlib/node.march:275
+> 
+  js: same as interpreted
 reject/bare_name check=1 run=1 compile=1
   I cannot find `bump`. [unbound_variable]
   3 |   fn f() : Int do bump(1) end

@@ -411,6 +411,8 @@ val ctors_name_a_variant : ctor_info list StrMap.t -> string -> bool
 val program_private_ctors : (string, string * string) Hashtbl.t
 val note_program_members :
   entry:string -> entry_file:string -> Typecheck_types.Ast.decl list -> unit
+val forget_program_members : unit -> unit
+val is_program_module : string -> bool
 val program_module_lacks : string -> env -> bool
 val program_let_of : string -> (string * string) option
 val imported_let : Typecheck_types.Ast.name -> env -> string option
