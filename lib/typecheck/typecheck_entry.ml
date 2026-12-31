@@ -19,7 +19,10 @@
     - in `march check A B ...`, which wraps its files as siblings, each listed
       file with a `main` ([listed_files]), for the modules that it reaches.
     A file with none of these is a library too, and may be in an import cycle
-    with other libraries.
+    with other libraries.  So is a test file ([test_file]): the test files of a
+    project are peers, and `forge test` builds them all as one program that
+    starts from whichever comes first.  Its functions can be called by name
+    ([March_ast.Entry_module]).
 
     What counts as a module of that entry's program ([program_references]):
     the ones it uses, directly or through others.  The driver may load more: a
@@ -107,6 +110,12 @@ let has_main (decls : Ast.decl list) : bool =
 
 let has_tests (decls : Ast.decl list) : bool =
   List.exists (function Ast.DTest _ | Ast.DDescribe _ -> true | _ -> false) decls
+
+(** A file with tests, named as `march test` and `forge test` look for them. *)
+let test_file f decls =
+  let base = Filename.basename f in
+  has_tests decls && Filename.check_suffix base ".march"
+  && (String.starts_with ~prefix:"test_" base || Filename.check_suffix base "_test.march")
 
 let path_text (path : Ast.name list) = String.concat "." (List.map (fun (n : Ast.name) -> n.Ast.txt) path)
 
@@ -404,7 +413,7 @@ let find ~(iter_scoped : ((string -> bool) -> Ast.expr -> unit) -> string list -
   if Typecheck_layer.real_file entry_file then begin
     let own, other = List.partition (fun d -> file d = entry_file) m.Ast.mod_decls in
     let modules = List.map (fun (n, _, ds) -> (n, ds)) (List.filter_map library other) in
-    if modules = [] || not (!building || is_program own) then []
+    if modules = [] || not (!building || is_program own) || test_file entry_file own then []
     else
       (* With the standard library in the program, not in a seed. *)
       let prelude = lazy (declared (List.filter (fun d -> library d = None) other)) in

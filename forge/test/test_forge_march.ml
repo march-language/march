@@ -3283,6 +3283,13 @@ let test_trees =
         check_file (dir ^ "/test/helper.march") (good "Helper"); check_file (dir ^ "/test/sub/deep/more.march") (good "More"); check_file (dir ^ "/test/notes.txt") "x" ]
   in
   let one ?(rest = "") ?(source = good "P") test = all [ check_file "p/forge.toml" (package ~rest "p"); check_file "p/lib/p.march" source; check_file "p/test/test_a.march" test ] in
+  (* Whichever file the program starts from, both directions and a helper have to work. *)
+  let test_files_as_peers =
+    all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" (good "P");
+          check_file "p/test/test_a.march" "mod TestA do\n  fn one(n : Int) : Int do n + 1 end\n  test \"a calls b\" do assert (TestB.two(1) == 3) end\nend\n";
+          check_file "p/test/test_b.march" "mod TestB do\n  fn two(n : Int) : Int do n + 2 end\n  test \"b calls a\" do assert (TestA.one(1) == 2) end\nend\n";
+          check_file "p/test/test_c.march" "mod TestC do\n  test \"c\" do assert (Helper.three() == 3) end\nend\n";
+          check_file "p/test/helper.march" "mod Helper do\n  fn three() : Int do TestA.one(2) end\nend\n" ] in
   let lemma text = "mod P do\n  @[lemma]\n  -- " ^ text ^ "\nend\n" in
   [ ("a suite", "p", suite "p", "",
       [ "test"; "test --verbose --filter 'a b' --seed 7"; "test --skip-properties"; "test --release"; "test --coverage --seed 'x y'"; "test --reflection-parity"; "test test/test_a.march";
@@ -3327,7 +3334,9 @@ let test_trees =
     ("a grant that cannot be placed", "p", all [ check_file "p/forge.toml" (package "p" ^ "[deps]\nghost = { path = \"../ghost\", grant = [] }\n"); check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" (a_test "TestA") ], "", [ "test"; "interactive" ]);
     ("an entry the REPL refuses", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" "-- FAIL\n" ], "", [ "interactive" ]);
     ("the real compiler", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" "mod TestA do\n  test \"one\" do assert (P.one() == 1) end\nend\n";
-        check_file "p/test/test_b.march" "mod TestB do\n  test \"two\" do assert (P.one() == 2) end\nend\n" ], "", [ "test"; "test test/test_a.march --verbose" ]) ]
+        check_file "p/test/test_b.march" "mod TestB do\n  test \"two\" do assert (P.one() == 2) end\nend\n" ], "", [ "test"; "test test/test_a.march --verbose" ]);
+    ("the real compiler: test files that call each other", "p", test_files_as_peers, "", [ "test"; "test --verbose --filter 'b calls'"; "test test/test_a.march test/test_b.march"; "test --coverage" ]);
+    ("the interpreter: test files that call each other", "p", test_files_as_peers, "MARCH_TEST_INTERPRETER=1", [ "test"; "test test/test_a.march test/test_b.march" ]) ]
 
 let test_test_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in

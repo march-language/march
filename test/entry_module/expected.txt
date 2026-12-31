@@ -215,9 +215,10 @@ library alone: exit=0 refused=0, march check: exit=0 refused=0
 app alone: exit=1 refused=1
 march check, the program that imports it: exit=0 refused=0
 march check, with the app listed: exit=1 refused=1
-march test, helper refers to the test: exit=1 refused=1
-march --compile --test, the same: exit=1 refused=1
-march --check, the same: exit=1 refused=1
+march test, test files as peers: exit=0 refused=0
+march --compile --test, the same: exit=0 refused=0
+ runs
+march --check, the same: exit=0 refused=0
 march test, imports an app: exit=0 refused=0
 march --compile --test, the same: exit=0 refused=0
  runs

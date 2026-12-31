@@ -398,14 +398,14 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
       | r -> r
     in
     with_lemmas @@ with_parity @@
-    if use_interp then
-      invoke_march_interp ~verbose ~filter ~coverage ~seed ~skip_properties ~ffi_flags ~lib_path_env test_files
-    else begin
+    begin
       (* Compiled path: we need a single entry point.  When multiple test files
          are present, use the first one as entry — MARCH_LIB_PATH includes the
          test dir so all test files are resolved as imports.
          For multi-file test suites, the convention is that test files live in
-         test/ and the compiler auto-discovers them via MARCH_LIB_PATH. *)
+         test/ and the compiler auto-discovers them via MARCH_LIB_PATH.
+         The interpreter gets the same path: a test may call another test file
+         or a helper by its module name, without an import. *)
       let full_test_dir = Filename.concat proj.Project.root "test" in
       (* Named files that are only part of the suite: compile and run just
          those (plus test/'s helpers), not every test module test/ holds. *)
@@ -432,6 +432,10 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
                (Filename.quote test_dir)
         else lib_path_env
       in
+      if use_interp then
+        invoke_march_interp ~verbose ~filter ~coverage ~seed ~skip_properties ~ffi_flags
+          ~lib_path_env:lib_path_with_test test_files
+      else
       (* Use first test file as entry; MARCH_LIB_PATH provides the rest. *)
       let entry = match staged with Some e -> e | None -> List.hd test_files in
       invoke_compiled ~verbose ~filter ~seed ~skip_properties ~release ~ffi_flags ~lib_path_env:lib_path_with_test ~output entry

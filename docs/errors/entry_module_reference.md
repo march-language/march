@@ -8,8 +8,8 @@ permalink: /docs/errors/entry_module_reference/
 
 # `entry_module_reference`: a library module refers to the program's entry module
 
-The entry module is the file a program is built from: the one with `main`, or the
-test file that `march test` runs. The program loads every other module it uses.
+The entry module is the file a program is built from: the one with `main`. The
+program loads every other module it uses.
 Those modules may use each other, but none of them may refer to the entry module:
 not its functions, constants, types, constructors, interfaces or actors, not the
 modules nested in it, and not through `import` or `alias`.
@@ -72,5 +72,7 @@ library.
 
 The rule is about the build, not about the file. When another program or a test
 imports `App`, `App` is a library there, and the modules beside it may refer to it.
+A test file (`test_*.march`, `*_test.march`) is not an entry for this rule: the test
+files of a project may call each other.
 
 See also: [the language reference](../modules.md).

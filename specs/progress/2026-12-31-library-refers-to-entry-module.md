@@ -35,10 +35,17 @@ entry's names for every module.
 lost its `main`, so it is a library. `test/typecheck_order/entry_referenced` was refused before, for
 the wrong argument.
 
-**Limits.** Test files are not libraries of each other, so `march --check a_test.march` says nothing when
-`b_test.march` calls `ATest.one(1)`, and `forge test`, which compiles both with the first as the entry,
-stops in the native build as before
-([todo](../todos/2026-12-31-forge-test-first-file-is-the-entry.md)). Checking `helper.march` alone, or opening it in an editor, cannot show the error: with
+**Test files.** A test file (by its name, with tests in it) is not an entry for this rule: `forge test`
+builds a project's test files as one program that starts from whichever comes first
+([fixed todo](2026-12-31-forge-test-first-file-is-the-entry.md)).
+
+**With #1758.** That change, merged first, made calls to the entry's functions work. The user was asked
+again and kept the type error. Its lowering, interpreter, capability and contract code stays: `Entry.f`
+in the entry file and test files use it. One bug in it is fixed here: compiled, `App.bump` in a library
+with its own nested `mod App` called the program's `bump` (`Lower_state._nests_entry_name`,
+`test/entry_module/accept/names_alike`).
+
+**Limits.** Checking `helper.march` alone, or opening it in an editor, cannot show the error: with
 `helper.march` as the entry, `App` is an import. A library's own tests are looked at only in a test
 run.
 

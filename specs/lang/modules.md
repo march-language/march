@@ -438,8 +438,7 @@ Module names map to file paths by convention: `MyApp.Router` → `my_app/router.
 
 ### The entry module
 
-The file a program is built from is its *entry module*: `lib/my_app.march` above, or the test file
-that `march test` runs. References go one way, from the entry module to the modules it loads. So
+The file a program is built from is its *entry module*: `lib/my_app.march` above. References go one way, from the entry module to the modules it loads. So
 `MyApp` may call `MyApp.Router`, but `MyApp.Router` may not refer to anything in `MyApp`:
 
 ```march
@@ -455,6 +454,9 @@ need in a module of its own (`MyApp.Site`), or pass it to the library as an argu
 
 Library modules may refer to each other, also in a cycle. And a file is the entry only in a build
 that starts from it: when a test imports `MyApp`, `MyApp` is a library like the others.
+
+Test files (`test_*.march`, `*_test.march`) are not entry modules in this sense. The test files of a
+project and the helpers beside them may call each other's functions, in any direction.
 
 ---
 

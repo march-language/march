@@ -92,8 +92,9 @@ echo "march check, the program that imports it: $(quiet "$EXE" check entry.march
 echo "march check, with the app listed: $(quiet "$EXE" check app.march entry.march)"
 
 cd ../../tests || exit 1
-echo "march test, helper refers to the test: $(quiet "$EXE" test a_test.march)"
-echo "march --compile --test, the same: $(quiet "$EXE" --compile --test -o t a_test.march)"
+# A test file is not an entry for this rule: its helper and the other test file refer to it.
+echo "march test, test files as peers: $(quiet "$EXE" test a_test.march b_test.march)"
+echo "march --compile --test, the same: $(quiet "$EXE" --compile --test -o t a_test.march && ./t > /dev/null && echo " runs")"
 echo "march --check, the same: $(quiet "$EXE" --check a_test.march)"
 echo "march test, imports an app: $(quiet "$EXE" test app_test.march)"
 echo "march --compile --test, the same: $(quiet "$EXE" --compile --test -o t app_test.march && ./t > /dev/null && echo " runs")"

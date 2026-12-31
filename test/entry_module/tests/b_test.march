@@ -1,0 +1,7 @@
+-- Two test files that call each other.
+mod BTest do
+  fn twice(n : Int) : Int do ATest.base() * n * 2 end
+  test "b" do
+    assert ATest.base() == 1
+  end
+end

@@ -3,5 +3,6 @@ mod ATest do
   fn base() : Int do 1 end
   test "a" do
     assert Support.two() == 2
+    assert BTest.twice(2) == 4
   end
 end

@@ -403,10 +403,6 @@ git log is authoritative for exact commits.
 
 - **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
   at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
-- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
-  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
-  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
-  and refinement contracts are checked through such a call.
 - **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
   `f` it silently called that one, and where a parameter was named `f` it was a type error.
 - **A local recursive function named like its nested module's own function calls itself.** It
@@ -723,8 +719,11 @@ git log is authoritative for exact commits.
   compile. The reference is now a type error (`entry_module_reference`) in `march --check`,
   `march check`, `forge`, the interpreter, `--jit`, every compile target and the REPL. This covers
   functions, constants, types, constructors, interfaces, actors and nested modules, by any name
-  (`App.bump`, bare `bump`, `import App`, `alias App`). **Types and constructors of the entry worked
-  in a library before and are now refused too**: move them into a module that both import.
+  (`App.bump`, bare `bump`, `import App`, `alias App`). **Types and constructors of the entry worked in a library before and are now
+  refused too**: move them into a module that both import. Test files are not entries in this sense.
+- **Test files can call each other.** `ATest.one(1)` in `b_test.march` did not build under `forge test`
+  when `a_test.march` came first. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a test file or a helper
+  could be called only after an `import`.
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.
