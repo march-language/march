@@ -18,6 +18,7 @@
 --   forge-march outdated FACTS_FILE
 --   forge-march deps-clashes
 --   forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]
+--   forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
@@ -104,6 +105,8 @@ mod ForgeMain do
                  | FmHeldBack(String) | FmClashes
                   -- FmTopology(command, old file, env, out, release dir, target)
                   | FmTopology(String, String, Option(String), Option(String), Option(String), String)
+                 -- FmPlan(what to run, the file for the plan, for an error)
+                 | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -159,6 +162,20 @@ mod ForgeMain do
   pfn plain_test() : ForgeCmdTest.FtOptions do
     { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
       flags: "", files: Nil, interpreter: false, grant: "", affected: None }
+  end
+
+  -- topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
+  pfn plan_args(args : List(String), ask : ForgeTopologyRun.TrAsk, file : String) : FmCommand do
+    let o = ask.build
+    match args do
+      Cons("--processes", rest) -> plan_args(rest, { ask with processes: true }, file)
+      Cons("--env", Cons(e, rest)) -> plan_args(rest, { ask with overlay: Some(e) }, file)
+      Cons("--dump-phases", rest) -> plan_args(rest, { ask with build: { o with dump_phases: true } }, file)
+      Cons("--after-flags", Cons(f, rest)) -> plan_args(rest, { ask with build: { o with after: f } }, file)
+      Cons("--plan-file", Cons(f, rest)) -> plan_args(rest, ask, f)
+      Cons("--error-file", Cons(f, Nil)) -> if file == "" do FmUsage else FmPlan(ask, file, f) end
+      _ -> FmUsage
+    end
   end
 
   -- run-compiled [--dump-phases] [--target T] [--file FILE] -- ARGS...
@@ -535,6 +552,7 @@ mod ForgeMain do
       Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("deps-clashes", Nil) -> FmClashes
+      Cons("topology-plan", rest) -> plan_args(rest, { overlay: None, processes: false, build: plain_build() }, "")
       Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
@@ -861,6 +879,8 @@ mod ForgeMain do
           Ok(None) -> Authority.ignore(File.write(old, "old"))
           Err(m) -> finish(Err(m))
         end
+      FmPlan(ask, file, error_file) ->
+        finish_to(error_file, ForgeTopologyRun.run(world, outside(), cwd, { ask with build: build_env(ask.build) }, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -916,6 +936,7 @@ mod ForgeMain do
         IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march deps-clashes")
         IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
+        IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

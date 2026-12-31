@@ -38,7 +38,8 @@ mod ForgeTopologyCheck do
     end
   end
 
-  pfn sorted(names : List(String)) : List(String) do
+  doc "`names` in order, each one once."
+  fn sorted(names : List(String)) : List(String) do
     uniq(List.sort_by(names, fn (a, b) -> ForgeText.order(a, b) < 0), Nil)
   end
 

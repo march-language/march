@@ -5660,6 +5660,82 @@ let test_topology_commands_agree () =
   if status <> 0 || not (has "\"source\": \"compiler\"" out) || has "\"source\": \"names\"" out then Alcotest.failf "the compiler derived nothing:\n%s" out;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
+(* ── `forge run` on a topology app ────────────────────────────────────── *)
+
+(* A `march` that makes a program which says how it was started: its pools,
+   name, labels and the rest.  In pool `bad` it exits with 3,
+   and in `slow` it takes three seconds to stop.  Ports
+   differ from run to run, so [masked] hides them, and the compiler's grant, which
+   only OCaml forge passes on. *)
+let topology_program =
+  march_script
+    [ "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; [ \"$1\" = --compile ] && compile=1; last=$1; shift; done";
+      "[ -n \"$compile\" ] || exit 0"; "[ ! -f \"$(dirname \"$0\")/../fails\" ] || { echo 'made up' >&2; exit 1; }";
+      "cat > \"$out\" <<'END'"; "#!/bin/sh"; "echo \"I am $0\""; "env | grep '^MARCH_[NPCTGH]' | grep -v 'MARCH_HOME=' | sort";
+      "[ \"$MARCH_POOLS\" != slow ] || { trap 'sleep 3; exit 0' TERM; while :; do sleep 0.1; done; }"; "[ \"$MARCH_POOLS\" != bad ] || { sleep 1; exit 3; }"; "END"; "chmod +x \"$out\"" ]
+
+let topology_run_trees =
+  let all = String.concat " && " in
+  let roles = "[roles]\n\"Sale.Till\" = { body = \"Shop.Till.serve\", capacity = 8, place = { on = \"lead\" } }\n\n" in
+  let edge = "[pool.edge]\nstart = \"Shop.start\"\nhosts = [\"m@one\"]\n\n" in
+  let core = "[pool.core]\nserves = \"*\"\nhosts = [{ host = \"m@two\", labels = [\"lead\", \"big\"] }, { host = \"m@three\" }]\n" in
+  let toml = roles ^ edge ^ core in
+  let project ?(manifest = "") ?(toml = toml) () =
+    all [ topology_program; check_file "p/forge.toml" ("[package]\nname = \"shop\"\n" ^ manifest); check_file "p/lib/shop.march" topology_source; check_file "p/topology.toml" toml ] in
+  let both = [ "run"; "run --processes" ] in
+  let dep = "[deps]\nd = { path = \"../d\" }\n" in
+  let dependency = all [ check_file "d/forge.toml" "[package]\nname = \"d\"\nhue = 1\n"; check_file "d/lib/d.march" (good "D") ] in
+  let isolated = roles ^ "[pool.edge]\nstart = \"Shop.start\"\nisolate = true\n\n[pool.spare]\nisolate = true\n\n" ^ core in
+  [ ("a shop", "p", project ~manifest:"colour = 1\n" (),
+     [ "run"; "run --compiled"; "run --processes"; "run --processes --hot-reload"; "run --hot-reload"; "run --dump-phases --processes"; "run --grant IO.Console" ]);
+    ("in lib/", "p/lib", project (), both);
+    ("an old compiler", "p", all [ "touch old"; project ~manifest:"colour = 1\n" () ], both);
+    ("isolated pools", "p", project ~toml:isolated (), both); ("only isolated pools", "p", project ~toml:"[pool.a]\nisolate = true\n[pool.b]\nisolate = true\n" (), both);
+    ("isolated pools and a dependency", "p", all [ project ~manifest:dep ~toml:isolated (); dependency ], both);
+    ("a control plane", "p", project ~toml:(toml ^ "[control]\ncandidates = \"lead\"\n[drain]\nhard_ms = 700\n") (), both);
+    ("a hot reload section", "p", project ~manifest:"[hot-reload]\nmodule_prefix = \"Shop.Till\"\npublic_key = \"a+b/c=\"\n" (), [ "run --processes --hot-reload" ]);
+    ("a hot reload of what does not parse", "p", all [ project (); check_file "p/lib/shop.march" "mod Shop do\n  fn f( do\nend\n" ], [ "run --processes --hot-reload" ]);
+    ("an overlay", "p", all [ project (); check_file "p/topology.dev.toml" "[pool.edge]\nhosts = [{ host = \"x\", labels = [\"l1\"] }, { host = \"y\" }]\n"; check_file "p/topology.wrong.toml" "[pool.edge]\nstart = \"Shop.gone\"\ncolour = 1\n" ],
+     List.concat_map (fun e -> List.map (fun f -> f ^ " --env " ^ e) both) [ "dev"; "wrong"; "none" ]);
+    ("a pool that fails", "p", project ~toml:(toml ^ "[pool.bad]\n") (), [ "run --processes"; "run" ]);
+    ("a pool that takes its time to drain", "p", project ~toml:"[pool.slow]\n[pool.bad]\n[drain]\nsoft_ms = 1000\nhard_ms = 3000\n" (), [ "run --processes --fail-fast" ]);
+    ("two labels", "p", project ~toml:(String.trim roles ^ "\n\"Sale.Buyer\" = { body = \"Shop.Till.serve\", capacity = 1, place = { on = \"alone\" } }\n\n" ^ edge ^ core ^ "[pool.last]\nhosts = [{ host = \"m@four\", labels = [\"alone\"] }]\nserves = [\"Sale.Buyer\"]\n") (), [ "run" ]);
+    ("a topology that is not TOML", "p", project ~toml:"[roles]\nx\n" (), both); ("one with errors", "p", project ~toml:"[pool.p]\nstart = \"Shop.gone\"\n" (), both);
+    ("a build that fails", "p", all [ "touch fails"; project () ], both); ("no pools", "p", project ~toml:"[drain]\nsoft_ms = 1\n" (), both);
+    ("no entry file", "p", all [ project (); "mv p/lib/shop.march p/lib/store.march" ], both); ("a library", "p", project ~manifest:"type = \"lib\"\n" (), both);
+    ("a dependency that is not there", "p", project ~manifest:dep (), both) ]
+
+(* Two processes print at the same time: their lines are sorted, forge's own are not. *)
+let masked = "sed -E 's/127\\.0\\.0\\.1:[0-9]+/ADDR/g; s/PORT=[0-9]+/PORT=P/; s/port [0-9]+/port P/; s/[0-9]+\\.[0-9]+s/T s/; s/compile\\.[0-9]+/compile.N/; s/ grant: .*//'"
+
+let test_topology_run_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_topology_run" "" in
+  let c = Filename.concat t "c" and q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let env = Printf.sprintf "TMPDIR=%s MARCH_HOME=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "bin")) in
+  let inspect =
+    Printf.sprintf "ls tmp; { cat calls.log; for f in $(find p -name '*.log' -o -name topology.json | sort); do echo \"== $f\"; cat \"$f\"; done; } 2>&1 | %s; find . -path ./mh -prune -o -print | sort" masked in
+  let outcome ~tree ~dir ~form bin =
+    let run = Printf.sprintf "%s %s > ../all.txt 2> ../err.txt; s=$?; grep -v '^\\[' ../all.txt | %s; grep '^\\[' ../all.txt | %s | sort; cat ../err.txt >&2; exit $s" forge form masked masked in
+    fresh_outcome t ~setup:("mkdir -p tmp mh p && " ^ tree) ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ env) ("sh -c " ^ q run) in
+  let seen =
+    List.map (fun w -> (w, ref 0))
+      [ "MARCH_NODE_LABELS=lead\n"; "MARCH_NODE_LABELS=lead,big"; "MARCH_NODE_LABELS=l1\n"; "MARCH_POOLS=spare"; "MARCH_NODE_LABELS=alone,lead"; "slow-1 exited 0"; "I am"; "shop-shared"; "shop-edge"; "MARCH_GRANT=IO.Console"; "MARCH_CONTROL_PORT_OFFSET=1000"; "MARCH_HOT_RELOAD_SOCKET";
+        "--hot-reload Shop "; "--hot-reload Shop.Till --signing-pubkey"; "--topology-pools"; "bad-1 exited 3"; "1 of 4 processes did not exit cleanly"; "topology check failed\n"; "topology check failed (1 error)"; "does not parse"; "no overlay topology.none.toml"; "exited with code 1"; "this is a library" ] in
+  List.iter
+    (fun (name, dir, tree, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let ((_, out, err, left) as ocaml) = outcome ~tree ~dir ~form "off" in
+          check_same_outcome where ocaml (outcome ~tree ~dir ~form march_forge);
+          List.iter (fun (w, n) -> if List.exists (has w) [ out; err; left ] then incr n) seen)
+        forms)
+    topology_run_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -5714,5 +5790,6 @@ let () =
           Alcotest.test_case "forge ffi add-rust writes the same crate from both" `Slow test_add_rust_agrees;
           Alcotest.test_case "forge add chooses a release, and replaces an entry, the same from both" `Slow test_choice_agrees;
           Alcotest.test_case "a topology is checked, digested, exported and generated the same by both" `Slow test_topology_logic_agrees;
-          Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree ] in
+          Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree;
+          Alcotest.test_case "forge run builds, starts and reports a topology app the same from both" `Slow test_topology_run_agrees ] in
   Alcotest.run name [ ("port", cases) ]

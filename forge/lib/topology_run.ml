@@ -72,9 +72,6 @@ let all_place_labels (t : Topology.t) =
   List.sort_uniq String.compare
     (List.filter_map (fun (r : Topology.role) -> Option.bind r.place (fun p -> p.Topology.on)) t.roles)
 
-let drain_hard_ms (t : Topology.t) =
-  match t.drain with Some { hard_ms = Some n; _ } -> n | _ -> 120000
-
 let interpreted_notice =
   "forge run: this is a topology app (topology.toml), so it runs compiled: \
    the cluster runner that serves its roles is compiled-only\n"
@@ -109,25 +106,6 @@ let run_foreground ~env argv : (unit, string) result =
          (match wait () with
           | Unix.WEXITED 0 -> Ok ()
           | st -> Error (Printf.sprintf "program %s" (Procs.string_of_status st))))
-
-(** [forge run] on a topology app: one process, every pool. *)
-let run_level0 ?env ~(proj : Project.project) ~compiled ~dump_phases ~args () : (unit, string) result =
-  if not compiled then prerr_string interpreted_notice;
-  let root = proj.Project.root in
-  let* t = match Topology.load ~root ?env () with
-    | Ok t -> Ok t
-    | Error ds ->
-      List.iter (fun d -> prerr_endline (Topology.render_diag d)) ds;
-      Error "topology check failed"
-  in
-  let* output = Cmd_build.build ~release:false ~dump_phases ?topology_env:env () in
-  let defaults =
-    List.filter (fun (k, _) -> Sys.getenv_opt k = None)
-      [ ("MARCH_NODE_NAME", "local-1");
-        ("MARCH_NODE_PORT", string_of_int (Procs.free_port ()));
-        ("MARCH_NODE_LABELS", String.concat "," (all_place_labels t)) ]
-  in
-  run_foreground ~env:defaults (Array.of_list (output :: args))
 
 (** One process to start: its name, pool, labels and which build it runs. *)
 type slot = { s_name : string; s_pool : string; s_labels : string list; s_build : string }
@@ -192,6 +170,94 @@ let hot_reload_flags ?pubkey (proj : Project.project) : (string, string) result 
   Ok (" --hot-reload " ^ Filename.quote prefix
       ^ (if pubkey = "" then "" else " --signing-pubkey " ^ Filename.quote pubkey))
 
+(** What a run starts, and how it stops it: worked out before anything starts,
+    by the March program when there is one ([planned]). *)
+type plan = {
+  outputs : (string * string) list;  (** each build's name, and where its program is *)
+  slots : slot list;                 (** the processes; none when one runs every pool *)
+  labels : string list;              (** [all_place_labels] *)
+  control : bool;                    (** the topology has a [[control]] section *)
+  hard_ms : int;                     (** how long a node may take to drain *)
+}
+
+let default_hard_ms = 120000
+
+(** The plan, in OCaml: load the topology and build what is needed. *)
+let plan_here ?env ~processes ~dump_phases ~extra_flags ~(proj : Project.project) () : (plan, string) result =
+  if proj.Project.project_type = Project.Lib then Error "this is a library: there is no program to compile and run" else
+  let* t = match Topology.load ~root:proj.Project.root ?env () with
+    | Ok t -> Ok t
+    | Error ds ->
+      List.iter (fun d -> prerr_endline (Topology.render_diag d)) ds;
+      Error "topology check failed"
+  in
+  let* extra_flags = extra_flags in
+  let build ?pools ?output_suffix () =
+    Cmd_build.build ~release:false ~dump_phases ?topology_pools:pools ?output_suffix ?topology_env:env ~extra_flags () in
+  let* outputs =
+    if not processes then Result.map (fun out -> [ ("all", out) ]) (build ())
+    else
+      List.fold_left (fun acc (name, pools) ->
+          let* acc = acc in
+          let* out = build ~pools ~output_suffix:("-" ^ name) () in
+          Ok (acc @ [ (name, out) ]))
+        (Ok []) (builds_of t)
+  in
+  Ok { outputs; slots = (if processes then slots_of t else []); labels = all_place_labels t;
+       control = t.Topology.control <> None;
+       hard_ms = (match t.drain with Some { hard_ms = Some n; _ } -> n | _ -> default_hard_ms) }
+
+(** What the March program wrote (forge/march/topology_run.march). *)
+let plan_of_json text : (plan, string) result =
+  let module U = Yojson.Safe.Util in
+  let strs j = List.map U.to_string (U.to_list j) in
+  match
+    let j = Yojson.Safe.from_string text in
+    { outputs = List.map (fun (k, v) -> (k, U.to_string v)) (U.to_assoc (U.member "outputs" j));
+      slots = List.map (fun s ->
+          { s_name = U.to_string (U.member "name" s); s_pool = U.to_string (U.member "pool" s);
+            s_labels = strs (U.member "labels" s); s_build = U.to_string (U.member "build" s) })
+          (U.to_list (U.member "slots" j));
+      labels = strs (U.member "labels" j);
+      control = U.to_bool (U.member "control" j);
+      hard_ms = Option.value ~default:default_hard_ms (U.to_int_option (U.member "hard_ms" j)) }
+  with
+  | p -> Ok p
+  | exception (Yojson.Json_error m | U.Type_error (m, _)) -> Error ("cannot read the plan of the run: " ^ m)
+
+(** The March program does it when there is one and the toolchain can say what
+    the sources declare. [extra_flags] is worked out here (it takes the
+    parser); when that failed, [plan_here] says so in its place. *)
+let planned ?env ~processes ~dump_phases ~extra_flags ~(proj : Project.project) () : (plan, string) result =
+  match extra_flags with
+  | Ok flags when Topology.program_checks ~root:proj.Project.root ->
+    let file = Filename.temp_file "forge_plan" ".json" in
+    Fun.protect ~finally:(fun () -> try Sys.remove file with Sys_error _ -> ()) (fun () ->
+        match
+          March_program.run_result ~deps:(March_program.Unchecked { quiet = false })
+            ([ "topology-plan" ] @ (if processes then [ "--processes" ] else [])
+             @ (match env with Some e -> [ "--env"; e ] | None -> [])
+             @ (if dump_phases then [ "--dump-phases" ] else [])
+             @ (if flags = "" then [] else [ "--after-flags"; flags ])
+             @ [ "--plan-file"; file ])
+        with
+        | Some (Error _ as e) -> e
+        | Some (Ok ()) -> plan_of_json (In_channel.with_open_bin file In_channel.input_all)
+        | None -> plan_here ?env ~processes ~dump_phases ~extra_flags ~proj ())
+  | _ -> plan_here ?env ~processes ~dump_phases ~extra_flags ~proj ()
+
+(** [forge run] on a topology app: one process, every pool. *)
+let run_level0 ?env ~(proj : Project.project) ~compiled ~dump_phases ~args () : (unit, string) result =
+  if not compiled then prerr_string interpreted_notice;
+  let* plan = planned ?env ~processes:false ~dump_phases ~extra_flags:(Ok "") ~proj () in
+  let defaults =
+    List.filter (fun (k, _) -> Sys.getenv_opt k = None)
+      [ ("MARCH_NODE_NAME", "local-1");
+        ("MARCH_NODE_PORT", string_of_int (Procs.free_port ()));
+        ("MARCH_NODE_LABELS", String.concat "," plan.labels) ]
+  in
+  run_foreground ~env:defaults (Array.of_list (List.assoc "all" plan.outputs :: args))
+
 (** The control plane's settings for one process of a local cluster, when the
     topology has a [[control]] section: its own directory for the releases
     and the audit log, and its control API on its cluster port plus
@@ -201,16 +267,15 @@ let control_port_offset = 1000
 
 let control_dir ~root name = Filename.concat (Reconcile.run_dir ~root) (name ^ ".control")
 
-let control_env ~root (t : Topology.t) name =
-  match t.Topology.control with
-  | None -> []
-  | Some _ ->
+let control_env ~root (plan : plan) name =
+  if not plan.control then []
+  else
     [ ("MARCH_CONTROL_DIR", control_dir ~root name);
       ("MARCH_CONTROL_PORT_OFFSET", string_of_int control_port_offset) ]
 
 (** What [start_processes] started: the procs, in start order, and the
     recorded run. *)
-type started = { procs : Procs.proc list; state : Reconcile.state; topology : Topology.t }
+type started = { procs : Procs.proc list; state : Reconcile.state; plan : plan }
 
 (** Build and start one process per pool replica, record them in
     [.forge/run/state.json], and return without waiting. Each process gets
@@ -222,27 +287,12 @@ let start_processes ?env ?(hot_reload = false) ?pubkey ?(extra_env = []) ?log
     ~(proj : Project.project) ~compiled ~dump_phases ~args () : (started, string) result =
   if not compiled then prerr_string interpreted_notice;
   let root = proj.Project.root in
-  let* t = match Topology.load ~root ?env () with
-    | Ok t -> Ok t
-    | Error ds ->
-      List.iter (fun d -> prerr_endline (Topology.render_diag d)) ds;
-      Error "topology check failed"
-  in
-  let* extra_flags = if hot_reload then hot_reload_flags ?pubkey proj else Ok "" in
-  let* outputs =
-    List.fold_left (fun acc (build, pools) ->
-        let* acc = acc in
-        let* out =
-          Cmd_build.build ~release:false ~dump_phases ~topology_pools:pools ~output_suffix:("-" ^ build)
-            ?topology_env:env ~extra_flags ()
-        in
-        Ok ((build, out) :: acc))
-      (Ok []) (builds_of t)
-  in
-  let slots = slots_of t in
+  let extra_flags = if hot_reload then hot_reload_flags ?pubkey proj else Ok "" in
+  let* plan = planned ?env ~processes:true ~dump_phases ~extra_flags ~proj () in
+  let slots = plan.slots in
   (* With a control plane each process also listens [control_port_offset]
      above its port: no other process may be given that one. *)
-  let ports = Procs.free_ports ?also:(Option.map (fun _ -> control_port_offset) t.Topology.control) (List.length slots) in
+  let ports = Procs.free_ports ?also:(if plan.control then Some control_port_offset else None) (List.length slots) in
   let secret = Sys.getenv_opt "MARCH_CLUSTER_SECRET" |> Option.value ~default:("forge-run-" ^ proj.Project.name) in
   let log = match log with
     | Some l -> l
@@ -254,7 +304,7 @@ let start_processes ?env ?(hot_reload = false) ?pubkey ?(extra_env = []) ?log
   Reconcile.record_applied ~root;
   let started =
     List.map (fun (s, env) ->
-        let binary = List.assoc s.s_build outputs in
+        let binary = List.assoc s.s_build plan.outputs in
         let status_path = Reconcile.status_file ~root s.s_name in
         (try Sys.remove status_path with Sys_error _ -> ());
         let socket = if hot_reload then Some (Reconcile.socket_path ~root s.s_name) else None in
@@ -263,7 +313,7 @@ let start_processes ?env ?(hot_reload = false) ?pubkey ?(extra_env = []) ?log
           env
           @ [ ("MARCH_TOPOLOGY_FILE", digest); ("MARCH_TOPOLOGY_STATUS", status_path) ]
           @ (match socket with Some p -> [ ("MARCH_HOT_RELOAD_SOCKET", p) ] | None -> [])
-          @ control_env ~root t s.s_name
+          @ control_env ~root plan s.s_name
           @ extra_env
         in
         let port = int_of_string (List.assoc "MARCH_NODE_PORT" env) in
@@ -276,7 +326,7 @@ let start_processes ?env ?(hot_reload = false) ?pubkey ?(extra_env = []) ?log
   let state = { Reconcile.forge_pid = Unix.getpid (); env; started_at = Unix.gettimeofday ();
                 nodes = List.map snd started } in
   Reconcile.write_state ~root state;
-  Ok { procs = List.map fst started; state; topology = t }
+  Ok { procs = List.map fst started; state; plan }
 
 (** [forge run --processes]: one process per pool replica, supervised until
     they all exit; the run is recorded for [forge topology apply|status]
@@ -287,7 +337,7 @@ let run_processes ?env ?(hot_reload = false) ~(proj : Project.project) ~compiled
   let* st = start_processes ?env ~hot_reload ~proj ~compiled ~dump_phases ~args () in
   let results =
     Fun.protect ~finally:(fun () -> Reconcile.remove_state ~root)
-      (fun () -> Procs.supervise ~fail_fast ~grace_ms:(drain_hard_ms st.topology + 2000) st.procs)
+      (fun () -> Procs.supervise ~fail_fast ~grace_ms:(st.plan.hard_ms + 2000) st.procs)
   in
   let bad =
     List.filter (fun (_, st) -> match st with Unix.WEXITED 0 -> false | _ -> true) results

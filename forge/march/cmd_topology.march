@@ -75,6 +75,16 @@ mod ForgeCmdTopology do
     ()
   end
 
+  doc "Read topology.toml, and the overlay `overlay` names on top of it.  What is wrong is printed."
+  fn read(root : String, overlay : Option(String)) : Result(ForgeTopology.TpTopology, String) do
+    match load(root, overlay) do
+      Ok(t) -> Ok(t)
+      Err(ds) ->
+        List.each(ds, fn d -> say(ForgeTopology.render(d)))
+        Err("topology check failed")
+    end
+  end
+
   pfn check(index : ForgeTopologyCheck.TcIndex, proj : ForgeProject.FpProject, overlay : Option(String)) : Result(Option(CtChecked), String) do
     match load(proj.root, overlay) do
       Err(ds) ->

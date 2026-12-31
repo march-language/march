@@ -75,6 +75,7 @@ written largely in March. This directory holds the parts that have moved.
 | `topology_check.march` | the checks, the digest and the export in `forge/lib/topology.ml` | `ForgeTopologyCheck`: a topology against what the sources declare (`march topology-index`), the bytes of `.forge/topology.json`, and which pools talk |
 | `topology_gen.march` | `Topology.Gen` in `forge/lib/topology.ml` | `ForgeTopologyGen`: systemd units, ufw rules, DigitalOcean firewalls and a compose file |
 | `cmd_topology.march` | `forge topology check`, `export` and `gen` in `forge/bin/main.ml` | `ForgeCmdTopology`: those commands, the compiler's derived capabilities, and plugins |
+| `topology_run.march` | `plan_here` in `forge/lib/topology_run.ml` | `ForgeTopologyRun`: what `forge run` on a topology app builds, and which processes it starts |
 | `json_text.march` | `Yojson.Safe.pretty_to_string` | `ForgeJsonText`: JSON over several lines, byte for byte as OCaml forge lays it out |
 | `outdated.march` | nothing (the report has no OCaml version) | `ForgeOutdated`: the report of `forge outdated`: Datalog rules over the releases the registry has and the installed manifests: whose requirement holds a dependency back, and what `forge deps` would change. `forge/test/test_outdated.ml` holds it to `forge deps` |
 | `edit.march` | nothing | `ForgeEdit`: a replacement at a source position, and a dependency's `grant` set in the text of forge.toml, with every other byte kept |
@@ -626,7 +627,7 @@ the other.
 
 `forge run` with no `--compiled` runs the entry, or one named file, through
 the interpreter. forge's OCaml code keeps what comes first: it decides what
-kind of run this is (running a topology app stays in OCaml), sets `MARCH_GRANT` for `--grant`, and for a run inside
+kind of run this is (a topology app has a command of its own, below), sets `MARCH_GRANT` for `--grant`, and for a run inside
 a project installs the toolchain when it is missing
 (`Cmd_run.prepare_interpreted`). It then runs
 `forge-march --check-deps run [--dump-phases] [--file FILE] -- ARGS...`,
@@ -722,6 +723,18 @@ A build and `forge run FILE` check the topology first, too. An older toolchain
 has no `march topology-index`. forge finds that out with `march topology-index
 --probe`, does the check itself, and puts `--topology-checked` in front of the
 command. It does this only for a project with a topology.toml.
+
+`forge run` on a topology app asks for a plan:
+
+```
+forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
+```
+
+The program loads the topology, builds one program for every pool (or, with `--processes`, one for the pools that share
+one and one for each isolated pool), and writes to FILE as JSON where each program is and which processes to start.
+forge reads that, picks the ports, and starts, watches and stops the processes (`Topology_run`, `Procs`). That part stays
+in OCaml: March cannot start a process in a session of its own or signal a group. forge also works out the flags of
+`--hot-reload` (`--after-flags`), which can take the parser. `forge test --upgrade-from` starts the old version the same way.
 
 Nodes hash `.forge/topology.json`, so its bytes must not change. `json_text.march`
 follows OCaml's `Format`: a margin of 78, counted in characters.

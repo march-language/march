@@ -162,7 +162,7 @@ zig comes before the March program.
 | 5a | `cap query`, `cap coverage` (**done**, `specs/progress/2026-12-30-forge-cap-query-and-coverage-in-march.md`), `cap inspect`, `cap run` (not started: one is a security gate, the other a sandbox) |
 | 5b | reading and checking `topology.toml` (1,524 lines, mostly pure). Reading is **done** (`specs/progress/2026-12-30-forge-topology-reader-in-march.md`). The check is **done** too, with 5c, and so is the one that a build and a run start with (`specs/progress/2026-12-31-forge-build-checks-the-topology-in-march.md`) |
 | 5c | `topology check`, `export`, `gen` (**done**, `specs/progress/2026-12-31-forge-topology-commands-in-march.md`) |
-| 5d | running a topology's processes (`run --compiled` is **done**) |
+| 5d | running a topology app: what to build and start is **done** (`specs/progress/2026-12-31-forge-run-plans-a-topology-app-in-march.md`). Starting, watching and stopping the processes needs process groups and signals, which March does not have, and stays in OCaml (`run --compiled` is **done**) |
 | 5e | `release build` |
 
 **Done when** every command a developer runs on their own machine is March.

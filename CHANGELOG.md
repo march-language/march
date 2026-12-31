@@ -387,6 +387,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge run` in a library with a topology.toml says that there is no program to run.** It built the
+  library first and then failed with `No such file or directory`.
 - **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
   listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a

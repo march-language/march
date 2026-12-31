@@ -423,7 +423,7 @@ mod ForgeCmdBuild do
   end
 
   pfn built(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions, printed : List(String),
-            proj : ForgeProject.FpProject, files : List(String)) : Result((), String) do
+            proj : ForgeProject.FpProject, files : List(String)) : Result(List(String), String) do
     let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(o.release, proj))
     match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, o.release, true, proj) do
       (granted, loads) ->
@@ -439,7 +439,7 @@ mod ForgeCmdBuild do
                   if failed > 0 do Err("typecheck failed")
                   else
                     islands(prefix, proj.root, o.release)
-                    Ok(())
+                    Ok(printed3)
                   end
               end
             else
@@ -447,7 +447,8 @@ mod ForgeCmdBuild do
                 Err(e) -> Err(e)
                 Ok(entry) ->
                   let flags = compiler_flags(world, cwd, o, printed3, proj, Cons(entry, files))
-                  build_app(env, o, proj, prefix, cache_dir, files, entry, flags)
+                  let? _ = build_app(env, o, proj, prefix, cache_dir, files, entry, flags)
+                  Ok(printed3)
               end
             end
         end
@@ -484,9 +485,18 @@ mod ForgeCmdBuild do
   the closing line (`built: ...`), and the error when this gives one.
   """
   fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions) : Result((), String) do
+    let? _ = run_after(world, env, cwd, Nil, o)
+    Ok(())
+  end
+
+  doc """
+  `run`, for one of several builds.  `said` is the manifest warnings the ones
+  before it printed; the result is those and its own.
+  """
+  fn run_after(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, said : List(String), o : FbOptions) : Result(List(String), String) do
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
-        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        let printed = ForgeWarn.fresh(world, said, path, ws)
         match loaded do
           Err(e) -> Err(e)
           Ok(proj) ->
