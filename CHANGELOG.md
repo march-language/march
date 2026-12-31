@@ -38,6 +38,17 @@ git log is authoritative for exact commits.
   tested against it (`test/native/h_escape_proved_spec.march`). For a whole URL the
   specification proves that a value the scheme allowlist lets through has no scheme a browser
   would read other than `http`, `https`, `mailto`, `tel` or `ftp`.
+- **The JS and CSS escapers of `~H` have a proved specification.** `stdlib/html.march` now
+  specifies the other five escapers: JS string, JS expression, CSS value, CSS declaration list
+  and CSS `url(...)`. Proved of the specification: an escaped JS string holds no raw quote,
+  line terminator (U+2028 and U+2029 included), `<`, `>`, `&` or `=`, and reads back as the
+  input; a CSS value is kept only in a safe shape (plain bytes, and calls of 33 listed
+  functions with balanced parentheses) and is otherwise escaped to plain bytes and closed
+  `\HH ` escapes; a CSS URL holds no parenthesis, quote, backslash or space and names the same
+  URL as the input. All ten runtime escapers are tested against their specifications in both
+  runtimes, with no disagreement. `~H` output is unchanged. Specifying the CSS URL escaper
+  showed that it keeps `&`, which lets a character reference close the `url(` in a `style`
+  attribute; that is not fixed here (`specs/todos/2026-12-31-css-url-escaper-keeps-ampersand.md`).
 - **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
   byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
   and is -1 exactly outside the string
