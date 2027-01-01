@@ -32,3 +32,6 @@ Not checked: the compiled path, and whether a stdlib module behaves the same.
 Found while scoping the ghost name check
 (`specs/progress/2026-12-25-ghost-name-check-own-file.md`), which stays
 conservative about this.
+
+**Done 2026-12-31.** The reference is refused, with a message of its own (`entry_module_reference`):
+[2026-12-31-library-refers-to-entry-module](2026-12-31-library-refers-to-entry-module.md).

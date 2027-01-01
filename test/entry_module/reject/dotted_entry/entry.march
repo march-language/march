@@ -1,0 +1,7 @@
+mod My.App do
+  needs IO.Console
+  fn bump(n : Int) : Int do n + 1 end
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(My.App.Router.go(1))))
+  end
+end
