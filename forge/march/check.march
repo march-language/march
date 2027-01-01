@@ -318,7 +318,7 @@ mod ForgeCheck do
   -- What forge needs from outside to run a check.
   type FxEnv = { march_home : Option(String), stdlib : Option(String), tmp : String }
 
-  pfn pid() : String do
+  fn pid() : String do
     match Process.pid() do
       Ok(n) -> int_to_string(n)
       Err(_) -> "0"
