@@ -11,9 +11,9 @@ MARCH_GRANT back. With a compiler that has no `cap-binary`, forge does the work 
 `Cap_sandbox.command` is new in the OCaml version: it gives the command line for any of the sandboxes, so a test can ask for
 all of them on one machine.
 
-Found on the way: compiled March releases a record field twice when it is the value of a branch
-(`specs/todos/2027-01-01-branch-value-field-released-twice.md`). `forge cap inspect --json` aborted after its output for
-one of the test's programs. `ForgeCapBinary.inspect` avoids the shape.
+Found on the way: compiled March released a record field twice when it was the value of a branch.
+`forge cap inspect --json` aborted after its output for one of the test's programs. It is fixed in
+`specs/progress/2027-01-01-branch-value-field-released-twice.md`.
 
 Tests, in `forge/test/test_forge_march.ml`:
 
@@ -21,4 +21,4 @@ Tests, in `forge/test/test_forge_march.ml`:
   kinds of declared directories.
 - `test_cap_binary_agrees`: 20 programs with 21 forms of the two commands. Where the machine has a sandbox, the programs
   run in it and say what they could read and write.
-- `test_program_counts_balance`: `march --verify-tir` over the whole program. It reports the double release above.
+- `test_program_counts_balance`: `march --verify-tir` over the whole program. It reported the double release above.

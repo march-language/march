@@ -188,10 +188,7 @@ mod ForgeCapBinary do
       CbOld -> Ok(false)
       CbError(e) -> Err(e)
       CbFound(f) ->
-        -- Two writes, not one of an `if`: compiled, a field that is the value
-        -- of a branch is released twice
-        -- (specs/todos/2027-01-01-branch-value-field-released-twice.md).
-        if g.json do Authority.ignore(IO.write(f.json)) else Authority.ignore(IO.write(report(bin, f))) end
+        Authority.ignore(IO.write(if g.json do f.json else report(bin, f) end))
         let strict = if g.strict do strict_violations(f) else Nil end
         let gate = violations(f, g)
         let all = List.append(strict, gate)
