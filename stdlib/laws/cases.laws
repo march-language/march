@@ -118,7 +118,7 @@ LinearMap.vacate(s) => case s [LinearSlotRep(_,n,cmp,inner) -> LinearMapRep(n,cm
 List.map(xs,f) => case xs [Nil -> Nil | Cons(h,t) -> $0=f(h); $1=@map(t,f); Cons($0,$1)]
 
 Map.fold(m,acc,f) => case m [HamtMap(node) -> $0=@node_fold(acc,node,f); $0]
-Map.is_empty(m) => case m [HamtMap(HEmpty) -> true | _ -> false]
+Map.is_empty(m) => case m [HamtMap(MapEmpty) -> true | _ -> false]
 Map.size(m) => case m [HamtMap(node) -> $0=@node_size(node); $0]
 
 Membership.get(ms,node_id) => case ms [Members(m) -> $0=@Map.get(m,node_id,@Map.str_cmp); $0]

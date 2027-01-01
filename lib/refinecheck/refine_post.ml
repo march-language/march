@@ -3490,7 +3490,7 @@ type ih_group = { ig_items : gate_item list; ig_at : (A.span, A.span) Hashtbl.t 
 let fn_files (fd : A.fn_def) : string list =
   fd.A.fn_name.A.span.A.file :: List.map (fun (c : A.fn_clause) -> c.A.fc_span.A.file) fd.A.fn_clauses
 
-let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true)
+let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true) ?(settled = fun (_ : A.fn_def) -> false)
     ?(ih : (gate_item list -> ih_group list) option) errctx
     (defs : (string, fn_sig option) Hashtbl.t) (decls : A.decl list) : unit =
   let pending = ref [] in
@@ -3613,11 +3613,20 @@ let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true)
     fun (_, _, fd, _) -> calls_any (Lazy.force names) fd
   in
   (* Returns what is still unproved when no round makes progress. *)
+  (* [settled fd]: a contract whose verdict does not depend on what else is
+     admitted (a stdlib lemma the manifest vouches for: its body is not
+     walked).  It is never deferred.  A recursive one calls itself, so the
+     callee-first rule held it back to the final sweep, after the IH rounds:
+     a recursive lemma of another file that calls it was then tried, with
+     its hypothesis, while this one's theorem was still not a fact, and
+     failed (`Map`'s laws over `Hamt`'s, 2026-12-31). *)
   let rec rounds ?(defer = true) (todo : gate_item list) fresh : gate_item list =
     let waits = calls_pending todo in
     let proved, rest =
       List.partition
-        (fun item -> eligible fresh item && ((not defer) || not (waits item)) && check item)
+        (fun ((_, _, fd, _) as item) ->
+          if settled fd then check item
+          else eligible fresh item && ((not defer) || not (waits item)) && check item)
         todo
     in
     if proved <> [] && rest <> [] then rounds ~defer rest (Some (names_of proved)) else rest
