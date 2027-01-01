@@ -7898,6 +7898,12 @@ let () =
     print_string March_forge.Topology.(index_text (index_project ~root:argv.(2)));
     exit 0
   end;
+  (* `march cap-binary FILE`: what a compiled program can do, for `forge cap
+     inspect` and `forge cap run` in March. *)
+  if Array.length argv = 3 && argv.(1) = "cap-binary" then begin
+    print_string (March_forge.Cmd_cap.binary_text argv.(2));
+    exit 0
+  end;
   if Array.length argv >= 2 && argv.(1) = "refactor" then
     exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
   (* `march cap-scan (--under DIR | FILE...)`: what the files say about

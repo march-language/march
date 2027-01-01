@@ -445,6 +445,8 @@ git log is authoritative for exact commits.
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
   `--recheck-proof` could not name them either.
 
+- **`forge phases` answers while a browser holds a silent connection open.** Browsers open some in
+  advance, and the server waited for the first of them for good.
 - **A lemma about a type that holds a list of itself can now be proved.** For
   `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
   types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
