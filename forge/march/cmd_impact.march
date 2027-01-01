@@ -1,0 +1,267 @@
+-- ForgeCmdImpact: `forge impact NAME`: get the other version of a dependency,
+-- and have the project typechecked with it.
+--
+-- The project is typechecked twice, with the installed version and with the
+-- other one in its place on the library path; no file of the project and no
+-- installed package changes.  Both runs are `march facts --api --diagnostics`
+-- (lib/driver/api_facts.ml).  impact.march compares them and reports.
+mod ForgeCmdImpact do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  type ImAsk = { name : String, wanted : Option(String), path : Option(String), all : Bool }
+
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn quiet(cmd : String) : Bool do ForgeRun.status("sh", ["-c", cmd ++ " >/dev/null 2>&1"]) == 0 end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn version_of(dir : String) : Option(String) do
+    match ForgeProject.load_from_dir(dir) do
+      (_, _, Ok(p)) -> Some(p.version)
+      _ -> None
+    end
+  end
+
+  -- ── The other version ─────────────────────────────────────────────────
+
+  pfn remedy() : String do "`--path DIR` compares with a copy on disk." end
+
+  -- A clone of its own: the installed copies belong to the lockfile.
+  pfn clone(name : String, url : String, reference : String, tmp : String) : Result(String, String) do
+    if reference == "" || string_starts_with(reference, "-") do Err("`" ++ reference ++ "` is not a git reference")
+    else
+      let? _ = ForgeOffline.permit("fetch `" ++ name ++ "` from " ++ url, remedy())
+      let dest = join(tmp, name)
+      let git = "git -c advice.detachedHead=false "
+      if !quiet(git ++ "clone " ++ quoted(url) ++ " " ++ quoted(dest)) do Err("could not clone " ++ url)
+      else
+        -- A branch is origin/NAME in the clone: that is its head, and a local
+        -- copy of the default branch may not be.
+        let checkout = fn r -> quiet(git ++ "-C " ++ quoted(dest) ++ " checkout --detach " ++ quoted(r))
+        if checkout("origin/" ++ reference) || checkout(reference) do Ok(dest)
+        else Err(url ++ " has no tag, branch or commit `" ++ reference ++ "`") end
+      end
+    end
+  end
+
+  pfn chosen(ask : ImAsk, versions : List(ForgeRegistry.FrVersion), installed : Option(String)) : Result(String, String) do
+    match ask.wanted do
+      Some(v) -> Ok(v)
+      None ->
+        match ForgeCmdOutdated.pick_latest(false, versions) do
+          None -> Err("the registry lists no release of `" ++ ask.name ++ "`")
+          Some(v) ->
+            if Some(v) == installed do Err(ask.name ++ " " ++ v ++ " is the newest release and is installed; name another with --to")
+            else Ok(v) end
+        end
+    end
+  end
+
+  pfn unpacked(world : ForgeProject.FpWorld, client : ForgeRegistry.FrClient, versions : List(ForgeRegistry.FrVersion), name : String, version : String,
+               tmp : String) : Result(String, String) do
+    match List.find(versions, fn v -> v.version == version) do
+      None -> Err("release not in registry metadata")
+      Some(v) ->
+        let? tarball = ForgeRegistry.archive(world, client, tmp, ForgeRegistry.FrRelease(name, version, v.checksum))
+        let dest = join(tmp, name ++ "-" ++ version)
+        if ForgeArchives.extract(tarball, dest) do Ok(dest) else Err("could not extract the release tarball") end
+    end
+  end
+
+  pfn release(world : ForgeProject.FpWorld, ask : ImAsk, installed : Option(String), tmp : String) : Result(String, String) do
+    let? _ = ForgeOffline.permit("fetch another release of `" ++ ask.name ++ "`", remedy())
+    let? path = ForgeRegistry.client_path(world)
+    let client = ForgeRegistry.client_at(world, path)
+    let? versions = ForgeRegistry.versions_of(client, tmp, Nil, ask.name)
+    let? version = chosen(ask, versions, installed)
+    match unpacked(world, client, versions, ask.name, version, tmp) do
+      Ok(dir) -> Ok(dir)
+      Err(e) -> Err(ask.name ++ " " ++ version ++ ": " ++ e)
+    end
+  end
+
+  pfn from_git(root : String, ask : ImAsk, url : String, branch : Option(String), tmp : String) : Result(String, String) do
+    let? reference = match (ask.wanted, branch) do
+      (Some(r), _) -> Ok(r)
+      (None, Some(b)) -> Ok(b)
+      _ -> Err("`" ++ ask.name ++ "` is pinned in git: name the version to compare with, --to TAG")
+    end
+    -- A git url in forge.toml may be a path from the project.
+    let local = join(root, url)
+    clone(ask.name, (if ForgeProject.is_relative(url) && exists(local) do local else url end), reference, tmp)
+  end
+
+  -- The directory of the other version.
+  pfn other(world : ForgeProject.FpWorld, root : String, ask : ImAsk, dep : ForgeProject.FpDep, installed : Option(String), tmp : String) : Result(String, String) do
+    match (ask.path, ask.wanted) do
+      (Some(_), Some(_)) -> Err("--path and --to both name the version; give one")
+      (Some(dir), None) -> if is_dir(dir) do Ok(ForgeBuildPaths.real(dir)) else Err("no directory " ++ dir) end
+      _ ->
+        match dep do
+          ForgeProject.FpRegistry(_) -> release(world, ask, installed, tmp)
+          ForgeProject.FpGitTag(url, _) -> from_git(root, ask, url, None, tmp)
+          ForgeProject.FpGitRev(url, _) -> from_git(root, ask, url, None, tmp)
+          ForgeProject.FpGitBranch(url, branch) -> from_git(root, ask, url, Some(branch), tmp)
+          ForgeProject.FpPath(_) -> Err("`" ++ ask.name ++ "` is a path dependency: name the other copy, --path DIR")
+        end
+    end
+  end
+
+  -- ── Two typechecks ────────────────────────────────────────────────────
+
+  pfn march_files(dir : String) : List(String) do
+    let lib = join(dir, "lib")
+    ForgeBuildPaths.find_march_files(if exists(lib) do lib else dir end)
+  end
+
+  -- The facts of the project with the package taken from `dir`, in the file
+  -- `into`.  `world.swap` puts that directory on the library path.
+  pfn facts(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String), proj : ForgeProject.FpProject,
+            name : String, dir : String, tmp : String, into : String) : Result((), String) do
+    let? files = ForgeProjectFacts.project_files(proj)
+    match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, false, proj) do
+      (granted, loads) ->
+        let _ = ForgeWarn.loads(world, printed, loads)
+        let? prefix = granted
+        let cmd = prefix ++ "march facts --api --diagnostics " ++ string_join(List.map(List.append(files, march_files(dir)), fn f -> quoted(f)), " ")
+        match ForgeProjectFacts.capture(tmp, cmd) do
+          (0, out, _) -> with_owners(List.filter(ForgeText.split_on(out, 10), fn l -> l != ""), files, proj.name, name, dir, into)
+          (rc, _, err) ->
+            let why = ForgeToml.trim(err)
+            Err(if why == "" do "march facts exited " ++ int_to_string(rc) else why end)
+        end
+    end
+  end
+
+  pfn with_owners(lines : List(String), files : List(String), project : String, name : String, dir : String, into : String) : Result((), String) do
+    let above = ForgeBuildPaths.real(dir) ++ "/"
+    let owner = fn l ->
+      match ForgeProjectFacts.module_of(l) do
+        Some((m, file)) ->
+          if string_starts_with(ForgeBuildPaths.real(file), above) do Some(ForgeProjectFacts.line(["module_pkg", m, name]))
+          else if List.member(files, file) do Some(ForgeProjectFacts.line(["module_pkg", m, project]))
+          else None end end
+        None -> None
+      end
+    match lines do
+      Cons(schema, rows) ->
+        if string_starts_with(schema, "schema\t") do
+          Authority.ignore(File.write(into, string_join(List.append(lines, List.filter_map(rows, owner)), "\n") ++ "\n"))
+          Ok(())
+        else no_schema() end
+      Nil -> no_schema()
+    end
+  end
+
+  pfn no_schema() : Result((), String) do
+    Err("march facts printed no schema line. The project's compiler may predate `forge impact`.")
+  end
+
+  -- What the project depends on, itself or through others, that is not installed.
+  pfn missing(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject) : List(String) do
+    let coords = ForgeBuildPaths.coords_of(proj.root)
+    let entries = Tuple.first(ForgeBuildPaths.collect_transitive_deps(world, coords, proj.root, ForgeBuildPaths.build_scope(false, proj)))
+    List.filter_map(entries, fn e ->
+      match e do
+        ForgeBuildPaths.FbDep(root, name, dep) ->
+          match ForgeBuildPaths.installed_dep_root(world, coords, root, name, dep) do
+            Some(d) -> if exists(d) do None else Some(name) end
+            None -> Some(name)
+          end
+      end)
+  end
+
+  pfn compare(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String), proj : ForgeProject.FpProject, ask : ImAsk,
+              installed : String, dir : String, label : Option(String), tmp : String) : Result(Bool, String) do
+    let? now_version = match ForgeProject.load_from_dir(dir) do
+      (_, _, Err(e)) -> Err(e)
+      (_, _, Ok(p)) -> if p.name != ask.name do Err(dir ++ " holds the package `" ++ p.name ++ "`, not `" ++ ask.name ++ "`") else Ok(p.version) end
+    end
+    let was = Option.unwrap_or(version_of(installed), "?")
+    let now = match label do
+      Some(l) -> if now_version == was do now_version ++ " (" ++ l ++ ")" else now_version end
+      None -> now_version
+    end
+    let swapped = { world with swap: Some((ask.name, dir)) }
+    let before = join(tmp, "before.facts")
+    let after = join(tmp, "after.facts")
+    let? _ = facts(world, march_home, cwd, printed, proj, ask.name, installed, tmp, before)
+    let gone = missing(swapped, proj)
+    let needs_more = string_join(gone, ", ") ++ ", which this project does not have installed"
+    let? _ = match facts(swapped, march_home, cwd, printed, proj, ask.name, dir, tmp, after) do
+      Ok(_) -> Ok(())
+      Err(e) ->
+        Err("the project does not load with " ++ ask.name ++ " " ++ now ++ ":\n" ++ e ++ (if List.is_empty(gone) do "" else "\nIt needs " ++ needs_more ++ "." end))
+    end
+    if List.is_empty(gone) do () else Authority.ignore(IO.warn("note: " ++ ask.name ++ " " ++ now ++ " needs " ++ needs_more)) end
+    ForgeImpact.run({ name: ask.name, was: was, now: now, root: proj.root, all: ask.all }, proj.name, before, after)
+  end
+
+  pfn find_dep(entries : List(ForgeBuildPaths.FbDep), name : String) : Option((String, ForgeProject.FpDep)) do
+    match entries do
+      Nil -> None
+      Cons(ForgeBuildPaths.FbDep(root, n, dep), rest) -> if n == name do Some((root, dep)) else find_dep(rest, name) end
+    end
+  end
+
+  pfn with_dep(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String), proj : ForgeProject.FpProject, ask : ImAsk,
+               installed : String, dep : ForgeProject.FpDep) : Result(Bool, String) do
+    match ForgeArchives.temp_dir() do
+      None -> Err("no directory for temporary files")
+      Some(tmp) ->
+        let label = match (ask.wanted, ask.path, dep) do
+          (Some(r), _, _) -> Some(r)
+          (_, Some(p), _) -> Some(p)
+          (_, _, ForgeProject.FpGitBranch(_, branch)) -> Some(branch)
+          _ -> None
+        end
+        let done = match other(world, proj.root, ask, dep, version_of(installed), tmp) do
+          Err(e) -> Err(e)
+          Ok(dir) -> compare(world, march_home, cwd, printed, proj, ask, installed, dir, label, tmp)
+        end
+        ForgeArchives.rm_rf(tmp)
+        done
+    end
+  end
+
+  doc "`forge impact`.  Ok(true) when the project would stop compiling."
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, asked : ImAsk) : Result(Bool, String) do
+    let ask = { asked with path: (match asked.path do
+      Some(p) -> Some(ForgeBuildPaths.abs_path(cwd, p))
+      None -> None
+    end) }
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        let? proj = loaded
+        let scope = ForgeBuildPaths.build_scope(false, proj)
+        let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, scope)
+        let coords = ForgeBuildPaths.coords_of(proj.root)
+        match find_dep(Tuple.first(ForgeBuildPaths.collect_transitive_deps(world, coords, proj.root, scope)), ask.name) do
+          None -> Err("`" ++ ask.name ++ "` is not a dependency of this project")
+          Some((from, dep)) ->
+            match ForgeBuildPaths.installed_dep_root(world, coords, from, ask.name, dep) do
+              None -> Err("`" ++ ask.name ++ "` is not installed; run `forge deps`")
+              Some(installed) -> with_dep(world, march_home, cwd, printed2, proj, ask, installed, dep)
+            end
+        end
+    end
+  end
+end

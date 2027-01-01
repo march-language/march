@@ -4164,6 +4164,7 @@ let compile filename =
      than falling through to the plain-text-only exit. There is no AST to
      serialize, so "module" is JSON null. *)
   let emit_core_ast_parse_failure (diags : March_errors.Errors.diagnostic list) =
+    if !topology_derived then begin print_string (Topology_gen.derived_text None); exit 1 end;
     if !emit_core_ast_file <> None then begin
       let doc =
         March_dump.Dump.json_obj [
@@ -4995,9 +4996,15 @@ let compile filename =
          (* This comes before the front end's diagnostics are printed. *)
          Proof_overlap.omit_front_end_text ();
          exit 1);
+      if !topology_derived then begin
+        Proof_overlap.omit_front_end_text ();
+        print_string (Topology_gen.derived_text (Some derived)); exit 0 end;
       Some (Topology_gen.json sess derived)
     | _ -> None
   in
+  if !topology_derived then begin
+    Proof_overlap.omit_front_end_text ();
+    print_string (Topology_gen.derived_text None); exit 1 end;
   if !emit_core_ast_file <> None then begin
     let contract = if frontend_rejected then [] else Lazy.force contract_diags in
     let cap = if frontend_rejected then [] else cap_diags () in
@@ -7818,6 +7825,52 @@ let () =
     run_check_cmd ~emit_facts:true ~obligations ~api ~diagnostics
       (List.filter (fun a -> not (List.mem a [ "--obligations"; "--api"; "--diagnostics" ])) rest)
   end;
+  (* What `forge search` and `forge refactor` in March ask for: both need the
+     parser (lib/search/search_cli.ml, lib/refactor/refactor_cli.ml). *)
+  if Array.length argv >= 2 && argv.(1) = "search" then
+    exit (March_search.Search_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  if Array.length argv >= 2 && argv.(1) = "refine-edit" then
+    exit (March_refactor.Refine_apply.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  (* `march topology-index ROOT`: what a project's sources declare that a
+     topology.toml can name, for `forge topology` in March. *)
+  if Array.length argv = 3 && argv.(1) = "topology-index" then begin
+    print_string March_forge.Topology.(index_text (index_project ~root:argv.(2)));
+    exit 0
+  end;
+  if Array.length argv >= 2 && argv.(1) = "refactor" then
+    exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  (* `march cap-scan (--under DIR | FILE...)`: what the files say about
+     capabilities, for `forge cap query` and `forge cap coverage` in March
+     (lib/caps/cap_scan.ml).  `--under`: every source file, the tests too. *)
+  if Array.length argv >= 2 && argv.(1) = "cap-scan" then begin
+    let files = match Array.to_list (Array.sub argv 2 (Array.length argv - 2)) with
+      | [ "--under"; dir ] -> March_refactor.Refactor.discover_march_files dir
+      | files -> files in
+    print_string (March_caps.Cap_scan.text files);
+    exit 0
+  end;
+  (* `march lint [--rule RULE=SEVERITY]... FILE...`: the coding-standard rules
+     over some files, one finding per line, for `forge lint` in March
+     (lib/lint/lint.ml, [findings_text]). *)
+  if Array.length argv >= 2 && argv.(1) = "lint" then begin
+    let bad msg = prerr_endline msg; exit 2 in
+    let rec read rules files = function
+      | [] -> (List.rev rules, List.rev files)
+      | "--rule" :: r :: rest ->
+        (match String.index_opt r '=' with
+         | None -> bad "usage: march lint [--rule RULE=SEVERITY]... FILE..."
+         | Some i ->
+           let severity = String.sub r (i + 1) (String.length r - i - 1) in
+           match March_lint.Lint.rule_severity_of_string severity with
+           | Some s -> read ((String.sub r 0 i, s) :: rules) files rest
+           | None -> bad (Printf.sprintf "march lint: unknown severity %S" severity))
+      | f :: rest -> read rules (f :: files) rest
+    in
+    let rules, files = read [] [] (Array.to_list (Array.sub argv 2 (Array.length argv - 2))) in
+    match March_lint.Lint.findings_text ~rules files with
+    | text -> print_string text; exit 0
+    | exception Sys_error msg -> bad ("march lint: " ^ msg)
+  end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in
@@ -8341,6 +8394,8 @@ let () =
      "<Actor.field,...>  Let a derived migrate_state drop these removed state fields (forge deploy hot --drop); recorded in the image's schemas, which the server audits");
     ("--emit-core-ast", Arg.String (fun f -> emit_core_ast_file := Some f),
      " <file.march>  Emit desugared core AST + verdict + diagnostics as JSON to stdout");
+    ("--topology-derived", Arg.String (fun f -> topology_derived := true; emit_core_ast_file := Some f),
+     " <file.march>  With --topology: print the capabilities and roles each pool's code reaches, one per line");
   ] in
   (* Tail-recursion-modulo-cons always runs; there is no flag or env var
      to turn it off (--trmc/--no-trmc removed 2026-09-22, MARCH_NO_TRMC

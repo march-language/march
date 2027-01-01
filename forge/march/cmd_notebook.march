@@ -1,0 +1,221 @@
+-- ForgeCmdNotebook: `forge notebook`: render a notebook to HTML, or serve it.
+--
+-- A port of forge/lib/cmd_notebook.ml (see forge/march/README.md).  The
+-- renderer is forge/tasks/notebook.march, which forge writes to a file; the
+-- server is the tool Scroll.  forge/test/test_forge_march.ml holds the two
+-- equal.
+mod ForgeCmdNotebook do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn sh(cmd : String) : Int do ForgeRun.status("sh", ["-c", cmd]) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- The last dot of a name that has something before it (OCaml's `Filename.extension`).
+  pfn last_dot(s : String, i : Int) : Int do
+    if i < 0 do 0 - 1
+    else if string_byte_at(s, i) == 47 do 0 - 1
+    else if string_byte_at(s, i) == 46 do before_dots(s, i - 1, i)
+    else last_dot(s, i - 1) end end end
+  end
+
+  -- `at`, unless only dots come before it in the name.
+  pfn before_dots(s : String, i : Int, at : Int) : Int do
+    if i < 0 || string_byte_at(s, i) == 47 do 0 - 1
+    else if string_byte_at(s, i) == 46 do before_dots(s, i - 1, at)
+    else at end end
+  end
+
+  pfn without_extension(path : String) : String do
+    let dot = last_dot(path, len(path) - 1)
+    if dot < 0 do path else string_slice(path, 0, dot) end
+  end
+
+  -- The compiler `cwd` uses: the toolchain's, the one beside forge, or the
+  -- one on PATH.
+  pfn march_of(env : ForgeTasks.TkEnv, cwds : List(String)) : String do
+    match cwds do
+      Nil ->
+        let beside = match env.forge_exe do
+          Some(exe) -> join(ForgeProject.dirname(exe), "march")
+          None -> ""
+        end
+        if beside != "" && exists(beside) do beside else "march" end
+      Cons(cwd, rest) ->
+        let found = match env.march_home do
+          Some(home) -> ForgeToolchain.march_command(home, cwd)
+          None -> Err("")
+        end
+        match found do
+          Ok(exe) -> if ForgeProject.is_relative(exe) do march_of(env, rest) else exe end
+          Err(_) -> march_of(env, rest)
+        end
+    end
+  end
+
+  pfn write(path : String, text : String) : Result((), String) do
+    match File.write(path, text) do
+      Ok(Ok(_)) -> Ok(())
+      _ -> Err(path ++ ": cannot be written")
+    end
+  end
+
+  doc "`forge notebook FILE`: write FILE as HTML with the program `renderer`."
+  fn render(env : ForgeTasks.TkEnv, cwd : String, renderer : String, input : String, output : Option(String)) : Result((), String) do
+    let path = ForgeBuildPaths.abs_path(cwd, input)
+    if !exists(path) do Err("notebook file not found: " ++ path)
+    else
+      let march = march_of(env, [cwd])
+      let to = match output do
+        Some(o) -> o
+        None -> without_extension(path) ++ ".html"
+      end
+      let rc = sh(env.grant ++ ForgeTasks.stdlib_env(ForgeTasks.stdlib_dir(env, cwd)) ++ "FORGE_NB_INPUT=" ++ quoted(path) ++ " FORGE_NB_OUTPUT=" ++ quoted(to)
+                  ++ " FORGE_NB_MARCH=" ++ quoted(march) ++ " " ++ quoted(march) ++ " " ++ quoted(renderer))
+      if rc == 0 do Ok(()) else Err("forge notebook exited with code " ++ int_to_string(rc)) end
+    end
+  end
+
+  -- ── The live server ───────────────────────────────────────────────────
+
+  pfn starter(name : String) : String do
+    "# " ++ (if name == "" do "Untitled Notebook" else name end) ++ "\n\n```march\nprintln(\"Hello, March!\")\n```\n"
+  end
+
+  -- What a notebook's cells see of the project they are in.
+  type NbProject = { root : String, lib_paths : List(String), native : String, grants : Option(String) }
+
+  pfn project_of(world : ForgeProject.FpWorld, cwd : String, root : String) : Result(Option(NbProject), String) do
+    match ForgeProject.load_from_dir(root) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(_) -> Ok(None)
+          Ok(proj) ->
+            let scope = ForgeBuildPaths.build_scope(false, proj)
+            match ForgeBuildPaths.scoped_lib_paths(world, scope, proj) do
+              (paths, loads) ->
+                match ForgeBuildPaths.dep_grants_env(world, cwd, scope, paths, proj) do
+                  (granted, more) ->
+                    let printed2 = ForgeWarn.loads(world, printed, List.append(loads, more))
+                    let? g = granted
+                    let native = match ForgeFfi.flags(world, cwd, printed2, None, scope, proj) do
+                      (_, Ok(f)) -> f
+                      (_, Err(e)) ->
+                        Authority.ignore(IO.warn("warning: the notebook's cells will run without the project's native code: " ++ e))
+                        ""
+                    end
+                    Ok(Some({ root: proj.root, lib_paths: paths, native: ForgeToml.trim(native), grants: ForgeBuildPaths.dep_grants_file_of_env(g) }))
+                end
+            end
+        end
+    end
+  end
+
+  -- A notebook in no project gets a forge.toml beside it.
+  pfn make_project(path : String) : Result(String, String) do
+    let dir = ForgeProject.dirname(path)
+    let file = join(dir, "forge.toml")
+    let? _ = write(file, "[project]\nname = \"" ++ without_extension(ForgeProject.basename(path)) ++ "\"\ntype = \"notebook\"\n\n[deps]\n")
+    out("created: " ++ file)
+    Ok(dir)
+  end
+
+  -- The notebook's path, and is it a temporary one?
+  pfn open_input(cwd : String, input : Option(String)) : Result((String, Bool), String) do
+    match input do
+      Some(p) ->
+        let given = ForgeBuildPaths.abs_path(cwd, p)
+        -- Without `..`: the project is looked for in the directories above.
+        let path = join(ForgeBuildPaths.real(ForgeProject.dirname(given)), ForgeProject.basename(given))
+        if exists(path) do Ok((path, false))
+        else
+          let? _ = write(path, starter(without_extension(ForgeProject.basename(path))))
+          out("created: " ++ path)
+          Ok((path, false))
+        end
+      None ->
+        match ForgeArchives.temp_dir() do
+          None -> Err("no directory for temporary files")
+          Some(dir) ->
+            let path = join(dir, "notebook.scrollmd")
+            let? _ = write(path, starter(""))
+            Ok((path, true))
+        end
+    end
+  end
+
+  pfn assign(name : String, value : String) : String do name ++ "=" ++ quoted(value) ++ " " end
+
+  pfn assign_some(name : String, value : String) : String do if value == "" do "" else assign(name, value) end end
+
+  doc "`forge notebook --serve`: run Scroll on a notebook, in the project the notebook is in."
+  fn serve(world : ForgeProject.FpWorld, env : ForgeTasks.TkEnv, cwd : String, input : Option(String), port : Int, no_open : Bool) : Result((), String) do
+    let? task = ForgeTasks.find(world, cwd, "scroll.serve")
+    match task do
+      None ->
+        Err("scroll is not installed.\nInstall it with: forge install scroll@/path/to/scroll\nor: forge install scroll@https://github.com/march-language/scroll")
+      Some(ForgeTasks.TkTask(file, scroll_paths)) ->
+        let? opened = open_input(cwd, input)
+        let path = Tuple.first(opened)
+        let is_temp = Tuple.second(opened)
+        let? project = if is_temp do Ok(None)
+          else
+            let? root = match ForgeProject.find_root(ForgeProject.dirname(path)) do
+              Some(r) -> Ok(r)
+              None -> make_project(path)
+            end
+            project_of(world, cwd, root)
+          end
+        let dir = match project do
+          Some(p) -> p.root
+          None -> ForgeProject.dirname(path)
+        end
+        let march = march_of(env, [dir, cwd])
+        let stdlib = Option.unwrap_or(ForgeTasks.toolchain_stdlib(env, dir), None)
+        let cells = match project do
+          None -> ""
+          Some(p) -> assign_some("FORGE_NB_LIB_PATH", string_join(p.lib_paths, ":")) ++ assign_some("FORGE_NB_DEP_GRANTS", Option.unwrap_or(p.grants, ""))
+                     ++ assign_some("FORGE_NB_REPL_ARGS", p.native)
+        end
+        let title = if is_temp do "Untitled Notebook" else ForgeProject.basename(path) end
+        let cmd = "cd " ++ quoted(dir) ++ " && " ++ env.grant ++ ForgeTasks.lib_path_env(scroll_paths) ++ ForgeTasks.stdlib_env(stdlib) ++ cells
+          ++ assign("FORGE_NB_INPUT", path) ++ "FORGE_NB_PORT=" ++ int_to_string(port) ++ " " ++ assign("FORGE_NB_MARCH", march)
+          ++ assign("FORGE_NB_TITLE", title) ++ assign("FORGE_NB_ROOT", dir) ++ quoted(march) ++ " " ++ quoted(file)
+        if is_temp do
+          out("notebook:  Untitled (temp: " ++ path ++ ")")
+          out("tip:       use Save in the browser to download, or Save As to write a .scrollmd file")
+        else
+          out("notebook:  " ++ path)
+          out("project:   " ++ dir)
+        end
+        let url = "http://localhost:" ++ int_to_string(port)
+        out("open:      " ++ url)
+        -- The server is started before the browser asks it for the page.
+        if no_open do ()
+        else
+          let _ = sh("(sleep 0.5; open " ++ url ++ " 2>/dev/null || xdg-open " ++ url ++ " 2>/dev/null) &")
+          ()
+        end
+        let rc = sh(cmd)
+        if rc == 0 do Ok(()) else Err("forge notebook serve exited with code " ++ int_to_string(rc)) end
+    end
+  end
+end

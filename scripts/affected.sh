@@ -312,14 +312,18 @@ classify() {
       add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;
     lib/ctxesc/*|lib/effects/*|lib/cas/*|lib/driver/*)
       add SUITES compiler codegen; reason "$f" "compiler, codegen" ;;
-    lib/search/*|lib/query/*)
+    lib/search/*)
+      # `march search`: forge/test/test_forge_march.ml runs `forge search` through it.
+      add SUITES compiler query_cli lsp; add DUNE @forge/test/runtest; reason "$f" "compiler, query_cli, lsp, forge tests" ;;
+    lib/query/*)
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
+    lib/lint/*|lib/refactor/*)
+      # `march lint`, `march refactor`: the same test runs the forge commands through them.
+      add SUITES compiler lsp; add DUNE @forge/test/runtest; reason "$f" "compiler, lsp, forge tests" ;;
     lib/format/*)
       # selfhost/format.march is held equal to it; forge format has both.
       add SUITES compiler lsp; add DUNE @selfhost/runtest @forge/test/runtest
       reason "$f" "compiler, lsp, selfhost and forge tests" ;;
-    lib/lint/*|lib/refactor/*)
-      add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.
       add DUNE @forge/test/runtest; add SUITES compiler dep_grants
@@ -398,7 +402,10 @@ classify() {
     scripts/types-oracle.sh) add ORACLES types; reason "$f" "types oracle" ;;
     scripts/check-*.sh) add CHECKS "$f"; reason "$f" "itself" ;;
     # The unit-stability test's fixture (test/test_unit_stability.ml, package M2).
-    examples/topology_app/src/*) add SUITES compiler; reason "$f" "compiler (unit-stability fixture)" ;;
+    # `forge topology export` runs on it too (forge/test/test_forge_march.ml).
+    examples/topology_app/*)
+      add SUITES compiler; add DUNE @forge/test/runtest
+      reason "$f" "compiler (unit-stability fixture), forge tests" ;;
     scripts/*|.github/*|.claude/*|editors/*|tools/*|share/*|examples/*|demo/*|demo_app/*)
       note "$f: no local suite covers it; review by hand (CI covers .github/demo/examples)"
       reason "$f" "none (note)" ;;

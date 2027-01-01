@@ -1,0 +1,266 @@
+-- ForgeTasks: run a command a tool brings (`forge march_doc.doc`).
+--
+-- A port of `find_task`, `run_task` and what they use in
+-- forge/lib/archive_store.ml, and of forge/lib/cmd_doc.ml (see
+-- forge/march/README.md).  A task with `compile = true` does not come here:
+-- forge runs it itself (forge/lib/task_program.ml).  forge/test/test_forge_march.ml holds the two equal.
+mod ForgeTasks do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Clock
+  needs IO.Process
+
+  -- The file of a task, and the directories the compiler looks in for it.
+  type TkTask = TkTask(String, List(String))
+
+  -- `forge_exe` is the path of forge, `grant` the MARCH_GRANT assignment of
+  -- the program that is run, `trace` whether to say what is run.
+  type TkEnv = { march_home : Option(String), stdlib : Option(String), forge_exe : Option(String), grant : String, trace : Bool }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- ── The library path ──────────────────────────────────────────────────
+
+  pfn manifest_deps(root : String) : Result(List((String, ForgeProject.FpDep)), String) do
+    match File.read(join(root, "forge.toml")) do
+      Ok(Ok(text)) ->
+        match ForgeToml.parse(text) do
+          Ok(toml) -> Ok(ForgeProject.deps_in("deps", toml))
+          Err((line, msg)) -> Err("TOML parse error, line " ++ int_to_string(line) ++ ": " ++ msg)
+        end
+      _ -> Ok(Nil)
+    end
+  end
+
+  -- Where a dependency of `root` is, and its first directory on the path.
+  pfn dep_place(world : ForgeProject.FpWorld, coords : List((String, String)), root : String, name : String,
+                dep : ForgeProject.FpDep) : Option((String, String)) do
+    match dep do
+      ForgeProject.FpPath(rel) ->
+        let at = if ForgeProject.is_relative(rel) do join(root, rel) else rel end
+        Some((at, join(at, "lib")))
+      _ ->
+        match ForgeBuildPaths.cached_lib(world, coords, name) do
+          None -> None
+          Some(p) -> Some((if ForgeProject.basename(p) == "lib" do ForgeProject.dirname(p) else p end, p))
+        end
+    end
+  end
+
+  -- The directories of every dependency, each followed by those of its own
+  -- dependencies, and the packages seen (by real path).
+  pfn closure(world : ForgeProject.FpWorld, coords : List((String, String)), root : String, deps : List((String, ForgeProject.FpDep)),
+              seen : List(String), acc : List(String)) : Result((List(String), List(String)), String) do
+    match deps do
+      Nil -> Ok((seen, acc))
+      Cons((name, dep), rest) ->
+        match dep_place(world, coords, root, name, dep) do
+          None -> closure(world, coords, root, rest, seen, acc)
+          Some((at, lib)) ->
+            let key = ForgeBuildPaths.real(at)
+            if List.member(seen, key) do closure(world, coords, root, rest, seen, acc)
+            else
+              let own = ForgeBuildPaths.collect_lib_dirs(if exists(lib) do lib else at end)
+              let? below = manifest_deps(at)
+              let? done = closure(world, coords, at, below, Cons(key, seen), List.append(acc, own))
+              match done do (seen2, acc2) -> closure(world, coords, root, rest, seen2, acc2) end
+            end
+        end
+    end
+  end
+
+  pfn own_dirs(root : String) : List(String) do
+    List.append(ForgeBuildPaths.collect_lib_dirs(join(root, "lib")),
+                List.filter([join(root, "forge"), join(root, ".forge/generated"), join(root, "config")], fn d -> exists(d)))
+  end
+
+  -- The dependencies first, the tool's own files last, as for a build.
+  pfn lib_paths(world : ForgeProject.FpWorld, root : String) : Result(List(String), String) do
+    let? deps = manifest_deps(root)
+    let? found = closure(world, ForgeBuildPaths.coords_of(root), root, deps, [ForgeBuildPaths.real(root)], Nil)
+    Ok(List.append(Tuple.second(found), own_dirs(root)))
+  end
+
+  -- ── Finding a task ────────────────────────────────────────────────────
+
+  -- The task `command` of the tool in `dir`, when its file is there.
+  pfn task_in(world : ForgeProject.FpWorld, dir : String, command : String) : Result(Option(TkTask), String) do
+    let? all = ForgeCmdArchive.declared_tasks(dir)
+    match List.find(all, fn t -> Tuple.first(t) == command) do
+      None -> Ok(None)
+      Some((_, rel)) ->
+        let file = join(dir, rel)
+        if !exists(file) do Ok(None)
+        else
+          let? paths = lib_paths(world, dir)
+          Ok(Some(TkTask(file, paths)))
+        end
+    end
+  end
+
+  -- The project's own name; its warnings are said on the way.
+  pfn name_of(world : ForgeProject.FpWorld, root : String) : String do
+    match ForgeProject.load_from_dir(root) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Ok(proj) -> proj.name
+          Err(_) -> ""
+        end
+    end
+  end
+
+  pfn in_project(world : ForgeProject.FpWorld, root : String, tool : String, command : String) : Result(Option(TkTask), String) do
+    let? own = if name_of(world, root) == tool && tool != "" do task_in(world, root, command) else Ok(None) end
+    match own do
+      Some(t) -> Ok(Some(t))
+      None -> task_in(world, join(root, join("deps", tool)), command)
+    end
+  end
+
+  doc """
+  The task `command` (`TOOL.TASK`) names: one of the project `cwd` is in, of
+  its deps/TOOL, or of the tool installed for every project.
+  """
+  fn find(world : ForgeProject.FpWorld, cwd : String, command : String) : Result(Option(TkTask), String) do
+    let dot = ForgeText.index_of(command, 46)
+    if dot < 0 do Ok(None)
+    else
+      let tool = string_slice(command, 0, dot)
+      let? here = match ForgeProject.find_root(cwd) do
+        Some(root) -> in_project(world, root, tool, command)
+        None -> Ok(None)
+      end
+      match here do
+        Some(t) -> Ok(Some(t))
+        None ->
+          let? dir = ForgeCmdArchive.installed_dir(world, tool)
+          match dir do
+            Some(d) -> task_in(world, d, command)
+            None -> Ok(None)
+          end
+      end
+    end
+  end
+
+  -- ── Running one ───────────────────────────────────────────────────────
+
+  doc """
+  The stdlib for a `march` that is started in `cwd`: MARCH_STDLIB, the
+  toolchain's own (none when it has none: the compiler finds its own), or
+  without a toolchain the one beside forge.
+  """
+  fn stdlib_dir(env : TkEnv, cwd : String) : Option(String) do
+    let named = match env.stdlib do
+      Some(d) -> if exists(d) do Some(d) else None end
+      None -> None
+    end
+    match named do
+      Some(d) -> Some(d)
+      None ->
+        match toolchain_stdlib(env, cwd) do
+          Some(d) -> d
+          None ->
+            let beside = match env.forge_exe do
+              Some(exe) ->
+                let dir = ForgeProject.dirname(exe)
+                List.map(["../stdlib", "../../stdlib", "../share/march/stdlib", "../share/march"], fn d -> join(dir, d))
+              None -> Nil
+            end
+            List.find(List.append(beside, ["stdlib"]), fn d -> exists(d))
+        end
+    end
+  end
+
+  doc "The stdlib of the toolchain `cwd` uses, if it has one; None without a toolchain."
+  fn toolchain_stdlib(env : TkEnv, cwd : String) : Option(Option(String)) do
+    match env.march_home do
+      None -> None
+      Some(home) ->
+        match ForgeToolchain.resolve_version(home, cwd) do
+          None -> None
+          Some(tag) ->
+            let d = join(ForgeToolchain.version_dir(home, tag), "stdlib")
+            Some(if exists(d) do Some(d) else None end)
+        end
+    end
+  end
+
+  doc "`MARCH_LIB_PATH=... `, or \"\" without directories."
+  fn lib_path_env(paths : List(String)) : String do
+    match paths do
+      Nil -> ""
+      _ -> "MARCH_LIB_PATH=" ++ quoted(string_join(paths, ":")) ++ " "
+    end
+  end
+
+  doc "`MARCH_STDLIB=... `, or \"\"."
+  fn stdlib_env(dir : Option(String)) : String do
+    match dir do
+      Some(d) -> "MARCH_STDLIB=" ++ quoted(d) ++ " "
+      None -> ""
+    end
+  end
+
+  doc "Run a task with `args`, one per line in FORGE_TASK_ARGS.  Gives its exit status."
+  fn run_file(env : TkEnv, cwd : String, task : TkTask, args : List(String)) : Int do
+    match task do
+      TkTask(file, paths) ->
+        if env.trace do Authority.ignore(IO.warn("forge: interpreting " ++ file)) else () end
+        ForgeRun.status("sh", ["-c", env.grant ++ ForgeBuildPaths.toolchain_prefix(env.march_home, cwd) ++ lib_path_env(paths)
+                                     ++ stdlib_env(stdlib_dir(env, cwd)) ++ "FORGE_TASK_ARGS=" ++ quoted(string_join(args, "\n"))
+                                     ++ " march " ++ quoted(file)])
+    end
+  end
+
+  doc "`forge TOOL.TASK ARGS...`: the task's exit status."
+  fn run(world : ForgeProject.FpWorld, env : TkEnv, cwd : String, command : String, args : List(String)) : Result(Int, String) do
+    let? found = find(world, cwd, command)
+    match found do
+      Some(task) -> Ok(run_file(env, cwd, task, args))
+      None ->
+        let tool = string_slice(command, 0, ForgeText.index_of(command, 46))
+        Authority.ignore(IO.warn("error: unknown command '" ++ command ++ "'"))
+        Authority.ignore(IO.warn("hint:  install the " ++ tool ++ " archive with: forge install " ++ tool))
+        Ok(1)
+    end
+  end
+
+  -- ── forge doc ─────────────────────────────────────────────────────────
+
+  pfn has_manifest(dir : String) : Bool do exists(join(dir, "forge.toml")) end
+
+  -- march_doc beside the project (to work on it), else the one installed.
+  -- Packages are named with a dash now; older installs have an underscore.
+  pfn march_doc(world : ForgeProject.FpWorld, cwd : String) : Result(Option(String), String) do
+    let near = ["march_doc", join(ForgeProject.dirname(cwd), "march_doc"), join(Option.unwrap_or(world.home, ""), "code/march_doc")]
+    match List.find(near, fn d -> has_manifest(d)) do
+      Some(d) -> Ok(Some(d))
+      None ->
+        let? dashed = ForgeCmdArchive.installed_dir(world, "march-doc")
+        let? old = ForgeCmdArchive.installed_dir(world, "march_doc")
+        Ok(List.find(List.filter_map([dashed, old], fn d -> d), fn d -> has_manifest(d)))
+    end
+  end
+
+  doc "`forge doc`: march_doc's task, with `args`."
+  fn run_doc(world : ForgeProject.FpWorld, env : TkEnv, cwd : String, args : List(String)) : Result((), String) do
+    let? found = march_doc(world, cwd)
+    match found do
+      None -> Err("march_doc archive not found. Install it with: forge install march-doc")
+      Some(root) ->
+        let rc = run_file(env, cwd, TkTask(join(root, "forge/doc.march"), own_dirs(root)), args)
+        if rc == 0 do Ok(()) else Err("march_doc.doc exited with code " ++ int_to_string(rc)) end
+    end
+  end
+end

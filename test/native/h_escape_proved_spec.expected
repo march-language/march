@@ -1,0 +1,27 @@
+the empty string and every one-byte string, disagreements: 0
+4096 two-byte strings, disagreements: 0
+2000 random strings, disagreements: 0
+24 URLs, disagreements: 0
+runs of dots, disagreements: 0
+unescaped `<`: refused
+wrong entity: refused
+extra output: refused
+missing output: refused
+backtick as content: accepted
+backtick in an attribute: refused
+backtick escaped in an attribute: accepted
+the right answer: accepted
+whole url: `javascript:` kept: refused
+whole url: `javascript:` replaced: accepted
+whole url: a tab inside the scheme, kept: refused
+whole url: `https:` with its `&` escaped: accepted
+whole url: `https:` replaced: refused
+whole url: a relative path with a colon: accepted
+url: a raw space: refused
+url: lower-case hex: refused
+url: the right answer: accepted
+path: `..` kept: refused
+path: `..` encoded: refused
+path: `..` replaced: accepted
+path: `..` as a component: accepted
+path: a version number: accepted

@@ -98,22 +98,87 @@
  (modules test_forge_march)
  (libraries march_forge alcotest unix str yojson))
 
+; Four rules for four parts of the cases, so that dune runs them side by side.
+; `dune build @forge/test/runtest-forge_march` runs these alone.
 (rule
- (alias runtest)
+ (aliases runtest runtest-forge_march)
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
        (source_tree %{workspace_root}/forge/march) (source_tree %{workspace_root}/selfhost)
-       (source_tree forge_march) ../bin/forge-march)
+       (source_tree forge_march) (source_tree %{workspace_root}/examples/topology_app))
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
      (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
       (setenv MARCH_TEST_SELFHOST_DIR %{workspace_root}/selfhost
-       (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
-        (setenv MARCH_TEST_CHECK_FORGE_MARCH %{dep:../../scripts/check-forge-march.sh}
-         (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
-          (run %{exe:test_forge_march.exe})))))))))))
+      (setenv TOPOLOGY_APP_DIR %{workspace_root}/examples/topology_app
+      (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
+       (setenv MARCH_TEST_CHECK_FORGE_MARCH %{dep:../../scripts/check-forge-march.sh}
+        (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+         (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+          (setenv MARCH_TEST_SHARD 0/4
+           (run %{exe:test_forge_march.exe}))))))))))))))
+
+(rule
+ (aliases runtest runtest-forge_march)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/forge/march) (source_tree %{workspace_root}/selfhost)
+       (source_tree forge_march) (source_tree %{workspace_root}/examples/topology_app))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
+      (setenv MARCH_TEST_SELFHOST_DIR %{workspace_root}/selfhost
+      (setenv TOPOLOGY_APP_DIR %{workspace_root}/examples/topology_app
+      (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
+       (setenv MARCH_TEST_CHECK_FORGE_MARCH %{dep:../../scripts/check-forge-march.sh}
+        (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+         (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+          (setenv MARCH_TEST_SHARD 1/4
+           (run %{exe:test_forge_march.exe}))))))))))))))
+
+(rule
+ (aliases runtest runtest-forge_march)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/forge/march) (source_tree %{workspace_root}/selfhost)
+       (source_tree forge_march) (source_tree %{workspace_root}/examples/topology_app))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
+      (setenv MARCH_TEST_SELFHOST_DIR %{workspace_root}/selfhost
+      (setenv TOPOLOGY_APP_DIR %{workspace_root}/examples/topology_app
+      (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
+       (setenv MARCH_TEST_CHECK_FORGE_MARCH %{dep:../../scripts/check-forge-march.sh}
+        (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+         (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+          (setenv MARCH_TEST_SHARD 2/4
+           (run %{exe:test_forge_march.exe}))))))))))))))
+
+(rule
+ (aliases runtest runtest-forge_march)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/forge/march) (source_tree %{workspace_root}/selfhost)
+       (source_tree forge_march) (source_tree %{workspace_root}/examples/topology_app))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
+      (setenv MARCH_TEST_SELFHOST_DIR %{workspace_root}/selfhost
+      (setenv TOPOLOGY_APP_DIR %{workspace_root}/examples/topology_app
+      (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
+       (setenv MARCH_TEST_CHECK_FORGE_MARCH %{dep:../../scripts/check-forge-march.sh}
+        (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+         (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+          (setenv MARCH_TEST_SHARD 3/4
+           (run %{exe:test_forge_march.exe}))))))))))))))
 
 ; test_audit_why.ml: `forge audit --why` (forge collects, the forge-march
 ; program answers with Datalog) against a plain reference, on projects it
@@ -613,10 +678,10 @@
 
 (rule
  (alias runtest)
- (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
-   (setenv FORGE_TEST_BIN %{bin:forge}
+   (setenv FORGE_TEST_BIN %{exe:../bin/main.exe}
     (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
      (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
       (run %{exe:test_task_program.exe})))))))

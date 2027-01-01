@@ -68,7 +68,7 @@ let lib_path_prefix () =
 (* Batch render: forge notebook FILE.scrollmd [-o FILE.html]                *)
 (* ------------------------------------------------------------------ *)
 
-let run_render ~input ~output () =
+let render_here ~input ~output () =
   let input_path =
     if Filename.is_relative input then Filename.concat (Sys.getcwd ()) input
     else input
@@ -198,7 +198,8 @@ let notebook_env_of_project proj =
   { root = proj.Project.root; lib_paths; repl_args;
     grants_file = Cmd_build.dep_grants_file_of_env grants_env }
 
-let run_serve ~input ~port ~no_open () =
+let serve_here ~input ~port ~no_open () =
+  try
   match find_scroll_task () with
   | None ->
     Error
@@ -217,12 +218,16 @@ let run_serve ~input ~port ~no_open () =
       (tmp, true)
     | Some p ->
       let abs = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p in
+      (* Without `..`: the project is looked for in the directories above. *)
+      let abs =
+        match Unix.realpath (Filename.dirname abs) with
+        | dir -> Filename.concat dir (Filename.basename abs)
+        | exception Unix.Unix_error _ -> abs in
       if not (Sys.file_exists abs) then begin
         (* Create with starter template using the base name as title *)
         let name = Filename.remove_extension (Filename.basename abs) in
-        let oc = open_out abs in
-        output_string oc (starter_template name);
-        close_out oc;
+        (try Out_channel.with_open_bin abs (fun oc -> output_string oc (starter_template name))
+         with Sys_error _ -> failwith (abs ^ ": cannot be written"));
         Printf.printf "created: %s\n%!" abs
       end;
       (abs, false)
@@ -306,3 +311,31 @@ let run_serve ~input ~port ~no_open () =
   (* Do NOT delete the temp notebook — user may have saved work into it *)
   if rc = 0 then Ok ()
   else Error (Printf.sprintf "forge notebook serve exited with code %d" rc)
+  with Failure e -> Error e
+
+(* ------------------------------------------------------------------ *)
+(* The March program does both when there is one                       *)
+(* (forge/march/cmd_notebook.march).                                   *)
+(* ------------------------------------------------------------------ *)
+
+let ran = function 0 -> Ok () | status -> exit status
+
+let run_render ~input ~output () =
+  if March_program.locate () = None then render_here ~input ~output ()
+  else begin
+    let renderer = write_temp Notebook_march_src.content ".march" in
+    let status =
+      March_program.run
+        ([ "notebook-render"; renderer ] @ (match output with Some o -> [ "--output"; o ] | None -> []) @ [ "--"; input ]) in
+    (try Sys.remove renderer with Sys_error _ -> ());
+    match status with Some status -> ran status | None -> render_here ~input ~output ()
+  end
+
+let run_serve ~input ~port ~no_open () =
+  match
+    March_program.run
+      ([ "notebook-serve"; "--port"; string_of_int port ] @ (if no_open then [ "--no-open" ] else [])
+       @ (match input with Some i -> [ "--"; i ] | None -> []))
+  with
+  | Some status -> ran status
+  | None -> serve_here ~input ~port ~no_open ()

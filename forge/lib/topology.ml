@@ -391,14 +391,19 @@ let read (m : merged) : (t, diag list) result =
                   items
               | Some (_, l) -> err l (Printf.sprintf "%s: `hosts` must be an array" where); []
             in
+            (* One after another: the diagnostics come in this order. *)
+            let start = str "start" in
+            let initiates = str_list "initiates" in
+            let caps = str_list "caps" in
+            let main = str "main" in
             Some {
               pool_name = pname;
-              start = str "start";
+              start;
               serves; serves_all;
-              initiates = str_list "initiates";
-              caps = str_list "caps";
+              initiates;
+              caps;
               isolate; public;
-              main = str "main";
+              main;
               replicas; hosts;
               pool_loc = hl;
               key_locs = List.map (fun (k, _, l) -> (k, l)) ps;
@@ -864,6 +869,32 @@ let pool_initiates idx t p =
   | None -> List.sort_uniq String.compare (List.map fst (derived_initiates idx t p))
 
 (* ── The static checks ─────────────────────────────────────────────────── *)
+
+(** What `march topology-index ROOT` prints, for the forge written in March
+    (forge/march/topology_check.march), which has no parser: the line
+    `march-topology-index 1`, then a line for each fact, its fields between
+    tabs and escaped as `march facts` escapes them. A call and an
+    `initiate_Role` are printed resolved, so the rules for names stay here. *)
+let index_text (idx : index) : string =
+  let b = Buffer.create 4096 in
+  let line fields = Buffer.add_string b (March_typecheck.Typecheck_facts.line fields ^ "\n") in
+  let sorted tbl = Hashtbl.fold (fun k v acc -> (k, v) :: acc) tbl [] |> List.sort (fun (a, _) (b, _) -> String.compare a b) in
+  Buffer.add_string b "march-topology-index 1\n";
+  List.iter (fun (n, ()) -> line [ "fn"; n ]) (sorted idx.fns);
+  List.iter (fun (n, ()) -> line [ "actor"; n ]) (sorted idx.actors);
+  List.iter (fun (n, refs) ->
+      match List.sort_uniq String.compare (List.filter_map (resolve_callee idx ~caller:n) refs) with
+      | [] -> ()
+      | callees -> line ("calls" :: n :: callees))
+    (sorted idx.calls);
+  List.iter (fun (n, roles) -> line ("initiates" :: n :: roles)) (sorted idx.initiate_refs);
+  List.iter (fun (q, short, (def : Ast.protocol_def)) ->
+      line [ "protocol"; q; short ];
+      List.iter (fun (s, r, labelled) -> line [ "message"; s; r; (if labelled then "labelled" else "unlabelled") ])
+        (proto_msgs def.Ast.proto_steps))
+    idx.protocols;
+  List.iter (fun (path, msg) -> line [ "unparsed"; path; msg ]) idx.parse_errors;
+  Buffer.contents b
 
 let check ~(index : index) (t : t) : diag list =
   let diags = ref [] in

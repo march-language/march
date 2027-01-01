@@ -37,44 +37,16 @@ let prepare () =
     end
 
 (** The last part of a check that passed so far: the project's own rules.
-    [Ok None] when the project has none.  [forge check] runs this also after
-    the March program has done the typechecking (forge/bin/main.ml), because
-    the facts the rules read are still collected in OCaml. *)
+    [Ok None] when the project has none. *)
 let project_rules (proj : Project.project) : (string option, string) result =
   match Cmd_facts.rules_file proj with
   | None -> Ok None
   | Some rules -> Result.map (fun () -> Some "project rules hold") (Cmd_facts.check_rules rules)
 
-(** Does the project have rules of its own?  Found without reading the
-    manifest, so nothing is printed. *)
-let has_rules () =
-  match Project.find_forge_toml () with
-  | Some root -> Sys.file_exists (Filename.concat root "rules.dl")
-  | None -> false
-
 (** [forge check] through the March program: [Some status], or [None] when
-    there is no program.
-
-    The program compares the dependencies with forge.lock itself, unless the
-    project has rules: the facts those read are collected in OCaml and need
-    the project loaded, so then it is prepared here first. *)
+    there is no program. *)
 let through_program () : int option =
-  let refused m = Printf.eprintf "error: %s\n%!" m; Some 1 in
-  let run deps = March_program.run_checked deps [ "check" ] in
-  if March_program.locate () = None then None
-  else if not (has_rules ()) then
-    run (March_program.Unchecked { quiet = false })
-  else
-    match prepare () with
-    | Error m -> refused m
-    | Ok (proj, _, _, _) ->
-      match run March_program.Checked with
-      | Some 0 ->
-        (match project_rules proj with
-         | Ok None -> Some 0
-         | Ok (Some held) -> Printf.printf "%s\n%!" held; Some 0
-         | Error m -> refused m)
-      | other -> other
+  March_program.run_checked (March_program.Unchecked { quiet = false }) [ "check" ]
 
 let check ?(_quiet = false) () =
   let t0 = Unix.gettimeofday () in

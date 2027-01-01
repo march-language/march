@@ -291,12 +291,12 @@ mod ForgeFfi do
   What a command does first: check the dependencies (ForgeDepsCheck.gate), then
   work out these flags.  Neither, unless forge asks for it (`world.check_deps`).
   """
-  fn prepare(world : ForgeProject.FpWorld, cwd : String, printed : List(String), scope : List((String, ForgeProject.FpDep)),
-             proj : ForgeProject.FpProject) : Result((List(String), String), String) do
+  fn prepare(world : ForgeProject.FpWorld, cwd : String, printed : List(String), target : Option(String),
+             scope : List((String, ForgeProject.FpDep)), proj : ForgeProject.FpProject) : Result((List(String), String), String) do
     let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, scope)
     if !world.check_deps do Ok((printed2, ""))
     else
-      match flags(world, cwd, printed2, None, scope, proj) do
+      match flags(world, cwd, printed2, target, scope, proj) do
         (_, Err(e)) -> Err(e)
         (printed3, Ok(f)) -> Ok((printed3, f))
       end

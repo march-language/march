@@ -42,9 +42,11 @@ let compiler_derived (proj : Project.project)
   let root = proj.Project.root in
   let* entry = Project.entry proj in
   let digest = Topology.digest_file ~root in
+  let* prefix = match Cmd_build.lib_path_env proj with
+    | p -> Ok p | exception Cmd_build.Grant_error m -> Error m in
   let cmd =
     Printf.sprintf "%smarch --topology %s --emit-core-ast %s"
-      (Cmd_build.lib_path_env proj) (Filename.quote digest) (Filename.quote entry)
+      prefix (Filename.quote digest) (Filename.quote entry)
   in
   let (rc, out) = capture_stdout cmd in
   match (try Ok (Yojson.Safe.from_string out) with Yojson.Json_error m -> Error m) with

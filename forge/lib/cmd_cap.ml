@@ -6,281 +6,84 @@
 
     This is a static analysis pass — it parses files but does not typecheck. *)
 
-module Ast = March_ast.Ast
+module Scan = March_caps.Cap_scan
 
 (* ------------------------------------------------------------------ *)
-(* Parsing                                                              *)
+(* Output of [query]                                                    *)
 (* ------------------------------------------------------------------ *)
 
-let parse_module path : (string * Ast.decl list, string) result =
-  try
-    let ic  = open_in path in
-    let src = really_input_string ic (in_channel_length ic) in
-    close_in ic;
-    let lexbuf = Lexing.from_string src in
-    lexbuf.Lexing.lex_curr_p <-
-      { lexbuf.Lexing.lex_curr_p with Lexing.pos_fname = path };
-    let m = March_parser.Parse.module_of_lexbuf lexbuf in
-    Ok (m.Ast.mod_name.Ast.txt, m.Ast.mod_decls)
-  with
-  | Sys_error msg -> Error msg
-  | exn -> Error (Printexc.to_string exn)
-
-let parse_file path = Result.map snd (parse_module path)
-
-(* ------------------------------------------------------------------ *)
-(* Extraction                                                           *)
-(* ------------------------------------------------------------------ *)
-
-type cap_summary = {
-  file          : string;
-  needs         : string list list;
-  always_linear : string list;
-  transitions   : (string * Ast.transition list) list;
-  proof_caps    : string list;
-}
-
-let rec extract_decls decls acc =
-  List.fold_left extract_one acc decls
-
-and extract_one acc = function
-  | Ast.DNeeds (paths, _) ->
-    let strs = List.map (fun (p, _) -> List.map (fun n -> n.Ast.txt) p) paths in
-    { acc with needs = acc.needs @ strs }
-  | Ast.DAlwaysLinearType (_, _, name, _, _, _) ->
-    { acc with always_linear = acc.always_linear @ [name.Ast.txt] }
-  | Ast.DTransitions (name, arms, _) ->
-    { acc with transitions = acc.transitions @ [(name.Ast.txt, arms)] }
-  | Ast.DProofCap (name, _, _) ->
-    { acc with proof_caps = acc.proof_caps @ [name.Ast.txt] }
-  | Ast.DMod (_, _, inner, _) ->
-    extract_decls inner acc
-  | _ -> acc
-
-let extract_caps ~file decls =
-  let empty = { file; needs = []; always_linear = []; transitions = []; proof_caps = [] } in
-  extract_decls decls empty
+let render_summary ~root ~file (es : Scan.entry list) : string option =
+  let section title lines = if lines = [] then "" else "  " ^ title ^ ":\n" ^ String.concat "" lines in
+  let named pick = List.filter_map (fun e -> Option.map (Printf.sprintf "    %s\n") (pick e)) es in
+  let body =
+    section "needs" (named (function Scan.Needs c -> Some c | _ -> None))
+    ^ section "always_linear" (named (function Scan.Always_linear n -> Some n | _ -> None))
+    ^ section "transitions"
+        (List.filter_map (function
+             | Scan.Transitions n -> Some (Printf.sprintf "    %s:\n" n)
+             | Scan.Step { resource; from; to_; via } ->
+               Some (Printf.sprintf "      %s: %s -> %s  via %s\n" resource from to_ via)
+             | _ -> None) es)
+    ^ section "proof_caps" (named (function Scan.Proof_cap n -> Some n | _ -> None)) in
+  if body = "" then None
+  else
+    let n = String.length root in
+    let shown =
+      if n < String.length file && String.sub file 0 n = root then "." ^ String.sub file n (String.length file - n)
+      else file in
+    Some (shown ^ "\n" ^ body)
 
 (* ------------------------------------------------------------------ *)
-(* Output                                                               *)
+(* Coverage                                                             *)
 (* ------------------------------------------------------------------ *)
-
-let pp_cap_path parts = String.concat "." parts
-
-let render_summary ~root (s : cap_summary) : string option =
-  let has_needs = s.needs <> [] in
-  let has_al    = s.always_linear <> [] in
-  let has_trans = s.transitions <> [] in
-  let has_pc    = s.proof_caps <> [] in
-  if not (has_needs || has_al || has_trans || has_pc) then None
-  else begin
-    let buf = Buffer.create 64 in
-    let rel =
-      if String.length root < String.length s.file &&
-         String.sub s.file 0 (String.length root) = root
-      then "." ^ String.sub s.file (String.length root)
-                   (String.length s.file - String.length root)
-      else s.file
-    in
-    Buffer.add_string buf (rel ^ "\n");
-    if has_needs then begin
-      Buffer.add_string buf "  needs:\n";
-      List.iter (fun p ->
-          Buffer.add_string buf (Printf.sprintf "    %s\n" (pp_cap_path p))
-        ) s.needs
-    end;
-    if has_al then begin
-      Buffer.add_string buf "  always_linear:\n";
-      List.iter (fun name ->
-          Buffer.add_string buf (Printf.sprintf "    %s\n" name)
-        ) s.always_linear
-    end;
-    if has_trans then begin
-      Buffer.add_string buf "  transitions:\n";
-      List.iter (fun (handle, arms) ->
-          Buffer.add_string buf (Printf.sprintf "    %s:\n" handle);
-          List.iter (fun (arm : Ast.transition) ->
-              Buffer.add_string buf
-                (Printf.sprintf "      %s: %s -> %s  via %s\n"
-                   arm.tr_resource.txt
-                   arm.tr_from.txt
-                   arm.tr_to.txt
-                   arm.tr_via.txt)
-            ) arms
-        ) s.transitions
-    end;
-    if has_pc then begin
-      Buffer.add_string buf "  proof_caps:\n";
-      List.iter (fun name ->
-          Buffer.add_string buf (Printf.sprintf "    %s\n" name)
-        ) s.proof_caps
-    end;
-    Some (Buffer.contents buf)
-  end
-
-(* ------------------------------------------------------------------ *)
-(* Entry point                                                          *)
-(* ------------------------------------------------------------------ *)
-
-(* ------------------------------------------------------------------ *)
-(* Call graph + capability coverage                                     *)
-(* ------------------------------------------------------------------ *)
-
-(** The name `A.B.f` an expression spells, if it is one. A module name parses as a
-    constructor without arguments. *)
-let rec dotted_name (e : Ast.expr) : string option =
-  match e with
-  | Ast.EVar n | Ast.ECon (n, [], _) -> Some n.Ast.txt
-  | Ast.EField (m, f, _) -> Option.map (fun m -> m ^ "." ^ f.Ast.txt) (dotted_name m)
-  | _ -> None
-
-(** Collect direct function-call names from an expression. *)
-let rec calls_in_expr acc (e : Ast.expr) =
-  let acc = match e with
-    | Ast.EApp (f, _, _) -> Option.to_list (dotted_name f) @ acc
-    | _ -> acc
-  in
-  match e with
-  | Ast.EApp (f, args, _)      -> List.fold_left calls_in_expr (calls_in_expr acc f) args
-  | Ast.ELet (b, _)            -> calls_in_expr acc b.Ast.bind_expr
-  | Ast.EBlock (es, _)         -> List.fold_left calls_in_expr acc es
-  | Ast.EMatch (s, brs, _)     ->
-    let acc = calls_in_expr acc s in
-    List.fold_left (fun a br -> calls_in_expr a br.Ast.branch_body) acc brs
-  | Ast.EIf (c, t, f, _)       ->
-    calls_in_expr (calls_in_expr (calls_in_expr acc c) t) f
-  | Ast.EPipe (x, y, _)
-  | Ast.ESend (x, y, _)        -> calls_in_expr (calls_in_expr acc x) y
-  | Ast.ETuple (es, _)
-  | Ast.EAtom (_, es, _)
-  | Ast.ECon (_, es, _)        -> List.fold_left calls_in_expr acc es
-  | Ast.ERecord (fs, _)        -> List.fold_left (fun a (_, e) -> calls_in_expr a e) acc fs
-  | Ast.ERecordUpdate (e, fs, _) ->
-    List.fold_left (fun a (_, e) -> calls_in_expr a e) (calls_in_expr acc e) fs
-  | Ast.EField (e, _, _) | Ast.EAnnot (e, _, _)
-  | Ast.ESpawn (e, _)   | Ast.EAssert (e, _)   -> calls_in_expr acc e
-  | Ast.ELam (_, b, _)  | Ast.ELetFn (_, _, _, b, _) -> calls_in_expr acc b
-  | _ -> acc
-
-let fn_body_calls (fn : Ast.fn_def) : string list =
-  List.concat_map (fun (cl : Ast.fn_clause) -> calls_in_expr [] cl.Ast.fc_body)
-    fn.Ast.fn_clauses
-
-(** What a name used inside the module [prefix] ("A.B") can mean: the name
-    itself, a member of B in A, of A, or of a module in [imports] (`use M.*`), or
-    with its first part spelled out ([short]: `use Long.Name`, `alias`). Names
-    that turn out to be no function are ignored by the walk over the calls. *)
-let meanings ~prefix ~imports ~short name =
-  let spelled_out =
-    match String.index_opt name '.' with
-    | None -> []
-    | Some i ->
-      let rest = String.sub name i (String.length name - i) in
-      List.filter_map (fun (s, long) -> if s = String.sub name 0 i then Some (long ^ rest) else None) short in
-  let rec enclosing p =
-    if p = "" then []
-    else (p ^ "." ^ name) :: enclosing (match String.rindex_opt p '.' with Some i -> String.sub p 0 i | None -> "")
-  in
-  (name :: enclosing prefix) @ List.map (fun m -> m ^ "." ^ name) imports @ spelled_out
-
-type coverage_data = {
-  cv_fn_calls  : (string, string list) Hashtbl.t;
-  cv_fn_file   : (string, string) Hashtbl.t;
-  cv_file_caps : (string, string list) Hashtbl.t;
-  cv_tests     : (string * string list) list;
-}
-
-(** [files]: each path with its module's name and declarations. The `needs` of
-    a test file are the test's own, so they are not capabilities of the project
-    that a test should reach. *)
-let build_coverage_data (files : (string * string * Ast.decl list) list) =
-  let fn_calls  = Hashtbl.create 64 in
-  let fn_file   = Hashtbl.create 64 in
-  let file_caps = Hashtbl.create 16 in
-  let tests     = ref [] in
-  let dotted path = String.concat "." (List.map (fun (n : Ast.name) -> n.txt) path) in
-  let last path = (List.nth path (List.length path - 1)).Ast.txt in
-  let imported decls =
-    List.filter_map (function Ast.DUse ({ use_sel = UseSingle; _ }, _) -> None
-                            | Ast.DUse ({ use_path; _ }, _) -> Some (dotted use_path) | _ -> None) decls in
-  let shortened decls =
-    List.filter_map (function Ast.DUse ({ use_path = _ :: _ as p; use_sel = UseSingle }, _) -> Some (last p, dotted p)
-                            | Ast.DAlias (a, _) -> Some (a.Ast.alias_name.txt, dotted a.alias_path) | _ -> None) decls in
-  let rec walk_decls ~prefix ~imports ~short ~file ~is_test decls =
-    let imports = imported decls @ imports and short = shortened decls @ short in
-    let resolved calls =
-      List.sort_uniq String.compare (List.concat_map (meanings ~prefix ~imports ~short) calls) in
-    List.iter (function
-        | Ast.DFn (fn, _) ->
-          let qname = prefix ^ "." ^ fn.Ast.fn_name.Ast.txt in
-          Hashtbl.replace fn_calls qname (resolved (fn_body_calls fn));
-          Hashtbl.replace fn_file  qname file
-        | Ast.DMod (name, _, inner, _) ->
-          walk_decls ~prefix:(prefix ^ "." ^ name.Ast.txt) ~imports ~short ~file ~is_test inner
-        | Ast.DNeeds (paths, _) when not is_test ->
-          (* Coverage keys on the bare capability, not the scope: a test that
-             exercises IO.FileRead covers it however it is scoped. *)
-          let caps = List.map (fun (path, _scope) ->
-              String.concat "." (List.map (fun (n : Ast.name) -> n.txt) path)
-            ) paths in
-          let existing = Option.value ~default:[] (Hashtbl.find_opt file_caps file) in
-          Hashtbl.replace file_caps file
-            (List.sort_uniq String.compare (existing @ caps))
-        | Ast.DTest (td, _) ->
-          tests := (td.Ast.test_name, resolved (calls_in_expr [] td.Ast.test_body)) :: !tests
-        | Ast.DDescribe (_, inner, _) -> walk_decls ~prefix ~imports ~short ~file ~is_test inner
-        | _ -> ())
-      decls
-  in
-  List.iter (fun (path, name, decls) ->
-      walk_decls ~prefix:name ~imports:[] ~short:[] ~file:path ~is_test:(Cmd_build.is_test_file (Filename.basename path)) decls
-    ) files;
-  { cv_fn_calls = fn_calls; cv_fn_file = fn_file;
-    cv_file_caps = file_caps; cv_tests = !tests }
-
-(** BFS from [entry_calls] collecting all transitively reachable fn names. *)
-let reachable_fns (cv : coverage_data) (entry_calls : string list) : string list =
-  let visited = Hashtbl.create 32 in
-  let queue = Queue.create () in
-  List.iter (fun n -> Queue.push n queue) entry_calls;
-  while not (Queue.is_empty queue) do
-    let n = Queue.pop queue in
-    if not (Hashtbl.mem visited n) then begin
-      Hashtbl.replace visited n ();
-      (match Hashtbl.find_opt cv.cv_fn_calls n with
-       | Some callees -> List.iter (fun c -> Queue.push c queue) callees
-       | None -> ())
-    end
-  done;
-  Hashtbl.fold (fun k () acc -> k :: acc) visited []
-
-(** All capability paths declared in files containing any of [fn_names]. *)
-let caps_for_fns (cv : coverage_data) (fn_names : string list) : string list =
-  let caps = ref [] in
-  List.iter (fun fn ->
-      match Hashtbl.find_opt cv.cv_fn_file fn with
-      | None -> ()
-      | Some f ->
-        (match Hashtbl.find_opt cv.cv_file_caps f with
-         | None -> ()
-         | Some cs -> caps := cs @ !caps)
-    ) fn_names;
-  List.sort_uniq String.compare !caps
 
 (** Each capability the project's modules declare, with the tests that reach a
-    file declaring it: the reasoning of `forge cap coverage`, over [files]. *)
-let capability_tests (files : (string * string * Ast.decl list) list) : (string * string list) list =
-  let cv = build_coverage_data files in
+    file declaring it: the reasoning of `forge cap coverage`, over [files].  A
+    function reaches the file it is in, and so do the functions that call it.
+    The `needs` of a test file are the test's own, so they are not capabilities
+    of the project that a test should reach. *)
+let capability_tests (files : (string * Scan.entry list) list) : (string * string list) list =
+  let calls_of = Hashtbl.create 64 and caps_of = Hashtbl.create 64 in
   let all_caps =
-    List.sort_uniq String.compare (Hashtbl.fold (fun _ caps acc -> caps @ acc) cv.cv_file_caps []) in
-  let reached =
-    List.map (fun (test, entry_calls) -> (test, caps_for_fns cv (reachable_fns cv entry_calls))) cv.cv_tests in
+    List.concat_map (fun (path, es) ->
+        let caps =
+          if Cmd_build.is_test_file (Filename.basename path) then []
+          else List.filter_map (function Scan.Needs c -> Some c | _ -> None) es in
+        List.iter (function
+            | Scan.Fn { name; calls } ->
+              Hashtbl.replace calls_of name calls;
+              Hashtbl.replace caps_of name caps
+            | _ -> ()) es;
+        caps) files
+    |> List.sort_uniq String.compare in
+  let reached entry_calls =
+    let seen = Hashtbl.create 32 in
+    let rec visit n =
+      if not (Hashtbl.mem seen n) then begin
+        Hashtbl.replace seen n ();
+        List.iter visit (Option.value ~default:[] (Hashtbl.find_opt calls_of n))
+      end in
+    List.iter visit entry_calls;
+    Hashtbl.fold (fun n () acc -> Option.value ~default:[] (Hashtbl.find_opt caps_of n) @ acc) seen [] in
+  let tests =
+    List.concat_map (fun (_, es) ->
+        List.filter_map (function Scan.Test { name; calls } -> Some (name, reached calls) | _ -> None) es) files in
   List.map (fun cap ->
       (cap, List.sort_uniq String.compare
-              (List.filter_map (fun (test, caps) -> if List.mem cap caps then Some test else None) reached)))
+              (List.filter_map (fun (test, caps) -> if List.mem cap caps then Some test else None) tests)))
     all_caps
 
+(* The March program does it when there is one (forge/march/cmd_cap.march); it
+   ends with 3, having printed nothing, when the toolchain has no
+   `march cap-scan`. *)
+let through_program command ~dir here =
+  match March_program.run (command :: (match dir with Some d -> [ "--dir"; d ] | None -> [])) with
+  | Some 0 -> Ok ()
+  | None | Some 3 -> here ()
+  | Some status -> exit status
+
 let coverage ~dir () =
+  through_program "cap-coverage" ~dir @@ fun () ->
   let root = match dir with
     | Some d -> d
     | None ->
@@ -294,8 +97,8 @@ let coverage ~dir () =
     Error (Printf.sprintf "no .march files found under %s" root)
   else begin
     let parsed = List.filter_map (fun path ->
-        match parse_module path with
-        | Ok (name, decls) -> Some (path, name, decls)
+        match Scan.scan path with
+        | Ok es -> Some (path, es)
         | Error msg ->
           Printf.eprintf "forge cap: %s: %s\n%!" path msg; None
       ) files in
@@ -321,6 +124,7 @@ let coverage ~dir () =
   end
 
 let query ~dir () =
+  through_program "cap-query" ~dir @@ fun () ->
   let root = match dir with
     | Some d -> d
     | None ->
@@ -328,18 +132,18 @@ let query ~dir () =
        | Ok proj -> proj.Project.root
        | Error _ -> Sys.getcwd ())
   in
-  let files = Cmd_build.find_march_files root in
+  let is_dir = try Sys.is_directory root with Sys_error _ -> false in
+  let files = if is_dir then Cmd_build.find_march_files root else [] in
   if files = [] then
     Error (Printf.sprintf "no .march files found under %s" root)
   else begin
     let any = ref false in
     List.iter (fun path ->
-        match parse_file path with
+        match Scan.scan path with
         | Error msg ->
           Printf.eprintf "forge cap: %s: %s\n%!" path msg
-        | Ok decls ->
-          let s = extract_caps ~file:path decls in
-          (match render_summary ~root s with
+        | Ok es ->
+          (match render_summary ~root ~file:path es with
            | None -> ()
            | Some output -> any := true; print_string output)
       ) files;

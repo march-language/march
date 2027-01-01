@@ -16265,6 +16265,39 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_escape_ctx_builtin.expected native_h_escape_ctx_builtin.out)))
 
+; ── The ~H HTML, attribute and URL escapers against the proved specification
+; stdlib/html.march proves what escaped text is and that
+; Html.escape_spec_accepts, Html.url_spec_accepts and
+; Html.url_whole_spec_accepts are true only of it. This program checks the
+; runtime's escaper ids 0, 1, 2, 3 and 10 against that on a few thousand
+; strings.
+; .expected is the INTERPRETER's output (lib/ctxesc/escape.ml); the rule diffs
+; the compiled binary (runtime/march_ctx_escape.c) against it.
+(rule
+ (targets native_h_escape_proved_spec native_h_escape_proved_spec.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c)
+       (file ../runtime/march_ctx_escape.h) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file ../stdlib/html.march)
+       (file native/h_escape_proved_spec.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --stdlib-source -o native_h_escape_proved_spec
+        native/h_escape_proved_spec.march)
+   (with-stdout-to native_h_escape_proved_spec.out
+        (system "./native_h_escape_proved_spec")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_escape_proved_spec.expected native_h_escape_proved_spec.out)))
+
 ; ── Html.tag hardening: compiled/interpreted parity (Task 9) ──────────────
 ; Html.tag composes markup outside the ~H sigil, so it never reaches the
 ; context automaton. It had three injection holes; two of them (element name,
