@@ -21,6 +21,11 @@ mod ModuleLets do
   let base = [4]
   let table = [("a", 1), ("b", 2)]
 
+  mod Fns do
+    let inc = fn x -> x + 1
+    let answer = fn () -> 42
+  end
+
   mod Inner do
     fn sum() : Int do List.length(base) + List.length(base) end
   end
@@ -58,5 +63,8 @@ mod ModuleLets do
     println(if is_none(nothing) do "none" else "some" end)
     println(int_to_string(List.length(empty) + find("b") + same(4)))
     println(same("s"))
+    -- a function-valued let of another module: called, and passed on
+    println(int_to_string(Fns.inc(4) + Fns.answer()))
+    println(int_to_string(List.length(List.map([1, 2], Fns.inc))))
   end
 end

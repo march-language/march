@@ -181,7 +181,7 @@ let bind_in (lets : lets) (fn : Tir.fn_def) : Tir.fn_def =
         | n :: rest ->
           let let_fn = Hashtbl.find lets.l_fns n in
           incr count;
-          let v = { Tir.v_name = Printf.sprintf "$mlet%d" !count; v_ty = let_fn.Tir.fn_ret_ty;
+          let v = { Tir.v_name = Lower_state.module_let_binder !count; v_ty = let_fn.Tir.fn_ret_ty;
                     v_lin = Tir.Unr } in
           let rhs =
             if own n then begin

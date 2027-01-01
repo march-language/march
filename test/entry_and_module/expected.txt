@@ -38,6 +38,8 @@ module_lets: check=0
   > none
   > 6
   > s
+  > 47
+  > 2
   entry, native: same
   library, interpreted: same
   library, native: same

@@ -206,6 +206,10 @@ let _run_once_fns : (string, unit) Hashtbl.t = Hashtbl.create 8
 let is_user_module_let (name : string) = Hashtbl.mem _user_module_lets name
 let is_run_once_fn (name : string) = Hashtbl.mem _run_once_fns name
 
+(** The name of the [k]th module `let` that [Module_lets] binds in a fn. *)
+let module_let_binder (k : int) : string = Printf.sprintf "$modlet%d" k
+let is_module_let_binder (name : string) : bool = String.starts_with ~prefix:"$modlet" name
+
 (** The module path a dotted name is declared in ("Outer.Inner" for
     [Outer.Inner.x]). *)
 let name_module (name : string) : string option =
