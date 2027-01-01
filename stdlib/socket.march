@@ -234,6 +234,35 @@ mod Socket do
   end
 
   doc """
+  Connect to the Unix-domain socket that listens at `path` on this machine.
+  The Socket works as one from `connect` does. Failures are
+  `Ok(Err(ConnectionFailed(msg)))`, a listener whose queue is full among them.
+
+  It needs IO.NetConnect, without a host limit: `IO.NetConnect("example.com")`
+  admits no local socket, since one can lead to any service. A refused check is
+  the outer `Err(CapError(...))` and opens nothing.
+
+  ## Examples
+
+      match Socket.connect_unix("/run/app.sock") do
+        Ok(Ok(s))    -> Socket.write(s, "PING\n")
+        Ok(Err(e))   -> Err(e)
+        Err(refused) -> panic(Authority.describe(refused))
+      end
+  """
+  fn connect_unix(path : String) : Result(Result(Socket, SocketError), CapError) do
+    -- A host limit must never admit this target.  The check takes the text
+    -- before the last `:` for the host, so `/tmp/x.example.com:80` would pass
+    -- for a host under `*.example.com`.  Here the last `:` is never the path's,
+    -- so the host is `unix:[<path>]`, which no limit can name.
+    let? _ = Authority.check("IO.NetConnect", "unix:[" ++ path ++ "]:0")
+    match unix_connect(path) do
+    Ok(fd)   -> Ok(Ok(adopt(fd)))
+    Err(msg) -> Ok(Err(ConnectionFailed(msg)))
+    end
+  end
+
+  doc """
   Write all bytes of data to s, looping over short writes. Returns
   `Ok(())`, `Err(WriteFailed(msg))`, or `Err(SocketError.Closed)` once s is closed.
 

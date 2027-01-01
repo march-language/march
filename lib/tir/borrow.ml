@@ -678,6 +678,7 @@ let extern_borrow_table : (string * bool list) list = [
      specs/progress/2026-12-22-http-stream-request-compiled-panics.md ── *)
   ("tcp_connect",            [true; false]);
   ("tcp_connect_timeout",    [true; false; false]);
+  ("unix_connect",           [true]);
   ("http_serialize_request", [true; true; true; true; true; true]);
   ("http_parse_response",    [true]);
   ("tls_client_ctx",         [true; true; false; false]);

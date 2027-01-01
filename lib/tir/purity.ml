@@ -20,7 +20,7 @@ let impure_builtins = [
   "dir_open"; "dir_open_write"; "file_open_at"; "dir_list_at";
   "file_read"; "file_write"; "file_write_line"; "file_append"; "file_append_sync";
   (* Network / TLS *)
-  "tcp_connect"; "tcp_connect_timeout"; "tcp_send_all"; "tcp_recv_all"; "tcp_recv_exact"; "tcp_close"; "tcp_shutdown"; "tcp_local_port";
+  "tcp_connect"; "tcp_connect_timeout"; "unix_connect"; "tcp_send_all"; "tcp_recv_all"; "tcp_recv_exact"; "tcp_close"; "tcp_shutdown"; "tcp_local_port";
   "udp_open"; "udp_resolve"; "udp_connect"; "udp_close"; "udp_local_addr"; "udp_stats"; "udp_send_batch"; "udp_send_many"; "udp_recv_batch";
   "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint"; "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close"; "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
   "sleep_ms";
