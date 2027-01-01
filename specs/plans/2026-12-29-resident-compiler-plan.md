@@ -3,7 +3,7 @@
 **Date:** 2026-12-29. Second draft, after an independent review against the source (§10).
 **Status (2027-01-01):** R0, R1 and the capability solve have merged. Both experiments have answered
 (`specs/plans/audits/2026-12-29-interface-cutoff.md`, `specs/plans/audits/2026-12-29-tir-reuse-between-builds.md`).
-**The server is dropped.** R3 is next, on disk. The user agreed to this on 2027-01-01.
+**The server is dropped** on that evidence. R3 is next, on disk; its start was approved on 2027-01-01.
 **Replaces:** package D3 of `specs/plans/2026-12-21-compiler-speed-parallel-plan.md` and the order
 (not the content) of Phases 3–6 of `specs/plans/incremental-compiler-plan.md`.
 
