@@ -433,6 +433,9 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
+  parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
+  check for it after inlining. A dev build was right.
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
