@@ -22,7 +22,7 @@ let b64_decode_raw (s : string) : bytes option =
     let buf = Bytes.create out_n in
     let ok = ref true in
     for j = 0 to (n/4) - 1 do
-      let v i = let x = tbl.(Char.code s.[j*4+i]) in if x < 0 then ok := false; x in
+      let v i = let x = tbl.(Char.code s.[j*4+i]) in if x < 0 then (ok := false; 0) else x in
       let b0 = v 0 and b1 = v 1 and b2 = v 2 and b3 = v 3 in
       Bytes.set buf (j*3)   (Char.chr ((b0 lsl 2) lor (b1 lsr 4)));
       Bytes.set buf (j*3+1) (Char.chr (((b1 land 15) lsl 4) lor (b2 lsr 2)));

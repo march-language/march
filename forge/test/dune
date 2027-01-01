@@ -630,7 +630,7 @@
    (setenv MARCH_TEST_FORGE_BIN %{dep:../bin/main.exe}
     (setenv MARCH_TEST_DIAGNOSE_DIR fixtures/diagnose
      (run %{exe:test_observe_march.exe})))))
- (libraries yojson alcotest str unix))
+ (libraries march_ed25519 yojson alcotest str unix))
 
 ; test_deploy_e2e.ml: `forge host init`, `forge deploy` and `forge deploy
 ; --plan` end to end over real ssh against a Debian sshd container

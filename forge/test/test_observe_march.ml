@@ -56,7 +56,12 @@ let serve d sockets =
            write (d / "next") (string_of_int (n + 1));
            let reply = read (d / "r" / string_of_int n) in
            (* In pieces: an answer does not arrive whole. *)
-           let rec send off = if off < String.length reply then send (off + Unix.write_substring c reply off (min 3000 (String.length reply - off))) in
+           let rec send off =
+             if off < String.length reply then begin
+               let n = Unix.write_substring c reply off (min 3000 (String.length reply - off)) in
+               if off + n < String.length reply && reply.[off + n - 1] = '\n' then Unix.sleepf 0.1;
+               send (off + n)
+             end in
            send 0
          with _ -> ());
         Unix.close c) ready
@@ -77,6 +82,47 @@ let node = lazy (
       end);
   d)
 
+(* The signature, back from base64. *)
+module Base64_of = struct
+  let digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  let bytes s =
+    if String.length s mod 4 <> 0 then None
+    else match List.map (fun c -> if c = '=' then 0 else String.index digits c) (List.of_seq (String.to_seq s)) with
+      | exception Not_found -> None
+      | ds ->
+        let b = Buffer.create 66 in
+        let rec go = function
+          | w :: x :: y :: z :: rest ->
+            let n = (((((w lsl 6) lor x) lsl 6) lor y) lsl 6) lor z in
+            List.iter (fun k -> Buffer.add_char b (Char.chr ((n lsr k) land 255))) [ 16; 8; 0 ]; go rest
+          | _ -> () in
+        go ds;
+        Some (Bytes.sub (Buffer.to_bytes b) 0 64)
+end
+
+(* A signed request: the signature has to cover the line, the nonce be new and
+   the time be half a minute away.  Then those three go, so that what is left
+   can be compared. *)
+let key = lazy (March_ed25519.Ed25519.keygen ())
+let nonces = Hashtbl.create 64
+
+let unsigned lines =
+  let one l = match String.split_on_char ' ' l with
+    | verb :: signature :: nonce :: boot :: until :: fields when String.starts_with ~prefix:"nonce:" nonce ->
+      let fail m = Alcotest.failf "%s: %s" m l in
+      let signed = String.concat " " (verb :: nonce :: boot :: until :: fields) in
+      (match Base64_of.bytes signature with
+       | Some b when March_ed25519.Ed25519.verify (Bytes.of_string signed) b (fst (Lazy.force key)) -> ()
+       | _ -> fail "the signature does not cover the request");
+      if not (Str.string_match (Str.regexp "^nonce:[0-9a-f]+$") nonce 0) || String.length nonce <> 38 then fail "not 16 bytes in hex";
+      if Hashtbl.mem nonces nonce then fail "a nonce was used before";
+      Hashtbl.add nonces nonce ();
+      let left = Scanf.sscanf until "not_after_ms:%f" Fun.id -. Unix.gettimeofday () *. 1000. in
+      if left > 30_000. || left < 15_000. then fail (Printf.sprintf "valid for %.0f ms" left);
+      String.concat " " (verb :: "SIGNATURE" :: "nonce" :: boot :: "until" :: fields)
+    | _ -> l in
+  String.concat "\n" (List.map one (String.split_on_char '\n' lines))
+
 (* ── One run ──────────────────────────────────────────────────────────── *)
 
 type outcome = { status : int; out : string; err : string; requests : string; ssh : string; dump : string }
@@ -90,7 +136,7 @@ let run d ~bin ~cwd args =
   write (d / "next") "0";
   let status = Sys.command (Printf.sprintf "cd %s && env HOME=%s FORGE_MARCH_TRACE=1 FORGE_MARCH_BIN=%s PATH=%s/bin:\"$PATH\" %s %s > %s/out 2> %s/err"
                               (q (d / cwd)) (q d) (q bin) (q d) (q (resolve "MARCH_TEST_FORGE_BIN")) args (q d) (q d)) in
-  { status; out = read (d / "out"); err = read (d / "err"); requests = read (d / "requests"); ssh = read (d / "ssh.log"); dump = read (d / "dump.json") }
+  { status; out = read (d / "out"); err = read (d / "err"); requests = unsigned (read (d / "requests")); ssh = read (d / "ssh.log"); dump = read (d / "dump.json") }
 
 let trace = Str.regexp "^forge: running .*\n"
 
@@ -136,6 +182,7 @@ let test_errors () =
   bad "no answer" "" [ "error: connection closed" ];
   bad "half an answer" "{\"proto\":" [ "error: connection closed" ];
   ignore (same "empty lines first" [ "\n\n" ^ hello ] "observe SOCK --json");
+  ignore (same "a first piece of empty lines" [ String.make 3000 '\n' ^ hello ] "observe SOCK --json");
   let gone = "--socket /tmp/no_such_dir/s" in
   List.iter (fun cmd -> wants cmd [ "connect: No such file or directory" ] (let o = same cmd [] (cmd ^ " " ^ gone) in o.err ^ o.out))
     [ "observe"; "status"; "status --json"; "top"; "top --once"; "diagnose" ];
@@ -159,6 +206,60 @@ let test_requests () =
   sent "top once a second" [ top; hello ] "top SOCK" "TOP mbox 20\nSNAPSHOT mem,sched,crashes,actors\nTOP mbox 20\n";
   let d = same "diagnose, and keep what it saw" [ hello; hello ] "diagnose SOCK --window 1 DUMP" in
   wants "the dump" [ "{\"before\":{\"proto\":"; ",\"after\":{\"proto\":" ] d.dump
+
+let test_signed () =
+  Alcotest.(check bool) "a public key that is not base64" true (March_ed25519.Ed25519.pk_of_base64 (String.make 43 '!' ^ "=") = None);
+  let d = Lazy.force node in
+  let secret = d / ".march/ed25519_secret.key" in
+  wants "no key" [ "no secret key at "; "run: forge hot-reload keygen" ] (same "no key" [] "observe SOCK --state 3").err;
+  (try Unix.mkdir (d / ".march") 0o700 with Unix.Unix_error _ -> ());
+  List.iter (fun (text, want) -> write secret text; wants text [ want ] (same "a bad key" [] "observe SOCK --state 3").err)
+    [ ("AAA!\n", "corrupt"); ("!!!!\n", "corrupt"); ("-AAA\n", "corrupt"); ("AAAAA\n", "corrupt"); ("AAAA\n", "too short"); ("AAAA\nBBBB\n", "too short") ];
+  write secret ("  " ^ March_ed25519.Ed25519.pk_to_base64 (snd (Lazy.force key)) ^ " \nmore\n");
+  let sent args want =
+    let o = same args [ hello; hello ] ("observe SOCK --json " ^ args) in
+    Alcotest.(check string) args ("HELLO\n" ^ want ^ "\n") (Str.global_replace (Str.regexp " SIGNATURE nonce boot:b1 until") "" o.requests) in
+  sent "--state 42" "STATE pid:42 timeout_ms:1000";
+  sent "--state 42 --timeout-ms 8000" "STATE pid:42 timeout_ms:8000";
+  sent "--crashes-full" "CRASHES_FULL";
+  sent "--crashes-full -n 7" "CRASHES_FULL n:7";
+  sent "--trace-start App.a,App.b --max-events 9" "TRACE_START count:9 fn:App.a,App.b";
+  sent "--trace-start - --rate 10/2 --events sent,exited --pids 4,5" "TRACE_START rate:10 per_s:2 events:sent,exited pids:4,5";
+  sent "--trace-start App.a --max-events 65536 --events dropped --pids 1,2,3,4,5,6,7,8" "TRACE_START count:65536 fn:App.a events:dropped pids:1,2,3,4,5,6,7,8";
+  sent "--trace-drain 3" "TRACE_DRAIN session:3";
+  sent "--trace-drain 3 -n 50" "TRACE_DRAIN session:3 max:50";
+  sent "--trace-stop 3" "TRACE_STOP session:3";
+  let refused args want =
+    let o = same args [] ("observe SOCK " ^ args) in
+    wants args [ want ] o.err;
+    Alcotest.(check string) (args ^ ": nothing was sent") "" o.requests in
+  refused "--state 1 --timeout-ms 8001" "--timeout-ms must be between 0 and 8000";
+  refused "--state 1 --timeout-ms=-1" "--timeout-ms must be between 0 and 8000";
+  refused "--state 1 ACTORS" "give a debug flag alone";
+  refused "--state 1 --section mem" "give a debug flag alone";
+  refused "--trace-start f --max-events 5 --events sent" "--events needs --pids";
+  refused "--trace-start f --max-events 5 --pids 1" "--pids needs --events";
+  refused "--trace-start f --max-events 5 --events sent --pids 1,2,3,4,5,6,7,8,9" "1 to 8";
+  refused "--trace-start f --max-events 5 --events sent --pids=-1" "non-negative";
+  refused "--trace-start f --max-events 5 --events sent,lost --pids 1" "at most once";
+  refused "--trace-start f --max-events 5 --events sent,sent --pids 1" "at most once";
+  refused "--trace-start - --max-events 5" "needs boundary function names";
+  refused "--trace-start f --max-events 0" "between 1 and 65536";
+  refused "--trace-start f --max-events 65537" "between 1 and 65536";
+  refused "--trace-start f --rate 100001/1" "1..100000";
+  refused "--trace-start f --rate 1/3601" "1..3600";
+  let codes = [ "signing_not_configured"; "bad_signature"; "expired"; "not_after_too_far"; "policy"; "replay"; "wrong_boot"; "limit_required"; "limit_out_of_range";
+                "unknown_function"; "too_many_sessions"; "not_found"; "busy"; "debug: policy" ] in
+  List.iter (fun c -> ignore (same c [ hello; Printf.sprintf "{\"proto\":\"march.observe/1\",\"error\":\"%s\"}\n" c ] "observe SOCK --trace-stop 1")) codes;
+  (* Only a signed request explains a code. *)
+  ignore (same "a plain request" [ "{\"proto\":\"march.observe/1\",\"error\":\"policy\"}\n" ] "observe SOCK");
+  wants "no boot id" [ "gave no boot id" ] (same "no boot id" [ line (envelope (`Assoc [ ("boot", `String "") ])) ] "observe SOCK --state 1").err;
+  ignore (same "HELLO is refused" [ "{\"proto\":\"march.observe/1\",\"error\":\"busy\"}\n" ] "observe SOCK --state 1");
+  (* Each host has a boot id of its own. *)
+  let boot b = line (envelope (`Assoc [ ("boot", `String b) ])) in
+  let o = same ~cwd:"p" "two hosts" [ boot "x1"; hello; boot "x2"; "{\"proto\":\"march.observe/1\",\"error\":\"replay\"}\n" ] "observe --env prod --state 1" in
+  wants "two hosts" [ "boot:x1"; "boot:x2" ] o.requests;
+  wants "two hosts" [ "error: prod: observe: replay (the node has already seen" ] o.err
 
 (* Hosts of forge.toml, over ssh: `prod` is two of them, and `far` cannot be
    reached. *)
@@ -272,5 +373,5 @@ let test_numbers () =
 let () =
   let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "observe-march" [
-    ("commands", [ case "the requests each command sends" test_requests; case "what goes wrong" test_errors; case "hosts reached over ssh" test_hosts;
+    ("commands", [ case "the requests each command sends" test_requests; case "what goes wrong" test_errors; case "signed requests" test_signed; case "hosts reached over ssh" test_hosts;
                    case "the diagnose fixtures" test_fixtures; case "random nodes" test_random; case "numbers and layout" test_numbers ]) ]

@@ -1,0 +1,149 @@
+-- ForgeObserveDebug: the requests a node answers only to who holds its key.
+--
+-- A port of `debug_request` in forge/lib/cmd_observe.ml and of the signed
+-- requests in forge/lib/observe_client.ml (see forge/march/README.md).  A
+-- request names one process of one node (its boot id), is valid for 30 seconds
+-- and carries a number that is used once, so a copy of it is worth nothing.
+-- forge/test/test_observe_march.ml holds the two equal.
+mod ForgeObserveDebug do
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.Process
+  needs IO.Random
+
+  type OdLimit = OdMax(Int) | OdRate(Int, Int)
+
+  -- OdState(pid, timeout in ms).  OdCrashes(how many).  OdDrain(session, how many).
+  type OdAsk = OdState(Int, Int) | OdCrashes(Option(Int)) | OdTrace(OdTrace) | OdDrain(Int, Option(Int)) | OdStop(Int)
+
+  -- `fns`: the boundary functions, joined by `,`; `-` or nothing for none.
+  type OdTrace = { fns : String, limit : OdLimit, events : List(String), pids : List(Int) }
+
+  pfn kinds() : List(String) do ["sent", "received", "spawned", "exited", "dropped"] end
+
+  pfn twice(xs : List(String)) : Bool do
+    match xs do
+      Nil -> false
+      Cons(x, rest) -> List.any(rest, fn y -> y == x) || twice(rest)
+    end
+  end
+
+  pfn no_functions(t : OdTrace) : Bool do t.fns == "" || t.fns == "-" end
+
+  -- The node refuses all of these too, in fewer words.
+  pfn trace_problem(t : OdTrace) : Option(String) do
+    let (events, pids) = (!List.is_empty(t.events), !List.is_empty(t.pids))
+    if events && !pids do Some("--events needs --pids: actor events are recorded only for the actors you name (1 to 8)")
+    else if pids && !events do Some("--pids needs --events")
+    else if List.length(t.pids) > 8 || List.any(t.pids, fn p -> p < 0) do Some("--pids takes 1 to 8 non-negative pids")
+    else if List.any(t.events, fn e -> !List.any(kinds(), fn k -> k == e)) || twice(t.events) do
+      Some("--events takes each of " ++ string_join(kinds(), ", ") ++ " at most once")
+    else if !events && no_functions(t) do Some("--trace-start needs boundary function names, or - with --events and --pids")
+    else
+      match t.limit do
+        OdMax(n) -> if n < 1 || n > 65536 do Some("--max-events must be between 1 and 65536") else None end
+        OdRate(n, s) -> if n < 1 || n > 100000 || s < 1 || s > 3600 do Some("--rate N/SECS needs N in 1..100000 and SECS in 1..3600") else None end
+      end
+    end end end end end
+  end
+
+  pfn problem(d : OdAsk) : Option(String) do
+    match d do
+      OdState(_, ms) -> if ms < 0 || ms > 8000 do Some("--timeout-ms must be between 0 and 8000 (forge waits at most 10 s for a reply)") else None end
+      OdTrace(t) -> trace_problem(t)
+      _ -> None
+    end
+  end
+
+  pfn field(name : String, n : Int) : String do name ++ ":" ++ int_to_string(n) end
+
+  pfn optional(name : String, n : Option(Int)) : List(String) do
+    match n do
+      Some(x) -> [field(name, x)]
+      None -> Nil
+    end
+  end
+
+  pfn trace_fields(t : OdTrace) : List(String) do
+    let limit = match t.limit do
+      OdMax(n) -> [field("count", n)]
+      OdRate(n, s) -> [field("rate", n), field("per_s", s)]
+    end
+    List.concat([limit, if no_functions(t) do Nil else ["fn:" ++ t.fns] end,
+                 if List.is_empty(t.events) do Nil else ["events:" ++ string_join(t.events, ",")] end,
+                 if List.is_empty(t.pids) do Nil else ["pids:" ++ string_join(List.map(t.pids, fn p -> int_to_string(p)), ",")] end])
+  end
+
+  -- The verb and its fields.
+  pfn words(d : OdAsk) : (String, List(String)) do
+    match d do
+      OdState(pid, ms) -> ("STATE", [field("pid", pid), field("timeout_ms", ms)])
+      OdCrashes(n) -> ("CRASHES_FULL", optional("n", n))
+      OdTrace(t) -> ("TRACE_START", trace_fields(t))
+      OdDrain(s, n) -> ("TRACE_DRAIN", Cons(field("session", s), optional("max", n)))
+      OdStop(s) -> ("TRACE_STOP", [field("session", s)])
+    end
+  end
+
+  -- A debug request that only needs the node's boot id.
+  type OdReady = { verb : String, fields : List(String), key : Bytes }
+
+  doc "The request, checked, with the key to sign it."
+  fn ready(d : OdAsk) : Result(OdReady, String) do
+    match problem(d) do
+      Some(m) -> Err("observe: " ++ m)
+      None ->
+        match ForgeSigningKey.read() do
+          Err(m) -> Err("observe: " ++ m)
+          Ok(key) ->
+            match words(d) do
+              (verb, fields) -> Ok({ verb: verb, fields: fields, key: key })
+            end
+        end
+    end
+  end
+
+  doc "The line to send to the node whose process is `boot`.  The signature covers all the other words."
+  fn line(r : OdReady, boot : String) : String do
+    let until = Authority.must(System.now_ms()) + 30000
+    let body = string_join(List.append(["nonce:" ++ Bytes.to_hex(Authority.must(Crypto.random_bytes(16))), "boot:" ++ boot, field("not_after_ms", until)], r.fields), " ")
+    r.verb ++ " " ++ ForgeSigningKey.sign(r.key, r.verb ++ " " ++ body) ++ " " ++ body
+  end
+
+  doc "The boot id in the reply to HELLO."
+  fn boot_of(hello : ForgeJsonText.FjValue) : Result(String, String) do
+    match ForgeJsonExact.text_at(ForgeJsonExact.member(hello, "data"), "boot") do
+      "" -> Err("observe: the node's HELLO gave no boot id")
+      b -> Ok(b)
+    end
+  end
+
+  pfn last_colon(s : String, i : Int) : Int do
+    if i < 0 || string_byte_at(s, i) == 58 do i else last_colon(s, i - 1) end
+  end
+
+  pfn meaning(code : String) : String do
+    match code do
+      "signing_not_configured" -> "the node was not built with --hot-reload and --signing-pubkey, so it accepts no debug request"
+      "bad_signature" -> "the node's key is not this machine's ~/.march/ed25519_secret.key"
+      "expired" -> "the node's clock is more than 30 s ahead of this machine's"
+      "not_after_too_far" -> "the node's clock is more than 30 s behind this machine's"
+      "policy" -> "the verb is not listed in the node's $MARCH_DEBUG_POLICY file"
+      "replay" -> "the node has already seen this request's nonce"
+      "wrong_boot" -> "the node restarted between HELLO and the request: try again"
+      "limit_required" -> "a trace needs a limit: --max-events N or --rate N/SECS"
+      "limit_out_of_range" -> "Count 1..65536; Rate events 1..100000 per 1..3600 seconds"
+      "unknown_function" -> "not a boundary function of that --hot-reload build; app functions only"
+      "too_many_sessions" -> "the node runs 4 trace sessions at most: --trace-stop one"
+      "not_found" -> "no such trace session: stopped, expired or never started"
+      _ -> ""
+    end
+  end
+
+  doc "A refusal, and what it means."
+  fn explain(m : String) : String do
+    let i = last_colon(m, string_byte_length(m) - 1)
+    let why = meaning(ForgeToml.trim(string_slice(m, i + 1, string_byte_length(m) - i - 1)))
+    if why == "" do m else m ++ " (" ++ why ++ ")" end
+  end
+end

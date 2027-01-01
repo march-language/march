@@ -184,13 +184,29 @@ let run_here ~debug ~(socket : string option) ~(env : string) ~(json : bool)
             in
             if failures = [] then Ok () else Error (String.concat "; " failures)
 
-(** {!run_here}, in the March program unless the request has to be signed. *)
+(** A debug request as the March program takes it ([debug_of] in
+    forge/march/forge.march): how many words, and the words. *)
+let debug_words (d : debug) : string list =
+  let n = string_of_int and opt = function Some x -> [ string_of_int x ] | None -> [] in
+  let words = match d with
+    | No_debug -> []
+    | State { pid; timeout_ms } -> [ "state"; n pid; n timeout_ms ]
+    | Crashes_full k -> "crashes" :: opt k
+    | Trace_start { fns; limit; ring = _; events; pids } ->
+      ("trace" :: (match limit with Max_events k -> [ "max"; n k ] | Rate (k, s) -> [ "rate"; n k; n s ]))
+      @ [ fns; String.concat "," events; String.concat "," (List.map n pids) ]
+    | Trace_drain { session; max } -> "drain" :: n session :: opt max
+    | Trace_stop session -> [ "stop"; n session ] in
+  if words = [] then [] else "--debug" :: n (List.length words) :: words
+
+(** {!run_here}, in the March program.  The program reads the key itself. *)
 let run ?(debug = No_debug) ~socket ~env ~json ~words ~sections () =
   let here () = run_here ~debug ~socket ~env ~json ~words ~sections () in
-  if debug <> No_debug then here ()
-  else
+  match debug with
+  | Trace_start { ring = Some _; _ } -> here ()   (* the command line has no flag for it *)
+  | _ ->
     march_or "observe" ~socket ~env ~json
-      (List.concat_map (fun s -> [ "--section"; s ]) sections @ ("--" :: words)) here
+      (debug_words debug @ List.concat_map (fun s -> [ "--section"; s ]) sections @ ("--" :: words)) here
 
 (* ── forge diagnose ──────────────────────────────────────────────────── *)
 

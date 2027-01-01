@@ -2,10 +2,10 @@
 -- `forge diagnose`.
 --
 -- A port of `run`, `run_top`, `run_status` and `run_diagnose` in
--- forge/lib/cmd_observe.ml (see forge/march/README.md).  They only read: each
--- sends a node requests that change nothing and prints what it answers.
--- forge keeps the signed requests, the interactive view, the panels and the
--- crash dumps, and `status` in a project with a topology.toml.
+-- forge/lib/cmd_observe.ml (see forge/march/README.md).  Each sends a node
+-- requests and prints what it answers; only a trace changes anything there.
+-- forge keeps the interactive view, the panels and the crash dumps, and
+-- `status` in a project with a topology.toml.
 -- forge/test/test_observe_march.ml holds the two equal.
 mod ForgeCmdObserve do
   needs IO.Console
@@ -14,6 +14,7 @@ mod ForgeCmdObserve do
   needs IO.FileWrite
   needs IO.NetConnect
   needs IO.Process
+  needs IO.Random
 
   -- Which nodes: a socket on this machine, or the [hot-reload] hosts of
   -- forge.toml, all or those named `env`.
@@ -76,12 +77,45 @@ mod ForgeCmdObserve do
     end
   end
 
+  -- A request as it is, or one to sign for each node.
+  type CoRequest = CoPlain(String) | CoSigned(ForgeObserveDebug.OdReady)
+
+  pfn request_for(debug : Option(ForgeObserveDebug.OdAsk), words : List(String), sections : List(String)) : Result(CoRequest, String) do
+    match debug do
+      None ->
+        let? r = request_of(words, sections)
+        Ok(CoPlain(r))
+      Some(d) ->
+        let? r = ForgeObserveDebug.ready(d)
+        if List.is_empty(words) && List.is_empty(sections) do Ok(CoSigned(r))
+        else Err("observe: give a debug flag alone, without a request or --section") end
+    end
+  end
+
+  pfn send_request(t : ForgeObserve.ObTarget, r : CoRequest) : Result(ForgeJsonText.FjValue, String) do
+    match r do
+      CoPlain(line) -> ForgeObserve.ask(t, line)
+      CoSigned(ready) ->
+        let answer = signed_answer(t, ready)
+        match answer do
+          Err(m) -> Err(ForgeObserveDebug.explain(m))
+          ok -> ok
+        end
+    end
+  end
+
+  pfn signed_answer(t : ForgeObserve.ObTarget, ready : ForgeObserveDebug.OdReady) : Result(ForgeJsonText.FjValue, String) do
+    let? hello = ForgeObserve.ask(t, "HELLO")
+    let? boot = ForgeObserveDebug.boot_of(hello)
+    ForgeObserve.ask(t, ForgeObserveDebug.line(ready, boot))
+  end
+
   doc "Send one request to each node and print each reply."
-  fn run(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, json : Bool, sections : List(String), words : List(String)) : Result((), String) do
-    let? request = request_of(words, sections)
+  fn run(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, json : Bool, debug : Option(ForgeObserveDebug.OdAsk), sections : List(String), words : List(String)) : Result((), String) do
+    let? request = request_for(debug, words, sections)
     let? nodes = targets(w, cwd, at, nowhere())
     let failures = List.filter_map(nodes, fn t ->
-      match ForgeObserve.ask(t, request) do
+      match send_request(t, request) do
         Ok(reply) ->
           print_reply(json, reply)
           None
