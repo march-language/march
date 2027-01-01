@@ -17,6 +17,7 @@
 --   forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE
 --   forge-march outdated FACTS_FILE
 --   forge-march deps-clashes
+--   forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
@@ -101,6 +102,8 @@ mod ForgeMain do
                  | FmAuditPaths(Bool, Bool, List(String), String) | FmAuditReport
                  | FmImpact(ForgeCmdImpact.ImAsk)
                  | FmHeldBack(String) | FmClashes
+                  -- FmTopology(command, old file, env, out, release dir, target)
+                  | FmTopology(String, String, Option(String), Option(String), Option(String), String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -504,6 +507,17 @@ mod ForgeMain do
     end
   end
 
+  pfn topology_args(args : List(String), what : String, old : String, overlay : Option(String), dir : Option(String), release : Option(String)) : FmCommand do
+    match args do
+      Cons("--env", Cons(v, rest)) -> topology_args(rest, what, old, Some(v), dir, release)
+      Cons("--out", Cons(v, rest)) -> topology_args(rest, what, old, overlay, Some(v), release)
+      Cons("--release-dir", Cons(v, rest)) -> topology_args(rest, what, old, overlay, dir, Some(v))
+      Cons("--", Cons(target, Nil)) -> if what == "gen" do FmTopology(what, old, overlay, dir, release, target) else FmUsage end
+      Nil -> if what == "check" || what == "export" do FmTopology(what, old, overlay, dir, release, "") else FmUsage end
+      _ -> FmUsage
+    end
+  end
+
   doc "Read the arguments after the program name."
   fn command(args : List(String)) : FmCommand do
     match args do
@@ -520,6 +534,7 @@ mod ForgeMain do
       Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("deps-clashes", Nil) -> FmClashes
+      Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
@@ -834,6 +849,19 @@ mod ForgeMain do
         end
       FmHeldBack(facts) -> finish(ForgeOutdated.run(world, cwd, facts))
       FmClashes -> finish(ForgeOutdated.warn_clashes(world, cwd))
+      FmTopology(what, old, overlay, dir, release, target) ->
+        let w = { world: world, env: outside(), cwd: cwd, path: Option.unwrap_or(Authority.must(Process.env("PATH")), "") }
+        let r = match what do
+          "check" -> ForgeCmdTopology.run_check(w, overlay)
+          "export" -> ForgeCmdTopology.run_export(w, overlay)
+          _ -> ForgeCmdTopology.run_gen(w, overlay, { target: target, out: dir, release_dir: release })
+        end
+        match r do
+          Ok(Some(0)) -> ()
+          Ok(Some(status)) -> Authority.ignore(Process.exit(status))
+          Ok(None) -> Authority.ignore(File.write(old, "old"))
+          Err(m) -> finish(Err(m))
+        end
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -888,6 +916,7 @@ mod ForgeMain do
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march deps-clashes")
+        IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

@@ -1,0 +1,503 @@
+-- ForgeTopologyCheck: a topology.toml against what the project's sources
+-- declare, and what follows from the two: the digest and the export.
+--
+-- A port of the middle of forge/lib/topology.ml (see forge/march/README.md).
+-- The sources need the parser, so the compiler reads them and prints their
+-- names, calls and protocols (`march topology-index`, `Topology.index_text`).
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeTopologyCheck do
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  type TcMessage = { from : String, to : String, labelled : Bool }
+
+  type TcProtocol = { name : String, messages : List(TcMessage) }
+
+  -- `calls`: each function and actor, to those its body names.  `initiates`:
+  -- to the "Protocol.Role" it starts.  `unparsed`: files, and what is wrong.
+  type TcIndex = { fns : Set(String), actors : Set(String), calls : Map(String, List(String)), initiates : Map(String, List(String)),
+                   protocols : List(TcProtocol), unparsed : List((String, String)) }
+
+  type TcDiag = { diag : ForgeTopology.TpDiag, error : Bool }
+
+  -- What the compiler derived for a pool: its capabilities and its roles.
+  type TcDerived = { pool : String, caps : List(String), initiates : List(String) }
+
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.quoted(s) end
+  pfn plural(n : Int) : String do if n == 1 do "" else "s" end end
+  pfn has(s : Set(String), x : String) : Bool do Set.contains(s, x, Map.str_cmp) end
+  pfn found(m : Map(String, List(String)), k : String) : List(String) do Option.unwrap_or(Map.get(m, k, Map.str_cmp), Nil) end
+
+  pfn uniq(sorted : List(String), acc : List(String)) : List(String) do
+    match (sorted, acc) do
+      (Nil, _) -> List.reverse(acc)
+      (Cons(x, rest), Cons(y, _)) -> uniq(rest, (if x == y do acc else Cons(x, acc) end))
+      (Cons(x, rest), Nil) -> uniq(rest, [x])
+    end
+  end
+
+  pfn sorted(names : List(String)) : List(String) do
+    uniq(List.sort_by(names, fn (a, b) -> ForgeText.order(a, b) < 0), Nil)
+  end
+
+  -- ── What the compiler prints ──────────────────────────────────────────
+
+  pfn lines_of(text : String) : List(List(String)) do
+    List.map(List.filter(ForgeText.split_on(text, 10), fn l -> l != ""), fn l -> List.map(ForgeText.split_on(l, 9), fn f -> ForgeFacts.unescape(f)))
+  end
+
+  pfn with_message(ps : List(TcProtocol), m : TcMessage) : List(TcProtocol) do
+    match ps do
+      Cons(p, rest) -> Cons({ p with messages: Cons(m, p.messages) }, rest)
+      Nil -> Nil
+    end
+  end
+
+  -- `protocols` is in reverse, and so are the messages of each.
+  pfn read_line(i : TcIndex, fields : List(String)) : TcIndex do
+    match fields do
+      ["fn", n] -> { i with fns: Set.insert(i.fns, n, Map.str_cmp) }
+      ["actor", n] -> { i with actors: Set.insert(i.actors, n, Map.str_cmp) }
+      Cons("calls", Cons(n, callees)) -> { i with calls: Map.insert(i.calls, n, callees, Map.str_cmp) }
+      Cons("initiates", Cons(n, roles)) -> { i with initiates: Map.insert(i.initiates, n, roles, Map.str_cmp) }
+      ["protocol", _, name] -> { i with protocols: Cons({ name: name, messages: Nil }, i.protocols) }
+      ["message", from, to, labelled] -> { i with protocols: with_message(i.protocols, { from: from, to: to, labelled: labelled == "labelled" }) }
+      ["unparsed", path, msg] -> { i with unparsed: Cons((path, msg), i.unparsed) }
+      _ -> i
+    end
+  end
+
+  doc "Read the output of `march topology-index`; None when it is something else."
+  fn index_of_text(text : String) : Option(TcIndex) do
+    match lines_of(text) do
+      Cons(["march-topology-index 1"], lines) ->
+        let empty = { fns: Set.empty(), actors: Set.empty(), calls: Map.empty(), initiates: Map.empty(), protocols: Nil, unparsed: Nil }
+        let i = List.fold_left(lines, empty, fn (acc, l) -> read_line(acc, l))
+        let ps = List.map(i.protocols, fn p -> { p with messages: List.reverse(p.messages) })
+        Some({ i with protocols: List.reverse(ps), unparsed: List.reverse(i.unparsed) })
+      _ -> None
+    end
+  end
+
+  doc "What the sources under `root` declare. None: the toolchain has no `march topology-index`."
+  fn index(march_home : Option(String), cwd : String, root : String) : Option(TcIndex) do
+    let cmd = ForgeBuildPaths.toolchain_prefix(march_home, cwd) ++ "march topology-index " ++ ForgeText.shell_quoted(root) ++ " 2>/dev/null"
+    match Process.run("sh", ["-c", cmd]) do
+      Ok(Ok(r)) -> index_of_text(Process.stdout(r))
+      _ -> None
+    end
+  end
+
+  -- ── Protocols ─────────────────────────────────────────────────────────
+
+  -- By its own name: a role is written "Protocol.Role", so the name of a
+  -- module cannot be in it.
+  pfn protocol_of(i : TcIndex, name : String) : Option(TcProtocol) do List.find(i.protocols, fn p -> p.name == name) end
+
+  pfn with_role(seen : List(String), r : String) : List(String) do
+    if List.member(seen, r) do seen else List.append(seen, [r]) end
+  end
+
+  pfn roles_of(p : TcProtocol) : List(String) do
+    List.fold_left(p.messages, Nil, fn (seen, m) -> with_role(with_role(seen, m.from), m.to))
+  end
+
+  -- "Protocol.Role", when it is that.
+  pfn split_role(name : String) : Option((String, String)) do
+    match ForgeText.split_on(name, 46) do
+      [p, r] -> Some((p, r))
+      _ -> None
+    end
+  end
+
+  pfn role_exists(i : TcIndex, name : String) : Bool do
+    match split_role(name) do
+      None -> false
+      Some((p, r)) ->
+        match protocol_of(i, p) do
+          Some(def) -> List.member(roles_of(def), r)
+          None -> false
+        end
+    end
+  end
+
+  doc "The protocols a topology names: in [roles], and in a written `initiates`."
+  fn protocols_used(t : ForgeTopology.TpTopology) : List(String) do
+    let written = List.flat_map(t.pools, fn p -> List.filter_map(Option.unwrap_or(p.initiates, Nil), fn r -> Option.map(split_role(r), fn pr -> Tuple.first(pr))))
+    sorted(List.append(List.map(t.roles, fn r -> r.proto), written))
+  end
+
+  -- ── What a pool's code reaches ────────────────────────────────────────
+
+  pfn reach(i : TcIndex, queue : List(String), seen : Set(String)) : Set(String) do
+    match queue do
+      Nil -> seen
+      Cons(n, rest) ->
+        if has(seen, n) do reach(i, rest, seen)
+        else reach(i, List.fold_left(found(i.calls, n), rest, fn (acc, c) -> Cons(c, acc)), Set.insert(seen, n, Map.str_cmp)) end
+    end
+  end
+
+  pfn given(v : Option(String)) : List(String) do
+    match v do
+      Some(s) -> [s]
+      None -> Nil
+    end
+  end
+
+  pfn pool_roots(t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(String) do
+    let served = List.filter(t.roles, fn r -> List.member(p.serves, r.name))
+    List.append(given(p.start), List.flat_map(served, fn r -> List.append(given(r.body), given(r.actor_name))))
+  end
+
+  pfn uniq_pairs(xs : List((String, String)), acc : List((String, String))) : List((String, String)) do
+    match (xs, acc) do
+      (Nil, _) -> List.reverse(acc)
+      (Cons(x, rest), Cons(y, _)) -> uniq_pairs(rest, (if x == y do acc else Cons(x, acc) end))
+      (Cons(x, rest), Nil) -> uniq_pairs(rest, [x])
+    end
+  end
+
+  pfn before(a : (String, String), b : (String, String)) : Bool do
+    let first = ForgeText.order(Tuple.first(a), Tuple.first(b))
+    if first == 0 do ForgeText.order(Tuple.second(a), Tuple.second(b)) < 0 else first < 0 end
+  end
+
+  -- The roles the pool's code initiates, each with the function that does it.
+  pfn reached_roles(i : TcIndex, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List((String, String)) do
+    let names = Set.to_list(reach(i, pool_roots(t, p), Set.empty()))
+    let pairs = List.flat_map(names, fn f -> List.map(found(i.initiates, f), fn r -> (r, f)))
+    uniq_pairs(List.sort_by(pairs, fn (a, b) -> before(a, b)), Nil)
+  end
+
+  pfn reached_names(i : TcIndex, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(String) do
+    sorted(List.map(reached_roles(i, t, p), fn r -> Tuple.first(r)))
+  end
+
+  pfn initiates_of(i : TcIndex, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(String) do
+    match p.initiates do
+      Some(written) -> written
+      None -> reached_names(i, t, p)
+    end
+  end
+
+  -- ── The checks ────────────────────────────────────────────────────────
+
+  doc "A finding as a line: file, line, `warning` when it is one, message."
+  fn render(d : TcDiag) : String do
+    ForgeTopology.render(if d.error do d.diag else { d.diag with msg: "warning: " ++ d.diag.msg } end)
+  end
+
+  pfn wrong(l : ForgeTopology.TpLoc, msg : String) : List(TcDiag) do [{ diag: { loc: l, msg: msg }, error: true }] end
+  pfn doubt(l : ForgeTopology.TpLoc, msg : String) : List(TcDiag) do [{ diag: { loc: l, msg: msg }, error: false }] end
+
+  pfn key_loc(p : ForgeTopology.TpPool, key : String) : ForgeTopology.TpLoc do
+    match List.find(p.keys, fn k -> Tuple.first(k) == key) do
+      Some((_, l)) -> l
+      None -> p.loc
+    end
+  end
+
+  pfn named_pools(ps : List(ForgeTopology.TpPool)) : String do
+    string_join(List.map(ps, fn p -> "[pool." ++ p.name ++ "]"), ", ")
+  end
+
+  pfn servers(t : ForgeTopology.TpTopology, role : String) : List(ForgeTopology.TpPool) do
+    List.filter(t.pools, fn p -> List.member(p.serves, role))
+  end
+
+  pfn known_role(i : TcIndex, r : ForgeTopology.TpRole) : List(TcDiag) do
+    if role_exists(i, r.name) do Nil
+    else
+      match protocol_of(i, r.proto) do
+        None -> wrong(r.loc, "\"" ++ r.name ++ "\": no protocol named '" ++ r.proto ++ "' is declared in the project")
+        Some(def) ->
+          wrong(r.loc, "\"" ++ r.name ++ "\": protocol '" ++ r.proto ++ "' has no role '" ++ r.role ++ "' (its roles: "
+                       ++ string_join(roles_of(def), ", ") ++ ")")
+      end
+    end
+  end
+
+  pfn bound(r : ForgeTopology.TpRole, v : Option(String), known : Set(String), key : String, what : String) : List(TcDiag) do
+    match v do
+      Some(name) ->
+        if has(known, name) do Nil
+        else wrong(r.loc, "\"" ++ r.name ++ "\": " ++ key ++ " '" ++ name ++ "' is not " ++ what ++ " declared in the project") end
+      None -> Nil
+    end
+  end
+
+  pfn placed_on(r : ForgeTopology.TpRole, by : List(ForgeTopology.TpPool), hosts : List(ForgeTopology.TpHost), label : Option(String)) : List(TcDiag) do
+    match label do
+      Some(l) ->
+        if List.is_empty(hosts) || List.any(hosts, fn h -> List.member(h.labels, l)) do Nil
+        else wrong(r.loc, "\"" ++ r.name ++ "\": place.on = \"" ++ l ++ "\", but no host of " ++ named_pools(by) ++ " carries that label") end
+      None -> Nil
+    end
+  end
+
+  pfn placed_times(r : ForgeTopology.TpRole, hosts : List(ForgeTopology.TpHost), place : ForgeTopology.TpPlace) : List(TcDiag) do
+    match place.count do
+      None -> Nil
+      Some(n) ->
+        let eligible = match place.label do
+          Some(l) -> List.length(List.filter(hosts, fn h -> List.member(h.labels, l)))
+          None -> List.length(hosts)
+        end
+        let why = match place.label do
+          Some(l) -> (if eligible == 1 do "carries" else "carry" end) ++ " the label \"" ++ l ++ "\""
+          None -> "serve it"
+        end
+        if List.is_empty(hosts) || n <= eligible do Nil
+        else
+          wrong(r.loc, "\"" ++ r.name ++ "\": place.count = " ++ int_to_string(n) ++ ", but only " ++ int_to_string(eligible) ++ " host"
+                       ++ plural(eligible) ++ " " ++ why)
+        end
+    end
+  end
+
+  pfn check_role(i : TcIndex, t : ForgeTopology.TpTopology, r : ForgeTopology.TpRole) : List(TcDiag) do
+    let by = servers(t, r.name)
+    let hosts = List.flat_map(by, fn p -> p.hosts)
+    let unserved = if List.is_empty(by) do wrong(r.loc, "\"" ++ r.name ++ "\" is bound but no pool serves it") else Nil end
+    let place = match r.place do
+      Some(pl) -> List.append(placed_on(r, by, hosts, pl.label), placed_times(r, hosts, pl))
+      None -> Nil
+    end
+    List.concat([known_role(i, r), bound(r, r.body, i.fns, "body", "a function"), bound(r, r.actor_name, i.actors, "actor", "an actor"), unserved, place])
+  end
+
+  -- A written `initiates` is an upper limit on what the code reaches.
+  pfn check_initiates(i : TcIndex, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(TcDiag) do
+    match p.initiates do
+      None -> Nil
+      Some(written) ->
+        let l = key_loc(p, "initiates")
+        let unknown = List.flat_map(written, fn r ->
+          if role_exists(i, r) do Nil
+          else wrong(l, "[pool." ++ p.name ++ "] initiates \"" ++ r ++ "\", which is not a role of any declared protocol") end)
+        let more = List.filter(reached_roles(i, t, p), fn r -> !List.member(written, Tuple.first(r)))
+        let unlisted = List.flat_map(more, fn r ->
+          wrong(l, "[pool." ++ p.name ++ "] code initiates \"" ++ Tuple.first(r) ++ "\" (in " ++ Tuple.second(r) ++ ") but `initiates` does not list it"))
+        List.append(unknown, unlisted)
+    end
+  end
+
+  pfn check_isolated(t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(TcDiag) do
+    if !p.isolate do Nil
+    else
+      List.flat_map(p.serves, fn s ->
+        let others = List.filter(servers(t, s), fn q -> q.name != p.name)
+        if List.is_empty(others) do Nil
+        else wrong(key_loc(p, "isolate"), "[pool." ++ p.name ++ "] is isolated but \"" ++ s ++ "\" is also served by " ++ named_pools(others)) end)
+    end
+  end
+
+  pfn check_pool(i : TcIndex, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(TcDiag) do
+    let here = "[pool." ++ p.name ++ "]"
+    let unbound = List.flat_map(p.serves, fn s ->
+      if List.any(t.roles, fn r -> r.name == s) do Nil
+      else wrong(key_loc(p, "serves"), here ++ " serves \"" ++ s ++ "\", which has no binding in [roles]") end)
+    let start = match p.start do
+      Some(s) -> if has(i.fns, s) do Nil else wrong(key_loc(p, "start"), here ++ " start = \"" ++ s ++ "\" is not a function declared in the project") end
+      None -> Nil
+    end
+    let entry = match p.main do
+      Some(m) -> doubt(key_loc(p, "main"), here ++ " main = \"" ++ m ++ "\": a hand-written entry gives up level-0 composition (`forge run`) and runtime-owned offers")
+      None -> Nil
+    end
+    let idle = if List.is_empty(p.serves) && Option.is_none(p.start) && Option.is_none(p.main) do doubt(p.loc, here ++ " serves nothing and has no `start` hook") else Nil end
+    let hosts = List.flat_map(p.hosts, fn h ->
+      if string_contains(h.host, " ") && !string_contains(h.host, "@") do wrong(key_loc(p, "hosts"), here ++ " host \"" ++ h.host ++ "\" is not a host name")
+      else Nil end)
+    List.concat([unbound, start, check_initiates(i, t, p), check_isolated(t, p), entry, idle, hosts])
+  end
+
+  pfn check_labels(i : TcIndex, t : ForgeTopology.TpTopology, name : String) : List(TcDiag) do
+    match protocol_of(i, name) do
+      None -> Nil
+      Some(def) ->
+        let n = List.length(List.filter(def.messages, fn m -> !m.labelled))
+        let l = match List.find(t.roles, fn r -> r.proto == name) do
+          Some(r) -> r.loc
+          None -> { file: Option.unwrap_or(List.head_opt(t.sources), ""), line: 0 }
+        end
+        if n == 0 do Nil
+        else
+          doubt(l, "protocol '" ++ name ++ "' has " ++ int_to_string(n) ++ " unlabelled step" ++ plural(n)
+                   ++ "; positional names (Msg_A_B_n) renumber when a step is added before them, which changes wire tags on a hot deploy. Label each step: `label: A -> B : T`")
+        end
+    end
+  end
+
+  doc "Everything that is wrong or doubtful, in the order it is printed."
+  fn check(i : TcIndex, t : ForgeTopology.TpTopology) : List(TcDiag) do
+    let unread = List.flat_map(i.unparsed, fn u ->
+      doubt({ file: Tuple.first(u), line: 0 },
+            "could not parse " ++ ForgeProject.basename(Tuple.first(u)) ++ " (" ++ Tuple.second(u) ++ "); names in it cannot be resolved"))
+    List.concat([List.flat_map(t.roles, fn r -> check_role(i, t, r)), List.flat_map(t.pools, fn p -> check_pool(i, t, p)),
+                 List.flat_map(protocols_used(t), fn n -> check_labels(i, t, n)), unread])
+  end
+
+  -- ── The digest ────────────────────────────────────────────────────────
+
+  pfn role_json(r : ForgeTopology.TpRole) : ForgeJsonText.FjValue do
+    let place = match r.place do
+      Some(p) -> ForgeJsonText.FjObject([("on", ForgeJsonText.text_or_null(p.label)), ("count", ForgeJsonText.int_or_null(p.count))])
+      None -> ForgeJsonText.FjNull
+    end
+    ForgeJsonText.FjObject([
+      ("name", ForgeJsonText.FjText(r.name)), ("protocol", ForgeJsonText.FjText(r.proto)), ("role", ForgeJsonText.FjText(r.role)),
+      ("body", ForgeJsonText.text_or_null(r.body)), ("actor", ForgeJsonText.text_or_null(r.actor_name)),
+      ("capacity", ForgeJsonText.int_or_null(r.capacity)), ("place", place), ("set", ForgeJsonText.FjBool(r.set))])
+  end
+
+  pfn strings_or_null(v : Option(List(String))) : ForgeJsonText.FjValue do
+    match v do
+      Some(xs) -> ForgeJsonText.strings(xs)
+      None -> ForgeJsonText.FjNull
+    end
+  end
+
+  pfn host_json(h : ForgeTopology.TpHost) : ForgeJsonText.FjValue do
+    ForgeJsonText.FjObject([("host", ForgeJsonText.FjText(h.host)), ("labels", ForgeJsonText.strings(h.labels))])
+  end
+
+  pfn pool_json(p : ForgeTopology.TpPool) : ForgeJsonText.FjValue do
+    ForgeJsonText.FjObject([
+      ("name", ForgeJsonText.FjText(p.name)), ("start", ForgeJsonText.text_or_null(p.start)), ("serves", ForgeJsonText.strings(p.serves)),
+      ("serves_all", ForgeJsonText.FjBool(p.serves_all)), ("initiates", strings_or_null(p.initiates)), ("caps", strings_or_null(p.caps)),
+      ("isolate", ForgeJsonText.FjBool(p.isolate)), ("public", ForgeJsonText.FjList(List.map(p.public, fn n -> ForgeJsonText.FjInt(n)))),
+      ("main", ForgeJsonText.text_or_null(p.main)), ("replicas", ForgeJsonText.int_or_null(p.replicas)),
+      ("hosts", ForgeJsonText.FjList(List.map(p.hosts, fn h -> host_json(h))))])
+  end
+
+  pfn digest_fields(t : ForgeTopology.TpTopology) : List((String, ForgeJsonText.FjValue)) do
+    let drain = match t.drain do
+      Some(d) -> ForgeJsonText.FjObject([("soft_ms", ForgeJsonText.int_or_null(d.soft_ms)), ("hard_ms", ForgeJsonText.int_or_null(d.hard_ms))])
+      None -> ForgeJsonText.FjNull
+    end
+    let backend = match t.backend do
+      Some(b) -> ForgeJsonText.FjObject([("kind", ForgeJsonText.text_or_null(b.kind)), ("port", ForgeJsonText.int_or_null(b.port))])
+      None -> ForgeJsonText.FjNull
+    end
+    -- Only when there is a [control] section: a digest without one keeps the
+    -- bytes, and so the hash, it always had.
+    let control = match t.control do
+      Some(c) -> [("control", ForgeJsonText.FjObject([("candidates", ForgeJsonText.FjText(c.candidates)), ("port", ForgeJsonText.FjInt(c.port))]))]
+      None -> Nil
+    end
+    List.append([
+      ("version", ForgeJsonText.FjInt(1)), ("env", ForgeJsonText.text_or_null(t.env)),
+      ("sources", ForgeJsonText.strings(List.map(t.sources, fn s -> ForgeProject.basename(s)))),
+      ("roles", ForgeJsonText.FjList(List.map(t.roles, fn r -> role_json(r)))), ("pools", ForgeJsonText.FjList(List.map(t.pools, fn p -> pool_json(p)))),
+      ("drain", drain), ("backend", backend)], control)
+  end
+
+  doc "The bytes of .forge/topology.json."
+  fn digest_text(t : ForgeTopology.TpTopology) : String do ForgeJsonText.pretty(ForgeJsonText.FjObject(digest_fields(t))) ++ "\n" end
+
+  doc "Where the digest of the project at `root` is."
+  fn digest_file(root : String) : String do join(join(root, ".forge"), "topology.json") end
+
+  doc "Write the digest and give its path."
+  fn write_digest(root : String, t : ForgeTopology.TpTopology) : Result(String, String) do
+    let path = digest_file(root)
+    let _ = Authority.ignore(Dir.mkdir_p(join(root, ".forge")))
+    match File.write(path, digest_text(t)) do
+      Ok(Ok(_)) -> Ok(path)
+      _ -> Err("cannot write " ++ path)
+    end
+  end
+
+  -- ── The export ────────────────────────────────────────────────────────
+
+  pfn default_cluster_port() : Int do 7946 end
+
+  doc "The port the nodes of a cluster talk on."
+  fn cluster_port(t : ForgeTopology.TpTopology) : Int do
+    match t.backend do
+      Some(b) -> Option.unwrap_or(b.port, default_cluster_port())
+      None -> default_cluster_port()
+    end
+  end
+
+  pfn are_peers(p : TcProtocol, a : String, b : String) : Bool do
+    a != b && List.any(p.messages, fn m -> (m.from == a && m.to == b) || (m.from == b && m.to == a))
+  end
+
+  -- The protocol two roles talk over, if they do.
+  pfn talk(i : TcIndex, x : String, y : String) : List(String) do
+    match (split_role(x), split_role(y)) do
+      (Some((pa, a)), Some((pb, b))) ->
+        if pa != pb do Nil
+        else
+          match protocol_of(i, pa) do
+            Some(def) -> if are_peers(def, a, b) do [pa] else Nil end
+            None -> Nil
+          end
+        end
+      _ -> Nil
+    end
+  end
+
+  pfn edge(i : TcIndex, a : (String, List(String)), b : (String, List(String))) : Option(ForgeJsonText.FjValue) do
+    match (a, b) do
+      ((na, ra), (nb, rb)) ->
+        if ForgeText.order(na, nb) > 0 do None
+        else
+          match sorted(List.flat_map(ra, fn x -> List.flat_map(rb, fn y -> talk(i, x, y)))) do
+            Nil -> None
+            protos -> Some(ForgeJsonText.FjObject([("from", ForgeJsonText.FjText(na)), ("to", ForgeJsonText.FjText(nb)), ("protocols", ForgeJsonText.strings(protos))]))
+          end
+        end
+    end
+  end
+
+  pfn connectivity(i : TcIndex, t : ForgeTopology.TpTopology) : List(ForgeJsonText.FjValue) do
+    let pools = List.map(t.pools, fn p -> (p.name, sorted(List.append(p.serves, initiates_of(i, t, p)))))
+    List.flat_map(pools, fn a -> List.filter_map(pools, fn b -> edge(i, a, b)))
+  end
+
+  -- What the compiler says of the pool, else what the names say.
+  pfn derived_json(i : TcIndex, t : ForgeTopology.TpTopology, compiler : List(TcDerived), p : ForgeTopology.TpPool) : (String, ForgeJsonText.FjValue) do
+    match List.find(compiler, fn d -> d.pool == p.name) do
+      Some(d) ->
+        (p.name, ForgeJsonText.FjObject([("initiates", ForgeJsonText.strings(d.initiates)), ("caps", ForgeJsonText.strings(d.caps)), ("source", ForgeJsonText.FjText("compiler"))]))
+      None ->
+        (p.name, ForgeJsonText.FjObject([("initiates", ForgeJsonText.strings(reached_names(i, t, p))), ("caps", ForgeJsonText.FjNull), ("source", ForgeJsonText.FjText("names"))]))
+    end
+  end
+
+  doc "The digest and what follows from it: each pool's roles and capabilities, and which pools talk."
+  fn export_json(i : TcIndex, t : ForgeTopology.TpTopology, compiler : List(TcDerived)) : ForgeJsonText.FjValue do
+    ForgeJsonText.FjObject(List.append(digest_fields(t), [
+      ("derived", ForgeJsonText.FjObject(List.map(t.pools, fn p -> derived_json(i, t, compiler, p)))),
+      ("connectivity", ForgeJsonText.FjList(connectivity(i, t))), ("cluster_port", ForgeJsonText.FjInt(cluster_port(t)))]))
+  end
+
+  -- ── What the compiler derives ─────────────────────────────────────────
+
+  -- The pools in reverse, and the lists of each too.
+  pfn derived_line(ds : List(TcDerived), fields : List(String)) : List(TcDerived) do
+    match (fields, ds) do
+      (["pool", n], _) -> Cons({ pool: n, caps: Nil, initiates: Nil }, ds)
+      (["cap", c], Cons(d, rest)) -> Cons({ d with caps: Cons(c, d.caps) }, rest)
+      (["initiates", r], Cons(d, rest)) -> Cons({ d with initiates: Cons(r, d.initiates) }, rest)
+      _ -> ds
+    end
+  end
+
+  doc "Read what `march --topology-derived` printed when it ended with `status`."
+  fn derived_of_text(status : Int, text : String) : Result(List(TcDerived), String) do
+    match lines_of(text) do
+      Cons(["march-topology-derived 1"], Cons(["derived"], lines)) ->
+        let ds = List.fold_left(lines, Nil, fn (acc, l) -> derived_line(acc, l))
+        Ok(List.reverse(List.map(ds, fn d -> { d with caps: List.reverse(d.caps), initiates: List.reverse(d.initiates) })))
+      Cons(["march-topology-derived 1"], _) -> Err("the program does not typecheck, so its capabilities cannot be derived")
+      _ -> Err("the compiler did not produce its analysis (exit " ++ int_to_string(status) ++ "): Blank input data")
+    end
+  end
+end

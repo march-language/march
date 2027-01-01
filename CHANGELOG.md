@@ -26,6 +26,22 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Html.escape` is proved.** For every string, its result has no `<`, `>`, `"` or `'`, is
+  plain text plus the references `&amp;` `&lt;` `&gt;` `&quot;` `&#39;`, and decodes back to
+  the input. `escape` now checks each result against its input before returning it, and the
+  refinement checker proves what that check means (`stdlib/html.march`, "Proved escaping").
+  The result is the same string as before. A string with nothing to escape is returned without
+  copying (about 15% faster); one with something to escape pays for the check (a 54-byte
+  string 0.77 µs, was 0.32 µs; a 6.8 kB one 61 µs, was 9 µs). `~H` templates use the runtime's
+  escapers, which are not proved. Five of them (element content, attribute value, URL
+  component, URL path, whole URL) now have a proved specification in the same file and are
+  tested against it (`test/native/h_escape_proved_spec.march`). For a whole URL the
+  specification proves that a value the scheme allowlist lets through has no scheme a browser
+  would read other than `http`, `https`, `mailto`, `tel` or `ftp`.
+- **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
+  byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
+  and is -1 exactly outside the string
+  ([refinement types](docs/refinement-types.md#a-byte-of-a-string-string_byte_at)).
 - **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
   about every pure comparator, proved by induction. What the law needs of the function goes in the
   theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
@@ -387,6 +403,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
+  capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
+  derived capabilities are unavailable, as they do for a program that does not typecheck.
 - **`forge add NAME` works for a package from the registry.** It wrote the version `*`, which forge does not accept, so
   every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
   packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of
@@ -1055,6 +1074,7 @@ git log is authoritative for exact commits.
 
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
   OCaml linter still runs when that program is missing.
+- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).

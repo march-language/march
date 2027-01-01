@@ -70,7 +70,11 @@ written largely in March. This directory holds the parts that have moved.
 | `paths.march` | nothing (the report has no OCaml version) | `ForgePaths`: `forge audit --paths`: Datalog rules over `forge facts` that compare the calls into dependencies with the ones recorded in forge.caps.lock, whose `[calls]` section it writes. `forge/test/test_audit_paths.ml` holds it to a plain graph search |
 | `impact.march` | nothing (the report has no OCaml version) | `ForgeImpact`: `forge impact`: Datalog rules over the project's facts with two versions of a dependency (`march facts --api --diagnostics`, collected by `cmd_impact.march`). `forge/test/test_impact.ml` holds it to a plain reference and to the compiler |
 | `cmd_impact.march` | nothing (`forge/lib/cmd_impact.ml` only calls it) | `ForgeCmdImpact`: gets the other version of the dependency (a directory, a clone, a release from the registry) and typechecks the project with each. `swap` in the project's world puts the other version on the library path |
-| `topology.march` | the reading half of `forge/lib/topology.ml` | `ForgeTopology`: topology.toml and the overlay of an environment as data, or what is wrong with them. No command uses it yet: checking the names in it takes the project's sources |
+| `topology.march` | the reading half of `forge/lib/topology.ml` | `ForgeTopology`: topology.toml and the overlay of an environment as data, or what is wrong with them |
+| `topology_check.march` | the checks, the digest and the export in `forge/lib/topology.ml` | `ForgeTopologyCheck`: a topology against what the sources declare (`march topology-index`), the bytes of `.forge/topology.json`, and which pools talk |
+| `topology_gen.march` | `Topology.Gen` in `forge/lib/topology.ml` | `ForgeTopologyGen`: systemd units, ufw rules, DigitalOcean firewalls and a compose file |
+| `cmd_topology.march` | `forge topology check`, `export` and `gen` in `forge/bin/main.ml` | `ForgeCmdTopology`: those commands, the compiler's derived capabilities, and plugins |
+| `json_text.march` | `Yojson.Safe.pretty_to_string` | `ForgeJsonText`: JSON over several lines, byte for byte as OCaml forge lays it out |
 | `outdated.march` | nothing (the report has no OCaml version) | `ForgeOutdated`: the report of `forge outdated`: Datalog rules over the releases the registry has and the installed manifests: whose requirement holds a dependency back, and what `forge deps` would change. `forge/test/test_outdated.ml` holds it to `forge deps` |
 | `edit.march` | nothing | `ForgeEdit`: a replacement at a source position, and a dependency's `grant` set in the text of forge.toml, with every other byte kept |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
@@ -717,6 +721,18 @@ asks `march refine-edit --probe` before it prints or changes anything.
 `--under DIR`, for every source file in it, the tests too): `march-cap-scan 1`,
 then `file PATH` and a line for each declaration, function and test, or `error
 PATH MESSAGE`. The fields are escaped as in `march facts`.
+
+`forge topology check`, `export` and `gen` read `march topology-index ROOT`:
+`march-topology-index 1`, then a line for each function, actor, protocol and
+message, and for each function what it calls and which protocol roles it starts.
+The compiler resolves the names in the calls, so the rules for that stay in one
+place (`Topology.index_text`). `export` and `gen` also ask `march --topology
+DIGEST --topology-derived FILE` for the capabilities each pool's code needs. A
+plugin's exit status is the command's, so the program cannot use status 3 for "this
+compiler cannot say". It writes into the file `--old-file` names instead.
+
+Nodes hash `.forge/topology.json`, so its bytes must not change. `json_text.march`
+follows OCaml's `Format`: a margin of 78, counted in characters.
 
 ## What forge does around the program
 

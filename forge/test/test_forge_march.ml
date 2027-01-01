@@ -5319,6 +5319,333 @@ let test_add_rust_agrees () =
       ("echo x > p/native", "my-lib", 1, [ "could not create native/my-lib/src/bin" ]); ("mkdir -p p/native/x/src/lib.rs", "x", 1, [ "already exists" ]) ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge topology` ─────────────────────────────────────────────────── *)
+
+(* Reads cases from a file and prints what March makes of them: many cases for
+   one compile.  Fields are escaped as `march facts` escapes them. *)
+let topology_probe = {|mod TopologyProbe do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  type Case = { files : List((String, String)), index : String, derived : String }
+
+  fn esc(s : String) : String do
+    string_replace_all(string_replace_all(string_replace_all(s, "\\", "\\\\"), "\n", "\\n"), "\t", "\\t")
+  end
+
+  fn out(kind : String, text : String) : Unit do Authority.ignore(println(kind ++ " " ++ esc(text))) end
+
+  fn value(j : Json.JsonValue) : ForgeJsonText.FjValue do
+    match j do
+      Json.Null -> ForgeJsonText.FjNull
+      Json.Bool(b) -> ForgeJsonText.FjBool(b)
+      Json.Number(n) -> ForgeJsonText.FjInt(float_to_int(n))
+      Json.Str(s) -> ForgeJsonText.FjText(s)
+      Json.Array(xs) -> ForgeJsonText.FjList(List.map(xs, fn x -> value(x)))
+      Json.Object(fs) -> ForgeJsonText.FjObject(List.map(fs, fn f -> (Tuple.first(f), value(Tuple.second(f)))))
+    end
+  end
+
+  fn json_case(text : String) : Unit do
+    match Json.parse(text) do
+      Ok(j) -> out("json", ForgeJsonText.pretty(value(j)))
+      Err(_) -> out("json", "not read: " ++ text)
+    end
+  end
+
+  fn files_of(found : Option(List(ForgeTopologyGen.TgFile))) : String do
+    match found do
+      None -> "none"
+      Some(fs) -> string_join(List.map(fs, fn f -> file_text(f)), "")
+    end
+  end
+
+  fn file_text(f : ForgeTopologyGen.TgFile) : String do
+    match f do ForgeTopologyGen.TgFile(name, text) -> name ++ "\n" ++ text end
+  end
+
+  fn run(c : Case) : Unit do
+    out("case", "")
+    match (ForgeTopology.of_strings(c.files), ForgeTopologyCheck.index_of_text(c.index)) do
+      (Err(ds), _) -> List.each(ds, fn d -> out("wrong", ForgeTopology.render(d)))
+      (_, None) -> out("no index", "")
+      (Ok(t), Some(i)) ->
+        List.each(ForgeTopologyCheck.check(i, t), fn d -> out((if d.error do "error" else "warning" end), ForgeTopologyCheck.render(d)))
+        out("digest", ForgeTopologyCheck.digest_text(t))
+        let compiler = match ForgeTopologyCheck.derived_of_text(7, c.derived) do
+          Ok(ds) -> ds
+          Err(m) ->
+            out("derived", m)
+            Nil
+        end
+        out("export", ForgeJsonText.pretty(ForgeTopologyCheck.export_json(i, t, compiler)))
+        List.each(["systemd", "ufw", "do-firewall", "compose", "other"], fn g ->
+          out(g, files_of(ForgeTopologyGen.builtin(g, None, "shop", t))))
+        out("released", files_of(ForgeTopologyGen.builtin("systemd", Some("/srv/x"), "shop", t)))
+    end
+  end
+
+  fn go(lines : List(String), c : Case) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        match List.map(ForgeText.split_on(l, 9), fn f -> ForgeFacts.unescape(f)) do
+          ["json", text] ->
+            json_case(text)
+            go(rest, c)
+          ["file", name, text] -> go(rest, { c with files: List.append(c.files, [(name, text)]) })
+          ["index", text] -> go(rest, { c with index: text })
+          ["derived", text] -> go(rest, { c with derived: text })
+          ["run"] ->
+            run(c)
+            go(rest, { files: Nil, index: "", derived: "" })
+          _ -> go(rest, c)
+        end
+    end
+  end
+
+  fn main() do
+    match Authority.must(Process.argv()) do
+      Cons(_, Cons(path, _)) ->
+        match Authority.must(File.read(path)) do
+          Ok(text) -> go(ForgeText.split_on(text, 10), { files: Nil, index: "", derived: "" })
+          Err(_) -> out("cannot read", path)
+        end
+      _ -> out("no file", "")
+    end
+  end
+end
+|}
+
+let field = March_typecheck.Typecheck_facts.field
+
+(* A project's source: protocols, functions that call each other and start
+   roles, an actor.  Names repeat between modules, so that how a name is
+   resolved matters. *)
+let random_source st =
+  let int n = Random.State.int st n in
+  let pick l = List.nth l (int (List.length l)) in
+  let some n f = String.concat "" (List.init (int (n + 1)) (fun _ -> f ())) in
+  let step () =
+    let a = pick [ "Buyer"; "Till"; "Ledger" ] in
+    let b = pick (List.filter (( <> ) a) [ "Buyer"; "Till"; "Ledger" ]) in
+    Printf.sprintf "    %s%s -> %s : Int\n" (if int 3 = 0 then "" else Printf.sprintf "m%d: " (int 1000)) a b in
+  let protocol name = Printf.sprintf "  protocol %s do\n%s%s  end\n" name (step ()) (some 3 step) in
+  let call () =
+    pick [ "one()"; "two()"; "Deep.one()"; "Shop.Deep.two()"; "Till.start()"; "Sale_Run.initiate_Buyer(1, 2)"; "Shop.Sale_Run.initiate_Till(1, 2)"; "Quote_Run.initiate_Ledger(1)"; "Sale_Run.other(1)"; "gone()" ] in
+  let fn name = Printf.sprintf "  fn %s() do\n%s    0\n  end\n" name (some 3 (fun () -> Printf.sprintf "    let _ = %s\n" (call ()))) in
+  let maybe text = if int 4 = 0 then "" else text in
+  Printf.sprintf "mod Shop do\n%s%s%s%s  mod Deep do\n%s%s%s  end\n  mod Till do\n%s  end\n  actor Counter do\n    state { n : Int }\n    init { n: 0 }\n  end\nend\n" (maybe (protocol "Sale"))
+    (maybe (protocol "Quote")) (fn "one") (maybe (fn "two")) (fn "one") (maybe (fn "two")) (if int 5 = 0 then protocol "Sale" else "") (fn "start")
+
+let random_topology st =
+  let int n = Random.State.int st n in
+  let pick l = List.nth l (int (List.length l)) in
+  let maybe n text = if int n = 0 then text () else "" in
+  let some l = List.filter (fun _ -> int 2 = 0) l in
+  let strings l = "[" ^ String.concat ", " (List.map (Printf.sprintf "%S") l) ^ "]" in
+  let roles = [ "Sale.Buyer"; "Sale.Till"; "Quote.Ledger"; "Quote.Buyer"; "Gone.Role"; "Sale.Nobody" ] in
+  let bound = if int 6 = 0 then some roles else List.filter (fun _ -> int 3 > 0) [ "Sale.Buyer"; "Sale.Till"; "Quote.Ledger" ] in
+  let fn () = pick [ "Shop.one"; "Shop.two"; "Shop.Deep.one"; "Shop.Till.start"; "Shop.Deep.two"; "Shop.gone" ] in
+  let role r =
+    Printf.sprintf "%S = { %s%s%s }\n" r
+      (if int 4 = 0 then Printf.sprintf "actor = %S" (pick [ "Shop.Counter"; "Shop.one" ]) else Printf.sprintf "body = %S" (fn ()))
+      (maybe 2 (fun () -> Printf.sprintf ", capacity = %d" (1 + int 100000)))
+      (maybe 3 (fun () -> Printf.sprintf ", place = { %s }" (pick [ "on = \"db\""; "count = 2"; "on = \"db\", count = 1"; "count = 1"; "on = \"gpu\", count = 3" ]))) in
+  let host i = pick [ Printf.sprintf "\"m@10.0.0.%d\"" i; Printf.sprintf "{ host = \"node%d.example.com\", labels = %s }" i (strings (some [ "db"; "gpu"; "lead" ])); "\"two words\""; Printf.sprintf "{ host = \"m@node%d\", labels = [\"lead\"] }" (int 3) ] in
+  let pool name =
+    Printf.sprintf "[pool.%s]\n%s%s%s%s%s%s%s%s%s" name
+      (maybe 2 (fun () -> Printf.sprintf "start = %S\n" (fn ())))
+      (pick [ ""; "serves = \"*\"\n"; "serves = " ^ strings (some bound) ^ "\n"; "serves = " ^ strings (some bound) ^ "\n"; "serves = " ^ strings (some roles) ^ "\n" ])
+      (maybe 3 (fun () -> "initiates = " ^ strings (some roles) ^ "\n"))
+      (maybe 3 (fun () -> "caps = " ^ strings (some [ "IO.Console"; "IO.Network"; "IO.FileRead(\"/a \\\"b\\\"\")" ]) ^ "\n"))
+      (maybe 3 (fun () -> "isolate = true\n"))
+      (maybe 2 (fun () -> "public = [" ^ String.concat ", " (List.init (int 12) (fun i -> string_of_int (443 + (i * 1009)))) ^ "]\n"))
+      (maybe 6 (fun () -> "main = \"Shop.Till.start\"\n"))
+      (maybe 4 (fun () -> Printf.sprintf "replicas = %d\n" (1 + int 9)))
+      (maybe 2 (fun () -> "hosts = [" ^ String.concat ", " (List.init (int 5) host) ^ "]\n")) in
+  let rest () =
+    maybe 2 (fun () -> Printf.sprintf "[drain]\nsoft_ms = %d\n%s" (int 3000) (maybe 2 (fun () -> Printf.sprintf "hard_ms = %d\n" (3000 + int 9000))))
+    ^ maybe 2 (fun () -> "[backend]\n" ^ maybe 2 (fun () -> "kind = \"ssh\"\n") ^ maybe 2 (fun () -> "port = 9100\n"))
+    ^ maybe 3 (fun () -> "[control]\ncandidates = \"lead\"\n" ^ maybe 2 (fun () -> "port = 7100\n")) in
+  let base = "[roles]\n" ^ String.concat "" (List.map role bound) ^ String.concat "" (List.map pool (List.filter (fun _ -> int 4 > 0) [ "edge"; "core"; "long-pool-name-for-a-wide-line" ])) ^ rest () in
+  ("topology.toml", base) :: (if int 4 = 0 then [ ("topology.prod.toml", (if int 2 = 0 then pool "edge" else rest ())) ] else [])
+
+let random_json st =
+  let int n = Random.State.int st n in
+  let text () =
+    (* Before OCaml 5.4, Format counted a character of two bytes as two. *)
+    let wide = if Sys.ocaml_release.major > 5 || Sys.ocaml_release.minor >= 4 then [ "\xc3\xa9"; "\xe2\x82\xac" ] else [ "e"; "E" ] in
+    let pieces = wide @ [ "a"; "bc"; "word"; "\""; "\\"; "\n"; "\t"; "\r"; "\x01"; "\x7f"; "\b"; "/"; " " ] in
+    String.concat "" (List.init (int 9) (fun _ -> List.nth pieces (int 15))) in
+  let rec value depth : Yojson.Safe.t =
+    match int (if depth = 0 then 5 else 9) with
+    | 0 -> `Null | 1 -> `Bool (int 2 = 0) | 2 -> `Int (int 2000000 - 1000000) | 3 -> `String (text ()) | 4 -> `String (String.make (int 90) 'x')
+    | 5 | 6 -> `List (List.init (int 14) (fun _ -> if int 3 = 0 then value (depth - 1) else value 0))
+    | _ -> `Assoc (List.init (int 6) (fun i -> (Printf.sprintf "k%d%s" i (if int 5 = 0 then text () else ""), value (depth - 1)))) in
+  value (1 + int 4)
+
+let test_topology_logic_agrees () =
+  let st = Random.State.make [| 20261231 |] in
+  let input = Buffer.create 100000 in
+  let line fields = Buffer.add_string input (String.concat "\t" (List.map field fields) ^ "\n") in
+  let want = Buffer.create 100000 in
+  let seen = Hashtbl.create 40 in
+  let note k = Hashtbl.replace seen k (1 + Option.value ~default:0 (Hashtbl.find_opt seen k)) in
+  let say kind text = Buffer.add_string want (kind ^ " " ^ field text ^ "\n") in
+  for _ = 1 to 3000 do
+    let j = random_json st in
+    line [ "json"; Yojson.Safe.to_string j ];
+    say "json" (Yojson.Safe.pretty_to_string j)
+  done;
+  for _ = 1 to 1500 do
+    let files = random_topology st in
+    let idx = Topology.empty_index () in
+    (match Topology.parse_source ~path:"lib/shop.march" (random_source st) with
+     | Ok m -> Topology.index_module idx m
+     | Error e -> Alcotest.failf "the source does not parse: %s" e);
+    if Random.State.int st 10 = 0 then idx.parse_errors <- [ ("lib/bad one.march", "an \"error\"\nin two lines") ];
+    let compiler = List.filter_map (fun p -> if Random.State.int st 2 = 0 then Some (p, ([ "IO.Console"; "IO.Process" ], [ "Sale.Buyer" ])) else None) [ "edge"; "core" ] in
+    let derived =
+      if Random.State.int st 8 = 0 then None
+      else Some compiler in
+    List.iter (fun (n, t) -> line [ "file"; n; t ]) files;
+    line [ "index"; Topology.index_text idx ];
+    line [ "derived";
+           "march-topology-derived 1\n"
+           ^ match derived with
+           | None -> ""
+           | Some ps -> "derived\n" ^ String.concat "" (List.map (fun (p, (caps, roles)) -> "pool\t" ^ p ^ "\n" ^ String.concat "" (List.map (fun c -> "cap\t" ^ c ^ "\n") caps) ^ String.concat "" (List.map (fun r -> "initiates\t" ^ r ^ "\n") roles)) ps) ];
+    line [ "run" ];
+    say "case" "";
+    match Topology.of_strings files with
+    | Error ds -> List.iter (fun d -> say "wrong" (Topology.render_diag d)) ds
+    | Ok t ->
+      List.iter (fun (d : Topology.diag) ->
+          (* The message without its names: which checks were reached. *)
+          note (Str.global_replace (Str.regexp "\"[^\"]*\"\\|'[^']*'\\|\\[[^]]*\\]\\|(.*)\\|[0-9]+\\|shop.*") "_" d.msg);
+          say (if d.severity = Topology.Error then "error" else "warning") (Topology.render_diag d))
+        (Topology.check ~index:idx t);
+      say "digest" (Topology.digest_text t);
+      if derived = None then say "derived" "the program does not typecheck, so its capabilities cannot be derived";
+      let json = Topology.export_json ?compiler:derived ~index:idx t in
+      say "export" (Yojson.Safe.pretty_to_string json);
+      let ex = match Topology.export_of_json json with Ok ex -> ex | Error m -> Alcotest.fail m in
+      if ex.edges <> [] then note "edges";
+      if t.control <> None then note "control";
+      let files_of = function None -> "none" | Some fs -> String.concat "" (List.map (fun (n, text) -> n ^ "\n" ^ text) fs) in
+      List.iter (fun g -> say g (files_of (Topology.Gen.builtin ~project:"shop" g ex))) [ "systemd"; "ufw"; "do-firewall"; "compose"; "other" ];
+      say "released" (files_of (Topology.Gen.builtin ~release_dir:"/srv/x" ~project:"shop" "systemd" ex))
+  done;
+  let dir = Lazy.force work in
+  let file name = Filename.concat dir name in
+  write (file "topology_probe.march") topology_probe;
+  write (file "topology_cases.txt") (Buffer.contents input);
+  let bin = compile ~name:"topology_probe_bin" (file "topology_probe.march") in
+  let status = sh dir "%s topology_cases.txt > topology_out.txt 2> topology_err.txt" (Filename.quote bin) in
+  if status <> 0 then Alcotest.failf "the probe exited with %d:\n%s" status (read (file "topology_err.txt"));
+  let rec compare_lines n = function
+    | a :: xs, b :: ys -> if a = b then compare_lines (n + 1) (xs, ys) else Alcotest.failf "line %d:\nOCaml %s\nMarch %s" n a b
+    | [], [] -> ()
+    | xs, ys -> Alcotest.failf "OCaml has %d more lines, March %d" (List.length xs) (List.length ys) in
+  compare_lines 1 (String.split_on_char '\n' (Buffer.contents want), String.split_on_char '\n' (read (file "topology_out.txt")));
+  if Sys.getenv_opt "TOPOLOGY_SEEN" <> None then Hashtbl.iter (fun k n -> Printf.printf "SEEN %5d %s\n" n k) seen;
+  List.iter (fun k -> if not (Hashtbl.mem seen k) then Alcotest.failf "no case gave %S" k) [ "edges"; "control" ];
+  if Hashtbl.length seen < 22 then Alcotest.failf "only %d kinds of message" (Hashtbl.length seen)
+
+let topology_source = {|mod Shop do
+  protocol Sale do
+    ask: Buyer -> Till : Int
+    Till -> Buyer : Int
+  end
+  mod Till do
+    fn serve(e, s, st) do 0 end
+  end
+  fn start(c, n) do Sale_Run.initiate_Buyer(1, 2) end
+  actor Counter do
+    state { n : Int }
+    init { n: 0 }
+  end
+end
+|}
+
+(* A `march` that reads sources with the real one and answers for the types
+   itself, in the old form and the new one: [`Pools], or a failure. *)
+let topology_march answer =
+  let json, lines, status =
+    match answer with
+    | `Pools ->
+      ( {|{"module":null,"topology":{"version":1,"pools":{"core":{"caps":["IO.Console","IO.FileRead(\"/a\\\\b\")"],"initiates":[]},"edge":{"caps":[],"initiates":["Sale.Buyer"]}}}}|},
+        "march-topology-derived 1\nderived\npool\tcore\ncap\tIO.Console\ncap\tIO.FileRead(\"/a\\\\\\\\b\")\npool\tedge\ninitiates\tSale.Buyer\n", 0 )
+    | `Untyped -> ({|{"module":null}|}, "march-topology-derived 1\n", 1)
+    | `Silent -> ("", "", 4) in
+  march_script
+    [ Printf.sprintf "case \"$1\" in topology-index) exec %s \"$@\";; esac" (Filename.quote (resolve "MARCH_TEST_BIN"));
+      "echo \"march: a word about $2\" >&2";
+      Printf.sprintf "case \"$3\" in --topology-derived) printf '%%s' %s;; *) printf '%%s' %s;; esac" (Filename.quote lines) (Filename.quote json);
+      Printf.sprintf "exit %d" status ]
+
+let topology_trees =
+  let all = String.concat " && " in
+  let toml = "[roles]\n\"Sale.Till\" = { body = \"Shop.Till.serve\", capacity = 8 }\n\n[pool.edge]\nstart = \"Shop.start\"\npublic = [443]\nhosts = [\"m@one\"]\n\n[pool.core]\nserves = \"*\"\nhosts = [{ host = \"m@two\", labels = [\"lead\"] }]\n" in
+  let project ?(manifest = "") ?(toml = toml) ?(source = topology_source) () =
+    all [ check_file "p/forge.toml" ("[package]\nname = \"shop\"\n" ^ manifest); check_file "p/lib/shop.march" source; check_file "p/lib/test_x.march" "mod"; check_file "p/topology.toml" toml ] in
+  let plugin status = check_file "bin/forge-topology-mine" (Printf.sprintf "#!/bin/sh\necho mine; cat; echo said >&2; echo ran >> ../ran; exit %d\n" status) ^ " && chmod +x bin/forge-topology-mine" in
+  let every = [ "check"; "export"; "export --json"; "gen systemd"; "gen systemd --release-dir /srv/x"; "gen ufw"; "gen do-firewall"; "gen compose"; "gen systemd --out files"; "gen ufw --out ../new"; "gen mine"; "gen other" ] in
+  let some = [ "check"; "export"; "gen compose" ] in
+  [ ("a shop", "p", `Pools, all [ project (); plugin 0 ], every); ("in lib/", "p/lib", `Pools, project (), some); ("a plugin that fails", "p", `Pools, all [ project (); plugin 3 ], [ "gen mine" ]);
+    ("a plugin that is a directory", "p", `Pools, all [ project (); "mkdir bin/forge-topology-mine" ], [ "gen mine" ]);
+    ("an overlay", "p", `Pools, all [ project (); check_file "p/topology.prod.toml" "[backend]\nport = 7000\n[control]\ncandidates = \"lead\"\n"; check_file "p/topology.bad.toml" "[backend\n"; check_file "p/topology.wrong.toml" "[pool.edge]\nstart = \"Shop.gone\"\ncolour = 1\n" ],
+     List.concat_map (fun e -> List.map (fun c -> c ^ " --env " ^ e) some) [ "prod"; "bad"; "wrong"; "none" ]);
+    ("no topology", "p", `Pools, all [ project (); "rm p/topology.toml" ], some); ("a topology that is not TOML", "p", `Pools, project ~toml:"[roles]\nx\n" (), [ "check"; "check --env none" ]);
+    ("one with errors", "p", `Pools, project ~toml:"[roles]\n\"Sale.Gone\" = { body = \"Shop.x\" }\n[pool.p]\n" (), some); ("one with an error of its own", "p", `Pools, project ~toml:"[pool.p]\nreplicas = 0\nzz = 1\n" (), some);
+    ("a source that does not parse", "p", `Pools, all [ project (); check_file "p/lib/bad.march" "mod Bad do\n  fn f( do\nend\n" ], some); ("an unknown key", "p", `Pools, project ~manifest:"colour = 1\n" (), some);
+    ("a forge.toml that is broken", "p", `Pools, project ~manifest:"[deps\n" (), some); ("no project", ".", `Pools, "true", some); ("a program with type errors", "p", `Untyped, project (), some); ("a compiler that says nothing", "p", `Silent, project (), some);
+    ("no entry file", "p", `Pools, all [ project (); "mv p/lib/shop.march p/lib/store.march" ], some); ("a dependency", "p", `Pools, all [ project ~manifest:"[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n" (); check_file "d/forge.toml" "[package]\nname = \"d\"\nhue = 1\n"; check_file "d/lib/d.march" (good "D") ], some);
+    ("a grant to a dependency that is not there", "p", `Pools, project ~manifest:"[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n" (), some); ("a digest from before", "p", `Pools, all [ project (); check_file "p/.forge/topology.json" "old" ], [ "check" ]) ]
+
+let test_topology_commands_agree () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_topology" "" in
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let path = Printf.sprintf "TMPDIR=%s MARCH_HOME=%s MARCH_STDLIB=%s MARCH_RUNTIME_DIR=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (resolve "MARCH_TEST_RUNTIME_DIR")) (q (Filename.concat c "bin")) in
+  (* calls.log says how the compiler was asked, which differs on purpose. *)
+  let inspect = "rm -f calls.log; ls tmp; for f in $(find . -name '*.json' -o -name '*.sh' -o -name '*.service' -o -name ran | grep -v '^./bin' | sort); do echo \"== $f\"; cat \"$f\"; done; find . -name mh -prune -o -print | sort" in
+  let outcome ?(old = false) ~march ~tree ~dir ~form bin =
+    fresh_outcome t ~setup:("mkdir -p tmp mh && " ^ (if old then old_march else march) ^ " && " ^ tree) ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) (forge ^ " topology " ^ form) in
+  let seen = List.map (fun w -> (w, ref 0)) [ "topology ok: 1 role, 2 pools"; "\"source\": \"compiler\""; "\"source\": \"names\""; "wrote files/"; "mine\n{"; "ufw allow 443/tcp"; "\"IO.FileRead(\\\"/a\\\\\\\\b\\\")\"" ] in
+  let said = List.map (fun w -> (w, ref 0))
+      [ "derived caps unavailable: the program does not typecheck"; "derived caps unavailable: the compiler did not produce its analysis (exit 4)"; "derived caps unavailable: no entry file"; "no overlay topology.none.toml"; "no generator 'other'"; "no topology.toml"; "could not parse bad.march"; "topology check failed (1 error)"; "topology check failed (3 errors)"; "march: a word about" ] in
+  List.iter
+    (fun (name, dir, answer, tree, forms) ->
+      List.iter
+        (fun form ->
+          let march = topology_march answer in
+          let where = Printf.sprintf "%s, `forge topology %s`" name form in
+          let ((_, out, err, left) as ocaml) = outcome ~march ~tree ~dir ~form "off" in
+          check_same_outcome where ocaml (outcome ~march ~tree ~dir ~form march_forge);
+          if name = "a shop" && (form = "check" || form = "gen mine") then begin
+            (* The OCaml code does it, once. *)
+            let old = outcome ~old:true ~march ~tree ~dir ~form "off" in
+            check_same_outcome (where ^ ", with an old compiler") old (outcome ~old:true ~march ~tree ~dir ~form march_forge)
+          end;
+          if name = "a plugin that fails" && not (has "== ./ran\nran\n.\n" left) then Alcotest.failf "%s: the plugin did not run once:\n%s" where left;
+          List.iter (fun (w, n) -> if has w out then incr n) seen;
+          List.iter (fun (w, n) -> if has w err then incr n) said)
+        forms)
+    topology_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) (seen @ said);
+  (* The compiler's own answer, in both forms. *)
+  let march = real_march () in
+  let tree = Printf.sprintf "cp -r %s p" (q (resolve "TOPOLOGY_APP_DIR")) in
+  let ((status, out, _, _) as ocaml) = outcome ~march ~tree ~dir:"p" ~form:"export" "off" in
+  check_same_outcome "the example app, `forge topology export`" ocaml (outcome ~march ~tree ~dir:"p" ~form:"export" march_forge);
+  if status <> 0 || not (has "\"source\": \"compiler\"" out) || has "\"source\": \"names\"" out then Alcotest.failf "the compiler derived nothing:\n%s" out;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -5371,5 +5698,7 @@ let () =
           Alcotest.test_case "forge impact gets the other version from a registry or a directory" `Slow test_impact_versions;
           Alcotest.test_case "forge cap query and coverage print the same from both" `Slow test_cap_agrees;
           Alcotest.test_case "forge ffi add-rust writes the same crate from both" `Slow test_add_rust_agrees;
-          Alcotest.test_case "forge add chooses a release, and replaces an entry, the same from both" `Slow test_choice_agrees ] in
+          Alcotest.test_case "forge add chooses a release, and replaces an entry, the same from both" `Slow test_choice_agrees;
+          Alcotest.test_case "a topology is checked, digested, exported and generated the same by both" `Slow test_topology_logic_agrees;
+          Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree ] in
   Alcotest.run name [ ("port", cases) ]

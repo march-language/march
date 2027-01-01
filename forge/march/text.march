@@ -52,8 +52,10 @@ mod ForgeText do
         else if b == 10 do "\\n"
         else if b == 13 do "\\r"
         else if b == 9 do "\\t"
-        else if b < 32 do "\\u00" ++ hex(b / 16) ++ hex(b % 16)
-        else "" end end end end end end
+        else if b == 8 do "\\b"
+        else if b == 12 do "\\f"
+        else if b < 32 || b == 127 do "\\u00" ++ hex(b / 16) ++ hex(b % 16)
+        else "" end end end end end end end end
       if e == "" do json_from(s, i + 1, start, acc)
       else json_from(s, i + 1, i + 1, Cons(e, Cons(string_slice(s, start, i - start), acc))) end
     end
