@@ -473,6 +473,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A program with its own `Hash` impl no longer proves the stdlib's `Map` laws again.** The
+  proved-lemma manifest treated every `impl Hash` as a dependency of each lemma that calls `hash`,
+  so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
+  ran out of budget there. The checker reads `hash` as an unknown function, so the manifest now
+  leaves those impls out. `--check --refine-report` of such a program: 34 s to 13 s.
 - **`march --check --proof-diagnostics-json` gave `"trusted_dependencies": null` for every
   obligation** once the standard library had more trusted lemmas than fit in one command-line
   argument (128 KiB on Linux): the recheck that finds the dependencies could not be started,
