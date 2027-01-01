@@ -1,0 +1,5 @@
+mod CTest do
+  test "c" do
+    assert Tests.base == 7
+  end
+end

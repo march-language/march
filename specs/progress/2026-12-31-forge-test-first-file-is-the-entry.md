@@ -31,6 +31,10 @@ helpers file in the test dir for shared functions."
   from a nested module, a function of the outer one. It could only in the first file.
 - **No lost tests** (`Resolver.resolve_imports ~tests`): `duplicate_test_module`. No test files in this repo
   share a name within a directory.
+- **One error, not two**: with a duplicate name or a missing import, a compiled test run also said that a
+  module which is there "does not export" a name. The test files are now linked despite an error in loading one,
+  and a duplicate name stops the run, as in `march test`. (`--check-json` still lists the second one for a
+  duplicate name.)
 - **The interpreter**: `forge test` puts `test/` on `MARCH_LIB_PATH` there too (`forge/march/cmd_test.march`,
   `forge/lib/cmd_test.ml`), with the same selection of files. Another test file's doctests are left to its own run.
 - **`test_helpers.march`** counts as a helper in a selection although it is named like a test file, and
@@ -39,4 +43,4 @@ helpers file in the test dir for shared functions."
 Checked by running all 167 test files of the repo, compiled, with the compiler before and after: same output.
 
 Tests: `test_forge_march`, "test files as modules" (both forge programs, compiled and interpreted);
-`test/entry_module/{tests,duplicate,named_list}`.
+`test/entry_module/{tests,duplicate,named_list}`, and `missing` in its `run.sh`.

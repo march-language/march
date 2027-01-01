@@ -231,3 +231,7 @@ named_list, march test: exit=1
   `a_test.march` declares `mod List`, but the standard library's `List` (`stdlib/list.march`) cannot be replaced. [stdlib_module_reserved]
 named_list, march --compile --test: exit=1
   `a_test.march` declares `mod List`, but the standard library's `List` (`stdlib/list.march`) cannot be replaced. [stdlib_module_reserved]
+missing, march test: exit=1
+  Module `Missing` not found (looked for `missing.march` in the source directory). [import_unresolved]
+missing, march --compile --test: exit=1
+  Module `Missing` not found (looked for `missing.march` in the source directory). [import_unresolved]

@@ -4338,8 +4338,13 @@ let compile filename =
         (March_resolver.Resolver.diagnostic_of_error e)))
     ) resolve_errors;
   let has_resolve_errors = resolve_errors <> [] in
+  (* With two test files of one module name, a use of a name of the one that
+     lost is a false error: stop here, as `march test` does. *)
+  if not !check_json && !emit_core_ast_file = None
+  && List.exists (fun e -> March_resolver.Resolver.error_code e = March_errors.Code.duplicate_test_module)
+       resolve_errors then exit 1;
   let desugared, extra_decls =
-    if as_module && not has_resolve_errors && March_driver.Test_program.needed desugared extra_decls
+    if as_module && March_driver.Test_program.needed desugared extra_decls
     then link_test_module module_ast extra_decls
     else desugared, extra_decls in
   (* --topology: check the digest against what is loaded and, when the entry
