@@ -348,6 +348,17 @@ constructors with the same *field* count have identical allocation sizes
 and can safely trade cells — cross-constructor reuse (P8) is legal
 precisely because the check is arity, not identity.
 
+**Who gets the cell is decided once, at the arm's head.** An arm that reuses
+its scrutinee's cell takes the fields over when the cell is unique and counts
+them up when it is shared. The count can fall before the reuse: a `dec_rc` of
+the parent, or a call that consumes it, may drop the other reference. So
+`llvm_case.ml` runs the releases that lead the arm, reads the count, and turns
+the scrutinee into a token: the cell when unique, null when shared (it is then
+released on the spot). `llvm_emit_alloc.ml` writes a non-null token in place
+and allocates for a null one. This holds for arms where the reuse is the
+scrutinee's last mention (`Case_handoff.reuse_is_last_mention`); others still
+read the count at both ends. Guard: `test/native/reuse_parent_drop_leak_probe.march`.
+
 **The precondition that matters: field count, never type-parameter
 count.** `same_arity` only accepts a type whose name carries the
 `fbip_arity_marker` (`"$fbip$"`) prefix — an unforgeable marker that a

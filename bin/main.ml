@@ -8296,11 +8296,12 @@ let () =
      " Emit user proof obligations as NDJSON on stdout, with solver and recheck details");
     ("--recheck-proof", Arg.String (fun id -> recheck_proof := Some id; do_check := true),
      "SELECTOR Run the full entry-file check and focus the proof report on this exact obligation");
-    ("--proof-trust-probe", Arg.String (fun ids ->
+    ("--proof-trust-probe", Arg.String (fun ids_file ->
         proof_trust_probe := true;
         do_check := true;
-        March_refinecheck.Proof_trust.set_allowlist (String.split_on_char ',' ids)),
-     "IDS (internal) Recheck with only the selected trusted proof declarations available");
+        March_refinecheck.Proof_trust.set_allowlist
+          (In_channel.with_open_bin ids_file In_channel.input_all |> String.split_on_char '\n')),
+     "FILE (internal) Recheck with only the trusted proof declarations whose ids FILE lists, one per line");
     ("--emit-lemma-manifest",
      Arg.Unit (fun () -> emit_lemma_manifest := true; March_refinecheck.Refine_check.manifest_off := true),
      " Prove every stdlib lemma (ignoring stdlib/lemmas.verified) and print the manifest of those that proved (scripts/gen-lemma-manifest.sh)");

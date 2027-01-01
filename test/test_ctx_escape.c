@@ -103,6 +103,7 @@ int main(void) {
         { MARCH_ESC_CSS_URL,       "css_url" },
         { MARCH_ESC_JS_EXPR,       "js_expr" },
         { MARCH_ESC_URL_PATH,      "url_path" },
+        { MARCH_ESC_CSS_URL_ATTR,  "css_url_attr" },
     };
     for (int i = 0; i < MARCH_ESC__COUNT; i++) {
         checks++;
@@ -364,6 +365,38 @@ int main(void) {
     expect_absent(MARCH_ESC_CSS_URL, "a</style>b", "<", "css url escapes a tag open");
     expect_absent(MARCH_ESC_CSS_URL, "a\\b", "\\", "css url escapes a backslash");
     expect_absent(MARCH_ESC_CSS_URL, "a b", " ", "css url escapes a space");
+
+    /* ── CSS url() in a style ATTRIBUTE ──────────────────────────────────
+       The browser decodes the attribute's character references before the
+       CSS parser runs. Until 2027-01-01 both positions shared one escaper,
+       which keeps `&`: `x&#41;;position:fixed` was written as it is, decoded
+       to `x);position:fixed`, and the value had closed the url( and written
+       a declaration. The attribute form writes `&` as `&amp;`. */
+    expect(MARCH_ESC_CSS_URL_ATTR, "x&#41;;position:fixed;top:0",
+           "x&amp;#41;;position:fixed;top:0",
+           "css url in an attribute: a numeric reference stays text");
+    expect(MARCH_ESC_CSS_URL_ATTR, "x&#39;&#41;;top:0;x:url(&#39;",
+           "x&amp;#39;&amp;#41;;top:0;x:url%28&amp;#39;",
+           "css url in an attribute: nor can it close a quoted url");
+    expect(MARCH_ESC_CSS_URL_ATTR, "javascript&#58;alert(1)",
+           "javascript&amp;#58;alert%281%29",
+           "css url in an attribute: a reference cannot spell a scheme");
+    expect(MARCH_ESC_CSS_URL_ATTR, "a&rpar;b", "a&amp;rpar;b",
+           "css url in an attribute: a named reference stays text");
+    expect(MARCH_ESC_CSS_URL_ATTR, "https://cdn.example/a.png?v=2&x=1",
+           "https://cdn.example/a.png?v=2&amp;x=1",
+           "css url in an attribute: a query separator decodes back to &");
+    expect(MARCH_ESC_CSS_URL_ATTR, "/img/logo.png", "/img/logo.png",
+           "css url in an attribute keeps a relative path intact");
+    expect(MARCH_ESC_CSS_URL_ATTR, "javascript:alert(1)", MARCH_URL_UNSAFE_REPLACEMENT,
+           "css url in an attribute rejects javascript:");
+    expect_absent(MARCH_ESC_CSS_URL_ATTR, "a)b", ")", "css url in an attribute escapes a close paren");
+    expect_absent(MARCH_ESC_CSS_URL_ATTR, "a\"b", "\"", "css url in an attribute escapes a quote");
+    expect_absent(MARCH_ESC_CSS_URL_ATTR, "a'b", "'", "css url in an attribute escapes an apostrophe");
+    /* A <style> body decodes nothing: `&amp;` there would be five bytes of
+       the URL. The body form keeps `&`. */
+    expect(MARCH_ESC_CSS_URL, "x&#41;", "x&#41;",
+           "css url in a style body keeps & (no reference is decoded there)");
 
     /* ── None ────────────────────────────────────────────────────────────── */
     expect(MARCH_ESC_NONE, "<b>&", "<b>&", "none passes through verbatim");

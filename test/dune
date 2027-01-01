@@ -13006,6 +13006,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/erased_float_reuse_leak_probe.expected native_erased_float_reuse_leak_probe.out)))
 
+; ── Leak guard: a matched cell the arm REUSES after releasing the parent that
+; also held it. The arm asked twice whether the cell was shared and got two
+; answers; every object below the cell leaked. The kept legs are the
+; double-free witnesses.
+(rule
+ (targets native_reuse_parent_drop_leak_probe native_reuse_parent_drop_leak_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/reuse_parent_drop_leak_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_reuse_parent_drop_leak_probe
+        native/reuse_parent_drop_leak_probe.march)
+   (with-stdout-to native_reuse_parent_drop_leak_probe.out
+        (system "./native_reuse_parent_drop_leak_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/reuse_parent_drop_leak_probe.expected native_reuse_parent_drop_leak_probe.out)))
+
 ; ── Leak guard: a Float box behind a NESTED pattern (`Some(Some(f))`): the
 ; inner case's qualified tag missed poly_ctors, so the box was bound as a plain
 ; heap field and never released. The shared leg is the double-free witness.

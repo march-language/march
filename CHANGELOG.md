@@ -26,6 +26,26 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
+  layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
+  it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
+  the capability lattice has no cycle, `kind_subsumes` is a partial order, and the run-time check
+  agrees with the launch check on it.
+- **The refinement checker reads `string_starts_with` and a `match` on string literals.** A
+  function that tests a prefix can be used in a predicate. The checker knows four facts about
+  "starts with": a string starts with itself and with `""`, the relation is transitive, and a prefix
+  is no longer than the string. See "`string_starts_with` inside a reflected function" in the
+  refinement types reference.
+- **`Map`'s lookup laws are proved from its trie code.** `Map.get_after_insert`: the inserted key is
+  found. `Map.get_after_insert_other`: every other key keeps its answer. `Map.get_empty`, and
+  `Map.insert_keeps_paths`: insert keeps the trie well formed along the path of every key. They hold
+  for any key type and any comparator, and say in their condition what they need of the key (for
+  example, that it is equal to itself). Removal is proved for one bucket and one leaf, not yet for a
+  whole trie. The laws are about `Map.raw_get` and `Map.raw_insert`, the code `Map.get` and
+  `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
+- **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
+  the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
+  out of the logic by that clause.
 - **`Html.escape` is proved.** For every string, its result has no `<`, `>`, `"` or `'`, is
   plain text plus the references `&amp;` `&lt;` `&gt;` `&quot;` `&#39;`, and decodes back to
   the input. `escape` now checks each result against its input before returning it, and the
@@ -38,6 +58,17 @@ git log is authoritative for exact commits.
   tested against it (`test/native/h_escape_proved_spec.march`). For a whole URL the
   specification proves that a value the scheme allowlist lets through has no scheme a browser
   would read other than `http`, `https`, `mailto`, `tel` or `ftp`.
+- **The JS and CSS escapers of `~H` have a proved specification.** `stdlib/html.march` now
+  specifies the other five escapers: JS string, JS expression, CSS value, CSS declaration list
+  and CSS `url(...)`. Proved of the specification: an escaped JS string holds no raw quote,
+  line terminator (U+2028 and U+2029 included), `<`, `>`, `&` or `=`, and reads back as the
+  input; a CSS value is kept only in a safe shape (plain bytes, and calls of 33 listed
+  functions with balanced parentheses) and is otherwise escaped to plain bytes and closed
+  `\HH ` escapes; a CSS URL holds no parenthesis, quote, backslash or space and names the same
+  URL as the input. All ten runtime escapers are tested against their specifications in both
+  runtimes, with no disagreement. `~H` output is unchanged. Specifying the CSS URL escaper
+  showed that it keeps `&`, which lets a character reference close the `url(` in a `style`
+  attribute; that is fixed too (see `~H` under Fixed).
 - **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
   byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
   and is -1 exactly outside the string
@@ -402,7 +433,20 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
+  library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
+  argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
+  `--recheck-proof` could not name them either.
 
+- **A lemma about a type that holds a list of itself can now be proved.** For
+  `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
+  types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
+- **A recursive stdlib lemma that calls a recursive lemma of another stdlib file is no longer refused**
+  as `invalid_lemma` ("cannot prove the recursion terminates") when the file is checked on its own.
+
+- **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
+  `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released
+  first, everything under the cell leaked, on every call. The reuse now decides once who owns the cell.
 - **`forge release build` writes what each pool may do into `etc/topology.json` the first time too.** The
   capabilities were missing (`"caps": null`) until the project's topology had been checked or built once.
 - **`forge release build` with a `[hot-reload] target` for another platform.** A bundle for this machine got the
@@ -413,6 +457,13 @@ git log is authoritative for exact commits.
   library first and then failed with `No such file or directory`.
 - **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
   listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
+- **`~H`: a value in `url(...)` inside a `style` attribute could write CSS.** The escaper kept `&`, and a
+  browser decodes an attribute's character references before it parses the CSS, so
+  `x&#41;;position:fixed` closed the `url(` and added a declaration. CSS injection from an untrusted
+  value; no script ran. A `url(...)` hole in a `style` attribute now writes `&` as `&amp;`
+  (`url(/a.png?v=2&x=1)` still works). A `<style>` body is unchanged
+  ([security notes](specs/security/README.md)).
+
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
   capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
   derived capabilities are unavailable, as they do for a program that does not typecheck.

@@ -34,6 +34,11 @@ mod HEscapeCtxBuiltin do
     println("none=" ++ html_escape_ctx(6, "<b>"))
     println("urlp_dot=" ++ html_escape_ctx(10, ".."))
     println("urlp_ok=" ++ html_escape_ctx(10, "0.2.3 a/b"))
+    -- A url() hole: in a <style> body (8) `&` stays; in a style attribute
+    -- (11) it is written as a reference, or the value could spell a `)`.
+    println("cssurl_body=" ++ html_escape_ctx(8, "/a?v=2&x=1 x&#41;;top:0"))
+    println("cssurl_attr=" ++ html_escape_ctx(11, "/a?v=2&x=1 x&#41;;top:0"))
+    println("cssurl_attr_bad=" ++ html_escape_ctx(11, "javascript:alert(1)"))
     println("int=" ++ html_escape_ctx(0, 42))
     let io = ~H"<i>x</i>"
     println("iolist_html=" ++ html_escape_ctx(0, io))

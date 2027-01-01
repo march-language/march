@@ -476,7 +476,10 @@ stays opaque.
 that range is taken as the nearest bound) for the checks inside. When a lemma ends with a
 fuel block, the checker proves its theorem at each exit from the block, using the fuel
 and proved facts in scope at that exit. Statements after a fuel block use the surrounding
-proof scope. A `reflect-fuel` skip says which function ran out.
+proof scope. A `reflect-fuel` skip says which function ran out. A `reflect-budget` skip
+means the query held more calls than the checker unfolds (32); `MARCH_REFLECT_DEBUG=budget`
+prints, for each such query, how many unfoldings each function took, which shows what to move
+into a helper lemma.
 
 ## Ghost code: proof-only parameters, bindings and functions
 
@@ -978,6 +981,17 @@ them, and `clamp_int(x, low, high)` is within `[low, high]` when `low <= high`. 
 versions do the same unless an argument is NaN: `min_float(a, b)` and `max_float(a, b)` are
 bounded by both and equal to one of them, and `clamp_float(x, low, high)` is within
 `[low, high]`.
+
+`Map` proves its lookup laws from its own trie code, for any key type and any comparator:
+`Map.get_after_insert` (the inserted key is found), `Map.get_after_insert_other` (every other
+key keeps its answer), `Map.get_empty`, and `Map.insert_keeps_paths` with `Map.empty_paths`
+(insert keeps the trie well formed along the path of every key). They are stated about
+`Map.raw_get` and `Map.raw_insert`, the code `Map.get` and `Map.insert` run: those two carry
+assumed contracts about their key sets, and a function with an assumed contract has no
+definition in the logic. Each law says in its condition what it needs: the key is equal to
+itself under the comparator, the path of the key's hash is well formed (`Map.path_valid`),
+and for a second key with the same hash that no stored key is equal to both
+(`Map.unbridged`). Removal is proved for one bucket and one leaf, not yet for a whole trie.
 
 ## Which lemma to call: `--refine-infer`
 
