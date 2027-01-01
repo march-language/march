@@ -984,6 +984,10 @@ march: MARCH_GRANT is not a scope list: unexpected `;`
 march: MARCH_GRANT grants IO.FileRead, which main does not request (main requests: IO.Console)
 ```
 
+Whether an entry lies within the request is decided on the paths as they are written. A
+request with scopes also stays in force under the grant, so a grant through a symbolic link
+(`/srv/app/link`, for a request of `/srv/app`) never admits what the request does not.
+
 A grant given to `march` as `--grant` (a run, `march repl` or `march test`) is named
 `--grant` in these lines instead of `MARCH_GRANT`.
 

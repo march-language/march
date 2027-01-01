@@ -342,6 +342,15 @@ int main(void) {
     expect_absent(MARCH_ESC_CSS_VALUE, "a\"b", "\"", "css escapes a quote");
     expect_absent(MARCH_ESC_CSS_VALUE, "a/*x*/b", "/", "css escapes a comment");
     expect_absent(MARCH_ESC_CSS_DECL, "@import url(x)", "@", "css escapes @import");
+    /* A byte of a non-ASCII character stays: a CSS escape names a code point,
+       so `\\C3 \\A9 ` showed two other characters instead of U+00E9. */
+    expect(MARCH_ESC_CSS_VALUE, "Noto Sans \xE6\x97\xA5", "Noto Sans \xE6\x97\xA5",
+           "css value keeps non-ASCII text");
+    expect(MARCH_ESC_CSS_VALUE, "\"\xC3\xA9\"", "\\22 \xC3\xA9\\22 ",
+           "css value keeps non-ASCII text beside an escaped quote");
+    /* It is part of the function's name, so this is not a call of var(). */
+    expect_absent(MARCH_ESC_CSS_VALUE, "\xC3\xA9var(1)", "(",
+                  "css does not take a name that ends in var for var");
 
     /* ── CSS url() ───────────────────────────────────────────────────────
        Safe in the intersection of URL, CSS url-token and HTML attribute. The

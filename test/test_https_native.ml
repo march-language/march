@@ -1503,10 +1503,12 @@ let get_body (ctx : Test_http_native.server_ctx) fd label ~body =
 (* Three DISTINCT ports: each pick binds port 0 and closes it, so the kernel
    may hand the same number out twice, and the server refuses two listeners
    on one port. *)
-let listener_ports () =
-  let rec p taken =
+(* Three ports, distinct from each other and from [taken]: the kernel may hand
+   out the port [pick_free_port] gave before, once it is closed. *)
+let listener_ports ?(taken = []) () =
+  let rec p used =
     let n = Test_http_native.pick_free_port () in
-    if List.mem n taken then p taken else n in
+    if List.mem n taken || List.mem n used then p used else n in
   let clear = p [] in
   let tls2 = p [ clear ] in
   let plain = p [ clear; tls2 ] in
@@ -1564,7 +1566,7 @@ let test_listener_refusals () =
     let pki = make_pki ~dir ~name:"a" () in
     List.iter (fun (case, want) ->
       let main = Test_http_native.pick_free_port () in
-      let clear, tls2, plain = listener_ports () in
+      let clear, tls2, plain = listener_ports ~taken:[ main ] () in
       let env = Array.append [| Printf.sprintf "MARCH_TEST_HTTP_PORT=%d" main |]
           (listener_env ~pki ~clear ~tls2 ~plain ~case) in
       let st, out = run_capture ~env ~timeout:10. [| bin |] in
@@ -1592,7 +1594,7 @@ let test_listeners_pool_refuses () =
     let pki = make_pki ~dir ~name:"a" () in
     List.iter (fun case ->
       let main = Test_http_native.pick_free_port () in
-      let clear, tls2, plain = listener_ports () in
+      let clear, tls2, plain = listener_ports ~taken:[ main ] () in
       let env = Array.concat [ [| Printf.sprintf "MARCH_TEST_HTTP_PORT=%d" main; "MARCH_HTTP_EVLOOP=0" |];
                                listener_env ~pki ~clear ~tls2 ~plain ~case ] in
       let st, out = run_capture ~env ~timeout:10. [| bin |] in

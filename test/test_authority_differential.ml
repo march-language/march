@@ -543,8 +543,9 @@ end
 
 let test_launch () =
   let req = "IO.Console, IO.FileRead(\"/srv/\")" in
-  let tail launch =
-    [ "frame layers 2";
+  (* A scoped request stays in force under a grant, so a grant adds a layer. *)
+  let tail ~layers launch =
+    [ Printf.sprintf "frame layers %d" layers;
       "IO.FileRead(\"/srv/b\") refused by function f's needs (IO.FileRead(\"/srv/a/\"))";
       "ok";
       "IO.Console(\"stdout\") refused by function f's needs (IO.FileRead(\"/srv/a/\"))";
@@ -557,13 +558,13 @@ let test_launch () =
          ([ "ok";
             "IO.FileRead(\"/etc/a\") refused by the launch grant (" ^ req ^ ")";
             "IO.Clock refused by the launch grant (" ^ req ^ ")" ]
-          @ tail "ok"));
+          @ tail ~layers:2 "ok"));
       ("MARCH_GRANT='IO.Console, IO.FileRead(\"/srv/a/\")'",
        lines
          ([ "ok";
             "IO.FileRead(\"/etc/a\") refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))";
             "IO.Clock refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))" ]
-          @ tail "IO.FileRead(\"/srv/b\") refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))"));
+          @ tail ~layers:3 "IO.FileRead(\"/srv/b\") refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))"));
       ("MARCH_GRANT='IO.Console('",
        "<exit 2>\nmarch: MARCH_GRANT is not a scope list: a scope is not closed: expected `)`\n");
       ("MARCH_GRANT='IO.FileRead(\"data/\")'",
@@ -577,6 +578,47 @@ let test_launch () =
           Alcotest.(check string) (Printf.sprintf "%s [%s]" mode env) want got)
         cases outs)
     (run_modes ~src:launch_src ~envs:(List.map fst cases))
+
+(* A grant written through a link under the requested directory is within the
+   request as text, and reaches outside it.  The request stays in force under
+   the grant, so the target of the link is refused; a link that stays inside
+   the directory still works. *)
+let grant_link_src base = Printf.sprintf {|mod GrantLinkFixture do
+  needs IO.Console
+  needs IO.FileRead
+  fn probe(path : String) : String do
+    match Authority.check("IO.FileRead", path) do
+    Ok(_) -> "ok"
+    Err(e) -> Authority.describe(e)
+    end
+  end
+  fn main() needs IO.Console, IO.FileRead("%s/app") do
+    println(probe("%s/app/out/x"))
+    println(probe("%s/app/in/x"))
+    println(probe("%s/app/other"))
+  end
+end
+|} base base base base
+
+let test_grant_through_link () =
+  let base = Unix.realpath (Filename.temp_dir "march-auth-grant-link" "") in
+  Fun.protect ~finally:(fun () -> try rm_rf base with _ -> ()) (fun () ->
+      let at n = Filename.concat base n in
+      List.iter (fun d -> Unix.mkdir (at d) 0o755) [ "app"; "app/real"; "outside" ];
+      Unix.symlink (at "outside") (at "app/out");
+      Unix.symlink (at "app/real") (at "app/in");
+      let req = Printf.sprintf "IO.Console, IO.FileRead(\"%s/app\")" base in
+      let grant =
+        Printf.sprintf "IO.Console, IO.FileRead(\"%s/app/out\", \"%s/app/in\")" base base in
+      let want =
+        Printf.sprintf
+          "IO.FileRead(\"%s/app/out/x\") refused by the launch grant (%s)\n\
+           ok\n\
+           IO.FileRead(\"%s/app/other\") refused by the launch grant (%s)\n"
+          base req base grant in
+      List.iter (fun (mode, outs) ->
+          Alcotest.(check (list string)) mode [ want ] outs)
+        (run_modes ~src:(grant_link_src base) ~envs:[ "MARCH_GRANT=" ^ Filename.quote grant ]))
 
 (* An unscoped request with MARCH_GRANT unset sets no launch layer, so the
    runtime keeps its fast path. *)
@@ -1226,6 +1268,8 @@ let tests =
           test_launch;
         Alcotest.test_case "an unscoped launch with no grant sets nothing" `Quick
           test_unscoped;
+        Alcotest.test_case "a grant through a link stays within the request" `Quick
+          test_grant_through_link;
         Alcotest.test_case "relative targets resolve against the cwd" `Quick test_cwd;
         Alcotest.test_case "symbolic links and .. are resolved before matching" `Quick test_symlinks;
         Alcotest.test_case "enter_grant pushes a grant once" `Quick test_enter_grant;

@@ -33,3 +33,21 @@ Inside a program the layers are intersected (`first_refusal` asks every layer), 
 are intersected like any other layers; (b) `subset` resolves both sides with `cap_realpath`
 before comparing, as `admits` does; (c) document it. (a) is the smallest change and makes the
 launch check hold whatever the filesystem does later.
+
+## Fixed 2027-01-01
+
+Option (a). When `main`'s request carries a scope, `launch_init` keeps it in force as a second
+launch layer under the grant, in `stdlib/authority.march` and in its C twin
+(`runtime/march_authority.c`). A check must pass both, and each resolves real paths, so a grant
+through a link admits only what the request admits too. A refusal by the request names it:
+`refused by the launch grant (<main's request>)`.
+
+An unscoped request names kinds only. The grant is always within those kinds, so the second layer
+could refuse nothing, and it is left out. A program without scopes pays nothing.
+
+`subset` itself still compares paths as written. It decides only which grants are a launch error.
+A grant that leads out of the request through a link is not a launch error: the program starts,
+and the operations outside the request are refused.
+
+Test: `a grant through a link stays within the request` in `test/test_authority_differential.ml`,
+in the interpreter, `--jit`, a compiled binary and the JS target.

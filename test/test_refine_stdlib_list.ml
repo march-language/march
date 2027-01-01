@@ -1158,6 +1158,10 @@ let js_css_escape_tests =
       ~module_file:"html.march" ~lemma:"cssx_in_grammar"
       ~target:"    else Cons(92, Cons(hex_hi(b), Cons(hex_lo(b), Cons(32, rest)))) end"
       ~replacement:"    else Cons(92, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end";
+    order_mutation "CSS: a strict checker that wants non-ASCII bytes escaped breaks cssx_escapes_sound"
+      ~module_file:"html.march" ~lemma:"cssx_escapes_sound"
+      ~target:"    if css_plain(decl, b) do string_byte_at(o, j) == b"
+      ~replacement:"    if css_plain(decl, b) && b < 128 do string_byte_at(o, j) == b";
     order_mutation "CSS: a value returned unescaped whatever its shape breaks css_bytes_are_safe"
       ~module_file:"html.march" ~lemma:"css_bytes_are_safe"
       ~target:"    if css_shape(decl, xs, 0, Nil) do xs else cssx_bytes(decl, xs) end"

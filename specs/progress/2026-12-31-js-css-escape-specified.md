@@ -101,7 +101,7 @@ Two limits of what this says:
 - **The round trip is on bytes.** A browser reads `\C3 \A9 ` as the two characters U+00C3 and
   U+00A9, not as `é`, and reads `\00 ` as U+FFFD. The escaper escapes each byte of a UTF-8
   sequence on its own. That is safe, and it garbles non-ASCII text in a value that is not of the
-  safe shape: `specs/todos/2026-12-31-css-escape-garbles-non-ascii.md`.
+  safe shape. Fixed since, those bytes are kept: `specs/progress/2026-12-31-css-escape-garbles-non-ascii.md`.
 
 ## CSS `url(...)` (id 8)
 

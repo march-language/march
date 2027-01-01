@@ -1349,10 +1349,17 @@ void march_cap_rt_launch_init(void *request, int64_t scoped) {
         launch_error(&m);
         return;
     }
-    /* req_v is no longer needed: release it as the body of a layer. */
+    /* first_outside compares paths as written and a check compares real
+     * ones, so a scoped request stays in force under the grant: see
+     * Authority.launch_init.  An unscoped one is released, as the body of a
+     * layer. */
     march_incrc(request);
-    march_cap_release(mk_cons(mk_layer(mk_by_launch(), request, req_v), mk_nil()));
-    set_launch(mk_cons(mk_layer(mk_by_launch(), mk_str(g), g_v), mk_nil()));
+    void *below = mk_cons(mk_layer(mk_by_launch(), request, req_v), mk_nil());
+    if (!scoped) {
+        march_cap_release(below);
+        below = mk_nil();
+    }
+    set_launch(mk_cons(mk_layer(mk_by_launch(), mk_str(g), g_v), below));
     ar_free(&c.ar);
     sb_free(&c.err);
 }

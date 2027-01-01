@@ -438,6 +438,12 @@ git log is authoritative for exact commits.
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
   `--recheck-proof` could not name them either.
 
+- **A launch grant through a symbolic link no longer admits more than `main` requests.** With a
+  request of `IO.FileRead("/srv/app")`, `MARCH_GRANT='IO.FileRead("/srv/app/link")'` allowed
+  whatever `link` points to. The request now stays in force under the grant.
+- **`~H`: non-ASCII text in a CSS value is no longer garbled.** A value such as
+  `"Noto Sans 日本語"` in a `style` attribute or a `<style>` body had each byte escaped on its own,
+  which a browser shows as other characters.
 - **A compiled lambda that ignores its parameter releases what it captured.** Each call of
   `fn _ -> List.length(xs)` stored in a data type leaked `xs`.
 - **Killing an actor releases a value that a guarded `match` was looking at.** When the arm that was

@@ -116,7 +116,9 @@ mod HEscapeProvedSpec do
      "repeating-radial-gradient-repeating-radial(1)", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(1)",
      "cubic-bezier(.1,.2,.3,.4)", "translate3d(1,2,3)", "matrix3d(1)", "steps(2)", "a/*b*/c", "a\\b", "a\"b'c",
      "</style>", "a{b}", "@import x", "!important", "a=b", "x&y", byte_to_char(195) ++ byte_to_char(169),
-     byte_to_char(0), "a" ++ byte_to_char(10) ++ "b", "A-Z_09", "\\28 ", "var(--a) var(--b)", "min(1,max(2,3))"]
+     byte_to_char(0), "a" ++ byte_to_char(10) ++ "b", "A-Z_09", "\\28 ", "var(--a) var(--b)", "min(1,max(2,3))",
+     -- non-ASCII text: kept, and part of the name in front of a `(`
+     "Noto Sans 日本語", "\"é\"", "évar(1)", "varé(1)", "var(é)", "é(1)", "日本語/x", "/" ++ byte_to_char(195)]
   end
 
   -- The 33 allowed function names (css_fn_allow in runtime/march_ctx_escape.c).
@@ -306,6 +308,9 @@ mod HEscapeProvedSpec do
     println("css: an escape with no closing space: " ++ yes_no(Html.css_spec_accepts(false, "a/b", "a" ++ bs ++ "2Fb")))
     println("css: an escape in lower-case hex: " ++ yes_no(Html.css_spec_accepts(false, "a/b", "a" ++ bs ++ "2f b")))
     println("css: the right escape: " ++ yes_no(Html.css_spec_accepts(false, "a/b", "a" ++ bs ++ "2F b")))
+    println("css: `é` kept: " ++ yes_no(Html.css_spec_accepts(false, "é", "é")))
+    println("css: `é` escaped byte by byte: " ++ yes_no(Html.css_spec_accepts(false, "é", bs ++ "C3 " ++ bs ++ "A9 ")))
+    println("css: `évar(1)` kept: " ++ yes_no(Html.css_spec_accepts(false, "évar(1)", "évar(1)")))
     println("css value: a colon kept: " ++ yes_no(Html.css_spec_accepts(false, "a:b", "a:b")))
     println("css declaration list: a colon kept: " ++ yes_no(Html.css_spec_accepts(true, "a:b", "a:b")))
     println("css url: `)` kept: " ++ yes_no(Html.css_url_spec_accepts("a)b", "a)b")))

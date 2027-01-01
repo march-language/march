@@ -227,6 +227,7 @@ mod Authority do
   An unscoped request with `MARCH_GRANT` unset sets nothing, so the runtime
   keeps its fast path. A malformed `MARCH_GRANT`, or one granting what
   `main` does not request, prints one line to stderr and exits with status 2.
+  Under a grant a scoped request stays in force as a second layer.
   """
   @[stdlib_internal]
   fn launch_init(request : String, scoped : Bool) : () do
@@ -245,7 +246,14 @@ mod Authority do
             Some(s) ->
               launch_error("march: MARCH_GRANT grants " ++ scope_text(s)
                 ++ ", which main does not request (main requests: " ++ request ++ ")")
-            None -> cap_set_launch([Layer(ByLaunch, grant, g)])
+            None ->
+              -- `first_outside` compares paths as written, and a check
+              -- compares real ones: a grant through a link under a requested
+              -- directory passes the first and could admit what lies outside
+              -- it.  So a scoped request stays in force under the grant.  An
+              -- unscoped one names kinds only, which the grant is within.
+              if scoped do cap_set_launch([Layer(ByLaunch, grant, g), Layer(ByLaunch, request, req)])
+              else cap_set_launch([Layer(ByLaunch, grant, g)]) end
             end
           end
         end

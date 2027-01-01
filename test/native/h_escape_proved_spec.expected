@@ -6,7 +6,7 @@ the empty string and every one-byte string, disagreements: 0
 24 URLs, disagreements: 0
 runs of dots, disagreements: 0
 37 JS cases, disagreements: 0
-72 CSS cases, disagreements: 0
+80 CSS cases, disagreements: 0
 33 function names, 9 forms of each, disagreements: 0
 33 function names not kept as a call: 0
 24 CSS URLs, disagreements: 0
@@ -54,6 +54,9 @@ css: an unclosed `var(` kept: refused
 css: an escape with no closing space: refused
 css: an escape in lower-case hex: refused
 css: the right escape: accepted
+css: `é` kept: accepted
+css: `é` escaped byte by byte: refused
+css: `évar(1)` kept: refused
 css value: a colon kept: refused
 css declaration list: a colon kept: accepted
 css url: `)` kept: refused

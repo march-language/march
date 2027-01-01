@@ -2711,9 +2711,10 @@ mod Html do
   -- hex digits and a space. test/native/h_escape_proved_spec.march holds the
   -- runtime's escapers to `css_spec_accepts`.
 
-  -- A byte of a CSS identifier: a letter, a digit, `-` or `_`.
+  -- A byte of a CSS identifier: a letter, a digit, `-`, `_`, or a byte of a
+  -- non-ASCII character (CSS counts every one of those as a letter).
   pfn css_ident(c : Int) : Bool do
-    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c >= 128
   end
 
   -- A byte the escapers keep: an identifier byte, `#`, `%`, `.`, `,` or a
@@ -2836,7 +2837,7 @@ mod Html do
   pfn cssx_step_bytes(decl : Bool, st : Int, c : Int)
     : {Unit | cssx_step(decl, st, c) < 0 || css_plain(decl, c) || c == 92} do () end
 
-  doc "Every byte of strictly escaped CSS text is a plain byte or a backslash: no parenthesis, quote, apostrophe, `<`, `>`, `&`, `/`, `*`, `{`, `}`, `@`, `!`, `=`, control byte or byte above 126, and outside a declaration list no `:` or `;`."
+  doc "Every byte of strictly escaped CSS text is a plain byte or a backslash: no parenthesis, quote, apostrophe, `<`, `>`, `&`, `/`, `*`, `{`, `}`, `@`, `!`, `=` or control byte, and outside a declaration list no `:` or `;`. Bytes of non-ASCII characters are plain."
   @[lemma]
   fn cssx_grammar_bytes(decl : Bool, st : Int, ys : List(Int), x : Int)
     : {Unit | !cssx_accepts(decl, st, ys) || !has_byte(ys, x) || css_plain(decl, x) || x == 92} do

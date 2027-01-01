@@ -518,9 +518,14 @@ static int css_fn_allowed(const char *name, size_t len) {
     return 0;
 }
 
+/* A byte of a non-ASCII character is a letter to CSS, and stays as it is (a
+ * CSS escape names a code point, so escaping its bytes one by one would show
+ * other characters).  Counting it here, not only in css_plain, keeps an
+ * accented letter followed by `var(` from passing as a call of the allowed
+ * `var`. */
 static int css_ident_char(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        || (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 0x80;
 }
 
 /* Plain value bytes, excluding the structural ones handled per-mode. */

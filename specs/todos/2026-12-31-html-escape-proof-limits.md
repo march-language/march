@@ -16,8 +16,8 @@
    later and has no specification. It is the one of id 8 with `&` out of the kept bytes, and it
    should also say that no output byte starts a character reference other than `&amp;`.
 
-   One fault of the escapers themselves, found while specifying them, is open:
-   `2026-12-31-css-escape-garbles-non-ascii.md`.
+   The one fault of the escapers themselves found while specifying them is fixed:
+   `specs/progress/2026-12-31-css-escape-garbles-non-ascii.md`.
 
 2. **No proof reaches the C or the OCaml escaper.** A `~H` hole runs
    `runtime/march_ctx_escape.c` or `lib/ctxesc/escape.ml`, and

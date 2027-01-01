@@ -19,3 +19,9 @@ A Python copy of the same four draws gave a clash 70 times in 200,000, about onc
 pass the main port in `test_listeners_pool_refuses` and `test_listener_refusals`, which picks its
 ports the same way. Check the other callers of `listener_ports` for the server's own port
 (`ctx.port`).
+
+## Fixed 2027-01-01
+
+`listener_ports ~taken:[ main ] ()` in both tests that pick their own main port. The other callers
+go through `with_compiled_server`, which already avoids every `MARCH_TEST_*_PORT` in the
+environment when it picks the server's port.

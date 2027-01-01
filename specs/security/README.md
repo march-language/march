@@ -299,8 +299,9 @@ might first appear:
   (`/a/.${x}./b` with x = ``) is the template's own text and is not caught.
   A raw `%` (or `&#37;`, `&percnt;`) written right before a path hole would
   let the hole finish a `%2e`; the table rejects that hole instead (above).
-- **CSS** is an allowlist too — anything outside `[A-Za-z0-9-_#%., ]` becomes a
-  `\XX ` hex escape. That means interpolating a whole declaration
+- **CSS** is an allowlist too — any ASCII byte outside `[A-Za-z0-9-_#%., ]` becomes a
+  `\XX ` hex escape. Non-ASCII text is kept: to CSS each such character is a letter, and it
+  counts as part of a function's name, so `évar(` is not a call of the allowed `var`. That means interpolating a whole declaration
   (`style="${'color: red'}"`) will not work: the colon is escaped. This is
   intended. CSS has too many routes to a URL or an expression for a denylist to
   be credible, and a hole should be a *value*, not a declaration.
