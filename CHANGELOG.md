@@ -433,6 +433,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
+  library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
+  argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
+  `--recheck-proof` could not name them either.
+
 - **A lemma about a type that holds a list of itself can now be proved.** For
   `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
   types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
@@ -442,6 +447,10 @@ git log is authoritative for exact commits.
 - **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
   `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released
   first, everything under the cell leaked, on every call. The reuse now decides once who owns the cell.
+- **`forge run` in a library with a topology.toml says that there is no program to run.** It built the
+  library first and then failed with `No such file or directory`.
+- **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
+  listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
   capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
   derived capabilities are unavailable, as they do for a program that does not typecheck.
@@ -1103,7 +1112,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
-- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`. They print and write the same as before.
+- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
+  `forge build` and `forge run FILE` start with. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).

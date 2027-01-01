@@ -7834,6 +7834,7 @@ let () =
   (* `march topology-index ROOT`: what a project's sources declare that a
      topology.toml can name, for `forge topology` in March. *)
   if Array.length argv = 3 && argv.(1) = "topology-index" then begin
+    if argv.(2) = "--probe" then exit 0;
     print_string March_forge.Topology.(index_text (index_project ~root:argv.(2)));
     exit 0
   end;

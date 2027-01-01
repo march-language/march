@@ -1524,6 +1524,19 @@ end
 
 (* ── The gate: what `forge build`/`run`/`deploy` call ──────────────────── *)
 
+(** Whether the March program can check the topology of the project at [root]:
+    there is a topology and a program, and the compiler the project uses can
+    say what the sources declare ([index_text]). An older one cannot: forge
+    checks then ([gate]) and tells the program so ([program_option]). *)
+let program_checks ~root : bool =
+  exists ~root
+  && March_program.locate () <> None
+  && (let prefix = match Toolchain.path_prefix () with Ok p -> p | Error _ -> "" in
+      Sys.command (prefix ^ "march topology-index --probe >/dev/null 2>&1") = 0)
+
+let program_option ~root : string list =
+  if exists ~root && not (program_checks ~root) then [ "--topology-checked" ] else []
+
 (** With a `topology.toml` in the project: load (plus the [env] overlay when
     one exists for that name), check against the project's parse, print
     warnings, and write the digest. Errors are printed and turn into
