@@ -82,6 +82,8 @@ Same results and the same order for every map: the probe and the numbers are bel
   fold: `CRDT.GCounter.entries_in_fold_order` (now `entries_of_map`) and, in
   `unrestricted_laws.march`, `all_registry_entries`, `channel_entries`, `clock_entries`. Each
   now says its function is `Map.entries` or `Map.to_list` of the wrapped map.
+- `stdlib/laws/`: the operation law of `Map.entries` moved from `callbacks.laws` (a fold with
+  a collector, reversed) to `cases.laws` (`node_entries(node, Nil)`).
 - `scripts/check-map-lookup.py`: the control run drops the merge laws from its mutated copy of
   the module. Its control that breaks `node_get`'s metric leaves `raw_get` without a definition,
   and the ghost function `merge_steps`, which calls `raw_get`, is then an error.
@@ -111,6 +113,12 @@ Same results and the same order for every map: the probe and the numbers are bel
   `filter`, `from_list`, `map_values`.
 - `get`, `insert`, `remove` themselves: the laws name `raw_get`, `raw_insert`, `raw_remove`.
 - The conditions `one_match`, `unbridged`, `merge_steps` for a named comparator, as said above.
+
+## Found on the way
+
+The 51 lemmas took the standard library past the number of trusted items that fit in one
+command-line argument, and `--proof-diagnostics-json` lost its `trusted_dependencies` for
+every program. Fixed in the driver: `2027-01-01-trust-probe-argument-limit.md`.
 
 ## Tests
 

@@ -422,6 +422,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **`march --check --proof-diagnostics-json` gave `"trusted_dependencies": null` for every
+  obligation** once the standard library had more trusted lemmas than fit in one command-line
+  argument (128 KiB on Linux): the recheck that finds the dependencies could not be started,
+  and nothing said so. The list now goes in a file.
 - **A lemma about a type that holds a list of itself can now be proved.** For
   `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
   types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
