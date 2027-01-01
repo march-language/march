@@ -1,4 +1,37 @@
-# `[P3]` Flake: a native fixture dies of a bare kernel SIGSEGV on Linux CI, cause unknown
+# Fixed: a compiled program could die of a bare SIGSEGV at exit on Linux
+
+**Fixed 2026-12-31.** The preemption daemon called `pthread_kill` on a worker
+thread that had already exited. It looks at a scheduler's `running` and `busy`,
+then signals its thread; `march_sched_run` joins the workers before it stops the
+daemon, so a worker could finish and be joined between the two. glibc then read
+a freed thread descriptor.
+
+**Evidence.** `test (ubuntu-24.04, forge)`, PR #1773, head 7b44b4af6, run
+53018594338, job 164166232396: `forge interactive` ended with a status the test did not
+expect, and the job captured a core of `forge-march` with its binary. Its backtrace:
+`preempt_daemon` -> `pthread_kill(threadid=0x7f178d5fe6c0)` faulting at
+0x7f178d5fefc4 (`si_code` 1), inside that thread's descriptor, while the main
+thread was in `march_sched_run` -> `march_sched_preempt_stop`, past the joins.
+
+**Why it was rare and "bare".** glibc keeps up to 40 MB of finished threads'
+stacks mapped, and only a descriptor in an unmapped stack faults, so it needs
+several workers or a large `ulimit -s` as well as the race. The fault is on
+the daemon's thread and prints no `fatal SIGSEGV` line.
+
+**Fix.** `g_preempt_kill_mu` (`runtime/march_scheduler.c`): the daemon holds it from
+the look to the kill, and a worker takes it once after its loop has cleared
+`running`, before it exits.
+
+**Test.** `test/test_scheduler_exit_kill.c` compiles the runtime with a 5 ms gap between
+the look and the kill. Without the lock it crashed in 5 of 5 runs with the
+backtrace above; with it, 5 of 5 runs of 40 rounds pass.
+
+**Not proven:** that the earlier sightings below were this crash. They fit (after
+the last line of output, no runtime message), but their cores were not read.
+
+---
+
+The original item: `[P3]` Flake: a native fixture dies of a bare kernel SIGSEGV on Linux CI, cause unknown
 
 **Seen** twice, both on `test (ubuntu-24.04, rest)`, both as a bare
 `Segmentation fault (core dumped)` from the fixture's `sh -c ./native_X` rule:
