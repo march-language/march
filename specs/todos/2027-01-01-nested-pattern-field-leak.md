@@ -1,4 +1,4 @@
-`[P1]` Compiled code leaks a list bound by a nested pattern in `CRDT.ORSet.remove` (2027-01-01)
+`[P2]` Compiled code leaked a list bound by a nested pattern in `CRDT.ORSet.remove` (2027-01-01)
 
 Found by the leak check of the `ORSet` reshape (`specs/progress/2027-01-01-orset-merge-laws.md`).
 A reference-counting bug in compiled code; the interpreter is not affected and the output is
@@ -50,6 +50,29 @@ A small stand-alone program with the same pattern (`Some(Kept(_, ts))` on a `Map
 `Map.remove` and a loop over `ts`) did NOT leak, so the pattern alone is not enough; what else
 `remove` has is the enclosing `match s do ORSet(m, dead)`, the other arm returning `s`, and a
 constructor built from two calls that use `m` and `ts`.
+
+## Status on the final tree: NOT reproduced (2027-01-01, later the same day)
+
+Asked for a small reproducer, I put the nested pattern back into `remove` as it is at the end
+of the work (one line changed, everything else the final `stdlib/crdt.march`) and ran, with
+`--rc-trace --compile`, both the dev build and `--opt 2`:
+
+- one add, one remove: 1 object live at exit with the nested pattern, 1 without;
+- a merge, then a remove of a merged key: 1 and 1;
+- the probe that showed 259 (120 adds, 24 removes, merges): 1 and 1.
+
+(The one live object is allocated in `main` in every run, including programs with no set.) Two
+stand-alone programs with the same shape and no `CRDT` in them (`Kept`, a two-field wrapper,
+an outer `match`, one arm that returns the argument, a constructor built from two calls; one
+over lists, one over `Map` with a generic element and a `to_key` closure) do not leak either.
+
+So the leak needs something `remove` or its callees had when it was first reshaped and no
+longer have. That version was never committed, and I cannot say which difference matters: the
+trace above is the only evidence. What changed between then and the final code, besides the
+pattern: the loops were given `cmp` as a parameter, and `remove` was split into `remove_at`.
+Whoever picks this up should start from the trace (a reference taken in `remove` for a field
+of a `Some(Kept(_, ts))` scrutinee that `raw_get` returned, released once by the consuming
+loop, with the entry freed without its list), not from a program.
 
 ## A second, older leak in the same module
 

@@ -3005,5 +3005,11 @@ let map_tests_2 = List.filteri (fun i _ -> i mod 2 = 1) map_tests
    `map.march` is built on and the ones built on it. *)
 let trie_tests, tests = List.partition (in_group [ "Hamt"; "VectorClock"; "CRDT"; "GCounter"; "PNCounter"; "LWWRegister"; "ORSet" ]) tests
 
+(* Two groups, alternating, as for `Map`: the clock and CRDT laws brought
+   this to about 75 cases, each of which re-proves `crdt.march` or a file
+   under it. *)
+let trie_tests_1 = List.filteri (fun i _ -> i mod 2 = 0) trie_tests
+let trie_tests_2 = List.filteri (fun i _ -> i mod 2 = 1) trie_tests
+
 (* `Authority` and the `~H` escapers: `authority.march`, `html.march`. *)
 let web_tests, tests = List.partition (in_group [ "Authority"; "Html.escape"; "CSS"; "URL"; "JS" ]) tests
