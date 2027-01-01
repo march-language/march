@@ -2955,8 +2955,11 @@ let desugar_module ?errors ?(is_entry = true) (m : module_) : module_ =
     m.mod_name.txt = "Check"
     || List.exists (function DMod (n, _, _, _) -> n.txt = "Check" | _ -> false) m.mod_decls;
   Fun.protect ~finally:(fun () -> own_check_module := saved_own_check) @@ fun () ->
-  check_app_main_exclusivity errors m.mod_decls;
-  check_main_signature errors m.mod_decls;
+  (* A library's `main` is an ordinary function. *)
+  if is_entry then begin
+    check_app_main_exclusivity errors m.mod_decls;
+    check_main_signature errors m.mod_decls
+  end;
   (* `@[endpoints]` protocols expand into generated nested modules here, ahead
      of everything else, so the generated declarations are desugared and later
      typechecked exactly like hand-written ones.  See

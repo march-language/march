@@ -1,7 +1,7 @@
 FAIL: "authority a panic inside a function with needs"
 -- TEST FAILURE ---- test_reports/panic_under_needs.march
 
-This test panicked: inside the frame: IO.FileRead("/etc/hosts") refused by function boom's needs (IO.FileRead("/srv/")) [test_panicked]
+This test panicked: inside the frame: IO.FileRead("/etc/hosts") refused by function PanicUnderNeeds.boom's needs (IO.FileRead("/srv/")) [test_panicked]
 
 20 |     test "a panic inside a function with needs" do
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

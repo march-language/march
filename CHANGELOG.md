@@ -687,6 +687,38 @@ git log is authoritative for exact commits.
   module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
+- **Code in a library, or in a second test file, behaves as it does in the file you build.** Several programs worked
+  only at the top level of the entry file:
+  - A compiled library's module-level `let` was computed again each time it was read, so `let c = spawn(Counter)` was
+    another actor at each use. It is computed once per call of the function that reads it, as in the entry file. A
+    `let` whose type is not fully known (`let e = Err("x")`) no longer stops the build with "undefined value".
+  - Interpreted, a library's `let` can read a module that is loaded later; it was an unbound variable.
+  - A nested module's `Show`, `Eq` and other impls are found from the library's outer module, and so is a constructor
+    two modules down (`C.D.Leaf`).
+  - Types that share a short name: `Some(1) == Some(1)` was false in the interpreter beside a module's own `type
+    Option`, and a compiled library could crash on two types that share a constructor name.
+  - Compiled, a library's function with default arguments could only be called by its full path (`Lib.f(1)`). A call
+    from the library itself, or through an `alias` or `import`, did not build. `import Lib, only: [f]` was refused.
+  - Compiled, `show` of a record with a record in it did not use the library's own `derive Show`, `to_string` of a
+    library type inside another printed `Box(1)` for `Box(true)` or `#<tag:0>`, and a derived `==` ignored a
+    field's hand-written `Eq`.
+  - Compiled, a library function named like a builtin (`fn string_reverse`) was called by the standard library in place
+    of the builtin.
+  - A submodule can use the name of a module around it (`Outer.f` inside `Outer.Inner`), and a function can use a
+    constructor of a module declared further down.
+- **Errors in a library's `derive`, `satisfy`, `actor` and `~H` are reported.** An unknown `derive` target, a `derive
+  Json` of a type that holds a capability, a `satisfy` without its function, and two actors with one name were errors in
+  the entry file and were ignored in a library. They now stop the build, so a dependency with such a mistake is refused.
+  Warnings of this kind are shown too.
+- **An `impl` method can call a function with default arguments.** Compiled code did not build, and the interpreter
+  found only a function declared above the `impl`.
+- **`from_json` finds the record type by the fields you read.** `match from_json(j) do Ok(p) -> p.x ...` with several
+  types that derive Json was a build error, and the interpreter ran the wrong decoder.
+- **A `needs` clause on a function that builds a table of handlers.** `HttpServer.new(80) |> HttpServer.plug(router) |>
+  HttpServer.spawn_n(3)` in a function with `needs` was refused (`cap_bound`), because the server calls `router` out
+  of a list. It is accepted when every function in the table comes from the function itself.
+- **`forge test`: each test file's `setup` and `setup_all` run for its own tests.** The last file's ran for all of
+  them. A test file also no longer behaves differently because another one refers to it.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
 - **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
@@ -699,6 +731,8 @@ git log is authoritative for exact commits.
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
   every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
   from 23 s to 0.02 s. An array that is a direct field was already handled.
+- **Interpreted code in a module runs as fast as in the entry file.** It was about three times slower, because
+  every name was searched for in a list. `march test` and `--coverage` gain most: `test_map.march` went from 57 to 12 s.
 - **`march repl` starts faster.** Loading a stdlib module into the interpreter compared every
   binding already loaded with every name the module declares, and the stdlib's 2,700 new lemmas
   made that cost about 0.8 s per session. It is a set lookup now. The REPL also hashed the whole
@@ -857,8 +891,10 @@ git log is authoritative for exact commits.
   refused too**: move them into a module that both import.
 - **Test files are ordinary modules.** `forge test` built them as one program that started from the first
   file, which made that file special: another test file could not use its `let`s, or did not build. The program
-  now starts from an empty main module where it matters. One test file's `needs IO.FileRead` no longer has to be
-  repeated in the first file.
+  now always starts from an empty main module. One test file's `needs IO.FileRead` no longer has to be
+  repeated in the first file. **A test file that relied on another test file's `needs` is now refused**: add the
+  missing `needs` line to the file that uses the capability. Property tests are the likely case, because
+  `Check.all` needs `IO.Clock` and `IO.Process`.
 - **`test/test_helpers.march` is the place for functions that tests share.** `forge test FILE` and `march test
   FILE` load it. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a helper or another test file needed an
   `import` before its module could be used. See [Testing](docs/tooling.md#functions-that-tests-share).
@@ -1309,6 +1345,9 @@ git log is authoritative for exact commits.
   forgepm application (4 cores) the refinement stage of a compile after an edit drops from
   9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
   Diagnostics are unchanged.
+- **Recursion that is not in tail position is reported in a library's functions too** (`non_tail_recursion`). They got
+  no report at all. In a library it is always a warning, also for unbounded recursion, which is an error in the file
+  you build. Use an accumulator, or `@[no_warn_recursion]` on a function whose depth is bounded.
 - **Refinement checking does less repeated work on large programs.** The second pass of a
   two-pass check (see the next entry) no longer evaluates the program again to reduce
   `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole

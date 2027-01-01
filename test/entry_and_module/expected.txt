@@ -1,0 +1,210 @@
+decoded_records: check=0
+  library, check: same
+  > 42
+  > Ada
+  > 5
+  > 36
+  > Visit { who = Person { name = "Ada", age = 36 }, at = [1, 2] }
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  entry, js: same
+  library, js: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+default_args: check=0
+  library, check: same
+  > 11 3
+  > -1 13
+  > 4 -4
+  > 1 2
+  > 101 6
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  entry, js: same
+  library, js: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+handler_table: check=0
+  library, check: same
+  > table!?
+  > box!
+  > let!
+  > given!
+  > main!
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  entry, js: same
+  library, js: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+module_lets: check=0
+  library, check: same
+  > init k
+  > 12
+  > 2
+  > 4
+  > none
+  > 6
+  > s
+  > 47
+  > 2
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  entry, js: same
+  library, js: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+nested_names: check=0
+  library, check: same
+  > Dp(3) Y(1)
+  > less
+  > 86
+  > 46 Dp(6) Small(2)
+  > sent
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+printing: check=0
+  library, check: same
+  > Box(true) Box(()) Has(false)
+  > Box((false, Meters(4))) Box({ a: Meters(1) })
+  > { kids: [{ kids: [], v: 2. }], v: 1. }
+  > true
+  > ab3 desserts
+  > true false
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+recursion: check=0
+  7 [non_tail_recursion]
+  12 [non_tail_recursion]
+  20 [non_tail_recursion]
+  library, check: same
+  > 10
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  entry, js: same
+  library, js: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+same_names: check=0
+  library, check: same
+  > NA(3) ND(1, 2) Top(7)
+  > yes
+  > yes
+  > no
+  > yes
+  > yes
+  > yes
+  > yes
+  > inner
+  > Box(5) Box("t") Shut
+  > yes
+  > yes
+  > Present(3) Some(3) Absent
+  > yes
+  > 1q
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+expansion: check=1
+  5 [unknown_derive]
+  6 [unknown_derive]
+  11 [satisfy_missing_fn]
+  18 [duplicate_actor]
+  30 [redundant_csrf_token]
+  library, check: same
+  test file, compile=1
+  test file, compile: same
+  test file, march test=1
+handlers: check=1
+  41 [cap_bound]
+  42 [cap_bound]
+  43 [cap_bound]
+  44 [cap_bound]
+  59 [cap_bound]
+  60 [cap_bound]
+  61 [cap_bound]
+  64 [cap_bound]
+  67 [cap_bound]
+  68 [cap_bound]
+  71 [cap_bound]
+  72 [cap_bound]
+  76 [cap_bound]
+  77 [cap_bound]
+  78 [cap_bound]
+  79 [cap_bound]
+  82 [cap_bound]
+  83 [cap_bound]
+  88 [cap_bound]
+  library, check: same
+  test file, compile=1
+  test file, compile: same
+  test file, march test=1
+march test, both files: exit=0
+  setup_all, first
+  setup, first
+    ✓ a module's own names a let is one value
+  setup, first
+    ✓ a module's own names a let that reads another module's
+  setup, first
+    ✓ a module's own names a decoded variant
+  setup, first
+    ✓ a module's own names a decoded record
+  setup, first
+    ✓ a module's own names a let of a type not fully known
+  Finished: 5 tests, 0 failures
+  Finished: 0 doctests, 0 failures
+  setup, second
+    ✓ types with one name
+  Finished: 1 test, 0 failures
+  Finished: 0 doctests, 0 failures
+  === 2 files, 6 tests passed ===
+march --compile --test, both: exit=0
+exit=0
+  setup_all, first
+  setup, second
+    ✓ types with one name
+  setup, first
+    ✓ a module's own names a let is one value
+  setup, first
+    ✓ a module's own names a let that reads another module's
+  setup, first
+    ✓ a module's own names a decoded variant
+  setup, first
+    ✓ a module's own names a decoded record
+  setup, first
+    ✓ a module's own names a let of a type not fully known
+  Finished: 6 tests, 0 failures
+march --compile --test, one: exit=0
+exit=0
+  setup, second
+    ✓ types with one name
+  Finished: 1 test, 0 failures

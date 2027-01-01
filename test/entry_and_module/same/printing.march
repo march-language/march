@@ -1,0 +1,32 @@
+-- native only: some of these print differently in JavaScript
+-- `to_string` and `==` on a module's own types inside other types, and a
+-- function named like a builtin that the standard library calls.
+mod Printing do
+  needs IO.Console
+
+  type Meters = Meters(Int)
+  type Box(a) = Box(a)
+  type Opt(a) = Nada | Has(a)
+  type Node = { kids : List(Node), v : Float }
+
+  type Frac = Frac(Int, Int)
+  impl Eq(Frac) do
+    fn eq(a, b) do
+      match (a, b) do (Frac(n1, d1), Frac(n2, d2)) -> n1 * d2 == n2 * d1 end
+    end
+  end
+  type Share = Share(Frac)
+  derive Eq for Share
+
+  fn string_reverse(s : String, times : Int) : String do s ++ int_to_string(times) end
+  fn string_is_empty(_s : String) : Bool do true end
+
+  fn main() do
+    println(to_string(Box(true)) ++ " " ++ to_string(Box(())) ++ " " ++ to_string(Has(false)))
+    println(to_string(Box((false, Meters(4)))) ++ " " ++ to_string(Box({ a: Meters(1) })))
+    println(to_string({ kids: [{ kids: [], v: 2.0 }], v: 1.0 }))
+    println(to_string(Share(Frac(1, 2)) == Share(Frac(2, 4))))
+    println(string_reverse("ab", 3) ++ " " ++ String.reverse("stressed"))
+    println(to_string(string_is_empty("x")) ++ " " ++ to_string(String.is_empty("x")))
+  end
+end

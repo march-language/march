@@ -762,7 +762,8 @@ that is not named like a test file is a helper as well.
 `forge test` loads all test files into one program with an empty main module, so test files can also use
 each other. To run some of them, `forge test test/price_test.march` loads that file and the helpers. That is
 why shared code belongs in a helper. Each file needs a module name of its own: two files with `mod Tests` are
-an error, because the tests of one would not run.
+an error, because the tests of one would not run. A `setup` or `setup_all` block is for the tests of its own
+file.
 
 #### Only the affected tests
 

@@ -22940,7 +22940,27 @@ let test_derive_json_single_from_json_compiled () =
        (used to be a raw `_from_json` linker error)"
       "ok: a" run_out
 
+(* Both records have the one field read, so nothing says which is meant. *)
 let derive_json_ambiguous_src = {|mod JsonTwo do
+  needs IO.Console
+  type Flat = { name : String, age : Int }
+  derive Json for Flat
+  type Other = { name : String, id : Int }
+  derive Json for Other
+
+  fn main() needs IO.Console do
+    match Json.parse("{\"name\":\"a\",\"age\":3}") do
+    Err(e) -> println("parse err")
+    Ok(v) -> match from_json(v) do
+      Ok(x) -> println("ok: " ++ x.name)
+      Err(e) -> println("decode err")
+      end
+    end
+  end
+end|}
+
+(* Two derives, and only one of the records has the field read. *)
+let derive_json_by_field_src = {|mod JsonByField do
   needs IO.Console
   type Flat = { name : String, age : Int }
   derive Json for Flat
@@ -22957,6 +22977,18 @@ let derive_json_ambiguous_src = {|mod JsonTwo do
     end
   end
 end|}
+
+let test_derive_json_by_field_compiled () =
+  let (project_root, main_exe, src, tmp) =
+    write_march_source ~name:"march_json_by_field" derive_json_by_field_src in
+  let bin = Filename.concat tmp "json_by_field_bin" in
+  match compile_march_or_skip
+          ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "decodes the record that has the field read" "ok: a"
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
 
 let test_derive_json_ambiguous_from_json_diagnostic () =
   let (project_root, main_exe, src, _tmp) =
@@ -25159,6 +25191,8 @@ let codegen_suites =
             test_derive_json_single_from_json_compiled;
           Alcotest.test_case "ambiguous multi-derive from_json: clean diagnostic, not ICE" `Quick
             test_derive_json_ambiguous_from_json_diagnostic;
+          Alcotest.test_case "multi-derive from_json: the field read picks the record" `Quick
+            test_derive_json_by_field_compiled;
         ] );
       ( "nested_module_parent_call", [
           Alcotest.test_case "MARCH_LIB_PATH nested module calls enclosing fns (compiled)" `Quick
