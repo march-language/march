@@ -142,6 +142,7 @@ type actor_inst = {
 }
 
 val actor_defs_tbl : (string, March_ast.Ast.actor_def * env ref) Hashtbl.t
+val find_actor_def : string -> (March_ast.Ast.actor_def * env ref) option
 val actor_registry : (int, actor_inst) Hashtbl.t
 val pending_timers : timer_entry list ref
 val named_registry : (string, int) Hashtbl.t

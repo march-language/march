@@ -25,7 +25,7 @@ helpers file in the test dir for shared functions."
   `needs` line has what the test modules declare, which is the authority that a test run asks for.
 - **Only where it matters** (`Test_program.needed`): another module refers to the test file, or another test
   file declares authority that it does not. With the main module always there, four test files of this repo
-  stopped building ([todo](../todos/2026-12-31-entry-and-module-differ.md)). A file that is
+  stopped building ([fixed since](2026-12-31-entry-and-module-differ.md); it is always there now). A file that is
   nobody's business runs the same either way.
 - **Tests in a module** (`Lower_tests`): a test could not call a module nested in its own (`Inner.up(1)`), nor,
   from a nested module, a function of the outer one. It could only in the first file.
