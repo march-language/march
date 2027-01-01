@@ -940,7 +940,8 @@ let test_entry_order () =
   let req = "IO.Console, IO.FileRead(\"/srv/\")" in
   let cases =
     [ ("", "init\nok refused layers 1\n");
-      ("MARCH_GRANT='IO.Console'", "init\nrefused refused layers 1\n");
+      (* the request carries a scope, so it stays under the grant *)
+      ("MARCH_GRANT='IO.Console'", "init\nrefused refused layers 2\n");
       ("MARCH_GRANT='IO.FileRead(\"/etc/\")'",
        "<exit 2>\nmarch: MARCH_GRANT grants IO.FileRead(\"/etc\"), which main does not request (main requests: "
        ^ req ^ ")\n") ]
@@ -1182,9 +1183,9 @@ let test_grant_flag () =
       write "entry.march" entry_src;
       write "launch_test.march" test_file_src;
       let flag = " --grant 'IO.Console'" in
-      Alcotest.(check string) "interp --grant" "init\nrefused refused layers 1\n"
+      Alcotest.(check string) "interp --grant" "init\nrefused refused layers 2\n"
         (sh ~dir ~home (exe ^ flag ^ " --stdlib-source entry.march"));
-      Alcotest.(check string) "--jit --grant" "init\nrefused refused layers 1\n"
+      Alcotest.(check string) "--jit --grant" "init\nrefused refused layers 2\n"
         (sh ~dir ~home (exe ^ flag ^ " --jit --stdlib-source entry.march"));
       let t = sh ~dir ~home (exe ^ " test --grant IO.Clock launch_test.march") in
       Alcotest.(check bool) ("march test --grant\n" ^ t) true
