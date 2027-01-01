@@ -26,6 +26,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Typecheck only the modules an edit can reach (opt-in).** With `MARCH_TYPECHECK_MODULES=1`, the
+  compiler keeps the typecheck result of each of your project's modules and checks a module again only
+  when its source changed, or something it uses did: a type, what a function can do, a `needs`. A change to a
+  function's body usually rechecks one module. On a project of 105 modules a `forge build` after a one-line
+  edit takes about 1.7 s less, of 18 s. It applies to a dev `forge build` and to `march check`, for projects
+  with dependencies. Adding a type or a module checks everything once. `MARCH_TYPECHECK_MODULES=verify`
+  also checks everything in a second process and stops if the two disagree.
 - **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
@@ -433,6 +440,9 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **`forge clean --cas` and `--all` empty the compiler's shared stores again.** The compiled units and the
+  typechecked dependencies under `~/.march/cas` were left in place.
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and

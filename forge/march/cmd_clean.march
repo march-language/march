@@ -56,9 +56,38 @@ mod ForgeCmdClean do
     end
   end
 
+  -- The compiler's stores that every project of this user shares, under
+  -- ~/.march/cas: compiled units, typechecked dependencies, typechecked modules.
+  pfn shared_stores() : List(String) do ["objects-v1", "tclayers-v1", "tcmodules-v1"] end
+
+  pfn clean_stores(cas : String, names : List(String)) : Unit do
+    match names do
+      Nil -> ()
+      Cons(n, rest) ->
+        let store = ForgeProject.concat(cas, n)
+        match File.exists(store) do
+          Ok(true) ->
+            remove(store)
+            println("cleaned " ++ store)
+            ()
+          _ -> ()
+        end
+        clean_stores(cas, rest)
+    end
+  end
+
+  pfn clean_shared(world : ForgeProject.FpWorld) : Unit do
+    match world.home do
+      Some(home) when home != "" ->
+        clean_stores(ForgeProject.concat(ForgeProject.concat(home, ".march"), "cas"), shared_stores())
+      _ -> ()
+    end
+  end
+
   doc """
-  `forge clean`: remove .march/build; with `cas` also .march/cas; with `all`
-  the whole .march directory.  Every form also removes the dependency-grants
+  `forge clean`: remove .march/build; with `cas` also .march/cas and the
+  compiler's shared stores under ~/.march/cas; with `all` the whole .march
+  directory and those stores.  Every form also removes the dependency-grants
   files under .forge.
   """
   fn run(world : ForgeProject.FpWorld, cwd : String, cas : Bool, all : Bool) : Result((), String) do
@@ -73,11 +102,13 @@ mod ForgeCmdClean do
             if all do
               remove(march_dir)
               println("cleaned " ++ march_dir)
+              clean_shared(world)
             else
               remove(ForgeProject.concat(march_dir, "build"))
               if cas do
                 remove(ForgeProject.concat(march_dir, "cas"))
                 println("cleaned build/ and cas/")
+                clean_shared(world)
               else println("cleaned build/") end
             end
             Ok(())

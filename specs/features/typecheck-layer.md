@@ -206,6 +206,11 @@ without. The emitted code does not. `MARCH_TYPECHECK_LAYERS=0` is in the build-c
 (`Stage_typecheck.cas_tag`) so the two never share an artifact. Filed:
 `specs/todos/2026-12-26-tir-hash-sees-type-variable-numbers.md`.
 
+## The project's own modules
+
+The layer covers the dependencies. `specs/features/typecheck-module-store.md` (opt-in) keeps the
+results of the project's modules on top of it.
+
 ## Where the layer does not apply
 
 The LSP, the REPL, the JIT, `march test`'s per-file checks and `forge search` call the

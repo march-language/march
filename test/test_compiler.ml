@@ -21966,6 +21966,7 @@ let compiler_suites =
       ("proof-overlap", Test_proof_overlap.tests);
       ("typecheck-layer", Test_typecheck_layer.tests);
       ("typecheck-modstore", Test_typecheck_modstore.tests);
+      ("typecheck-modules", Test_typecheck_modules.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
       ("link_deps", Test_link_deps.tests);

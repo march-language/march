@@ -2235,6 +2235,27 @@ let check_same_outcome where (s1, o1, e1, l1) (s2, o2, e2, l2) =
   Alcotest.(check string) (where ^ ": stderr") e1 e2;
   Alcotest.(check string) (where ^ ": what is left on disk") l1 l2
 
+(* The stores under ~/.march/cas that every project shares: `--cas` and `--all`
+   empty them, and nothing else there goes. *)
+let test_clean_stores () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_clean_stores" "" in
+  let stores = "find ../home -type d | sort" in
+  let run ~env command =
+    fresh_outcome t ~dir:"p" ~env ~inspect:stores command
+      ~setup:(clean_base ^ " && mkdir -p ../home/.march/cas/objects-v1/x ../home/.march/cas/tclayers-v1 \
+                          ../home/.march/cas/tcmodules-v1 ../home/.march/cas/deps/a") in
+  List.iter (fun form ->
+      let ocaml = run ~env:"FORGE_MARCH_BIN=off" (forge ^ " " ^ form) in
+      check_same_outcome ("the shared stores, `forge " ^ form ^ "`") ocaml (run ~env:"" (march_forge ^ " " ^ form));
+      let (_, _, _, left) = ocaml in
+      let there name = List.exists (fun l -> Filename.basename l = name) (String.split_on_char '\n' left) in
+      let kept = form = "clean" in
+      List.iter (fun s -> Alcotest.(check bool) (form ^ " leaves " ^ s) kept (there s))
+        [ "objects-v1"; "tclayers-v1"; "tcmodules-v1" ];
+      Alcotest.(check bool) (form ^ " leaves the dependencies") true (there "deps")) clean_forms
+
 let test_clean_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
   let march_forge = Filename.quote (forge_march_program ()) in
@@ -5842,6 +5863,7 @@ let () =
           Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover;
           Alcotest.test_case "a release archive's forge runs its libexec/forge-march" `Slow test_release_layout;
           Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
+          Alcotest.test_case "forge clean --cas empties the shared stores" `Slow test_clean_stores;
           Alcotest.test_case "forge format prints and writes the same from both" `Slow test_format_agrees;
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
           Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;

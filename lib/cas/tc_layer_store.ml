@@ -83,35 +83,34 @@ let max_bytes () : int =
     | _ -> 1024 in
   mb * 1024 * 1024
 
-(** Remove the least recently used layers until the store is under its
-    limit, and any temporary file a dead process left (older than an hour). *)
-let trim () : unit =
-  match root () with
-  | None -> ()
-  | Some root ->
-    (match Sys.readdir root with
-     | exception Sys_error _ -> ()
-     | names ->
-       let now = Unix.gettimeofday () in
-       let entries =
-         Array.to_list names
-         |> List.filter_map (fun n ->
-             let p = Filename.concat root n in
-             match Unix.stat p with
-             | exception Unix.Unix_error _ -> None
-             | st ->
-               if Filename.check_suffix n ".tmp" then begin
-                 if now -. st.Unix.st_mtime > 3600.0 then (try Sys.remove p with Sys_error _ -> ());
-                 None
-               end else Some (p, st.Unix.st_size, st.Unix.st_mtime)) in
-       let total = List.fold_left (fun acc (_, sz, _) -> acc + sz) 0 entries in
-       let limit = max_bytes () in
-       if total > limit then begin
-         let oldest_first = List.sort (fun (_, _, a) (_, _, b) -> compare a b) entries in
-         ignore (List.fold_left (fun total (p, sz, _) ->
-             if total > limit then ((try Sys.remove p with Sys_error _ -> ()); total - sz)
-             else total) total oldest_first)
-       end)
+(** Remove the least recently used files of [root] until it holds at most
+    [limit] bytes, and any temporary file a dead process left (older than an
+    hour). *)
+let trim_dir ~(root : string) ~(limit : int) : unit =
+  match Sys.readdir root with
+  | exception Sys_error _ -> ()
+  | names ->
+    let now = Unix.gettimeofday () in
+    let entries =
+      Array.to_list names
+      |> List.filter_map (fun n ->
+          let p = Filename.concat root n in
+          match Unix.stat p with
+          | exception Unix.Unix_error _ -> None
+          | st ->
+            if Filename.check_suffix n ".tmp" then begin
+              if now -. st.Unix.st_mtime > 3600.0 then (try Sys.remove p with Sys_error _ -> ());
+              None
+            end else Some (p, st.Unix.st_size, st.Unix.st_mtime)) in
+    let total = List.fold_left (fun acc (_, sz, _) -> acc + sz) 0 entries in
+    if total > limit then begin
+      let oldest_first = List.sort (fun (_, _, a) (_, _, b) -> compare a b) entries in
+      ignore (List.fold_left (fun total (p, sz, _) ->
+          if total > limit then ((try Sys.remove p with Sys_error _ -> ()); total - sz)
+          else total) total oldest_first)
+    end
+
+let trim () : unit = Option.iter (fun root -> trim_dir ~root ~limit:(max_bytes ())) (root ())
 
 let store ~(key : string) (blob : string) : unit =
   match root () with

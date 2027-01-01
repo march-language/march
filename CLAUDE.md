@@ -380,6 +380,16 @@ in `lib/typecheck/` must be classified in `test/test_typecheck_layer.ml` (layer 
 or neither), or the `typecheck-layer` group of the `compiler` suite fails.
 `rm -rf ~/.march/cas/tclayers-v1/` or `forge clean --cas` empties the store.
 
+**Module store (opt-in).** `MARCH_TYPECHECK_MODULES=1` also keeps the typecheck result of each of the
+project's own modules, in `~/.march/cas/tcmodules-v1/`, and checks again only the modules an edit can
+reach (`specs/features/typecheck-module-store.md`; `Typecheck.check_decls_stored`). A reused module
+leaves the checker in the same state as a checked one, type-variable numbers included.
+`MARCH_TYPECHECK_MODULES_DEBUG=1` prints `[tcmodule] reused M`, `checked M: <why>` or
+`not stored M: <why>`; `=verify` also checks everything in a second process and exits 3 if anything
+differs. **When the typechecker starts to read something another module left behind, put it in
+`module_interface` or `module_global`** (and an edit that shows it in `needed`,
+`test/test_typecheck_modules.ml`): a read that is in neither is a stale result.
+
 **Proofs beside code generation.** On 4 or more CPUs a `--compile` forks after inference: the child
 proves and prints the front end's diagnostics, the parent lowers and emits, and they join before the
 link (`bin/proof_overlap.ml`, `specs/features/proof-overlap.md`; `march check` does the same with its

@@ -4573,7 +4573,13 @@ let compile filename =
          one ([Stage_typecheck]; MARCH_TYPECHECK_LAYERS=0 turns it off).  A
          check that may use one takes the stdlib seed lazily: with the layer
          found it never loads the seed's own environment. *)
-      Stage_typecheck.check ~entry_files:[ filename ]
+      (* Stored results of the project's own modules (opt-in): only for a plain
+         dev `--compile`, the build they have been compared on. *)
+      let modules =
+        !do_compile && source_cas_state <> None && not is_js_target && !target_str = "native"
+        && not !release && !opt_level <= 0 && not !do_test && not !compile_so
+        && !hot_reload_prefix = None && not !check_json in
+      Stage_typecheck.check ~modules ~entry_files:[ filename ]
         ~stdlib_id:(stdlib_tc_content_hash stdlib_decls) ~for_js:is_js_target
         (fun ~layer ->
            match layer with
@@ -7254,7 +7260,11 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
         March_ast.Ast.mod_decls = all_decls;
       } in
       let (errs, tm, env) =
+        (* `march caps`, `march facts` and `--obligations` read more of the
+           typed environment than a check does: they check every module. *)
         Stage_typecheck.check ~entry_files:files
+          ~modules:(not emit_caps && not obligations && not diagnostics && not api && not for_js
+                    && not !stdlib_source)
           ~stdlib_id:(stdlib_tc_content_hash stdlib_decls) ~for_js
           (fun ~layer ->
              match layer with

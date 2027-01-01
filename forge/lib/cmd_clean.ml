@@ -48,6 +48,16 @@ let clean_typecheck_layers () =
     Printf.printf "cleaned %s\n%!" root
   | _ -> ()
 
+(** Remove the compiler's store of typechecked project modules,
+    [~/.march/cas/tcmodules-v1] ([March_cas.Tc_module_store]).  Shared like the
+    layers. *)
+let clean_typecheck_modules () =
+  match March_cas.Tc_module_store.root () with
+  | Some root when Sys.file_exists root ->
+    rm_rf root;
+    Printf.printf "cleaned %s\n%!" root
+  | _ -> ()
+
 let run ~cas ~all =
   match Project.load () with
   | Error msg -> Error msg
@@ -59,6 +69,7 @@ let run ~cas ~all =
       Printf.printf "cleaned %s\n%!" march_dir;
       clean_object_store ();
       clean_typecheck_layers ();
+      clean_typecheck_modules ();
       Ok ()
     end else if cas then begin
       let build_dir = Filename.concat march_dir "build" in
@@ -68,6 +79,7 @@ let run ~cas ~all =
       Printf.printf "cleaned build/ and cas/\n%!";
       clean_object_store ();
       clean_typecheck_layers ();
+      clean_typecheck_modules ();
       Ok ()
     end else begin
       let build_dir = Filename.concat march_dir "build" in

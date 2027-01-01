@@ -147,6 +147,8 @@ let env_for_key () : string list =
       && not (List.exists (fun own -> String.starts_with ~prefix:own kv)
                 [ "MARCH_TYPECHECK_LAYERS="; "MARCH_TYPECHECK_LAYERS_DEBUG=";
                   "MARCH_TYPECHECK_LAYER_MAX_MB=";
+                  "MARCH_TYPECHECK_MODULES="; "MARCH_TYPECHECK_MODULES_DEBUG=";
+                  "MARCH_TYPECHECK_MODULES_MAX_MB=";
                   (* Where the proofs run, after this stage ([Proof_overlap]). *)
                   "MARCH_PROOF_OVERLAP=" ]))
   |> List.sort String.compare
@@ -182,6 +184,42 @@ let slot_id ~(for_js : bool) : string =
   List.iter (key_field b "arg") (argv_for_key ());
   List.iter (key_field b "env") (env_for_key ());
   Digest.to_hex (Digest.string (Buffer.contents b))
+
+(* ── The project's own modules ───────────────────────────────────────────
+   specs/features/typecheck-module-store.md.  On top of a layer, the result of
+   each group of project modules is kept too ([Typecheck.check_decls_stored]).
+   Opt-in: MARCH_TYPECHECK_MODULES=1 turns it on.  [=verify] also runs the same
+   check without it, in a second process, and exits 3 if the two differ in
+   anything: diagnostics and their order, the type of every expression down to
+   its variables' numbers, every table and list a later stage can read.
+   [MARCH_TYPECHECK_MODULES_DEBUG=1] prints a [[tcmodule]] line per group. *)
+
+type modules_mode = Modules_off | Modules_on | Modules_verify
+
+let modules_mode () : modules_mode =
+  match Sys.getenv_opt "MARCH_TYPECHECK_MODULES" with
+  | Some ("1" | "on" | "true" | "yes") -> Modules_on
+  | Some "verify" -> Modules_verify
+  | _ -> Modules_off
+
+let modules_debug () = Sys.getenv_opt "MARCH_TYPECHECK_MODULES_DEBUG" <> None
+
+(** Groups taken from the store and checked, in the last check. *)
+let modules_reused = ref 0
+let modules_checked = ref 0
+
+(* [layer_key]: the full key of the layer in use, set before the store is asked
+   for anything.  It names the compiler, the command line, the environment and
+   the dependencies. *)
+let module_store ~(layer_key : string ref) : Layer.module_store =
+  let module S = March_cas.Tc_module_store in
+  let full key = Digest.to_hex (Digest.string (S.version ^ "\n" ^ !layer_key ^ "\n" ^ key)) in
+  { Layer.ms_find = (fun key -> S.find ~key:(full key));
+    ms_put = (fun key contents -> S.store ~key:(full key) contents);
+    ms_note = (fun s ->
+        if String.starts_with ~prefix:"reused " s then incr modules_reused
+        else if String.starts_with ~prefix:"checked " s then incr modules_checked;
+        if modules_debug () then Printf.eprintf "[tcmodule] %s\n%!" s) }
 
 let rec waitpid_retry pid =
   match Unix.waitpid [] pid with
@@ -252,9 +290,11 @@ let build_layer ~(key : string) ~(build : unit -> (string, string) result)
     check`, listed files) is [entry_files], or [None] when the check must be
     whole-program: layers are off, a variable is set under which the
     typechecker prints, or nothing on MARCH_LIB_PATH is a dependency. *)
-let hooks ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
+let hooks ~(modules : bool) ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
     : Layer.hooks option =
   last_outcome := "";
+  modules_reused := 0;
+  modules_checked := 0;
   if mode () = Off then None
   else
     match List.find_opt (fun v -> Sys.getenv_opt v <> None) bypass_env with
@@ -271,11 +311,13 @@ let hooks ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
               let dep = List.exists (fun root -> under ~root real) dep_roots in
               if dep then Hashtbl.replace layer_files f real;
               dep) in
+        let layer_key = ref "" in
         let obtain ~key ~build =
           let key =
             full_key ~stdlib_id ~for_js ~dep_roots
               ~layer_files:(Hashtbl.fold (fun f r acc -> (f, r) :: acc) layer_files [])
               ~check_key:key in
+          layer_key := key;
           match Store.lookup ~key with
           | Store.Hit blob -> note ("hit " ^ key); Ok blob
           | Store.Refused why -> Error why
@@ -289,8 +331,8 @@ let hooks ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
                | Error _ as e -> e)
             else
               Error "the first build with these dependencies; the next one makes the layer" in
-        (* No store of the project's own modules yet (specs/features/typecheck-module-store.md). *)
-        Some { Layer.lh_modules = None; lh_is_layer = is_layer; lh_obtain = obtain; lh_note = note }
+        Some { Layer.lh_modules = (if modules then Some (module_store ~layer_key) else None);
+               lh_is_layer = is_layer; lh_obtain = obtain; lh_note = note }
       end
 
 (* ── Verify mode ─────────────────────────────────────────────────────── *)
@@ -309,7 +351,7 @@ let one_line (s : string) : string =
     expression, every top-level scheme, and each function's own
     capabilities.  Type variables are lettered afresh per line, so two checks
     that numbered them differently print the same. *)
-let summary ((errors, type_map, env) : result) : string list =
+let summary ?(with_types = true) ((errors, type_map, env) : result) : string list =
   let ty t = Tc.reset_tvar_display_names (); one_line (Tc.pp_ty (Tc.repr t)) in
   let diags =
     List.map (fun (d : Err.diagnostic) ->
@@ -321,7 +363,8 @@ let summary ((errors, type_map, env) : result) : string list =
           (String.concat "" (List.map (fun n -> " | note " ^ one_line n) d.Err.notes)))
       (Err.sorted errors) in
   let types =
-    Hashtbl.fold (fun sp t acc -> ("T " ^ span_text sp ^ " " ^ ty t) :: acc) type_map [] in
+    if not with_types then []
+    else Hashtbl.fold (fun sp t acc -> ("T " ^ span_text sp ^ " " ^ ty t) :: acc) type_map [] in
   let schemes =
     Tc.StrMap.fold (fun name sch acc ->
         (match sch with
@@ -361,12 +404,107 @@ let differing ~(n : int) (a : string list) (b : string list) : string list =
         else go (("+ " ^ y) :: acc) (k - 1) a ys in
   go [] n a b
 
+(** [summary] and more: every diagnostic in the order it was reported, and
+    every table, list and environment entry with type variables by number. *)
+let strict_summary ((errors, type_map, env) as r : result) : string list =
+  let order =
+    List.mapi (fun i (d : Err.diagnostic) ->
+        Printf.sprintf "O %06d %s %s" i (span_text d.Err.span) (one_line d.Err.message))
+      errors.Err.diagnostics in
+  let types = [ Printf.sprintf "N types %d" (Hashtbl.length type_map) ] in
+  (* [store_state_lines] has the types, with their variables by number. *)
+  (summary ~with_types:false r @ order @ types @ List.map one_line (Tc.store_state_lines env))
+
+(* A digest of [lines] that does not depend on their order: the exclusive or of
+   their own digests, each salted with how often the line came before. *)
+let lines_digest (lines : string list) : string =
+  let sum = Bytes.make 16 '\000' in
+  let seen : (string, int) Hashtbl.t = Hashtbl.create (1 lsl 16) in
+  List.iter (fun l ->
+      let d = Digest.string l in
+      let n = Option.value ~default:0 (Hashtbl.find_opt seen d) in
+      Hashtbl.replace seen d (n + 1);
+      let d = if n = 0 then d else Digest.string (d ^ string_of_int n) in
+      for i = 0 to 15 do
+        Bytes.set sum i (Char.chr (Char.code (Bytes.get sum i) lxor Char.code d.[i]))
+      done) lines;
+  Digest.to_hex (Bytes.to_string sum)
+
+(* Run [run] on a check that may reuse stored modules, and compare it with one
+   that does not.  The full check runs in a child, which sends the digest of
+   what it found and writes the lines out only when asked: there are about a
+   million of them for a project the size of forgepm. *)
+let verify_modules (layer : Layer.hooks) (run : layer:Layer.hooks option -> result) : result =
+  let reference = Filename.temp_file "march-tcmodule-verify" ".full" in
+  let out = Filename.temp_file "march-tcmodule-verify" ".out" in
+  let (from_child, to_parent) = Unix.pipe ~cloexec:true () in
+  let (from_parent, to_child) = Unix.pipe ~cloexec:true () in
+  let child =
+    in_child ~out (fun () ->
+        Unix.close from_child;
+        Unix.close to_child;
+        let lines =
+          strict_summary (run ~layer:(Some { layer with Layer.lh_modules = None; lh_note = ignore })) in
+        let digest = lines_digest lines in
+        ignore (Unix.write_substring to_parent digest 0 (String.length digest));
+        (* The parent closes its end when it needs nothing more. *)
+        if Unix.read from_parent (Bytes.create 1) 0 1 = 1 then
+          write_lines reference ("ok" :: List.sort String.compare lines);
+        0) in
+  Unix.close to_parent;
+  Unix.close from_parent;
+  let fail fmt = Printf.ksprintf (fun s ->
+      prerr_endline ("march: internal error: MARCH_TYPECHECK_MODULES=verify: " ^ s); exit 3) fmt in
+  let r = run ~layer:(Some layer) in
+  match child with
+  | None -> fail "could not start the full check"
+  | Some pid ->
+    let reusing = strict_summary r in
+    let full_digest =
+      let b = Bytes.create 32 in
+      let rec go at =
+        if at = 32 then Bytes.to_string b
+        else match Unix.read from_child b at (32 - at) with
+          | 0 -> ""
+          | n -> go (at + n)
+          | exception Unix.Unix_error (Unix.EINTR, _, _) -> go at in
+      go 0 in
+    let same = full_digest = lines_digest reusing in
+    if not same && full_digest <> "" then ignore (Unix.write_substring to_child "d" 0 1);
+    Unix.close to_child;
+    Unix.close from_child;
+    ignore (waitpid_retry pid);
+    (try Sys.remove out with Sys_error _ -> ());
+    if same then begin
+      (try Sys.remove reference with Sys_error _ -> ());
+      if modules_debug () then
+        Printf.eprintf "[tcmodule] verify: identical to a full check (%d lines; %d reused, %d checked)\n%!"
+          (List.length reusing) !modules_reused !modules_checked;
+      r
+    end else
+      match read_lines reference with
+      | "ok" :: full ->
+        let reusing = List.sort String.compare reusing in
+        let mine = reference ^ ".reusing" in
+        write_lines mine reusing;
+        List.iter (fun l -> Printf.eprintf "  %s\n" l) (differing ~n:20 full reusing);
+        fail "the check that reused %d modules differs from a full one.\n  full (-):    %s\n  \
+              reusing (+): %s\nUnset MARCH_TYPECHECK_MODULES to build without it, and please report this."
+          !modules_reused reference mine
+      | _ -> fail "the full check did not finish"
+
 (** Typecheck with [run], which is given the layer hooks when a layer may be
     used.  In verify mode the whole-program check runs too, in a child, and a
     difference is an internal error (exit 3). *)
-let check ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
+let check ?(modules = false) ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
     (run : layer:Layer.hooks option -> result) : result =
-  let layer = hooks ~entry_files ~stdlib_id ~for_js in
+  let modules = modules && modules_mode () <> Modules_off in
+  let layer = hooks ~modules ~entry_files ~stdlib_id ~for_js in
+  let whole = run in
+  let run ~layer = match layer with
+    | Some l when modules && modules_mode () = Modules_verify -> verify_modules l whole
+    | _ -> whole ~layer in
+  Fun.protect ~finally:(fun () -> if !modules_checked > 0 then March_cas.Tc_module_store.trim ()) @@ fun () ->
   match mode (), layer with
   | Verify, Some _ ->
     let reference = Filename.temp_file "march-tclayer-verify" ".whole" in

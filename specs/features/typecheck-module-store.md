@@ -4,8 +4,7 @@ After a small edit, most of a project's modules typecheck to the same result as 
 can keep each module's result on disk and check again only what the edit can reach.
 
 This works on top of the dependency layer (`specs/features/typecheck-layer.md`): the layer covers the
-dependencies, this store the project's own modules. **Not in use yet:** the
-parts below exist and are tested, and the next step is to let the compiler use them, opt-in. Package R3 of
+dependencies, this store the project's own modules. It is **opt-in**. Package R3 of
 `specs/plans/2026-12-29-resident-compiler-plan.md`; the experiment behind it is
 `specs/plans/audits/2026-12-29-interface-cutoff.md`.
 
@@ -16,7 +15,25 @@ parts below exist and are tested, and the next step is to let the compiler use t
 | The record of what a check writes | `lib/typecheck/typecheck_journal.ml` |
 | Hash text, environment difference, renumbering, file format | `lib/typecheck/typecheck_modstore.ml` |
 | What a result holds, the keys, taking and making one | `lib/typecheck/typecheck.ml`, "The module store" (`check_decls_stored`) |
-| Tests | `test/test_typecheck_modstore.ml` (suite `compiler`, group `typecheck-modstore`) |
+| The files | `lib/cas/tc_module_store.ml` |
+| The switch, verify mode | `bin/stage_typecheck.ml` |
+| Which builds use it | `bin/main.ml` (the two calls of `Stage_typecheck.check`) |
+| Tests | `test/test_typecheck_modules.ml` (suite `compiler`, group `typecheck-modules`) |
+
+## Switches
+
+| Variable | Effect |
+|---|---|
+| `MARCH_TYPECHECK_MODULES=1` | Use the store. Unset or anything else: off. |
+| `MARCH_TYPECHECK_MODULES=verify` | Use it, run a full check as well in a second process, and exit 3 if they differ in anything. |
+| `MARCH_TYPECHECK_MODULES_DEBUG=1` | One `[tcmodule]` line per module group on stderr: `reused M`, `checked M: <why>`, `not stored M: <why>`. |
+| `MARCH_TYPECHECK_MODULES_MAX_MB=N` | Size limit of the store (default 64). |
+
+`forge clean --cas` empties it.
+
+It is used by a plain dev `march --compile` and by `march check`, when a dependency layer is in use.
+`--release`, `--opt`, `--test`, `--hot-reload`, `--compile-so`, JS and WASM builds, `--emit-core-ast`,
+`--emit-llvm`, `--check`, `march caps` and `march facts` check every module.
 
 ## The idea: do the same writes again
 
@@ -92,14 +109,23 @@ Callees are the one kind of foreign position that is stored: the record of a dis
 `Result(_, CapError)` points at the called function's definition. It is stored as the function's name
 and looked up again.
 
-## The stored form
+## The file
 
-A line naming the format, an MD5 of the rest, then a header and the result as two `Marshal` values. The
-MD5 is checked first, because reading a damaged `Marshal` value can crash the process. Where the bytes
-are kept is the caller's business (`Typecheck_layer.module_store`).
+`~/.march/cas/tcmodules-v1/<digest>.module`: a line naming the format, an MD5 of the rest, then the
+header and the result as two `Marshal` values. The MD5 is checked first, because reading a damaged
+`Marshal` value can crash the process. A file that is missing, cut off or altered means a full check
+of that group. Files are written under a temporary name and renamed, so two builds can run at once. The
+compile and `march check` have different command lines, so they have different files.
 
 No closure is stored. `Marshal` refuses one, so a new kind of value that holds a closure turns into
 "not stored" and not into a wrong answer.
+
+## Verify mode
+
+`verify` runs the check that uses the store in this process and a full one in a child, and compares
+every diagnostic in order, every entry of every table and list, and the environment, with variables by
+number: about a million lines on forgepm. They compare a digest first and write the lines out only when
+it differs. Run it when a build misbehaves with the store on and not with it off.
 
 ## When you change the typechecker
 
@@ -110,5 +136,13 @@ No closure is stored. `Marshal` refuses one, so a new kind of value that holds a
 - **A new read of another module** (a table or an `env` field that another module fills): this is the
   one thing nothing catches by itself. Put what is read into `module_interface` if only modules that
   mention the other one can read it, and into `module_global` if any module can. Then add an edit to
-  `edits` in `test/test_typecheck_modstore.ml`.
+  `needed` in `test/test_typecheck_modules.ml`, which shows that leaving it out is noticed.
 - **A write to a shared table from a file that does not open `Typecheck_journal`** is not recorded.
+
+## Known costs
+
+- Adding, removing or renaming a module, or changing any type, checks every project module once.
+- One result is kept per source text. Undoing a change to an interface checks the modules that use it
+  again.
+- A project without dependencies has no layer, and so no store
+  (`specs/todos/2027-01-01-module-store-needs-a-dependency-layer.md`).
