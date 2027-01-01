@@ -2518,3 +2518,29 @@ end
         U.not_proved out ~line:8 ~callee:"transitive";
         if not (U.has_code out "lemma_unproved" || U.has_code out "refinement_violated") then
           Alcotest.failf "the cyclic comparator was accepted:\n%s" out) ]
+
+(* The cases above, in five groups by what a case re-proves (2027-01-01).
+
+   They were one group, `reflect-stdlib-list`.  A planted-bug case edits one
+   stdlib file and proves that file's lemmas again, which takes 25 to 70 s
+   for `html.march`, `authority.march` and `map.march`.  With about 240 cases
+   the one group ran for 83 minutes on CI's 4-vCPU runner while the other
+   three processes had nothing left to do: 134 minutes for the whole suite,
+   against a limit of 150, and the `Map` laws of the trie invariant went over
+   it.  A group is one process, so the heavy files get a group each
+   ([Test_refinecheck] starts them first).  No case was added or removed. *)
+let in_group (prefixes : string list) ((name, _, _) : unit Alcotest.test_case) : bool =
+  List.exists (fun p -> String.starts_with ~prefix:p name) prefixes
+
+(* `Map`: every case re-proves `map.march`, about 70 s each, so two groups
+   (the cases alternate between them). *)
+let map_tests, tests = List.partition (in_group [ "Map" ]) tests
+let map_tests_1 = List.filteri (fun i _ -> i mod 2 = 0) map_tests
+let map_tests_2 = List.filteri (fun i _ -> i mod 2 = 1) map_tests
+
+(* `Hamt`, `VectorClock`, `CRDT`: the files `map.march` is built on and the
+   ones built on it. *)
+let trie_tests, tests = List.partition (in_group [ "Hamt"; "VectorClock"; "CRDT" ]) tests
+
+(* `Authority` and the `~H` escapers: `authority.march`, `html.march`. *)
+let web_tests, tests = List.partition (in_group [ "Authority"; "Html.escape"; "CSS"; "URL"; "JS" ]) tests

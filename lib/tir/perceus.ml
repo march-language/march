@@ -222,7 +222,7 @@ let rec dup_field_results (k_table : Kind.table) (e : Tir.expr) : Tir.expr =
      | _ -> e)
   | Tir.ELet (v, e1, e2) ->
     Tir.ELet (v, dup_field_values k_table e1, dup_field_results k_table e2)
-  | Tir.ESeq (e1, e2) -> Tir.ESeq (e1, dup_field_results k_table e2)
+  | Tir.ESeq (e1, e2) -> Tir.ESeq (dup_field_statement k_table e1, dup_field_results k_table e2)
   | Tir.ECase (a, brs, dflt) ->
     Tir.ECase (a,
       List.map (fun b -> { b with Tir.br_body = dup_field_results k_table b.Tir.br_body }) brs,
@@ -248,7 +248,26 @@ and dup_field_values (k_table : Kind.table) (e : Tir.expr) : Tir.expr =
      case found along the value's tail is normalised. *)
   | Tir.ELet (v, e1, e2) ->
     Tir.ELet (v, dup_field_values k_table e1, dup_field_values k_table e2)
-  | Tir.ESeq (e1, e2) -> Tir.ESeq (e1, dup_field_values k_table e2)
+  | Tir.ESeq (e1, e2) -> Tir.ESeq (dup_field_statement k_table e1, dup_field_values k_table e2)
+  | _ -> e
+
+(* The first half of a sequence.  Its own value is thrown away, so a
+   projection on its tail escapes to nowhere and a dup of it would leak, but
+   what it binds on the way is a value like any other.  [say(if c do r.f else
+   "-" end)] as a statement is [ESeq (let t = case .. in say(t), rest)]: [t]
+   aliased [r.f] with no dup, its drop after the call freed the field, and [r]
+   released it again
+   (specs/progress/2027-01-01-branch-value-field-released-twice.md). *)
+and dup_field_statement (k_table : Kind.table) (e : Tir.expr) : Tir.expr =
+  match e with
+  | Tir.ELet (v, e1, e2) ->
+    Tir.ELet (v, dup_field_values k_table e1, dup_field_statement k_table e2)
+  | Tir.ESeq (e1, e2) ->
+    Tir.ESeq (dup_field_statement k_table e1, dup_field_statement k_table e2)
+  | Tir.ECase (a, brs, dflt) ->
+    Tir.ECase (a,
+      List.map (fun b -> { b with Tir.br_body = dup_field_statement k_table b.Tir.br_body }) brs,
+      Option.map (dup_field_statement k_table) dflt)
   | _ -> e
 
 (** Whether [e] reads [$clo]: the right-hand side of a binding of an apply fn's

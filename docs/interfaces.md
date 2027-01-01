@@ -594,6 +594,12 @@ type's short name, so it cannot tell them apart. The program is rejected at
 compile time (`json_derive_name_collision`), naming both types and both `derive`
 sites. Rename one, or derive Json for only one of them (that case works).
 
+When the program never says which type it decodes to and only reads fields of the
+result, the fields decide: `match from_json(j) do Ok(p) -> p.x ...` decodes the one
+record type that derives Json and has a field `x`, among the types declared in the same
+module or a module around it. If several do, or none, annotate the result:
+`let r : Result(Point, Json.DecodeError) = from_json(j)`.
+
 ### `derive Relation`: a record type as a Datalog relation
 
 `derive Relation for T` is not an interface impl. It writes two functions.

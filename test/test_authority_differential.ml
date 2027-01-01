@@ -480,6 +480,12 @@ let rec run_modes ~src ~envs : (string * string list) list = run_modes_setup ~se
 
 (* [run_modes] with [setup] run on each mode's fresh cwd before the build. *)
 and run_modes_setup ~(setup : string -> unit) ~src ~envs : (string * string list) list =
+  run_modes_in ~setup ~src:(fun _ -> src) ~envs:(fun _ -> envs)
+
+(* [run_modes_setup] with the source and the environments computed from each
+   mode's fresh cwd (a program whose request names a path under it). *)
+and run_modes_in ~(setup : string -> unit) ~(src : string -> string) ~(envs : string -> string list)
+  : (string * string list) list =
   let exe = Filename.quote (Test_helpers.find_main_exe ()) in
   let modes = [ "interp"; "jit"; "compiled" ] @ (if Lazy.force have_node then [ "js" ] else []) in
   List.map (fun mode ->
@@ -489,6 +495,7 @@ and run_modes_setup ~(setup : string -> unit) ~src ~envs : (string * string list
       Unix.mkdir (Filename.concat home ".cache") 0o755;
       Fun.protect ~finally:(fun () -> try rm_rf dir with _ -> ()) (fun () ->
           setup dir;
+          let src = src dir and envs = envs dir in
           let oc = open_out_bin (Filename.concat dir "launch.march") in
           output_string oc src;
           close_out oc;
@@ -543,8 +550,9 @@ end
 
 let test_launch () =
   let req = "IO.Console, IO.FileRead(\"/srv/\")" in
-  (* A scoped request stays in force under a grant, so a grant adds a layer. *)
-  let tail ~layers launch =
+  (* [layers]: the frame's layer over the launch layers (one, or two when a
+     grant narrows the scoped request: the grant, then the request). *)
+  let tail ?(layers = 2) launch =
     [ Printf.sprintf "frame layers %d" layers;
       "IO.FileRead(\"/srv/b\") refused by function f's needs (IO.FileRead(\"/srv/a/\"))";
       "ok";
@@ -558,7 +566,7 @@ let test_launch () =
          ([ "ok";
             "IO.FileRead(\"/etc/a\") refused by the launch grant (" ^ req ^ ")";
             "IO.Clock refused by the launch grant (" ^ req ^ ")" ]
-          @ tail ~layers:2 "ok"));
+          @ tail "ok"));
       ("MARCH_GRANT='IO.Console, IO.FileRead(\"/srv/a/\")'",
        lines
          ([ "ok";
@@ -578,47 +586,6 @@ let test_launch () =
           Alcotest.(check string) (Printf.sprintf "%s [%s]" mode env) want got)
         cases outs)
     (run_modes ~src:launch_src ~envs:(List.map fst cases))
-
-(* A grant written through a link under the requested directory is within the
-   request as text, and reaches outside it.  The request stays in force under
-   the grant, so the target of the link is refused; a link that stays inside
-   the directory still works. *)
-let grant_link_src base = Printf.sprintf {|mod GrantLinkFixture do
-  needs IO.Console
-  needs IO.FileRead
-  fn probe(path : String) : String do
-    match Authority.check("IO.FileRead", path) do
-    Ok(_) -> "ok"
-    Err(e) -> Authority.describe(e)
-    end
-  end
-  fn main() needs IO.Console, IO.FileRead("%s/app") do
-    println(probe("%s/app/out/x"))
-    println(probe("%s/app/in/x"))
-    println(probe("%s/app/other"))
-  end
-end
-|} base base base base
-
-let test_grant_through_link () =
-  let base = Unix.realpath (Filename.temp_dir "march-auth-grant-link" "") in
-  Fun.protect ~finally:(fun () -> try rm_rf base with _ -> ()) (fun () ->
-      let at n = Filename.concat base n in
-      List.iter (fun d -> Unix.mkdir (at d) 0o755) [ "app"; "app/real"; "outside" ];
-      Unix.symlink (at "outside") (at "app/out");
-      Unix.symlink (at "app/real") (at "app/in");
-      let req = Printf.sprintf "IO.Console, IO.FileRead(\"%s/app\")" base in
-      let grant =
-        Printf.sprintf "IO.Console, IO.FileRead(\"%s/app/out\", \"%s/app/in\")" base base in
-      let want =
-        Printf.sprintf
-          "IO.FileRead(\"%s/app/out/x\") refused by the launch grant (%s)\n\
-           ok\n\
-           IO.FileRead(\"%s/app/other\") refused by the launch grant (%s)\n"
-          base req base grant in
-      List.iter (fun (mode, outs) ->
-          Alcotest.(check (list string)) mode [ want ] outs)
-        (run_modes ~src:(grant_link_src base) ~envs:[ "MARCH_GRANT=" ^ Filename.quote grant ]))
 
 (* An unscoped request with MARCH_GRANT unset sets no launch layer, so the
    runtime keeps its fast path. *)
@@ -854,6 +821,68 @@ let test_symlinks () =
         outs)
     (run_modes_setup ~setup:link_layout ~src:link_src ~envs:[ "" ])
 
+(* A MARCH_GRANT written through a symbolic link
+   (specs/progress/2027-01-01-authority-launch-keeps-request.md).  With
+   `a/link -> b`, the grant `IO.FileRead("…/a/link")` is inside the request
+   `IO.FileRead("…/a")` as written, so the launch check accepts it; what it
+   reaches (`…/b`) is outside the request.  The request stays in force as a
+   second launch layer, so a file under `b` is refused by it, by either
+   spelling.  Before the fix both were admitted. *)
+let grant_link_layout dir =
+  let fs = Filename.concat dir ".fs" in
+  Unix.mkdir fs 0o755;
+  let p s = Filename.concat fs s in
+  Unix.mkdir (p "a") 0o755;
+  Unix.mkdir (p "b") 0o755;
+  close_out (open_out_bin (p "a/f"));
+  close_out (open_out_bin (p "b/x"));
+  Unix.symlink (p "b") (p "a/link")
+
+let grant_link_src dir = Printf.sprintf {|mod GrantLinkFixture do
+  needs IO
+  fn v(p : String) : String do
+    match Authority.check("IO.FileRead", p) do
+    Ok(_) -> "ok"
+    Err(e) -> Authority.describe(e)
+    end
+  end
+  fn main() needs IO.Console, IO.FileRead("%s/.fs/a") do
+    let b = "%s/.fs"
+    println(v(b ++ "/a/f"))
+    println(v(b ++ "/b/x"))
+    println(v(b ++ "/a/link/x"))
+    println("layers " ++ int_to_string(List.length(cap_layers())))
+  end
+end
+|} dir dir
+
+let test_grant_through_link () =
+  let fs dir = Filename.concat dir ".fs" in
+  let request dir = Printf.sprintf "IO.Console, IO.FileRead(\"%s/a\")" (fs dir) in
+  let grant dir = Printf.sprintf "IO.Console, IO.FileRead(\"%s/a/link\")" (fs dir) in
+  let refused dir target by =
+    Printf.sprintf "IO.FileRead(\"%s/%s\") refused by the launch grant (%s)" (fs dir) target by in
+  let want dir =
+    [ (* No grant: `a/link/x` is under `a` as written, and the check follows
+         the link out of it. *)
+      String.concat "\n"
+        [ "ok"; refused dir "b/x" (request dir); refused dir "a/link/x" (request dir);
+          "layers 1"; "" ];
+      String.concat "\n"
+        [ refused dir "a/f" (grant dir);
+          refused dir "b/x" (request dir);
+          refused dir "a/link/x" (request dir);
+          "layers 2"; "" ] ]
+  in
+  let dirs = ref [] in
+  let outs =
+    run_modes_in ~setup:(fun d -> dirs := d :: !dirs; grant_link_layout d) ~src:grant_link_src
+      ~envs:(fun dir -> [ ""; Printf.sprintf "MARCH_GRANT=%s" (Filename.quote (grant dir)) ])
+  in
+  List.iter2 (fun (mode, outs) dir ->
+      List.iter2 (fun want got -> Alcotest.(check string) mode want got) (want dir) outs)
+    outs (List.rev !dirs)
+
 (* When the current directory cannot be read (here: it was removed), cap_cwd
    is "" in every runtime and a relative target is refused, never resolved
    against "/".  Each mode's program is built in a live dir and then run
@@ -940,7 +969,7 @@ let test_entry_order () =
   let req = "IO.Console, IO.FileRead(\"/srv/\")" in
   let cases =
     [ ("", "init\nok refused layers 1\n");
-      (* the request carries a scope, so it stays under the grant *)
+      (* two launch layers: the grant, and the scoped request under it *)
       ("MARCH_GRANT='IO.Console'", "init\nrefused refused layers 2\n");
       ("MARCH_GRANT='IO.FileRead(\"/etc/\")'",
        "<exit 2>\nmarch: MARCH_GRANT grants IO.FileRead(\"/etc\"), which main does not request (main requests: "
@@ -1269,10 +1298,10 @@ let tests =
           test_launch;
         Alcotest.test_case "an unscoped launch with no grant sets nothing" `Quick
           test_unscoped;
-        Alcotest.test_case "a grant through a link stays within the request" `Quick
-          test_grant_through_link;
         Alcotest.test_case "relative targets resolve against the cwd" `Quick test_cwd;
         Alcotest.test_case "symbolic links and .. are resolved before matching" `Quick test_symlinks;
+        Alcotest.test_case "a grant through a symbolic link stays inside main's request" `Quick
+          test_grant_through_link;
         Alcotest.test_case "enter_grant pushes a grant once" `Quick test_enter_grant;
         Alcotest.test_case "a mock layer admits what it covers and never refuses" `Quick
           test_mock_layer;

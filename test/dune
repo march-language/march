@@ -3197,6 +3197,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/record_branch_field_result.expected native_record_branch_field_result.out)))
 
+; record_branch_field_statement: the same, where the branch is the argument of a
+; call that is a statement (specs/progress/2027-01-01-branch-value-field-released-twice.md).
+(rule
+ (targets native_record_branch_field_statement native_record_branch_field_statement.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/record_branch_field_statement.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_record_branch_field_statement
+        native/record_branch_field_statement.march)
+   (with-stdout-to native_record_branch_field_statement.out
+        (system "./native_record_branch_field_statement")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_branch_field_statement.expected native_record_branch_field_statement.out)))
+
 ; ── n-ary string concat, compiled ─────────────────────────────────────────
 ; Control.serialize twice on one release, compiled: the second call used to
 ; read the signature the first had released (dd step 12b; see the fixture).
@@ -20583,6 +20602,60 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (diff native/user_csvrow_beside_csv.expected native_user_csvrow_beside_csv.out)))
 
 
+; A library's function with default arguments through each kind of import
+; (`import`, `only:`, `except:`, `alias`): interpreted, native, JS.
+; specs/progress/2026-12-31-entry-and-module-differ.md
+(rule
+ (targets default_args_import.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files_rec imports/default_args/*.march))
+ (action
+  (with-stdout-to default_args_import.interp.out
+   (setenv MARCH_LIB_PATH imports/default_args/lib
+    (run %{exe:../bin/main.exe} imports/default_args/main.march)))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/default_args.expected default_args_import.interp.out)))
+
+(rule
+ (targets default_args_import_bin default_args_import.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (glob_files_rec imports/default_args/*.march))
+ (action
+  (progn
+   (setenv MARCH_LIB_PATH imports/default_args/lib
+    (run %{exe:../bin/main.exe} --compile -o default_args_import_bin
+         imports/default_args/main.march))
+   (with-stdout-to default_args_import.compiled.out
+    (system "./default_args_import_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/default_args.expected default_args_import.compiled.out)))
+
+(rule
+ (targets js_default_args_import.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files_rec imports/default_args/*.march) march_runtime.mjs)
+ (action
+  (setenv MARCH_LIB_PATH imports/default_args/lib
+   (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+        -o js_default_args_import.mjs imports/default_args/main.march))))
+
+(rule
+ (targets js_default_args_import.out)
+ (deps js_default_args_import.mjs march_runtime.mjs)
+ (action (with-stdout-to js_default_args_import.out (run node js_default_args_import.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/default_args.expected js_default_args_import.out)))
+
+
 ; ── Order-dependence fixtures (E2 audit, A9) ─────────────────────────────
 ; Each directory under typecheck_order/ is a multi-module program with an
 ; ill-typed call that checking its modules in the wrong order would hide
@@ -20603,6 +20676,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff typecheck_order/expected.txt typecheck_order.out)))
+
+; ── Code in the entry file and in a module ───────────────────────────────
+; test/entry_and_module/run.sh: one program as the entry file, as a library and
+; as a test file gives the same diagnostics and output (interpreted, native, JS).
+; specs/progress/2026-12-31-entry-and-module-differ.md
+(rule
+ (targets entry_and_module.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (glob_files ../runtime/*.mjs)
+       (source_tree ../stdlib)
+       (source_tree entry_and_module))
+ (action
+  (with-stdout-to entry_and_module.out
+   (run sh entry_and_module/run.sh %{exe:../bin/main.exe} entry_and_module))))
+
+(rule
+ (alias entry-and-module)
+ (action (diff entry_and_module/expected.txt entry_and_module.out)))
 
 ; ── Library modules that refer to the entry module ───────────────────────
 ; test/entry_module/run.sh: refused in the same places by check, run, --jit,
@@ -20625,7 +20717,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 (alias
  (name runtest)
- (deps (alias entry-module)))
+ (deps (alias entry-module) (alias entry-and-module)))
 
 ; ── Handlers killed while parked, holding one of every kind of value: released,
 ; and nothing main shares with them released twice (lib/tir/unwind.ml).

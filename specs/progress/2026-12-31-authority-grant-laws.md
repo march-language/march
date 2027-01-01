@@ -145,7 +145,7 @@ admits([IO.FileRead("…/a")],      "IO.FileRead", "…/b/x") = false
 The only run-time caller of `subset` is `launch_init`, which accepts a `MARCH_GRANT` that is a
 subset of `main`'s request and then installs the grant alone. So a grant written through a link
 can admit files `main` did not request. Filed as
-`specs/progress/2026-12-31-authority-subset-compares-paths-as-written.md`. The law is proved for the
+`specs/progress/2027-01-01-authority-launch-keeps-request.md`. The law is proved for the
 other parts of a scope: name scopes (`name_scope_monotone`) and the capability
 (`kind_chain_monotone`).
 

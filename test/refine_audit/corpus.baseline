@@ -762,6 +762,8 @@ native_recon_basic: coverage audit (user + stdlib): 4638 enforced, 0 inert (warn
 native_recon_basic: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_record_branch_field_result: coverage audit (user + stdlib): 4638 enforced, 0 inert (warned), 0 unenforced
 native_record_branch_field_result: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_record_branch_field_statement: coverage audit (user + stdlib): 4638 enforced, 0 inert (warned), 0 unenforced
+native_record_branch_field_statement: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_record_erased_field_repr: coverage audit (user + stdlib): 4638 enforced, 0 inert (warned), 0 unenforced
 native_record_erased_field_repr: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_record_field_erased_int: coverage audit (user + stdlib): 4638 enforced, 0 inert (warned), 0 unenforced

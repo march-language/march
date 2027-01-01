@@ -1349,17 +1349,19 @@ void march_cap_rt_launch_init(void *request, int64_t scoped) {
         launch_error(&m);
         return;
     }
-    /* first_outside compares paths as written and a check compares real
-     * ones, so a scoped request stays in force under the grant: see
-     * Authority.launch_init.  An unscoped one is released, as the body of a
-     * layer. */
+    /* The request stays in force under the grant (Authority.launch_init):
+     * first_outside compares paths as written and a check compares real
+     * paths, so a grant written through a symbolic link can read as inside
+     * the request and reach outside it.  A request with no scope
+     * (Authority.all_unscoped) cannot differ that way and adds no layer. */
     march_incrc(request);
-    void *below = mk_cons(mk_layer(mk_by_launch(), request, req_v), mk_nil());
-    if (!scoped) {
-        march_cap_release(below);
-        below = mk_nil();
-    }
-    set_launch(mk_cons(mk_layer(mk_by_launch(), mk_str(g), g_v), below));
+    void *req_l = mk_layer(mk_by_launch(), request, req_v);
+    int unscoped = 1;
+    for (int i = 0; i < req.n; i++) if (req.v[i].tag != 0) unscoped = 0;
+    void *under = mk_nil();
+    if (unscoped) march_cap_release(mk_cons(req_l, mk_nil()));
+    else under = mk_cons(req_l, under);
+    set_launch(mk_cons(mk_layer(mk_by_launch(), mk_str(g), g_v), under));
     ar_free(&c.ar);
     sb_free(&c.err);
 }
