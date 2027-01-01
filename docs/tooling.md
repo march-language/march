@@ -1388,6 +1388,9 @@ forge add fs_helpers --path ../fs_helpers --accept-caps
 release that suits all of them, and says so when that is not the newest one. When none does, it
 changes nothing.
 
+When the dependency cannot be installed, from any source, `forge add` puts `forge.toml` and
+`forge.lock` back as they were and exits 1.
+
 With a capability baseline (`forge.caps.lock`, see
 [Capability Audit](capability-audit.md)), `forge add` refuses a dependency
 that brings in new authority and restores `forge.toml` and `forge.lock`,
