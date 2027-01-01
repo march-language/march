@@ -26,6 +26,22 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Html.escape` is proved.** For every string, its result has no `<`, `>`, `"` or `'`, is
+  plain text plus the references `&amp;` `&lt;` `&gt;` `&quot;` `&#39;`, and decodes back to
+  the input. `escape` now checks each result against its input before returning it, and the
+  refinement checker proves what that check means (`stdlib/html.march`, "Proved escaping").
+  The result is the same string as before. A string with nothing to escape is returned without
+  copying (about 15% faster); one with something to escape pays for the check (a 54-byte
+  string 0.77 µs, was 0.32 µs; a 6.8 kB one 61 µs, was 9 µs). `~H` templates use the runtime's
+  escapers, which are not proved. Five of them (element content, attribute value, URL
+  component, URL path, whole URL) now have a proved specification in the same file and are
+  tested against it (`test/native/h_escape_proved_spec.march`). For a whole URL the
+  specification proves that a value the scheme allowlist lets through has no scheme a browser
+  would read other than `http`, `https`, `mailto`, `tel` or `ftp`.
+- **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
+  byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
+  and is -1 exactly outside the string
+  ([refinement types](docs/refinement-types.md#a-byte-of-a-string-string_byte_at)).
 - **A lemma can take a function.** `fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool)` is a law
   about every pure comparator, proved by induction. What the law needs of the function goes in the
   theorem's condition, as a ghost function. New stdlib laws that use it: `Sort.insertion_sort_by` puts
@@ -425,6 +441,9 @@ git log is authoritative for exact commits.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **`forge lint` is fast again on a project of many modules.** For each name it could not resolve it read the
+  whole standard library again to look for a similar one. Linting an 80-file library took minutes; it takes
+  6 seconds.
 - **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
   the machine could have changed the code before it was installed.
 - **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
