@@ -4640,6 +4640,9 @@ let base_env : env =
           let ms = int_of_float ((Unix.gettimeofday () -. process_start_time) *. 1000.0) in
           VInt ms
         | _ -> eval_error "sys_uptime_ms: no arguments expected"))
+  ; ("sys_uptime_ns", VBuiltin ("sys_uptime_ns", function
+        | [] | [VUnit] -> VInt (uptime_ns ())
+        | _ -> eval_error "sys_uptime_ns: no arguments expected"))
   ; ("sys_heap_bytes", VBuiltin ("sys_heap_bytes", function
         | [] | [VUnit] ->
           let s = Gc.stat () in
@@ -4765,19 +4768,35 @@ let base_env : env =
           let args_strs = args_of_list lst in
           let args_arr = Array.of_list (cmd :: args_strs) in
           (try
-             let (ic, oc) = Unix.open_process_args cmd args_arr in
+             let (ic, oc, ec) =
+               Unix.open_process_args_full cmd args_arr (Unix.environment ()) in
              close_out_noerr oc;
-             let buf = Buffer.create 256 in
-             (try while true do Buffer.add_channel buf ic 1 done
-              with End_of_file -> ());
-             let status = Unix.close_process (ic, oc) in
+             (* Both pipes, whichever has something: a child that has filled
+                one waits until it is read (as in runtime/march_runtime.c). *)
+             let out = Buffer.create 256 and err = Buffer.create 256 in
+             let chunk = Bytes.create 65536 in
+             let rec read_both = function
+               | [] -> ()
+               | open_fds ->
+                 match Unix.select (List.map fst open_fds) [] [] (-1.0) with
+                 | exception Unix.Unix_error (Unix.EINTR, _, _) -> read_both open_fds
+                 | ready, _, _ ->
+                   read_both (List.filter (fun (fd, buf) ->
+                       not (List.mem fd ready)
+                       || (match Unix.read fd chunk 0 (Bytes.length chunk) with
+                           | 0 -> false
+                           | n -> Buffer.add_subbytes buf chunk 0 n; true
+                           | exception Unix.Unix_error (Unix.EINTR, _, _) -> true)) open_fds)
+             in
+             read_both [ (Unix.descr_of_in_channel ic, out); (Unix.descr_of_in_channel ec, err) ];
+             let status = Unix.close_process_full (ic, oc, ec) in
              let code = match status with
                | Unix.WEXITED n  -> n
                | Unix.WSIGNALED n -> -n
                | Unix.WSTOPPED  n -> -n
              in
              VCon ("Ok", [VCon ("ProcessResult",
-               [VInt code; VString (Buffer.contents buf); VString ""])])
+               [VInt code; VString (Buffer.contents out); VString (Buffer.contents err)])])
            with Unix.Unix_error (err, fn, _) ->
              VCon ("Err", [VString (process_spawn_error cmd fn err)]))
         | _ -> eval_error "process_spawn_sync: expected (String, List(String))"))

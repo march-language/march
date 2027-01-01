@@ -114,6 +114,23 @@ let dirty_files = clean_files @ [
   ("lib/._pkg.march", appledouble_bytes);
 ]
 
+(* A link that leads nowhere ended the walk of its directory, so a file listed
+   after it could change and the hash stayed the same.  Which files those were
+   depended on the directory's order, so every one is tried. *)
+let test_dangling_link_hides_nothing () =
+  with_temp_dir (fun d ->
+      let names = List.init 12 (Printf.sprintf "f%d") in
+      List.iter (fun n -> write_file (Filename.concat d n) "one") names;
+      Unix.symlink "nowhere" (Filename.concat d "link");
+      let before = Resolver_cas_package.hash_directory d in
+      Alcotest.(check int) "every file and the link" 13
+        (List.length (Resolver_cas_package.collect_files d));
+      List.iter (fun n ->
+          write_file (Filename.concat d n) "two";
+          Alcotest.(check bool) (n ^ " changed: the hash changes") true
+            (Resolver_cas_package.hash_directory d <> before);
+          write_file (Filename.concat d n) "one") names)
+
 let test_appledouble_not_collected () =
   with_temp_dir (fun d ->
       make_package d dirty_files;
@@ -303,6 +320,7 @@ let () =
       Alcotest.test_case "different content → diff hash"   `Quick test_hash_changes_with_content;
       Alcotest.test_case "add order irrelevant (sorted)"   `Quick test_hash_stable_across_order;
       Alcotest.test_case ".git excluded from hash"         `Quick test_hash_ignores_git_dir;
+      Alcotest.test_case "a dangling link hides no file"   `Quick test_dangling_link_hides_nothing;
       Alcotest.test_case "AppleDouble ._* not collected"   `Quick test_appledouble_not_collected;
       Alcotest.test_case "AppleDouble ._* not hashed"      `Quick test_appledouble_hash_equals_clean;
       Alcotest.test_case "._ only as a name prefix"        `Quick test_appledouble_only_prefix;

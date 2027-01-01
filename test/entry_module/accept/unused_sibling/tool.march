@@ -1,0 +1,9 @@
+mod Tool do
+  import App
+  type Mark = Mark
+  let limit = 3
+  impl Show(Mark) do
+    fn show(_m) do "mark" end
+  end
+  fn go(n : Int) : Int do App.bump(n) + limit end
+end

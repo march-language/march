@@ -238,7 +238,8 @@ row — one less thing to get out of sync:
 | `attrvalue` with `attr = urlquery` / `urlfragment` | percent-encode |
 | `attrvalue` with `attr = style`, or `rcdata` in `style` | CSS **declaration** escape |
 | `attrvalue` with `attr = stylevalue` | CSS **value** escape |
-| `attr = cssurl` / `cssurlscheme` / `cssurlhole` / `cssurlmid`, in a `style` attribute or a `<style>` body | CSS **url** escape |
+| `attr = cssurl` / `cssurlscheme` / `cssurlhole` / `cssurlmid`, in a `<style>` body | CSS **url** escape (`css_url`) |
+| the same, in a `style` attribute | CSS **url** escape, with `&` written as `&amp;` (`css_url_attr`) |
 | `attrvalue` with `attr = jsstring`, or `rcdata` in `script` inside a string literal | JS **string** escape |
 | `attrvalue` with `attr = script`, or `rcdata` in `script` at expression position | JS **expression** escape |
 
@@ -314,6 +315,18 @@ the construct and start writing CSS. The `css_url` escaper runs the scheme
 allowlist and then percent-encodes only what is structural in CSS or HTML —
 percent-encoding being the right tool because the URL layer decodes it *after*
 CSS and HTML have parsed.
+
+The attribute and the `<style>` body need different escapers for one byte: `&`.
+A browser decodes the character references of an attribute value *before* it
+parses the CSS, so in `style="background:url(${u})"` a value can write any byte
+it likes through a reference. Until 2027-01-01 both positions shared `css_url`,
+which keeps `&` as URL structure: `x&#41;;position:fixed;top:0` was written as it
+is, the browser read `url(x);position:fixed;top:0)`, and the value had closed the
+`url(` and added a declaration. `css_url_attr` writes `&` as `&amp;`, which
+decodes back to the `&` the URL meant (`?v=2&x=1` still works) and leaves every
+other reference as text. A `<style>` body decodes nothing, so `css_url` keeps
+`&` there; `&amp;` would be five bytes of the URL. Percent-encoding `&` in both
+was the other option and is wrong: `%26` is data, not a query separator.
 
 Since 2026-10-11 `url(...)` tracks its scheme the way a URL attribute does, so
 the scheme check of one value cannot be extended by the template:

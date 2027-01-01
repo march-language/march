@@ -647,11 +647,40 @@ let order_mutation name ~module_file ~target ~replacement ~lemma =
               fn = lemma && (v = "skip" || v = "violated")) rows) then
             Alcotest.failf "%s survived the mutation:\n%s" lemma out))
 
+(* One planted bug that must break each of [lemmas]; their rows are read in
+   [rows_file] (the file the lemmas are in, when the bug is planted in another). *)
+let law_mutation ?rows_file name ~module_file ~target ~replacement ~lemmas =
+  gated name (fun () ->
+      with_stdlib_mutation ~module_file ~target ~replacement (fun env ->
+          let out = run ~env "mod Probe do\n  fn value() : Int do 0 end\nend\n" in
+          let rows = stdlib_lemma_rows ~file:(Option.value rows_file ~default:module_file) out in
+          List.iter
+            (fun lemma ->
+              if not (List.exists (fun (v, fn) -> fn = lemma && (v = "skip" || v = "violated")) rows) then
+                Alcotest.failf "%s survived the mutation:\n%s" lemma out)
+            lemmas))
+
 (* 2026-12-24: proofs about loops where an implementation bug is likely.  Each
    mutant is a plausible slip (a dropped carry, a missing borrow, a comparison
    that ignores a mismatch or a longer input) and must break its lemma. *)
 let impl_mutation_tests =
-  [ order_mutation "BigInt: dropping the carry breaks the addition proof"
+  [ order_mutation "Sort: an insertion that puts a smaller element second breaks the order proof"
+      ~module_file:"sort.march" ~lemma:"insert_sorted_step"
+      ~target:"      if strictly_before(cmp, x, h) do Cons(x, sorted)"
+      ~replacement:"      if strictly_before(cmp, x, h) do Cons(h, Cons(x, t))";
+    order_mutation "Sort: an insertion that loses the rest of the list breaks the permutation proof"
+      ~module_file:"sort.march" ~lemma:"insert_sorted_multiset"
+      ~target:"      if strictly_before(cmp, x, h) do Cons(x, sorted)"
+      ~replacement:"      if strictly_before(cmp, x, h) do Cons(x, t)";
+    order_mutation "OrderedMap: an insertion that does not rebalance breaks the AVL proof"
+      ~module_file:"ordered_map.march" ~lemma:"tree_insert_avl"
+      ~target:"          balance(make_node(l, k, v2, tree_insert(r, cmp, key, val)))"
+      ~replacement:"          make_node(l, k, v2, tree_insert(r, cmp, key, val))";
+    order_mutation "OrderedMap: a removal that does not rebalance breaks its step"
+      ~module_file:"ordered_map.march" ~lemma:"tree_delete_step"
+      ~target:"          balance(make_node(l, k, v, tree_delete(r, cmp, key)))"
+      ~replacement:"          make_node(l, k, v, tree_delete(r, cmp, key))";
+    order_mutation "BigInt: dropping the carry breaks the addition proof"
       ~module_file:"bigint.march" ~lemma:"value_add_carry"
       ~target:"    Cons(y, yr) -> add_carry(yr, limb_carry(y + carry), Cons(limb_low(y + carry), acc))"
       ~replacement:"    Cons(y, yr) -> add_carry(yr, 0, Cons(limb_low(y + carry), acc))";
@@ -731,6 +760,54 @@ let impl_mutation_tests =
       ~module_file:"decimal.march" ~lemma:"round_to_power_of_ten"
       ~target:"        if places < 0 do Decimal(rounded * pow10(0 - places), 0)"
       ~replacement:"        if places < 0 do Decimal(rounded * pow10(places), 0)";
+    order_mutation "NetFrame: an accepted number that is not recorded can be replayed, breaking window_accept_exact"
+      ~module_file:"net_frame.march" ~lemma:"window_accept_exact"
+      ~target:"    else Some((hi, window_mark(mask, hi - seq))) end"
+      ~replacement:"    else Some((hi, mask)) end";
+    order_mutation "NetFrame: a slide one place short breaks window_slide_moves"
+      ~module_file:"net_frame.march" ~lemma:"window_slide_moves"
+      ~target:"    if n <= 0 do mask else window_slide(window_step(mask), n - 1) end"
+      ~replacement:"    if n <= 1 do mask else window_slide(window_step(mask), n - 1) end";
+    order_mutation "NetFrame: a slid window that forgets the new number breaks window_accept_exact"
+      ~module_file:"net_frame.march" ~lemma:"window_accept_exact"
+      ~target:"      Some((seq, int_or(kept, 1)))"
+      ~replacement:"      Some((seq, kept))";
+    order_mutation "NetFrame: a window one number too wide breaks window_accept_iff_fresh"
+      ~module_file:"net_frame.march" ~lemma:"window_accept_iff_fresh"
+      ~target:"    else if hi - seq >= 32 do None"
+      ~replacement:"    else if hi - seq > 32 do None";
+    order_mutation "BigInt: a partial product at the wrong place breaks value_mul_onto"
+      ~module_file:"bigint.march" ~lemma:"value_mul_onto"
+      ~target:"    Cons(y, rest) -> mul_onto(a, rest, shift + 1, add_digits(acc, shift_left(mul_digit(a, y), shift)))"
+      ~replacement:"    Cons(y, rest) -> mul_onto(a, rest, shift + 1, add_digits(acc, mul_digit(a, y)))";
+    order_mutation "BigInt: a product with the wrong sign breaks to_integer_mul"
+      ~module_file:"bigint.march" ~lemma:"to_integer_mul"
+      ~target:"        _   -> BigInt(sa == sb, result_digits)"
+      ~replacement:"        _   -> BigInt(sa, result_digits)";
+    order_mutation "BigInt: a division that drops the remainder so far breaks value_div_go"
+      ~module_file:"bigint.march" ~lemma:"value_div_go"
+      ~target:"      else div_go(rest, d, (carry * 10000 + x) % d, Cons((carry * 10000 + x) / d, acc)) end"
+      ~replacement:"      else div_go(rest, d, x % d, Cons((carry * 10000 + x) / d, acc)) end";
+    order_mutation "SortedSet: a double rotation that is never taken breaks balance_double_branch"
+      ~module_file:"sorted_set.march" ~lemma:"balance_double_branch"
+      ~target:"          if bf(r) > 0 do"
+      ~replacement:"          if bf(r) > 1 do";
+    order_mutation "SortedSet: a node whose height forgets its right side breaks make_node_avl"
+      ~module_file:"sorted_set.march" ~lemma:"make_node_avl"
+      ~target:"    let h = if lh > rh do lh + 1 else rh + 1 end"
+      ~replacement:"    let h = lh + 1";
+    order_mutation "SortedSet: a rotation that swaps two subtrees breaks rotate_left_keeps_list"
+      ~module_file:"sorted_set.march" ~lemma:"rotate_left_keeps_list"
+      ~target:"      make_node(new_l, rk, rr)"
+      ~replacement:"      make_node(rr, rk, new_l)";
+    order_mutation "OrderedMap: a double rotation that is never taken breaks balance_double_branch"
+      ~module_file:"ordered_map.march" ~lemma:"balance_double_branch"
+      ~target:"        if balance_factor(l) < 0 do"
+      ~replacement:"        if balance_factor(l) < -1 do";
+    order_mutation "OrderedMap: removing the minimum without rebalancing breaks delete_min_avl"
+      ~module_file:"ordered_map.march" ~lemma:"delete_min_avl"
+      ~target:"    Node(l, k, v, r, _) -> balance(make_node(tree_delete_min(l), k, v, r))"
+      ~replacement:"    Node(l, k, v, r, _) -> make_node(tree_delete_min(l), k, v, r)";
     order_mutation "Crypto.secure_compare: ignoring a mismatch breaks the equality proof"
       ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
       ~target:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff + 1 end)"
@@ -786,6 +863,70 @@ let impl_mutation_tests =
       ~module_file:"hamt.march" ~lemma:"list_delete_at_after"
       ~target:"      if i == 0 do rev_onto(acc, t)"
       ~replacement:"      if i == 0 do rev_onto(acc, Nil)";
+    (* 2026-12-31: `Map`'s laws (specs/progress/2026-12-31-map-lookup-laws.md).
+       The control first: an edit that changes no code leaves the laws proved,
+       so a law that fails below fails for its planted bug. *)
+    gated "Map: an edit of a comment leaves the laws proved" (fun () ->
+        with_stdlib_mutation ~module_file:"map.march"
+          ~target:"  -- At most seven frames deep (one per level)." ~replacement:"  -- At most 7 frames deep."
+          (fun env ->
+            let out = run ~env "mod Probe do\n  fn value() : Int do 0 end\nend\n" in
+            let rows = stdlib_lemma_rows ~file:"map.march" out in
+            List.iter
+              (fun lemma ->
+                if not (List.mem ("proved", lemma) rows) || List.exists (fun (v, fn) -> fn = lemma && v <> "proved") rows then
+                  Alcotest.failf "%s is not proved after an edit of a comment:\n%s" lemma out)
+              [ "split_get_first"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
+                "insert_keeps_path"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths";
+                "bucket_remove_hit"; "remove_bucket_hit" ]));
+    law_mutation "Map: a bucket insert that keeps the old value breaks get after insert in a bucket"
+      ~module_file:"map.march" ~lemmas:[ "bucket_insert_hit" ]
+      ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Cons(pair, rest)";
+    law_mutation "Map: a bucket insert that drops the entries after it breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "bucket_insert_other" ]
+      ~target:"      else Cons(pair, coll_insert(rest, key, val, cmp)) end"
+      ~replacement:"      else Cons(pair, Cons((key, val), Nil)) end";
+    law_mutation "Map: a split that puts the higher slot's child first breaks its lookups"
+      ~module_file:"map.march" ~lemmas:[ "split_get_first"; "split_get_second" ]
+      ~target:"        if s1 < s2 do MapBranch(bm, Cons(n1, Cons(n2, Nil)))"
+      ~replacement:"        if s1 < s2 do MapBranch(bm, Cons(n2, Cons(n1, Nil)))";
+    law_mutation "Map: a split that descends with the hashes swapped breaks the path law"
+      ~module_file:"map.march" ~lemmas:[ "split_path" ]
+      ~target:"        MapBranch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil))"
+      ~replacement:"        MapBranch(Hamt.bitmap_set(0, s2), Cons(split(n1, h2, n2, h1, level + 1), Nil))";
+    law_mutation "Map: a colliding insert that forgets the stored key breaks the same-hash law"
+      ~module_file:"map.march" ~lemmas:[ "insert_same_hash"; "get_after_insert_other" ]
+      ~target:"        else MapBucket(h, Cons((lk, lv), Cons((key, val), Nil))) end"
+      ~replacement:"        else MapLeaf(h, key, val) end";
+    law_mutation "Map: a new leaf one place late breaks get after insert and the path law"
+      ~module_file:"map.march" ~lemmas:[ "insert_then_get"; "insert_keeps_path"; "get_after_insert"; "insert_keeps_paths" ]
+      ~target:"          MapBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, idx, MapLeaf(h, key, val)))"
+      ~replacement:"          MapBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, idx + 1, MapLeaf(h, key, val)))";
+    law_mutation "Map: an insert that replaces the first child breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "insert_other_hash" ]
+      ~target:"          MapBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))"
+      ~replacement:"          MapBranch(bitmap, Hamt.list_replace_at(children, 0, new_child))";
+    law_mutation "Map: a hash of 31 bits breaks its range, and the laws that need six levels"
+      ~module_file:"map.march" ~lemmas:[ "key_hash_range"; "get_after_insert" ]
+      ~target:"    int_and(hash(k), 1073741823)"
+      ~replacement:"    int_and(hash(k), 2147483647)";
+    law_mutation "Map: a lookup that starts one level down breaks get after insert"
+      ~module_file:"map.march" ~lemmas:[ "get_after_insert" ]
+      ~target:"    HamtMap(node) -> node_get(node, key, key_hash(key), cmp, 0)"
+      ~replacement:"    HamtMap(node) -> node_get(node, key, key_hash(key), cmp, 1)";
+    law_mutation "Map: a bucket removal that drops the entries after it breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "bucket_remove_other"; "remove_bucket_other" ]
+      ~target:"      if cmp_eq(cmp, k, key) do rest"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Nil";
+    law_mutation "Map: a bucket that shrinks to a leaf of another hash breaks the removal laws"
+      ~module_file:"map.march" ~lemmas:[ "remove_bucket_get_at"; "remove_bucket_other" ]
+      ~target:"          MapLeaf(ch, ok, ov)"
+      ~replacement:"          MapLeaf(ch + 1, ok, ov)";
+    law_mutation "Map: a slot of four bits (in Hamt) breaks the law that two hashes part ways"
+      ~module_file:"hamt.march" ~rows_file:"map.march" ~lemmas:[ "apart_step" ]
+      ~target:"    int_and(int_shr(h, level * 5), 31)"
+      ~replacement:"    int_and(int_shr(h, level * 4), 31)";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -820,6 +961,239 @@ let impl_mutation_tests =
       ~module_file:"cluster_load.march" ~lemma:"wire_keeps_scores"
       ~target:"    let cc = nth_or(xs, 0, 0)"
       ~replacement:"    let cc = nth_or(xs, 1, 0)" ]
+
+(* 2026-12-31: `string_byte_at` in the reflected logic.  It is an
+   uninterpreted function of the string and the index
+   (Reflect_state.byte_sym); each application gets the range -1..255 and
+   "-1 exactly outside the string".  The first list must prove; the second
+   states things that are false of some string and must not.  The facts reach
+   a lemma and not the termination check, so a walk that stops at the first
+   -1 still needs its index compared with the length. *)
+let string_byte_src =
+  {|mod StrByte do
+  fn byte(s : String, i : Int) : Int do string_byte_at(s, i) end
+  @[decreases(len(s) - i)]
+  fn count_from(s : String, i : Int) : Int do
+    if i < 0 || i >= string_byte_length(s) do 0 else 1 + count_from(s, i + 1) end
+  end
+  @[lemma]
+  fn in_range(s : String, i : Int) : {Unit | byte(s, i) >= 0 - 1 && byte(s, i) <= 255} do () end
+  @[lemma]
+  fn inside_is_a_byte(s : String, i : Int) : {Unit | i < 0 || i >= len(s) || byte(s, i) >= 0} do () end
+  @[lemma]
+  fn outside_is_minus_one(s : String, i : Int) : {Unit | (i >= 0 && i < len(s)) || byte(s, i) == 0 - 1} do () end
+  @[lemma]
+  fn a_byte_is_inside(s : String, i : Int) : {Unit | byte(s, i) < 0 || (i >= 0 && i < len(s))} do () end
+  @[lemma]
+  fn same_arguments(s : String, t : String, i : Int, j : Int) : {Unit | s != t || i != j || byte(s, i) == byte(t, j)} do () end
+  @[lemma]
+  fn empty_has_none(s : String, i : Int) : {Unit | len(s) != 0 || byte(s, i) == 0 - 1} do () end
+  @[lemma]
+  fn count_is_rest(s : String, i : {Int | _ >= 0}) : {Unit | i > len(s) || count_from(s, i) == len(s) - i} do
+    if i >= string_byte_length(s) do () else count_is_rest(s, i + 1) end
+  end
+  @[lemma]
+  fn false_always_a_byte(s : String, i : Int) : {Unit | byte(s, i) >= 0} do () end
+  @[lemma]
+  fn false_never_a_byte(s : String, i : Int) : {Unit | byte(s, i) < 0} do () end
+  @[lemma]
+  fn false_ascii_only(s : String, i : Int) : {Unit | byte(s, i) <= 127} do () end
+  @[lemma]
+  fn false_all_strings_agree(s : String, t : String, i : Int) : {Unit | byte(s, i) == byte(t, i)} do () end
+  @[lemma]
+  fn false_all_indices_agree(s : String, i : Int, j : Int) : {Unit | byte(s, i) == byte(s, j)} do () end
+  @[lemma]
+  fn false_equal_length_equal_bytes(s : String, t : String, i : Int) : {Unit | len(s) != len(t) || byte(s, i) == byte(t, i)} do () end
+  @[lemma]
+  fn false_first_byte_exists(s : String) : {Unit | byte(s, 0) >= 0} do () end
+  @[lemma]
+  fn false_literal_byte() : {Unit | byte("a", 0) == 98} do () end
+end
+|}
+
+let proved_in out name =
+  List.exists
+    (fun l ->
+      match String.split_on_char '\t' l with
+      | "proved" :: "user" :: _ :: "postcondition" :: c :: _ -> c = name
+      | _ -> false)
+    (lines out)
+
+(* A call of `certified` in stdlib/html.march: (verdict, line) of each
+   precondition row.  `Html.escape` returns through it, so each row is the
+   checker's proof that one result of `escape` is the escape of its input. *)
+let certificate_rows out =
+  List.filter_map
+    (fun l ->
+      match String.split_on_char '\t' l with
+      | v :: "stdlib" :: loc :: rest when contains loc "html.march" && List.mem "certified" rest -> Some (v, loc)
+      | _ -> None)
+    (lines out)
+
+let probe = "mod Probe do\n  fn value() : Int do 0 end\nend\n"
+
+let html_escape_tests =
+  [ gated "string_byte_at: byte laws prove, false statements do not" (fun () ->
+        let out = run string_byte_src in
+        List.iter
+          (fun n -> if not (proved_in out n) then Alcotest.failf "%s should prove:\n%s" n out)
+          [ "in_range"; "inside_is_a_byte"; "outside_is_minus_one"; "a_byte_is_inside"; "same_arguments";
+            "empty_has_none"; "count_is_rest" ];
+        List.iter
+          (fun n -> if proved_in out n then Alcotest.failf "%s is false and must not prove:\n%s" n out)
+          [ "false_always_a_byte"; "false_never_a_byte"; "false_ascii_only"; "false_all_strings_agree";
+            "false_all_indices_agree"; "false_equal_length_equal_bytes"; "false_first_byte_exists";
+            "false_literal_byte" ]);
+    gated "Html.escape: both checked results carry a proved certificate" (fun () ->
+        let out = run probe in
+        let rows = certificate_rows out in
+        if List.length rows <> 2 then
+          Alcotest.failf "expected the two `certified` calls of Html.escape, got %d:\n%s" (List.length rows) out;
+        List.iter
+          (fun (v, loc) -> if v <> "proved" then Alcotest.failf "certificate at %s is %s, not proved:\n%s" loc v out)
+          rows);
+    gated "Html.escape: a result returned without the check has no certificate" (fun () ->
+        with_stdlib_mutation ~module_file:"html.march"
+          ~target:"    if escapes_at(attr, s, 0, o, 0) do certified(attr, s, o)"
+          ~replacement:"    if string_byte_length(o) >= 0 do certified(attr, s, o)"
+          (fun env ->
+            let out = run ~env probe in
+            if not (List.exists (fun (v, _) -> v <> "proved") (certificate_rows out)) then
+              Alcotest.failf "the unchecked result still has a certificate:\n%s" out));
+    gated "Html.escape: a fast path that misses a byte has no certificate" (fun () ->
+        with_stdlib_mutation ~module_file:"html.march"
+          ~target:"    else if esc_width(attr, string_byte_at(s, i)) == 1 do clean_from(attr, s, i + 1)"
+          ~replacement:"    else if string_byte_at(s, i) != 38 do clean_from(attr, s, i + 1)"
+          (fun env ->
+            let out = run ~env probe in
+            if not (List.exists (fun (v, _) -> v <> "proved") (certificate_rows out)) then
+              Alcotest.failf "the wrong fast path still has a certificate:\n%s" out));
+    order_mutation "Html.escape: a checker that accepts `&gt;` for `<` breaks escapes_sound"
+      ~module_file:"html.march" ~lemma:"escapes_sound"
+      ~target:"    else if b == 60 do at4(o, j, 38, 108, 116, 59)"
+      ~replacement:"    else if b == 60 do at4(o, j, 38, 103, 116, 59)";
+    order_mutation "Html.escape: a checker that accepts a byte that does not match breaks escapes_sound"
+      ~module_file:"html.march" ~lemma:"escapes_sound"
+      ~target:"      if esc_here(attr, b, o, j) do escapes_at(attr, s, i + 1, o, j + esc_width(attr, b)) else false end"
+      ~replacement:"      if esc_here(attr, b, o, j) do escapes_at(attr, s, i + 1, o, j + esc_width(attr, b)) else true end";
+    order_mutation "Html.escape: an apostrophe left alone breaks esc_has_no_markup"
+      ~module_file:"html.march" ~lemma:"esc_has_no_markup"
+      ~target:"    else if b == 39 do Cons(38, Cons(35, Cons(51, Cons(57, Cons(59, rest)))))"
+      ~replacement:"    else if b == 39 do Cons(39, rest)";
+    order_mutation "Html.escape: a backtick left alone in an attribute value breaks esc_in_grammar"
+      ~module_file:"html.march" ~lemma:"esc_in_grammar"
+      ~target:"    else if attr && b == 96 do Cons(38, Cons(35, Cons(57, Cons(54, Cons(59, rest)))))"
+      ~replacement:"    else if attr && b == 96 do Cons(96, rest)";
+    order_mutation "Html.escape: `<` and `>` escaped to the same text breaks esc_round_trip"
+      ~module_file:"html.march" ~lemma:"esc_round_trip"
+      ~target:"    else if b == 62 do Cons(38, Cons(103, Cons(116, Cons(59, rest))))"
+      ~replacement:"    else if b == 62 do Cons(38, Cons(108, Cons(116, Cons(59, rest))))";
+    order_mutation "Html.escape: a fallback that reads the wrong byte breaks esc_back_is_esc"
+      ~module_file:"html.march" ~lemma:"esc_back_is_esc"
+      ~target:"    if i < 0 do acc else esc_back(attr, s, i - 1, esc_cons(attr, string_byte_at(s, i), acc)) end"
+      ~replacement:"    if i < 0 do acc else esc_back(attr, s, i - 1, esc_cons(attr, string_byte_at(s, 0), acc)) end";
+    order_mutation "Html.escape: a wrong width for `&quot;` breaks escapes_complete"
+      ~module_file:"html.march" ~lemma:"escapes_complete"
+      ~target:"    else if b == 34 do 6"
+      ~replacement:"    else if b == 34 do 5";
+    order_mutation "URL escaping: lower-case hex digits break pct_in_grammar"
+      ~module_file:"html.march" ~lemma:"pct_in_grammar"
+      ~target:"  pfn hex_char(d : Int) : Int do if d < 10 do 48 + d else 55 + d end end"
+      ~replacement:"  pfn hex_char(d : Int) : Int do if d < 10 do 48 + d else 87 + d end end";
+    order_mutation "URL escaping: the low digit written twice breaks pct_round_trip"
+      ~module_file:"html.march" ~lemma:"pct_round_trip"
+      ~target:"  pfn nib_hi(b : Int) : Int do b / 16 end"
+      ~replacement:"  pfn nib_hi(b : Int) : Int do b % 16 end";
+    order_mutation "URL escaping: a checker that lets a reserved byte through breaks pct_escapes_sound"
+      ~module_file:"html.march" ~lemma:"pct_escapes_sound"
+      ~target:"    if url_unreserved(b) do string_byte_at(o, j) == b"
+      ~replacement:"    if b != 37 do string_byte_at(o, j) == b";
+    order_mutation "URL escaping: a path that keeps a run of dots breaks path_is_no_dot_segment"
+      ~module_file:"html.march" ~lemma:"path_is_no_dot_segment"
+      ~target:"    if dot_segment(xs) do dot_replacement() else pct_bytes(xs) end"
+      ~replacement:"    pct_bytes(xs)";
+    order_mutation "URL scheme: a test that does not skip a tab breaks allowed_url_has_allowed_scheme"
+      ~module_file:"html.march" ~lemma:"allowed_url_has_allowed_scheme"
+      ~target:"      if c <= 32 || c == 127 do scheme_ok(r, t, n)"
+      ~replacement:"      if c == 32 || c == 127 do scheme_ok(r, t, n)";
+    order_mutation "URL scheme: a case-sensitive test breaks allowed_url_has_allowed_scheme"
+      ~module_file:"html.march" ~lemma:"allowed_url_has_allowed_scheme"
+      ~target:"      else scheme_ok(r, trie_step(t, ascii_lower(c)), n + 1) end end end end end"
+      ~replacement:"      else scheme_ok(r, trie_step(t, c), n + 1) end end end end end";
+    order_mutation "URL scheme: a name outside the list allowed breaks allowed_url_has_allowed_scheme"
+      ~module_file:"html.march" ~lemma:"allowed_url_has_allowed_scheme"
+      ~target:"  pfn trie_allowed(t : Int) : Bool do t == 4 || t == 5 || t == 11 || t == 14 || t == 17 end"
+      ~replacement:"  pfn trie_allowed(t : Int) : Bool do t == 4 || t == 5 || t == 11 || t == 14 || t == 17 || t == 99 end" ]
+
+(* 2026-12-31: the JS and CSS escapers of the `~H` sigil, specified in
+   stdlib/html.march ("JS contexts", "CSS contexts").  Each mutant is a slip
+   in the specification or in the checker that the test program runs
+   (test/native/h_escape_proved_spec.march), and must break a law. *)
+let js_css_escape_tests =
+  [ order_mutation "JS string: an apostrophe left raw breaks js_has_no_unsafe_byte"
+      ~module_file:"html.march" ~lemma:"js_has_no_unsafe_byte"
+      ~target:"  pfn js_hex_byte(b : Int) : Bool do b < 32 || b == 34 || b == 39 || b == 38 end"
+      ~replacement:"  pfn js_hex_byte(b : Int) : Bool do b < 32 || b == 34 || b == 38 end";
+    order_mutation "JS string: U+2029 left raw breaks js_has_no_unsafe_byte"
+      ~module_file:"html.march" ~lemma:"js_has_no_unsafe_byte"
+      ~target:"    Cons(d, _) -> if d == 168 || d == 169 do d else 0 end"
+      ~replacement:"    Cons(d, _) -> if d == 168 do d else 0 end";
+    order_mutation "JS string: a carriage return and a line feed escaped to the same text break js_round_trip"
+      ~module_file:"html.march" ~lemma:"js_round_trip"
+      ~target:"    else if b == 13 do Cons(92, Cons(114, rest))"
+      ~replacement:"    else if b == 13 do Cons(92, Cons(110, rest))";
+    order_mutation "JS string: a checker that accepts `\\u2028` for U+2029 breaks js_escapes_sound"
+      ~module_file:"html.march" ~lemma:"js_escapes_sound"
+      ~target:"    at4(o, j, 92, 117, 50, 48) && at2(o, j + 4, 50, d - 112)"
+      ~replacement:"    at4(o, j, 92, 117, 50, 48) && at2(o, j + 4, 50, 56)";
+    order_mutation "JS expression: a checker that does not ask for the closing apostrophe breaks js_expr_accepts_sound"
+      ~module_file:"html.march" ~lemma:"js_expr_accepts_sound"
+      ~target:"      (if quoted do string_byte_at(o, j) == 39 && j + 1 == string_byte_length(o) else j == string_byte_length(o) end)"
+      ~replacement:"      (if quoted do j + 1 == string_byte_length(o) else j == string_byte_length(o) end)";
+    order_mutation "JS expression: a checker that accepts a double quote in front breaks js_expr_accepts_sound"
+      ~module_file:"html.march" ~lemma:"js_expr_accepts_sound"
+      ~target:"    string_byte_at(o, 0) == 39 && js_escapes_at(true, s, 0, o, 1)"
+      ~replacement:"    string_byte_at(o, 0) == 34 && js_escapes_at(true, s, 0, o, 1)";
+    order_mutation "CSS: an escape with no closing space breaks cssx_in_grammar"
+      ~module_file:"html.march" ~lemma:"cssx_in_grammar"
+      ~target:"    else Cons(92, Cons(hex_hi(b), Cons(hex_lo(b), Cons(32, rest)))) end"
+      ~replacement:"    else Cons(92, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end";
+    order_mutation "CSS: a value returned unescaped whatever its shape breaks css_bytes_are_safe"
+      ~module_file:"html.march" ~lemma:"css_bytes_are_safe"
+      ~target:"    if css_shape(decl, xs, 0, Nil) do xs else cssx_bytes(decl, xs) end"
+      ~replacement:"    xs";
+    order_mutation "CSS value: a strict checker that keeps `:` and `;` breaks cssx_escapes_sound"
+      ~module_file:"html.march" ~lemma:"cssx_escapes_sound"
+      ~target:"    if css_plain(decl, b) do string_byte_at(o, j) == b"
+      ~replacement:"    if css_plain(true, b) do string_byte_at(o, j) == b";
+    order_mutation "CSS: a shape walk that lets a `)` with no `(` through breaks css_shape_walk_is_model"
+      ~module_file:"html.march" ~lemma:"css_shape_walk_is_model"
+      ~target:"      else if c == 41 do (if depth == 0 do false else css_shape_from(decl, s, i + 1, depth - 1, Nil) end)"
+      ~replacement:"      else if c == 41 do (if depth == 0 do true else css_shape_from(decl, s, i + 1, depth - 1, Nil) end)";
+    order_mutation "CSS: a shape walk that compares function names case-sensitively breaks css_shape_walk_is_model"
+      ~module_file:"html.march" ~lemma:"css_shape_walk_is_model"
+      ~target:"      if css_ident(c) do css_shape_from(decl, s, i + 1, depth, Cons(ascii_lower(c), acc))"
+      ~replacement:"      if css_ident(c) do css_shape_from(decl, s, i + 1, depth, Cons(c, acc))";
+    order_mutation "CSS declaration list: a checker that escapes it as a value breaks css_accepts_sound"
+      ~module_file:"html.march" ~lemma:"css_accepts_sound"
+      ~target:"    if css_shape_from(decl, s, 0, 0, Nil) do o == s else cssx_escapes_at(decl, s, 0, o, 0) end"
+      ~replacement:"    if css_shape_from(decl, s, 0, 0, Nil) do o == s else cssx_escapes_at(false, s, 0, o, 0) end";
+    order_mutation "CSS declaration list: a shape that refuses `:` and `;` breaks css_shape_walk_is_model"
+      ~module_file:"html.march" ~lemma:"css_shape_walk_is_model"
+      ~target:"      else if css_plain(decl, c) do css_shape(decl, r, depth, Nil)"
+      ~replacement:"      else if css_plain(false, c) do css_shape(decl, r, depth, Nil)";
+    order_mutation "CSS url: a `)` kept breaks cu_bytes_are_safe"
+      ~module_file:"html.march" ~lemma:"cu_bytes_are_safe"
+      ~target:"    if css_url_safe(b) do Cons(b, rest) else Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end"
+      ~replacement:"    if css_url_safe(b) || b == 41 do Cons(b, rest) else Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end";
+    order_mutation "CSS url: the low hex digit written twice breaks cu_same_url"
+      ~module_file:"html.march" ~lemma:"cu_same_url"
+      ~target:"    if css_url_safe(b) do Cons(b, rest) else Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end"
+      ~replacement:"    if css_url_safe(b) do Cons(b, rest) else Cons(37, Cons(hex_lo(b), Cons(hex_lo(b), rest))) end";
+    order_mutation "CSS url: a checker that skips the scheme test breaks css_url_accepts_sound"
+      ~module_file:"html.march" ~lemma:"css_url_accepts_sound"
+      ~target:"    if scheme_ok_from(s, 0, 0, 0) do cu_escapes_at(s, 0, o, 0) else is_unsafe_url_replacement(o) end"
+      ~replacement:"    if string_byte_length(s) >= 0 do cu_escapes_at(s, 0, o, 0) else is_unsafe_url_replacement(o) end" ]
 
 (* 2026-12-24: string order in the reflected logic.  `<`, `<=`, `>`, `>=` at
    String inside a reflected function compare an uninterpreted Int key
@@ -1067,6 +1441,100 @@ let string_order_tests =
    a slip that would widen what a grant admits (a parent directory admitted, a
    `..` kept at the root, a method list read with `||`, a mock layer left in
    place) or lose a frame, and must break the named lemma. *)
+(* 2026-12-31: `string_starts_with` in the logic (Reflect_state.prefix_sym).
+   It is an uninterpreted relation with four facts: reflexive, every string
+   starts with "", transitive, and a prefix is no longer than the string.
+   The false statements are ones a wrong fact would let through. *)
+let string_prefix_src = {|mod Pre do
+  ghost pfn pre(a : String, b : String) : Bool do string_starts_with(a, b) end
+
+  pfn any_pre(n : String, ps : List(String)) : Bool do
+    match ps do
+    Nil -> false
+    Cons(p, rest) -> string_starts_with(n, p) || any_pre(n, rest)
+    end
+  end
+
+  pfn parent(k : String) : String do
+    match k do
+    "a.b.c" -> "a.b"
+    "a.b" -> "a"
+    _ -> ""
+    end
+  end
+
+  @[lemma] pfn reflexive(a : String) : {Unit | pre(a, a)} do () end
+  @[lemma] pfn starts_with_empty(a : String) : {Unit | pre(a, "")} do () end
+  @[lemma] pfn transitive(a : String, b : String, c : String)
+    : {Unit | !pre(a, b) || !pre(b, c) || pre(a, c)} do () end
+  @[lemma] pfn not_longer(a : String, b : String) : {Unit | !pre(a, b) || len(b) <= len(a)} do () end
+  @[lemma] pfn four_steps(a : String, b : String, c : String, d : String, e : String)
+    : {Unit | !pre(a, b) || !pre(b, c) || !pre(c, d) || !pre(d, e) || pre(a, e)} do
+    transitive(a, b, c)
+    transitive(a, c, d)
+    transitive(a, d, e)
+  end
+  @[lemma] pfn through_equality(a : String, b : String) : {Unit | a != b || pre(a, b)} do () end
+  @[lemma] pfn mutual_same_length(a : String, b : String)
+    : {Unit | !pre(a, b) || !pre(b, a) || len(a) == len(b)} do () end
+  @[lemma] pfn through_a_list(n : String, p : String, ps : List(String))
+    : {Unit | !pre(n, p) || !any_pre(p, ps) || any_pre(n, ps)} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> through_a_list(n, p, rest)
+    end
+  end
+  @[lemma] pfn literal_match(k : String)
+    : {Unit | parent(parent(parent(k))) == ""} do () end
+  @[lemma] pfn literal_match_arm(k : String)
+    : {Unit | k != "a.b" || parent(k) == "a"} do () end
+
+  @[lemma] pfn false_symmetric(a : String, b : String) : {Unit | !pre(a, b) || pre(b, a)} do () end
+  @[lemma] pfn false_prefix_is_equal(a : String, b : String) : {Unit | !pre(a, b) || a == b} do () end
+  @[lemma] pfn false_any_two_related(a : String, b : String) : {Unit | pre(a, b) || pre(b, a)} do () end
+  @[lemma] pfn false_never(a : String, b : String) : {Unit | !pre(a, b)} do () end
+  @[lemma] pfn false_always(a : String, b : String) : {Unit | pre(a, b)} do () end
+  @[lemma] pfn false_strictly_shorter(a : String, b : String)
+    : {Unit | !pre(a, b) || len(b) < len(a)} do () end
+  @[lemma] pfn false_shorter_is_prefix(a : String, b : String)
+    : {Unit | len(b) > len(a) || pre(a, b)} do () end
+  @[lemma] pfn false_starts_with_slash(a : String) : {Unit | pre(a, "/")} do () end
+  @[lemma] pfn false_common_start(a : String, b : String, c : String)
+    : {Unit | !pre(a, b) || !pre(a, c) || pre(b, c)} do () end
+  @[lemma] pfn false_backwards(a : String, b : String, c : String)
+    : {Unit | !pre(a, b) || !pre(b, c) || pre(c, a)} do () end
+  @[lemma] pfn false_literal_match(k : String) : {Unit | parent(parent(k)) == ""} do () end
+  @[lemma] pfn false_literal_arm(k : String) : {Unit | parent(k) != "a"} do () end
+
+  fn main() do () end
+end
+|}
+
+let string_prefix_tests =
+  [ gated "string_starts_with: the four facts prove, false statements do not" (fun () ->
+        let out = run string_prefix_src in
+        let rows name =
+          List.filter_map
+            (fun l ->
+              match String.split_on_char '\t' l with
+              | v :: "user" :: _ :: "postcondition" :: c :: _ when c = name -> Some v
+              | v :: "user" :: _ :: _ :: "postcondition" :: c :: _ when c = name -> Some v
+              | _ -> None)
+            (lines out)
+        in
+        let proved name = let r = rows name in r <> [] && List.for_all (String.equal "proved") r in
+        List.iter
+          (fun n -> if not (proved n) then Alcotest.failf "%s should prove:\n%s" n out)
+          [ "reflexive"; "starts_with_empty"; "transitive"; "not_longer"; "four_steps"; "through_equality";
+            "mutual_same_length"; "through_a_list"; "literal_match"; "literal_match_arm" ];
+        List.iter
+          (fun n ->
+            if rows n = [] then Alcotest.failf "no row for %s:\n%s" n out;
+            if proved n then Alcotest.failf "%s is false and must not prove:\n%s" n out)
+          [ "false_symmetric"; "false_prefix_is_equal"; "false_any_two_related"; "false_never"; "false_always";
+            "false_strictly_shorter"; "false_shorter_is_prefix"; "false_starts_with_slash";
+            "false_common_start"; "false_backwards"; "false_literal_match"; "false_literal_arm" ]) ]
+
 let authority_mutation_tests =
   let m name ~lemma ~target ~replacement =
     order_mutation ("Authority: " ^ name) ~module_file:"authority.march" ~lemma ~target ~replacement
@@ -1130,7 +1598,124 @@ let authority_mutation_tests =
     m "a real layer dropped with the mocks breaks drop_mocks_keeps_limits"
       ~lemma:"drop_mocks_keeps_limits"
       ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
-      ~replacement:"    Cons(l, rest) -> drop_mocks(rest)" ]
+      ~replacement:"    Cons(l, rest) -> drop_mocks(rest)";
+    (* 2026-12-31: name scopes, the decision of the layered check, the lattice. *)
+    m "a prefix test with its arguments swapped breaks starts_with_any_step"
+      ~lemma:"starts_with_any_step"
+      ~target:"    Cons(p, rest) -> string_starts_with(n, p) || starts_with_any(n, rest)"
+      ~replacement:"    Cons(p, rest) -> string_starts_with(p, n) || starts_with_any(n, rest)";
+    m "prefixes that pass when any one is covered break prefixes_under_admit"
+      ~lemma:"prefixes_under_admit"
+      ~target:"    Cons(p, rest) -> starts_with_any(p, o_pre) && all_prefixes_under(rest, o_pre)"
+      ~replacement:"    Cons(p, rest) -> starts_with_any(p, o_pre) || all_prefixes_under(rest, o_pre)";
+    m "names that pass when any one is admitted break names_admitted_has"
+      ~lemma:"names_admitted_has"
+      ~target:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) && all_names_admitted(rest, o_names, o_pre)"
+      ~replacement:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) || all_names_admitted(rest, o_names, o_pre)";
+    m "names that pass when any one is admitted break name_scope_monotone"
+      ~lemma:"name_scope_monotone"
+      ~target:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) && all_names_admitted(rest, o_names, o_pre)"
+      ~replacement:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) || all_names_admitted(rest, o_names, o_pre)";
+    m "a name that must be listed and also under a prefix breaks names_admitted_reflexive"
+      ~lemma:"names_admitted_reflexive"
+      ~target:"    has_text(ns, n) || starts_with_any(n, pre)"
+      ~replacement:"    has_text(ns, n) && starts_with_any(n, pre)";
+    m "a mock that refuses what it does not cover breaks mock_layer_never_refuses"
+      ~lemma:"mock_layer_never_refuses"
+      ~target:"        if first_verdict(passes) do None else refusing_layer(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do None else Some(l) end";
+    m "a mock that refuses what it does not cover breaks refusal_is_no_mock"
+      ~lemma:"refusal_is_no_mock"
+      ~target:"        if first_verdict(passes) do None else refusing_layer(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do None else Some(l) end";
+    m "a layer verdict read the wrong way round breaks failing_layer_refuses"
+      ~lemma:"failing_layer_refuses"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do Some(l) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a layer verdict read the wrong way round breaks all_pass_unrefused"
+      ~lemma:"all_pass_unrefused"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do Some(l) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a failing layer that leaves the answer to the layers outside breaks refusal_ignores_outside"
+      ~lemma:"refusal_ignores_outside"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a failing layer that is passed over breaks unrefused_all_pass"
+      ~lemma:"unrefused_all_pass"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else None end";
+    m "a layer with no verdict that passes breaks no_verdict_refuses"
+      ~lemma:"no_verdict_refuses"
+      ~target:"    Nil -> false  -- no verdict: not passing"
+      ~replacement:"    Nil -> true";
+    m "a mock with no verdict that covers breaks no_verdict_no_mock"
+      ~lemma:"no_verdict_no_mock"
+      ~target:"    Nil -> false  -- no verdict: not passing"
+      ~replacement:"    Nil -> true";
+    m "the same verdict read for every layer breaks passing_layer_steps"
+      ~lemma:"passing_layer_steps"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, passes) else Some(l) end";
+    m "real layers dropped in place of the mocks break unmocked_keeps_refusal"
+      ~lemma:"unmocked_keeps_refusal"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> if is_mock_layer(l) do Cons(l, drop_mocks(rest)) else drop_mocks(rest) end";
+    m "a mock kept by drop_mocks breaks drop_mocks_no_mock"
+      ~lemma:"drop_mocks_no_mock"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> Cons(l, drop_mocks(rest))";
+    m "a mock found under a layer that refuses breaks mocked_is_admitted"
+      ~lemma:"mocked_is_admitted"
+      ~target:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else None end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else covering_mock(rest, later_verdicts(passes)) end";
+    m "a mock id made up for a layer that is not a mock breaks no_mock_none_found"
+      ~lemma:"no_mock_none_found"
+      ~target:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else None end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else Some(0) end";
+    m "a mock that does not cover reported as found breaks mock_found_steps"
+      ~lemma:"mock_found_steps"
+      ~target:"        if first_verdict(passes) do layer_mock_id(l) else covering_mock(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else layer_mock_id(l) end";
+    m "a walk that stops at a layer that admits breaks cut_keeps_refusal"
+      ~lemma:"cut_keeps_refusal"
+      ~target:"    if is_mock_layer(l) do p else not(p) end"
+      ~replacement:"    if is_mock_layer(l) do p else p end";
+    m "a walk that stops at a mock that does not cover breaks cut_keeps_mock"
+      ~lemma:"cut_keeps_mock"
+      ~target:"    if is_mock_layer(l) do p else not(p) end"
+      ~replacement:"    if is_mock_layer(l) do not(p) else not(p) end";
+    m "a cycle in the lattice table breaks lattice_depth"
+      ~lemma:"lattice_depth"
+      ~target:"    \"IO.Network\" -> \"IO\""
+      ~replacement:"    \"IO.Network\" -> \"IO.NetConnect\"";
+    m "a lattice path of five steps breaks lattice_depth"
+      ~lemma:"lattice_depth"
+      ~target:"    \"IO.Gpu\" -> \"IO\""
+      ~replacement:"    \"IO.Gpu\" -> \"IO.Database\"";
+    m "a capability that is its own parent breaks lattice_parent_differs"
+      ~lemma:"lattice_parent_differs"
+      ~target:"    \"IO.Console\" -> \"IO\""
+      ~replacement:"    \"IO.Console\" -> \"IO.Console\"";
+    m "a subsumption that denies a capability itself breaks kind_subsumes_reflexive"
+      ~lemma:"kind_subsumes_reflexive"
+      ~target:"    if parent == child do true"
+      ~replacement:"    if parent == child do false";
+    m "a climb that stops before the third ancestor breaks kind_subsumes_transitive"
+      ~lemma:"kind_subsumes_transitive"
+      ~target:"          if p3 == \"\" do false else parent == p3 end"
+      ~replacement:"          if p3 == \"\" do false else false end";
+    m "a root that everything subsumes breaks kind_subsumes_antisymmetric"
+      ~lemma:"kind_subsumes_antisymmetric"
+      ~target:"      if p1 == \"\" do false"
+      ~replacement:"      if p1 == \"\" do true";
+    m "a chain that forgets the parent breaks kind_chain_is_subsumes"
+      ~lemma:"kind_chain_is_subsumes"
+      ~target:"      if p2 == \"\" do Cons(kind, Cons(p1, Nil))"
+      ~replacement:"      if p2 == \"\" do Cons(kind, Nil)";
+    m "a climb that stops before the third ancestor breaks kind_chain_monotone"
+      ~lemma:"kind_chain_monotone"
+      ~target:"          if p3 == \"\" do false else parent == p3 end"
+      ~replacement:"          if p3 == \"\" do false else false end" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1181,6 +1766,18 @@ end
         let rows = stdlib_lemma_rows ~file:"value_laws.march" out in
         if not (List.mem ("trusted", "law_list_member") rows) then
           Alcotest.fail "List.member lost its manifest dependency when checking List directly");
+    (* The driver hides every diagnostic in a stdlib file from a program that
+       only uses it, so a lemma call the checker refuses is seen only when the
+       file is the entry (found 2026-12-30: an `if` and a `/` as arguments). *)
+    gated "the modules with whole-proof lemmas check without a lemma error as the entry" (fun () ->
+        let dir = Test_helpers.march_project_root () in
+        List.iter
+          (fun m ->
+            let out = U.run_in ~dir "--check --stdlib-source" ("stdlib/" ^ m ^ ".march") in
+            List.iter
+              (fun code -> if U.has_code out code then Alcotest.failf "%s.march: %s\n%s" m code out)
+              [ "lemma_argument_impure"; "invalid_lemma"; "invalid_reflect"; "refinement_violated"; "missing_impl" ])
+          [ "bigint"; "decimal"; "hamt"; "map"; "net_frame"; "ordered_map"; "sort"; "sorted_set" ]);
     order_mutation "a singleton cannot drop its element"
       ~module_file:"list.march" ~lemma:"singleton_cons"
       ~target:"    Cons(x, Nil)"
@@ -1214,13 +1811,13 @@ end
       ~target:"      if (if r.step > 0 do re >= rs else rs >= re end) do whole + 1 else whole end"
       ~replacement:"      if (if r.step > 0 do re >= rs else rs >= re end) do whole else whole end";
     order_mutation "a hash miss must skip the collision bucket"
-      ~module_file:"map.march" ~lemma:"lookup_collision"
-      ~target:"    if lookup_hash(stored, h) do pairs else Nil end"
-      ~replacement:"    if lookup_hash(stored, h) do pairs else pairs end";
+      ~module_file:"map.march" ~lemma:"get_bucket"
+      ~target:"    MapBucket(ch, pairs) -> if ch == h do coll_find(pairs, key, cmp) else None end"
+      ~replacement:"    MapBucket(ch, pairs) -> if ch == h do coll_find(pairs, key, cmp) else coll_find(pairs, key, cmp) end";
     order_mutation "an unequal key must miss the leaf"
-      ~module_file:"map.march" ~lemma:"lookup_leaf"
-      ~target:"    if equal do Some(value) else None end"
-      ~replacement:"    if equal do Some(value) else Some(value) end";
+      ~module_file:"map.march" ~lemma:"get_leaf"
+      ~target:"        if cmp_eq(cmp, lk, key) do Some(lv) else None end"
+      ~replacement:"        if cmp_eq(cmp, lk, key) do Some(lv) else Some(lv) end";
     order_mutation "concat must keep the bytes of both operands"
       ~module_file:"string.march" ~lemma:"concat_byte_size"
       ~target:"  fn concat(a, b) do string_concat(a, b) end"
@@ -1704,7 +2301,7 @@ end
         check_file "queue.march" [ "peek_front_is_head"; "peek_back_is_last" ];
         check_file "bigint.march"
           [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
-            "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
+            "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one"; "value_div_digit" ];
         check_file "crypto.march" [ "diff_count_ge"; "diff_count_same"; "diff_count_zero_equal" ];
         check_file "authority.march"
           [ "segs_prefix_reflexive"; "segs_prefix_transitive"; "segs_prefix_antisymmetric";
@@ -1713,7 +2310,18 @@ end
             "fold_segments_of_clean"; "clean_segments_idempotent"; "drop_last_empty_drops_one";
             "all_member_weaken"; "all_member_reflexive"; "all_member_has"; "all_member_transitive";
             "bad_method_sound"; "bad_method_complete"; "scope_sorts_disjoint"; "has_layer_is_layer_in";
-            "top_frame_in_force"; "same_frame_same_sort"; "drop_mocks_keeps_limits"; "drop_mocks_idempotent" ];
+            "top_frame_in_force"; "same_frame_same_sort"; "drop_mocks_keeps_limits"; "drop_mocks_idempotent";
+            (* 2026-12-31 *)
+            "starts_with_any_step"; "starts_with_any_weaken"; "prefixes_under_weaken"; "prefixes_under_reflexive";
+            "prefixes_under_admit"; "prefixes_under_transitive"; "names_admitted_has"; "name_scope_monotone";
+            "name_admits_weaken"; "names_admitted_weaken"; "names_admitted_reflexive"; "names_admitted_transitive";
+            "cut_keeps_refusal"; "cut_keeps_mock"; "no_verdict_refuses"; "no_verdict_no_mock"; "mock_layer_steps"; "mock_found_steps";
+            "real_layer_mock_steps"; "passing_layer_steps"; "failing_layer_refuses";
+            "mock_layer_never_refuses"; "refusal_is_no_mock"; "all_pass_unrefused"; "refusal_ignores_outside";
+            "unrefused_all_pass"; "unmocked_keeps_refusal"; "drop_mocks_no_mock"; "mocked_is_admitted";
+            "no_mock_none_found"; "lattice_depth"; "lattice_parent_differs"; "kind_subsumes_reflexive";
+            "kind_subsumes_transitive"; "kind_subsumes_antisymmetric"; "has_text_cons"; "kind_chain_is_subsumes";
+            "kind_chain_monotone" ];
         check_file "swim.march"
           [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
             "ack_never_makes_overdue"; "overdue_is_stable" ];
@@ -1770,10 +2378,19 @@ end
             "ten_pow_positive"; "pow10_is_ten_pow"; "scale_up_value"; "add_at_own_scale"; "sub_at_own_scale";
             "compare_reflexive"; "compare_antisymmetric"; "compare_transitive"; "order_swap" ];
         check_file "tls.march" [ "config_fields"; "client_defaults"; "server_defaults"; "version_codes" ];
-        check_file "net_frame.march" [ "protocol_constants"; "overhead_parts" ];
+        check_file "net_frame.march"
+          [ "protocol_constants"; "overhead_parts"; "window_accept_iff_fresh"; "window_refuses_replay" ];
+        check_file "sorted_set.march"
+          [ "avl_height_is_depth"; "balance_keeps_list"; "balance_restores_avl"; "delete_min_avl"; "delete_min_list"; "tree_size_is_length" ];
+        check_file "ordered_map.march"
+          [ "avl_height_is_depth"; "balance_keeps_list"; "balance_restores_avl"; "delete_min_avl"; "delete_min_list"; "tree_size_is_length" ];
         check_file "json.march" [ "error_context" ];
         check_file "range.march" [ "new_endpoints"; "stop_boundary"; "first_nonzero"; "size_nonzero" ];
-        check_file "map.march" [ "lookup_leaf"; "lookup_collision" ];
+        check_file "map.march"
+          [ "get_leaf"; "get_bucket"; "split_get_first"; "split_get_second"; "split_get_other"; "bucket_insert_hit";
+            "bucket_insert_other"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
+            "insert_keeps_path"; "bucket_remove_hit"; "bucket_remove_other"; "remove_bucket_hit"; "remove_leaf_get";
+            "get_empty"; "empty_paths"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"
@@ -1846,8 +2463,8 @@ end
         let text = In_channel.with_open_bin out In_channel.input_all in
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
-  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests
-  @ authority_mutation_tests
+  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests @ html_escape_tests @ js_css_escape_tests
+  @ string_prefix_tests @ authority_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified

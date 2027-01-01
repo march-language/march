@@ -1,0 +1,523 @@
+-- ForgeCmdArchive: the tools forge installs for every project.
+--
+-- A port of forge/lib/cmd_archive.ml and of the registry part of
+-- archive_store.ml (see forge/march/README.md): `forge install NAME@SOURCE`,
+-- `uninstall`, `archives`, `update` and `verify`.
+--
+--   ~/.march/archives/registry.toml   what is installed, and from where
+--   ~/.march/archives/<name>/         a copy: forge.toml, forge/ and lib/
+--
+-- One installed from a path is not copied: it runs from there.  tasks.march
+-- runs a tool's tasks.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeCmdArchive do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- CaGit(address, branch or tag, commit)
+  type CaSource = CaRegistry(String) | CaGit(String, Option(String), Option(String)) | CaPath(String)
+
+  type CaEntry = { name : String, source : CaSource, hash : String, installed_at : String }
+
+  -- What comes after the @ on the command line.
+  type CaRef = CaLatest | CaVersion(String) | CaFromGit(String, Option(String)) | CaFromPath(String)
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  pfn parse_toml(path : String) : Result(List(ForgeToml.FtSection), String) do
+    match read(path) do
+      None -> Ok(Nil)
+      Some(text) ->
+        match ForgeToml.parse(text) do
+          Ok(toml) -> Ok(toml)
+          Err((line, msg)) -> Err("TOML parse error, line " ++ int_to_string(line) ++ ": " ++ msg)
+        end
+    end
+  end
+
+  pfn or_empty(o : Option(String)) : String do Option.unwrap_or(o, "") end
+
+  pfn short(rev : String) : String do if len(rev) > 8 do string_slice(rev, 0, 8) else rev end end
+
+  -- ── registry.toml ─────────────────────────────────────────────────────
+
+  pfn root(world : ForgeProject.FpWorld) : String do
+    join(Option.unwrap_or(world.home, ""), join(".march", "archives"))
+  end
+
+  pfn copy_dir(world : ForgeProject.FpWorld, name : String) : String do join(root(world), name) end
+
+  -- Where the tool's files are.
+  pfn dir_of(world : ForgeProject.FpWorld, e : CaEntry) : String do
+    match e.source do
+      CaPath(p) -> p
+      _ -> copy_dir(world, e.name)
+    end
+  end
+
+  pfn source_of(pairs : List((String, ForgeToml.FtValue))) : Option(CaSource) do
+    let get = fn k -> ForgeToml.get_string(pairs, k)
+    match get("source") do
+      Some("registry") -> Some(CaRegistry(Option.unwrap_or(get("version"), "*")))
+      Some("git") ->
+        match get("url") do
+          Some(url) -> Some(CaGit(url, get("ref"), get("rev")))
+          None -> None
+        end
+      Some("path") ->
+        match get("path") do
+          Some(p) -> Some(CaPath(p))
+          None -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn entry_of(sec : ForgeToml.FtSection) : Option(CaEntry) do
+    let name = ForgeToml.name_of(sec)
+    let pairs = ForgeToml.pairs_of(sec)
+    if name == "" || ForgeText.index_of(name, 46) >= 0 do None
+    else
+      match source_of(pairs) do
+        None -> None
+        Some(s) ->
+          Some({ name: name, source: s, hash: or_empty(ForgeToml.get_string(pairs, "hash")), installed_at: or_empty(ForgeToml.get_string(pairs, "installed_at")) })
+      end
+    end
+  end
+
+  pfn load(world : ForgeProject.FpWorld) : Result(List(CaEntry), String) do
+    let? toml = parse_toml(join(root(world), "registry.toml"))
+    Ok(List.filter_map(toml, fn sec -> entry_of(sec)))
+  end
+
+  pfn field(key : String, v : String) : String do key ++ " = " ++ ForgeText.quoted(v) ++ "\n" end
+
+  pfn field_if(key : String, v : Option(String)) : String do
+    match v do
+      Some(x) -> field(key, x)
+      None -> ""
+    end
+  end
+
+  pfn entry_text(e : CaEntry) : String do
+    let source = match e.source do
+      CaRegistry(v) -> field("source", "registry") ++ field("version", v)
+      CaGit(url, ref_name, rev) -> field("source", "git") ++ field("url", url) ++ field_if("ref", ref_name) ++ field_if("rev", rev)
+      CaPath(p) -> field("source", "path") ++ field("path", p)
+    end
+    "[" ++ e.name ++ "]\n" ++ source ++ field("hash", e.hash) ++ field("installed_at", e.installed_at) ++ "\n"
+  end
+
+  pfn save(world : ForgeProject.FpWorld, entries : List(CaEntry)) : Result((), String) do
+    let _ = ForgeArchives.sh("mkdir -p " ++ quoted(root(world)))
+    let path = join(root(world), "registry.toml")
+    let text = "# forge archive registry\n# written by 'forge install'\n\n" ++ string_join(List.map(entries, fn e -> entry_text(e)), "")
+    match File.write(path, text) do
+      Ok(Ok(_)) -> Ok(())
+      _ -> Err(path ++ ": cannot be written")
+    end
+  end
+
+  pfn is_installed(entries : List(CaEntry), name : String) : Bool do List.any(entries, fn e -> e.name == name) end
+
+  pfn named(entries : List(CaEntry), name : String) : Option(CaEntry) do List.find(entries, fn e -> e.name == name) end
+
+  pfn stamp() : String do
+    DateTime.format(DateTime.from_timestamp(Authority.must(System.now_ms()) / 1000), "%Y-%m-%dT%H:%M:%SZ")
+  end
+
+  -- `e` first, in place of an entry of its name.
+  pfn record(world : ForgeProject.FpWorld, e : CaEntry) : Result((), String) do
+    let? entries = load(world)
+    save(world, Cons(e, List.filter(entries, fn o -> o.name != e.name)))
+  end
+
+  -- ── A tool's own files ────────────────────────────────────────────────
+
+  doc "The directory of the tool installed as `name`, if there is one."
+  fn installed_dir(world : ForgeProject.FpWorld, name : String) : Result(Option(String), String) do
+    let? entries = load(world)
+    match named(entries, name) do
+      Some(e) -> Ok(Some(dir_of(world, e)))
+      None -> Ok(None)
+    end
+  end
+
+  doc "The tasks the forge.toml in `dir` declares: each command, and its file under `dir`."
+  fn declared_tasks(dir : String) : Result(List((String, String)), String) do
+    let? toml = parse_toml(join(dir, "forge.toml"))
+    Ok(List.filter_map(toml, fn sec ->
+      let name = ForgeToml.name_of(sec)
+      let pairs = ForgeToml.pairs_of(sec)
+      if !string_starts_with(name, "archive.task.") || len(name) <= 13 do None
+      else
+        match (ForgeToml.get_string(pairs, "command"), ForgeToml.get_string(pairs, "module")) do
+          (Some(cmd), Some(file)) -> Some((cmd, file))
+          _ -> None
+        end
+      end))
+  end
+
+  -- The commands of the tasks whose files are there.
+  pfn tasks(dir : String) : Result(List(String), String) do
+    let? all = declared_tasks(dir)
+    Ok(List.filter_map(all, fn t ->
+      match t do (cmd, file) -> if exists(join(dir, file)) do Some(cmd) else None end end))
+  end
+
+  pfn say_tasks(dir : String) : Result((), String) do
+    let? found = tasks(dir)
+    match found do
+      Nil -> Ok(())
+      cmds ->
+        out("Tasks available: " ++ string_join(cmds, ", "))
+        Ok(())
+    end
+  end
+
+  pfn is_archive(sec : ForgeToml.FtSection) : Bool do
+    let name = ForgeToml.name_of(sec)
+    name == "archive" || string_starts_with(name, "archive.")
+  end
+
+  -- The name in the forge.toml of `dir`, when that is a tool's.
+  pfn check_archive(dir : String) : Result(String, String) do
+    let file = join(dir, "forge.toml")
+    if !exists(file) do Err("no forge.toml found in " ++ dir)
+    else
+      let? toml = parse_toml(file)
+      let package = match ForgeToml.section(toml, "package") do
+        Nil -> ForgeToml.section(toml, "project")
+        pairs -> pairs
+      end
+      let name = or_empty(ForgeToml.get_string(package, "name"))
+      if name == "" do Err("forge.toml in " ++ dir ++ " has no name field")
+      else if !List.any(toml, fn sec -> is_archive(sec)) do Err("'" ++ name ++ "' has no [archive] section — not an archive package")
+      else Ok(name) end end
+    end
+  end
+
+  pfn copy_part(src : String, dest : String, part : String) : Bool do
+    let from = join(src, part)
+    if part != "forge.toml" && !exists(from) do true
+    else ForgeArchives.sh("cp -r " ++ quoted(from) ++ " " ++ quoted(join(dest, part))) == 0 end
+  end
+
+  -- Copy the tool in `src`.  It is put together beside its place, which it
+  -- then takes: what an earlier version had and this one has not is gone.
+  pfn copy_in(world : ForgeProject.FpWorld, name : String, src : String) : Result(String, String) do
+    let dest = copy_dir(world, name)
+    let staging = join(root(world), ".staging-" ++ name ++ "-" ++ int_to_string(Authority.must(Process.pid())))
+    ForgeArchives.rm_rf(staging)
+    let _ = ForgeArchives.sh("mkdir -p " ++ quoted(staging))
+    let copied = copy_part(src, staging, "forge.toml") && copy_part(src, staging, "forge") && copy_part(src, staging, "lib")
+    let placed = copied && ForgeArchives.sh("rm -rf " ++ quoted(dest) ++ " && mv " ++ quoted(staging) ++ " " ++ quoted(dest)) == 0
+    if placed do Ok(ForgeDepsCheck.store_directory(world, name, "archive:" ++ name, dest))
+    else
+      ForgeArchives.rm_rf(staging)
+      Err("failed to extract archive for '" ++ name ++ "'")
+    end
+  end
+
+  -- ── forge install ─────────────────────────────────────────────────────
+
+  pfn is_url(s : String) : Bool do
+    List.any(["https://", "http://", "git@", "ssh://"], fn p -> string_starts_with(s, p))
+  end
+
+  pfn is_path(s : String) : Bool do List.any(["/", "./", "../"], fn p -> string_starts_with(s, p)) end
+
+  doc "`NAME`, `NAME@VERSION`, `NAME@URL#BRANCH` or `NAME@PATH`, taken apart."
+  fn parse_ref(arg : String) : Result((String, CaRef), String) do
+    let i = ForgeText.index_of(arg, 64)
+    if i < 0 do Ok((arg, CaLatest))
+    else
+      let name = string_slice(arg, 0, i)
+      let rest = string_slice(arg, i + 1, len(arg) - i - 1)
+      if name == "" do Err("invalid archive argument: '" ++ arg ++ "' (name is empty)")
+      else if rest == "" || rest == "latest" do Ok((name, CaLatest))
+      else if is_url(rest) do
+        let h = ForgeText.index_of(rest, 35)
+        if h < 0 do Ok((name, CaFromGit(rest, None)))
+        else
+          let branch = string_slice(rest, h + 1, len(rest) - h - 1)
+          Ok((name, CaFromGit(string_slice(rest, 0, h), if branch == "" do None else Some(branch) end)))
+        end
+      else if is_path(rest) do Ok((name, CaFromPath(rest)))
+      else Ok((name, CaVersion(rest))) end end end end
+    end
+  end
+
+  pfn clone_command(url : String, branch : Option(String), into : String) : String do
+    let wanted = match branch do
+      Some(b) -> "--branch " ++ quoted(b)
+      None -> ""
+    end
+    "git clone --depth 1 " ++ wanted ++ " " ++ quoted(url) ++ " " ++ quoted(into)
+  end
+
+  -- What `git rev-parse HEAD` says in a clone.
+  pfn head(tmp : String, dir : String) : Option(String) do
+    let file = join(tmp, "head")
+    let rc = ForgeArchives.sh("git -C " ++ quoted(dir) ++ " rev-parse HEAD > " ++ quoted(file))
+    let sha = ForgeToml.trim(or_empty(read(file)))
+    if rc == 0 && len(sha) >= 7 do Some(sha) else None end
+  end
+
+  -- Run `f` on a fresh clone: the directory for temporary files, the clone.
+  pfn with_clone(url : String, branch : Option(String), failed : String, f : String -> String -> Result((), String)) : Result((), String) do
+    match ForgeArchives.temp_dir() do
+      None -> Err("no directory for temporary files")
+      Some(tmp) ->
+        let dir = join(tmp, "archive")
+        let r = if ForgeArchives.sh(clone_command(url, branch, dir)) != 0 do Err(failed) else f(tmp, dir) end
+        ForgeArchives.rm_rf(tmp)
+        r
+    end
+  end
+
+  pfn install_git(world : ForgeProject.FpWorld, name : String, url : String, branch : Option(String)) : Result((), String) do
+    out("Cloning " ++ url ++ (match branch do
+      Some(b) -> " (" ++ b ++ ")"
+      None -> ""
+    end) ++ "...")
+    with_clone(url, branch, "git clone failed for " ++ url, fn (tmp, dir) ->
+          let? _ = check_archive(dir)
+          let rev = head(tmp, dir)
+          let? hash = copy_in(world, name, dir)
+          let? _ = record(world, { name: name, source: CaGit(url, branch, rev), hash: hash, installed_at: stamp() })
+          out("Installed " ++ name ++ (match rev do
+            Some(r) -> " (rev " ++ short(r) ++ ")"
+            None -> ""
+          end))
+          say_tasks(copy_dir(world, name)))
+  end
+
+  pfn resolved_dir(path : String) : String do
+    match File.real_path(path) do
+      Ok(Ok(p)) -> p
+      _ -> path
+    end
+  end
+
+  pfn install_path(world : ForgeProject.FpWorld, cwd : String, name : String, raw : String, force : Bool) : Result((), String) do
+    let given = if ForgeProject.is_relative(raw) do join(cwd, raw) else raw end
+    let dir = resolved_dir(given)
+    if !exists(dir) do Err("path not found: " ++ dir)
+    else
+      let? _ = check_archive(dir)
+      let? entries = load(world)
+      if is_installed(entries, name) && !force do
+        out(name ++ " is already installed (path). Use --force to reinstall.")
+        Ok(())
+      else
+        let? _ = record(world, { name: name, source: CaPath(dir), hash: "path:" ++ dir, installed_at: stamp() })
+        out("Installed " ++ name ++ " (dev) → " ++ dir)
+        say_tasks(dir)
+      end
+    end
+  end
+
+  doc "`forge install NAME@SOURCE`."
+  fn install(world : ForgeProject.FpWorld, cwd : String, arg : String, force : Bool) : Result((), String) do
+    let? asked = parse_ref(arg)
+    match asked do
+      (name, CaFromPath(p)) -> install_path(world, cwd, name, p, force)
+      (name, CaFromGit(url, branch)) ->
+        let? entries = load(world)
+        match named(entries, name) do
+          Some(e) when !force ->
+            let rev = match e.source do
+              CaGit(_, _, Some(r)) -> " (rev " ++ r ++ ")"
+              _ -> ""
+            end
+            out(name ++ " is already installed" ++ rev ++ ". Use --force to reinstall.")
+            Ok(())
+          _ -> install_git(world, name, url, branch)
+        end
+      (name, _) ->
+        Authority.ignore(IO.warn("error: registry not yet available"))
+        Authority.ignore(IO.warn("hint:  install from git: forge install " ++ name ++ "@https://..."))
+        Err("registry not available")
+    end
+  end
+
+  -- ── The other commands ────────────────────────────────────────────────
+
+  doc "`forge uninstall NAME`.  Files that were not copied stay."
+  fn uninstall(world : ForgeProject.FpWorld, name : String) : Result((), String) do
+    let? entries = load(world)
+    match named(entries, name) do
+      None -> Err("'" ++ name ++ "' is not installed")
+      Some(e) ->
+        match e.source do
+          CaPath(_) -> ()
+          _ -> ForgeArchives.rm_rf(copy_dir(world, name))
+        end
+        let? _ = save(world, List.filter(entries, fn o -> o.name != name))
+        out("Uninstalled " ++ name ++ ".")
+        Ok(())
+    end
+  end
+
+  pfn spaces(n : Int, acc : String) : String do if n <= 0 do acc else spaces(n - 1, acc ++ " ") end end
+  pfn pad(s : String, width : Int) : String do s ++ spaces(width - len(s), "") end
+
+  pfn source_text(s : CaSource) : String do
+    match s do
+      CaRegistry(v) -> "registry  " ++ v
+      CaPath(p) -> "path      " ++ p
+      CaGit(url, ref_name, rev) ->
+        "git       " ++ url ++ " (" ++ Option.unwrap_or(ref_name, "default") ++ (match rev do
+          Some(r) -> " @" ++ short(r)
+          None -> ""
+        end) ++ ")"
+    end
+  end
+
+  pfn list_each(world : ForgeProject.FpWorld, width : Int, entries : List(CaEntry)) : Result((), String) do
+    match entries do
+      Nil -> Ok(())
+      Cons(e, rest) ->
+        let? cmds = tasks(dir_of(world, e))
+        out(pad(e.name, width) ++ "  " ++ source_text(e.source) ++ (if is_nil(cmds) do "" else "  tasks: " ++ string_join(cmds, ", ") end))
+        list_each(world, width, rest)
+    end
+  end
+
+  doc "`forge archives`: what is installed."
+  fn list(world : ForgeProject.FpWorld) : Result((), String) do
+    let? entries = load(world)
+    match entries do
+      Nil ->
+        out("No archives installed. Run 'forge install <name>' to install one.")
+        Ok(())
+      _ -> list_each(world, List.fold_left(entries, 0, fn (w, e) -> if len(e.name) > w do len(e.name) else w end), entries)
+    end
+  end
+
+  pfn update_git(world : ForgeProject.FpWorld, name : String, url : String, branch : Option(String), old : Option(String)) : Result((), String) do
+    out("  " ++ name ++ ": fetching latest from " ++ url ++ "...")
+    with_clone(url, branch, "failed to fetch " ++ name, fn (tmp, dir) ->
+          let rev = head(tmp, dir)
+          if rev != None && rev == old do
+            out("  " ++ name ++ ": already up to date")
+            Ok(())
+          else
+            let? hash = copy_in(world, name, dir)
+            let? _ = record(world, { name: name, source: CaGit(url, branch, rev), hash: hash, installed_at: stamp() })
+            out("  " ++ name ++ ": updated to " ++ (match rev do
+              Some(r) -> short(r)
+              None -> "?"
+            end))
+            Ok(())
+          end)
+  end
+
+  pfn update_one(world : ForgeProject.FpWorld, e : CaEntry) : Result((), String) do
+    match e.source do
+      CaRegistry(_) ->
+        out("  " ++ e.name ++ ": registry update not yet implemented")
+        Ok(())
+      CaPath(_) ->
+        out("  " ++ e.name ++ ": path archive — nothing to update (re-reads on every invocation)")
+        Ok(())
+      CaGit(url, branch, rev) -> update_git(world, e.name, url, branch, rev)
+    end
+  end
+
+  pfn verify_one(world : ForgeProject.FpWorld, e : CaEntry) : Result((), String) do
+    let shown = "  " ++ pad(e.name, 20) ++ "  "
+    let again = "forge install " ++ e.name ++ " --force"
+    match e.source do
+      CaPath(p) ->
+        if exists(p) do
+          out(shown ++ "ok (path: " ++ p ++ ")")
+          Ok(())
+        else
+          out(shown ++ "MISSING (path: " ++ p ++ ")")
+          Err("'" ++ e.name ++ "' path no longer exists: " ++ p)
+        end
+      _ ->
+        let dir = copy_dir(world, e.name)
+        if !exists(dir) do
+          out(shown ++ "MISSING")
+          Err("'" ++ e.name ++ "' archive directory missing — reinstall with: " ++ again)
+        else
+          let actual = ForgeDepsCheck.store_directory(world, e.name, "archive:" ++ e.name, dir)
+          if actual == e.hash do
+            out(shown ++ "ok")
+            Ok(())
+          else
+            out(shown ++ "CORRUPT (hash mismatch)")
+            Err("'" ++ e.name ++ "' integrity check failed\n  expected: " ++ e.hash ++ "\n  got:      " ++ actual ++ "\nhint: reinstall with: " ++ again)
+          end
+        end
+    end
+  end
+
+  pfn errors_of(entries : List(CaEntry), f : CaEntry -> Result((), String)) : List(String) do
+    match entries do
+      Nil -> Nil
+      Cons(e, rest) ->
+        let r = f(e)
+        let others = errors_of(rest, f)
+        match r do
+          Ok(_) -> others
+          Err(m) -> Cons(m, others)
+        end
+    end
+  end
+
+  -- `f` on the one named, or on every one.
+  pfn on(world : ForgeProject.FpWorld, name : Option(String), f : CaEntry -> Result((), String)) : Result((), String) do
+    let? entries = load(world)
+    let? chosen = match name do
+      None -> Ok(entries)
+      Some(n) ->
+        match named(entries, n) do
+          Some(e) -> Ok([e])
+          None -> Err("'" ++ n ++ "' is not installed")
+        end
+    end
+    match errors_of(chosen, f) do
+      Nil -> Ok(())
+      errors -> Err(string_join(errors, "\n"))
+    end
+  end
+
+  doc "`forge update [NAME]`: fetch what was installed from git again."
+  fn update(world : ForgeProject.FpWorld, name : Option(String)) : Result((), String) do
+    on(world, name, fn e -> update_one(world, e))
+  end
+
+  doc "`forge verify [NAME]`: are the copies still what was installed?"
+  fn verify(world : ForgeProject.FpWorld, name : Option(String)) : Result((), String) do
+    on(world, name, fn e -> verify_one(world, e))
+  end
+end

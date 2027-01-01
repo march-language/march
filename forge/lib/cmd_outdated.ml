@@ -11,7 +11,13 @@
     tarball cache `forge deps` uses), extracted to a scratch directory, and
     its capability set compared with the reviewed one -- its forge.caps.lock
     entry, or the installed copy's set when there is no baseline -- in the
-    mode the baseline was recorded in. *)
+    mode the baseline was recorded in.
+
+    Under the table comes what holds each outdated dependency back: whose
+    requirement does not allow the newest release, and whether a newer
+    release of that package would.  Those answers are Datalog rules in
+    forge/march/outdated.march; without the forge-march program only the
+    table is printed. *)
 
 module RV = Resolver_version
 module RQ = Registry_query
@@ -23,24 +29,12 @@ type status =
   | Not_versioned                 (* git/path dep — no semver to compare *)
   | Fetch_failed of string        (* registry unreachable / parse error *)
 
-(** Newest non-retired, parseable version in [versions], by semver order.
-    Pure — the core comparison logic, unit-tested independently of the network. *)
-let pick_latest (versions : RQ.reg_version list) : string option =
-  versions
-  |> List.filter (fun (v : RQ.reg_version) -> not v.RQ.rv_retired)
-  |> List.filter_map (fun (v : RQ.reg_version) ->
-       match RV.parse v.RQ.rv_version with Ok _ -> Some v.RQ.rv_version | Error _ -> None)
-  |> List.fold_left (fun acc vs ->
-       match acc with
-       | None -> Some vs
-       | Some best ->
-         (match RV.parse best, RV.parse vs with
-          | Ok b, Ok c -> if RV.compare c b > 0 then Some vs else acc
-          | _ -> acc)) None
+let is_pre = RQ.is_pre
+let pick_latest = RQ.pick_latest
 
 (** Compare the locked [current] version against the registry [versions]. Pure. *)
 let classify_registry ~current (versions : RQ.reg_version list) : status =
-  match pick_latest versions with
+  match pick_latest ~pre:(is_pre current) versions with
   | None -> Fetch_failed "no comparable versions in registry metadata"
   | Some latest ->
     (match RV.parse current, RV.parse latest with
@@ -113,6 +107,121 @@ let status_string = function
   | Not_versioned     -> "git/path (not version-tracked)"
   | Fetch_failed m    -> Printf.sprintf "unknown (%s)" m
 
+(** What forge/march/outdated.march reads; its header has the format.
+    [next] unpacks a release.  It is asked only for an outdated package that
+    itself asks for an outdated one: no other release can matter. *)
+let facts_text ~proj ~(entries : LF.entry list) ~status_of ~releases_of ~next : string =
+  let b = Buffer.create 1024 in
+  let line fields = Buffer.add_string b (String.concat "\t" fields ^ "\n") in
+  let versioned = List.filter_map (fun (e : LF.entry) -> Option.map (fun v -> (e.LF.name, v)) e.LF.version) entries in
+  let is_outdated n = match status_of n with Some (Outdated _) -> true | _ -> false in
+  let coords = Project.dep_coords ~project_root:proj.Project.root in
+  let asks_for_outdated name =
+    match Project.dep_cache_dir ~coords ~strict_locked:true name with
+    | None -> false
+    | Some dir ->
+      (match Project.load_from_dir dir with
+       | Ok p -> List.exists (fun (n, _) -> is_outdated n) p.Project.deps
+       | Error _ -> false)
+  in
+  List.iter (fun (name, v) ->
+      let status = status_of name in
+      line [ "locked"; name; v ];
+      (* Not asked a second time when it did not answer the first. *)
+      (match status with
+       | Some (Fetch_failed _) | None -> ()
+       | _ ->
+         List.iter (fun (r : RQ.reg_version) ->
+             if not r.RQ.rv_retired then line [ "release"; name; r.RQ.rv_version ])
+           (releases_of name));
+      match status with
+      | Some (Outdated latest) ->
+        line [ "outdated"; name; latest ];
+        if asks_for_outdated name then
+          (match next name latest with
+           | Ok dir -> line [ "next"; name; latest; dir ]
+           | Error _ -> ())
+      | Some (Fetch_failed _) -> line [ "unknown"; name ]
+      | _ -> ()) versioned;
+  Buffer.contents b
+
+(** Print what holds the outdated ones back: the exit status of the forge-march
+    program, or [None] when there is none. *)
+let explain text : int option =
+  let file = Filename.temp_file "forge-outdated" ".facts" in
+  Fun.protect ~finally:(fun () -> try Sys.remove file with Sys_error _ -> ()) (fun () ->
+      Out_channel.with_open_bin file (fun oc -> output_string oc text);
+      March_program.run [ "outdated"; file ])
+
+(** What is left when the registry client is there, done here: the table, then
+    the report, which only the March program has. *)
+let run_here ~binary proj entries =
+  let registry = RQ.registry_base_url () in
+  let has_reg = List.exists (fun (e : LF.entry) -> e.LF.version <> None) entries in
+  if has_reg then
+    RQ.prefetch_versions ~binary ~registry
+      (List.filter_map (fun (e : LF.entry) ->
+           Option.map (fun _ -> e.LF.name) e.LF.version) entries);
+  let inferred =
+    Cmd_audit.baseline_inferred
+      (Cmd_audit.baseline_path proj.Project.root) in
+  let scratch = Filename.temp_dir "forge_outdated_" "" in
+  Fun.protect ~finally:(fun () -> Offline_deps.rm_rf scratch) @@ fun () ->
+  (* One download of a release, whoever asks for it. *)
+  let fetched = Hashtbl.create 8 in
+  let release_tree name version versions =
+    match Hashtbl.find_opt fetched (name, version) with
+    | Some r -> r
+    | None ->
+      let r = fetch_release ~binary ~registry ~scratch ~name ~version versions in
+      Hashtbl.replace fetched (name, version) r;
+      r
+  in
+  let releases_of name =
+    match RQ.available_versions ~binary ~registry name with
+    | Ok vs -> vs
+    | Error _ -> [] in
+  let caps_line (e : LF.entry) latest versions =
+    Some
+      (upgrade_caps_line ~inferred
+         ~before:(Cmd_audit.current_caps ~inferred proj e.LF.name)
+         ~tree:(fun () -> release_tree e.LF.name latest versions))
+  in
+  let rows =
+    List.map (fun e -> entry_row ~caps_line:(caps_line e) ~binary ~registry e)
+      entries in
+  let name_w = List.fold_left (fun m (n,_,_,_) -> max m (String.length n)) 4 rows in
+  let cur_w  = List.fold_left (fun m (_,c,_,_) -> max m (String.length c)) 7 rows in
+  Printf.printf "%-*s  %-*s  %s\n" name_w "NAME" cur_w "CURRENT" "STATUS";
+  let n_outdated = ref 0 in
+  List.iter (fun (n, c, st, line) ->
+      (match st with Outdated _ -> incr n_outdated | _ -> ());
+      Printf.printf "%-*s  %-*s  %s\n" name_w n cur_w c (status_string st);
+      Option.iter (fun l -> Printf.printf "%-*s  %s\n" (name_w + cur_w + 2) "" l) line)
+    rows;
+  let status_of name =
+    List.find_map (fun (n, _, st, _) -> if n = name then Some st else None) rows in
+  let explained =
+    if not has_reg then None
+    else
+      explain
+        (facts_text ~proj ~entries ~status_of ~releases_of
+           ~next:(fun name v -> release_tree name v (releases_of name))) in
+  match explained with
+  | Some 0 -> Ok ()
+  | Some status ->
+    (* The program has printed its error; [exit] skips the cleanup above. *)
+    Offline_deps.rm_rf scratch;
+    exit status
+  | None ->
+  if !n_outdated = 0 then
+    print_endline "\nAll registry dependencies are up to date."
+  else
+    Printf.printf
+      "\n%d dependenc%s outdated. Update the version in forge.toml, then run `forge deps` to upgrade.\n"
+      !n_outdated (if !n_outdated = 1 then "y is" else "ies are");
+  Ok ()
+
 let run () =
   (* Asking the registry what is newer is the whole command, so offline it
      refuses up front — before reading the lockfile, and in particular before
@@ -134,46 +243,15 @@ let run () =
        print_endline "No dependencies in forge.lock.";
        Ok ()
      | Ok (entries, _manifest_hash) ->
-       let registry = RQ.registry_base_url () in
        let has_reg = List.exists (fun (e : LF.entry) -> e.LF.version <> None) entries in
        let binary_res = if has_reg then RQ.compile_client () else Ok "" in
        (match binary_res with
         | Error e -> Error (Printf.sprintf "registry client: %s" e)
         | Ok binary ->
-          if has_reg then
-            RQ.prefetch_versions ~binary ~registry
-              (List.filter_map (fun (e : LF.entry) ->
-                   Option.map (fun _ -> e.LF.name) e.LF.version) entries);
-          (
-              let inferred =
-                Cmd_audit.baseline_inferred
-                  (Cmd_audit.baseline_path proj.Project.root) in
-              let scratch = Filename.temp_dir "forge_outdated_" "" in
-              Fun.protect ~finally:(fun () -> Offline_deps.rm_rf scratch) @@ fun () ->
-              let caps_line (e : LF.entry) latest versions =
-                Some
-                  (upgrade_caps_line ~inferred
-                     ~before:(Cmd_audit.current_caps ~inferred proj e.LF.name)
-                     ~tree:(fun () ->
-                         fetch_release ~binary ~registry ~scratch ~name:e.LF.name
-                           ~version:latest versions))
-              in
-              let rows =
-                List.map (fun e -> entry_row ~caps_line:(caps_line e) ~binary ~registry e)
-                  entries in
-              let name_w = List.fold_left (fun m (n,_,_,_) -> max m (String.length n)) 4 rows in
-              let cur_w  = List.fold_left (fun m (_,c,_,_) -> max m (String.length c)) 7 rows in
-              Printf.printf "%-*s  %-*s  %s\n" name_w "NAME" cur_w "CURRENT" "STATUS";
-              let n_outdated = ref 0 in
-              List.iter (fun (n, c, st, line) ->
-                  (match st with Outdated _ -> incr n_outdated | _ -> ());
-                  Printf.printf "%-*s  %-*s  %s\n" name_w n cur_w c (status_string st);
-                  Option.iter (fun l -> Printf.printf "%-*s  %s\n" (name_w + cur_w + 2) "" l) line)
-                rows;
-              if !n_outdated = 0 then
-                print_endline "\nAll registry dependencies are up to date."
-              else
-                Printf.printf
-                  "\n%d dependenc%s outdated. Update the version in forge.toml, then run `forge deps` to upgrade.\n"
-                  !n_outdated (if !n_outdated = 1 then "y is" else "ies are");
-              Ok ())))
+          (* The March program asks and compares (forge/march/cmd_outdated.march).
+             It ends with 3, with nothing printed, when the toolchain has no
+             `march caps --declared`. *)
+          match March_program.run [ "--client"; binary; "outdated" ] with
+          | None | Some 3 -> run_here ~binary proj entries
+          | Some 0 -> Ok ()
+          | Some status -> exit status))

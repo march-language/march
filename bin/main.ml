@@ -1502,6 +1502,9 @@ let refine_suggest_active () =
    - a z3 that is missing, broken or not the pinned version: [report_z3]
      then warns only if some query reached the solver, and a stdlib query
      may be the only one that did.
+   The same condition decides whether the proofs may run beside the work
+   that follows them ([Proof_overlap]): both need a build that nothing but
+   its diagnostics tells apart from one whose proofs were not looked at.
    One difference remains and is accepted: when z3 dies or hangs mid-run,
    [report_z3]'s "N of M queries got no answer" counts only the queries
    this run asked, and the stdlib bodies left out ask none.  See
@@ -2892,11 +2895,18 @@ let set_library_lint files =
             Hashtbl.replace memo f b;
             b)
 
-let resolve_imports ?session ~on_warning ~source_file m =
+let resolve_imports ?session ?(tests = false) ?extra_lib_paths ~on_warning ~source_file m =
   (* A `--test` build is strict about discovered files that fail to parse:
      see Resolver.resolve_imports's [strict_parse] doc. *)
-  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ?session ~on_warning
+  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ~tests ?extra_lib_paths ?session ~on_warning
     ~source_file m
+
+(** The test file [m] as a module beside [imports], under an empty main
+    ([Test_program]): desugared again, as a module, its errors already told. *)
+let link_test_module m imports =
+  March_driver.Test_program.link
+    (March_desugar.Desugar.desugar_module ~errors:(March_errors.Errors.create ()) ~is_entry:false m)
+    imports
 
 (** Format [filename]: [Some (changed, formatted)], or [None] when the
     formatter's output does not parse back to the same program (a formatter
@@ -3170,6 +3180,7 @@ let run_test_cmd args =
     in
     let desugar_errors = March_errors.Errors.create () in
     Schema_migration.load_derive_baseline ~filename;
+    let as_module = March_driver.Test_program.applies ~running:true filename module_ast in
     let desugared = March_desugar.Desugar.desugar_module ~errors:desugar_errors module_ast in
     if March_errors.Errors.has_errors desugar_errors then begin
       List.iter (fun (d : March_errors.Errors.diagnostic) ->
@@ -3178,7 +3189,8 @@ let run_test_cmd args =
       exit 1
     end;
     let (resolve_errors, extra_decls, user_files) =
-      resolve_imports ~source_file:filename desugared
+      resolve_imports ~source_file:filename desugared ~tests:as_module
+        ~extra_lib_paths:(March_driver.Test_program.helper_files filename)
         ~on_warning:(fun d ->
             Printf.eprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d)) in
     if resolve_errors <> [] then begin
@@ -3188,6 +3200,10 @@ let run_test_cmd args =
         ) resolve_errors;
       exit 1
     end;
+    let as_module = as_module && March_driver.Test_program.needed desugared extra_decls in
+    let test_module = if as_module then Some desugared.March_ast.Ast.mod_name else None in
+    let desugared, extra_decls =
+      if as_module then link_test_module module_ast extra_decls else desugared, extra_decls in
     let desugared =
       { desugared with
         March_ast.Ast.mod_decls =
@@ -3318,9 +3334,9 @@ let run_test_cmd args =
     if Capture_oracle.active () then Capture_oracle.install test_tc_env desugared.March_ast.Ast.mod_decls;
     let (n_tests, n_failed, file_failures) =
       if !verbose then
-        March_eval.Eval.run_tests ~verbose:true ~filter:!filter ~capture_io desugared
+        March_eval.Eval.run_tests ?test_module ~verbose:true ~filter:!filter ~capture_io desugared
       else
-        March_eval.Eval.run_tests ~dot_stream:true ~filter:!filter ~capture_io desugared
+        March_eval.Eval.run_tests ?test_module ~dot_stream:true ~filter:!filter ~capture_io desugared
     in
     if !coverage then begin
       March_coverage.Coverage.coverage_enabled := false;
@@ -3369,13 +3385,18 @@ let run_test_cmd args =
       let module B = March_typecheck.Typecheck_builtins in
       if B.file_is_stdlib filename || B.file_is_stdlib_test filename
       then fun _ -> true
-      else fun f -> not (B.file_is_stdlib f)
+      else
+        (* Another test file's doctests run with that file. *)
+        let real f = try Unix.realpath f with Unix.Unix_error _ -> f in
+        let own = real filename in
+        fun f -> not (B.file_is_stdlib f)
+                 && (not (March_typecheck.Typecheck_entry.test_file_name f) || real f = own)
     in
     let (dt_total, dt_failed, dt_failures) =
       if !verbose then
-        March_eval.Eval.run_doctests ~verbose:true ~filter:!filter ~keep_file ~parse_expr desugared
+        March_eval.Eval.run_doctests ?test_module ~verbose:true ~filter:!filter ~keep_file ~parse_expr desugared
       else
-        March_eval.Eval.run_doctests ~quiet:true ~filter:!filter ~keep_file ~parse_expr desugared
+        March_eval.Eval.run_doctests ?test_module ~quiet:true ~filter:!filter ~keep_file ~parse_expr desugared
     in
     total_tests  := !total_tests + dt_total;
     total_failed := !total_failed + dt_failed;
@@ -4161,6 +4182,7 @@ let compile filename =
      than falling through to the plain-text-only exit. There is no AST to
      serialize, so "module" is JSON null. *)
   let emit_core_ast_parse_failure (diags : March_errors.Errors.diagnostic list) =
+    if !topology_derived then begin print_string (Topology_gen.derived_text None); exit 1 end;
     if !emit_core_ast_file <> None then begin
       let doc =
         March_dump.Dump.json_obj [
@@ -4273,6 +4295,8 @@ let compile filename =
   (* A state that only gained fields since the deployed build gets its
      migration derived (M11, Desugar_migrate_derive). *)
   Schema_migration.load_derive_baseline ~filename;
+  (* A test file may be built under an empty main module, as one of several. *)
+  let as_module = March_driver.Test_program.applies ~running:!do_test filename module_ast in
   let desugared = March_desugar.Desugar.desugar_module ~errors:desugar_errors module_ast in
   (* Desugar's diagnostics are not printed here: they join the typechecker's
      below (before cascade suppression), so they are rendered, sorted, put
@@ -4303,7 +4327,8 @@ let compile filename =
   (* Resolve cross-file imports: find imported .march files, parse and inject *)
   let resolve_warnings = ref [] in
   let (resolve_errors, extra_decls, user_files) =
-    resolve_imports ~source_file:filename desugared
+    resolve_imports ~source_file:filename desugared ~tests:as_module
+      ~extra_lib_paths:(if as_module then March_driver.Test_program.helper_files filename else [])
       ~on_warning:(fun d -> resolve_warnings := !resolve_warnings @ [ d ]) in
   List.iter (fun d ->
       emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
@@ -4313,6 +4338,15 @@ let compile filename =
         (March_resolver.Resolver.diagnostic_of_error e)))
     ) resolve_errors;
   let has_resolve_errors = resolve_errors <> [] in
+  (* With two test files of one module name, a use of a name of the one that
+     lost is a false error: stop here, as `march test` does. *)
+  if not !check_json && !emit_core_ast_file = None
+  && List.exists (fun e -> March_resolver.Resolver.error_code e = March_errors.Code.duplicate_test_module)
+       resolve_errors then exit 1;
+  let desugared, extra_decls =
+    if as_module && March_driver.Test_program.needed desugared extra_decls
+    then link_test_module module_ast extra_decls
+    else desugared, extra_decls in
   (* --topology: check the digest against what is loaded and, when the entry
      module has no `main`, generate one (Topology_gen, Desugar_topology). The
      entry module's declarations are flat under its own name; imports arrive
@@ -4508,6 +4542,9 @@ let compile filename =
     !cap_strict && not (!dump_tir || !emit_llvm || !do_compile || !dump_phases);
   set_library_lint (filename :: !check_json_files);
   March_typecheck.Typecheck.dump_role_authority := !dump_role_authority;
+  (* A module being built is the program's entry, `main` or not. *)
+  March_typecheck.Typecheck_entry.building :=
+    not !do_check && (!dump_tir || !emit_llvm || !do_compile || !dump_phases);
   (* This pipeline runs [Panic_surface_by_proof] below, so the typechecker's
      syntactic ban must leave the contracted names to it.  Set BEFORE
      [check_module_full] — the flag is read during that call.  [run_check_cmd]
@@ -4579,11 +4616,12 @@ let compile filename =
   (* Phase A1b: discharge refinement-precondition VCs at call sites. *)
   let audit_result = ref [] in
   let reflect_certs = ref None in
-  run_refine_passes ~stdlib_decls ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+  let skip_stdlib_bodies = refine_skip_stdlib_bodies ~filename in
+  let prove () = run_refine_passes ~stdlib_decls ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
     ~filename ~user_files
     ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
     ?reflect_certs:(if (!reflect_report || !law_coverage) && not !termination_report then Some reflect_certs else None)
-    ?skip_stdlib_bodies:(refine_skip_stdlib_bodies ~filename)
+    ?skip_stdlib_bodies
     ~after_refine:(fun () ->
       if !refine_report then print_refine_report ~filename ~user_files ();
       if !refine_report_sites && not !refine_report_sites_all then
@@ -4667,7 +4705,48 @@ let compile filename =
         end
         else print_refine_infer ~filename ~user_files desugared
       end)
-    errors desugared;
+    errors desugared in
+  (* The front end's diagnostics, sorted and filtered for printing, once the
+     proofs have added theirs.  Called once: it moves the desugarer's into
+     [errors].
+
+     Print diagnostics sorted by position, filtering stdlib-internal errors.
+     "User" means any file loaded as user code: the entry file AND modules
+     resolved from the source dir / MARCH_LIB_PATH.  Filtering by entry
+     filename alone silently compiled ill-typed imported modules. *)
+  (* [dedupe_cap_hints]: trims/drops Cap_infer's call-site hint when Check 1b
+     already reported the identical missing capability at the identical
+     span — see its doc comment above. Applied here, once, so every
+     downstream consumer of [diags] (human-readable printing below,
+     --check-json, --emit-core-ast) sees the same de-duplicated set. *)
+  let is_user_file = user_diag ~filename ~user_files in
+  let front_end_diags () =
+    List.iter (March_errors.Errors.report errors) (List.rev desugar_errors.diagnostics);
+    March_errors.Errors.suppress_cascades ~visible:is_user_file
+      (dedupe_cap_hints (March_errors.Errors.sorted errors)) in
+  let is_user_error (d : March_errors.Errors.diagnostic) =
+    d.severity = March_errors.Errors.Error && is_user_file d in
+  (* Under --shell, only errors: they stop the session.  The program's
+     warnings and refinement hints are the build's business, and a real
+     project (forgepm) printed screens of them before the first prompt. *)
+  let print_front_end shown =
+    List.iter (fun (d : March_errors.Errors.diagnostic) ->
+        if is_user_file d
+           && (!shell_socket = None || d.severity = March_errors.Errors.Error) then
+          emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
+      ) shown in
+  (* Whether the proofs run beside lowering and emission ([Proof_overlap]).
+     [source_cas_state]: an ordinary --compile, none of whose switches print
+     from the front end or dump a stage.  [skip_stdlib_bodies]: nothing but
+     the diagnostics reads the proofs' results.  A program with an error
+     already never reaches lowering. *)
+  let overlap =
+    !do_compile && source_cas_state <> None && skip_stdlib_bodies <> None
+    && not has_resolve_errors && not has_desugar_errors
+    && Sys.getenv_opt "MARCH_CAPTURES" = None
+    && Proof_overlap.wanted ~timings:!do_timings
+    && not (List.exists is_user_error (March_errors.Errors.sorted errors)) in
+  if not overlap then prove ();
   stamp "typecheck";
   (* Capture inference (ocap phase 8a) runs only on demand: for
      --dump-captures above, for an editor hover, and for the soundness
@@ -4722,6 +4801,15 @@ let compile filename =
      (the stdlib's `impl Eq(List(a))`) ends. *)
   let shell_client_decls = desugared.March_ast.Ast.mod_decls in
   let desugared = erase desugared in
+  (* Here and not before the erasure: ghost code that cannot be erased ends
+     the build with that message alone. *)
+  if overlap then
+    Proof_overlap.start ~replay:replay_log ~front_end:(fun () ->
+        prove ();
+        let diags = front_end_diags () in
+        print_front_end diags;
+        stamp "proofs";
+        not (List.exists is_user_error diags));
   (* Allocation contracts (`cap no_alloc` modules and @[no_alloc] functions)
      are judged on lowered TIR.  --check lowers on demand for them (below);
      the interpreter and --jit never lower, so they give one
@@ -4736,20 +4824,10 @@ let compile filename =
   if interpreting then
     Option.iter (March_errors.Errors.report errors)
       (March_tir.Alloc_contract.interpreter_hint user_contract_decls);
-  (* Print diagnostics sorted by position, filtering stdlib-internal errors.
-     "User" means any file loaded as user code: the entry file AND modules
-     resolved from the source dir / MARCH_LIB_PATH.  Filtering by entry
-     filename alone silently compiled ill-typed imported modules. *)
-  (* [dedupe_cap_hints]: trims/drops Cap_infer's call-site hint when Check 1b
-     already reported the identical missing capability at the identical
-     span — see its doc comment above. Applied here, once, so every
-     downstream consumer of [diags] (human-readable printing below,
-     --check-json, --emit-core-ast) sees the same de-duplicated set. *)
-  let is_user_file = user_diag ~filename ~user_files in
-  List.iter (March_errors.Errors.report errors) (List.rev desugar_errors.diagnostics);
-  let diags =
-    March_errors.Errors.suppress_cascades ~visible:is_user_file
-      (dedupe_cap_hints (March_errors.Errors.sorted errors)) in
+  (* With the proofs running beside this, the front end's diagnostics are the
+     child's to print and judge; here the program counts as accepted until
+     [Proof_overlap.join] says otherwise. *)
+  let diags = if overlap then [] else front_end_diags () in
   (* The front-end half of --check's accept/reject condition (has_user_errors
      || has_resolve_errors || has_desugar_errors; a parse error never gets
      this far, [compile] exits at the parse step), hoisted
@@ -4758,9 +4836,7 @@ let compile filename =
      which also runs before that loop).  It is NOT the whole condition:
      --check also rejects on the post-typecheck contract stage
      ([contract_diags] below), which --emit-core-ast folds in as well. *)
-  let has_user_errors = List.exists (fun (d : March_errors.Errors.diagnostic) ->
-      d.severity = March_errors.Errors.Error && is_user_file d
-    ) diags in
+  let has_user_errors = List.exists is_user_error diags in
   (* Input to the TIR-side capability checks (lib/driver/cap_static.ml),
      shared by every mode. *)
   let cap_static_input = {
@@ -4950,10 +5026,18 @@ let compile filename =
        | [] -> ()
        | errs ->
          List.iter (fun e -> Printf.eprintf "%s: error: topology: %s\n" path e) errs;
+         (* This comes before the front end's diagnostics are printed. *)
+         Proof_overlap.omit_front_end_text ();
          exit 1);
+      if !topology_derived then begin
+        Proof_overlap.omit_front_end_text ();
+        print_string (Topology_gen.derived_text (Some derived)); exit 0 end;
       Some (Topology_gen.json sess derived)
     | _ -> None
   in
+  if !topology_derived then begin
+    Proof_overlap.omit_front_end_text ();
+    print_string (Topology_gen.derived_text None); exit 1 end;
   if !emit_core_ast_file <> None then begin
     let contract = if frontend_rejected then [] else Lazy.force contract_diags in
     let cap = if frontend_rejected then [] else cap_diags () in
@@ -4962,20 +5046,13 @@ let compile filename =
       ~rejected:(frontend_rejected || contract_rejected ()
                  || ((not frontend_rejected) && cap_rejected ()))
   end;
-  (* Under --shell, only errors: they stop the session.  The program's
-     warnings and refinement hints are the build's business, and a real
-     project (forgepm) printed screens of them before the first prompt. *)
   (* Under --check each fix is shown with the tier it earned on a re-check,
      as --check-json prints it.  A build or run shows the tier the compiler
      declared: re-checking there would rerun a compile. *)
   let shown =
     if !do_check && !shell_socket = None
     then Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file diags else diags in
-  List.iter (fun (d : March_errors.Errors.diagnostic) ->
-      if is_user_file d
-         && (!shell_socket = None || d.severity = March_errors.Errors.Error) then
-        emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
-    ) shown;
+  print_front_end shown;
   (* --shell: the program typechecked as the node's build did; hand it to the
      remote shell instead of running or compiling it (bin/shell_cmd.ml). *)
   (match !shell_socket with
@@ -6190,11 +6267,16 @@ let compile filename =
          to finish leaves its IR at [ll_file], where tests and tooling read
          it. *)
       let ll_tmp = Printf.sprintf "%s.%d.tmp.ll" basename (Unix.getpid ()) in
-      let publish_ll () =
-        if Sys.file_exists ll_tmp then
-          try Sys.rename ll_tmp ll_file
-          with Sys_error _ -> (try Sys.remove ll_tmp with Sys_error _ -> ())
+      (* A program its proofs reject has no IR to publish: the last build's
+         files stay ([Proof_overlap]). *)
+      let publish tmp dest =
+        if Sys.file_exists tmp then
+          try if Proof_overlap.settle () then Sys.rename tmp dest else Sys.remove tmp
+          with Sys_error _ -> (try Sys.remove tmp with Sys_error _ -> ())
       in
+      let remove_if_left tmp =
+        if Sys.file_exists tmp then try Sys.remove tmp with Sys_error _ -> () in
+      let publish_ll () = publish ll_tmp ll_file in
       (* Write [ir] to the temp and arrange for it to reach [ll_file] on every
          way out — the clang-failure and missing-runtime paths [exit 1], and
          an uncaught exception runs at_exit too — so a failed build still
@@ -6206,6 +6288,8 @@ let compile filename =
         let oc = open_out ll_tmp in
         output_string oc ir;
         close_out oc;
+        (* Runs after [publish_ll], which an [exit] inside [settle] leaves. *)
+        at_exit (fun () -> remove_if_left ll_tmp);
         at_exit publish_ll
       in
       (* MARCH_UNITS: the units after the first, each written to a
@@ -6230,19 +6314,17 @@ let compile filename =
                   build is not this build's IR for it, so it goes; the temp
                   is written, and published like the others, only if the
                   unit is emitted after all. *)
-               (try Sys.remove (unit_ll k) with Sys_error _ -> ()));
-            at_exit (fun () ->
-                if Sys.file_exists tmp then
-                  try Sys.rename tmp (unit_ll k)
-                  with Sys_error _ -> (try Sys.remove tmp with Sys_error _ -> ()));
+               Proof_overlap.when_passed (fun () ->
+                   try Sys.remove (unit_ll k) with Sys_error _ -> ()));
+            at_exit (fun () -> remove_if_left tmp);
+            at_exit (fun () -> publish tmp (unit_ll k));
             tmp) irs in
-        if irs <> [] then begin
+        if irs <> [] then Proof_overlap.when_passed (fun () ->
           let k = ref (List.length irs + 1) in
           while Sys.file_exists (unit_ll !k) do
             (try Sys.remove (unit_ll !k) with Sys_error _ -> ());
             incr k
-          done
-        end;
+          done);
         lls
       in
       if !do_compile then begin
@@ -6253,6 +6335,9 @@ let compile filename =
           else if target = March_tir.Llvm_emit.Js then basename ^ ".mjs"
           else basename
         in
+        (* Creating the output's directory is visible, and a directory that
+           cannot be created is an error to report here, before emission. *)
+        if not (Sys.file_exists (Filename.dirname out_bin)) then Proof_overlap.join ();
         prepare_output_path out_bin;
         (* JS target: skip LLVM/clang entirely *)
         if target = March_tir.Llvm_emit.Js then begin
@@ -6299,6 +6384,7 @@ let compile filename =
                List.iter (fun msg -> Printf.eprintf "%s\n" msg) msgs;
                exit 1)
           in
+          Proof_overlap.join ();
           (* Write source map if available, and append sourceMappingURL to JS *)
           let map_name = Filename.basename out_bin ^ ".map" in
           let js = match map_opt with
@@ -6443,6 +6529,7 @@ let compile filename =
           | None ->
           match March_cas.Cas.lookup_artifact store ch with
           | Some cached_bin ->
+            Proof_overlap.join ();
             March_cas.Cas.copy_artifact ~src:cached_bin ~dest:out_bin
           | None -> false
         in
@@ -7143,6 +7230,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
      during the check, so set before it. *)
   March_typecheck.Typecheck.proof_based_panic_surface := not emit_caps;
   set_library_lint files;
+  March_typecheck.Typecheck_entry.listed_files := files;
   if !stdlib_source then
     List.iter (fun f ->
         March_typecheck.Typecheck.stdlib_source_files :=
@@ -7249,7 +7337,16 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
      checks).  `march caps` reports capabilities, not verdicts: none. *)
   let refine_ledger = ref [] in
   let typecheck_failed = user_errors <> [] in
-  let user_errors, user_warnings =
+  (* Lazy: it asks z3 for its version, which `march caps` does not need. *)
+  let skip_stdlib_bodies = lazy (refine_skip_stdlib_bodies ~filename:(List.hd files)) in
+  (* The proofs beside the capability check ([Proof_overlap]), for a plain
+     `march check`: `march caps` and `march facts` print what the proofs
+     return. *)
+  let overlap =
+    not emit_caps && not obligations && not diagnostics && not api
+    && not typecheck_failed && Proof_overlap.wanted ~timings:!do_timings
+    && Lazy.force skip_stdlib_bodies <> None in
+  let prove () =
     if user_errors <> [] || (emit_caps && not (obligations || diagnostics)) then (user_errors, user_warnings)
     else begin
       let ctx = March_errors.Errors.create () in
@@ -7263,7 +7360,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
         ?skip_stdlib_bodies:
           (Option.map
              (fun _ f -> not (List.mem f lib_files) && March_typecheck.Typecheck_builtins.file_is_stdlib f)
-             (refine_skip_stdlib_bodies ~filename))
+             (Lazy.force skip_stdlib_bodies))
         ~after_safety:(fun () ->
             if obligations then
               refine_ledger :=
@@ -7279,10 +7376,18 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
       else (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
     end
   in
-  if not diagnostics then begin
+  let print_front_end (user_errors, user_warnings) =
     List.iter (print_diag "warning") user_warnings;
-    List.iter (print_diag "error") user_errors
-  end;
+    List.iter (print_diag "error") user_errors in
+  let user_errors, user_warnings =
+    if overlap then begin
+      Proof_overlap.start ~replay:replay_log ~front_end:(fun () ->
+          let (user_errors, _) as found = prove () in
+          print_front_end found;
+          user_errors = []);
+      ([], [])
+    end else prove () in
+  if not diagnostics then print_front_end (user_errors, user_warnings);
   if user_errors <> [] && not diagnostics then begin
     if emit_facts then
       Printf.eprintf
@@ -7349,6 +7454,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
         fs;
       if cap_findings_rejected fs then exit 1
   end;
+  Proof_overlap.join ();
   if emit_reach then begin
     print_string
       (March_driver.Reach_report.render
@@ -7738,6 +7844,22 @@ let () =
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
   end;
+  (* `march lint-types LIST`: the types the lint rules need, for the forge
+     written in March (lib/lint/lint.ml, [types_text]).  LIST is a file with
+     one path per line: a large project's files do not fit on a command line. *)
+  if Array.length argv >= 2 && argv.(1) = "lint-types" then begin
+    match Array.to_list (Array.sub argv 2 (Array.length argv - 2)) with
+    | [ list ] ->
+      let files =
+        In_channel.with_open_bin list In_channel.input_all
+        |> String.split_on_char '\n' |> List.filter (fun f -> f <> "")
+      in
+      print_string (March_lint.Lint.types_text files);
+      exit 0
+    | _ ->
+      prerr_endline "usage: march lint-types LIST";
+      exit 2
+  end;
   (* `march facts <files...>`: what the typechecker knows about the program,
      one fact per line (lib/typecheck/typecheck_facts.ml).  Loaded as
      `march caps` loads, so sibling and dependency imports resolve. *)
@@ -7752,6 +7874,31 @@ let () =
     let api = List.mem "--api" rest and diagnostics = List.mem "--diagnostics" rest in
     run_check_cmd ~emit_facts:true ~obligations ~api ~diagnostics
       (List.filter (fun a -> not (List.mem a [ "--obligations"; "--api"; "--diagnostics" ])) rest)
+  end;
+  (* What `forge search` and `forge refactor` in March ask for: both need the
+     parser (lib/search/search_cli.ml, lib/refactor/refactor_cli.ml). *)
+  if Array.length argv >= 2 && argv.(1) = "search" then
+    exit (March_search.Search_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  if Array.length argv >= 2 && argv.(1) = "refine-edit" then
+    exit (March_refactor.Refine_apply.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  (* `march topology-index ROOT`: what a project's sources declare that a
+     topology.toml can name, for `forge topology` in March. *)
+  if Array.length argv = 3 && argv.(1) = "topology-index" then begin
+    if argv.(2) = "--probe" then exit 0;
+    print_string March_forge.Topology.(index_text (index_project ~root:argv.(2)));
+    exit 0
+  end;
+  if Array.length argv >= 2 && argv.(1) = "refactor" then
+    exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  (* `march cap-scan (--under DIR | FILE...)`: what the files say about
+     capabilities, for `forge cap query` and `forge cap coverage` in March
+     (lib/caps/cap_scan.ml).  `--under`: every source file, the tests too. *)
+  if Array.length argv >= 2 && argv.(1) = "cap-scan" then begin
+    let files = match Array.to_list (Array.sub argv 2 (Array.length argv - 2)) with
+      | [ "--under"; dir ] -> March_refactor.Refactor.discover_march_files dir
+      | files -> files in
+    print_string (March_caps.Cap_scan.text files);
+    exit 0
   end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
@@ -8177,11 +8324,12 @@ let () =
      " Emit user proof obligations as NDJSON on stdout, with solver and recheck details");
     ("--recheck-proof", Arg.String (fun id -> recheck_proof := Some id; do_check := true),
      "SELECTOR Run the full entry-file check and focus the proof report on this exact obligation");
-    ("--proof-trust-probe", Arg.String (fun ids ->
+    ("--proof-trust-probe", Arg.String (fun ids_file ->
         proof_trust_probe := true;
         do_check := true;
-        March_refinecheck.Proof_trust.set_allowlist (String.split_on_char ',' ids)),
-     "IDS (internal) Recheck with only the selected trusted proof declarations available");
+        March_refinecheck.Proof_trust.set_allowlist
+          (In_channel.with_open_bin ids_file In_channel.input_all |> String.split_on_char '\n')),
+     "FILE (internal) Recheck with only the trusted proof declarations whose ids FILE lists, one per line");
     ("--emit-lemma-manifest",
      Arg.Unit (fun () -> emit_lemma_manifest := true; March_refinecheck.Refine_check.manifest_off := true),
      " Prove every stdlib lemma (ignoring stdlib/lemmas.verified) and print the manifest of those that proved (scripts/gen-lemma-manifest.sh)");
@@ -8276,6 +8424,8 @@ let () =
      "<Actor.field,...>  Let a derived migrate_state drop these removed state fields (forge deploy hot --drop); recorded in the image's schemas, which the server audits");
     ("--emit-core-ast", Arg.String (fun f -> emit_core_ast_file := Some f),
      " <file.march>  Emit desugared core AST + verdict + diagnostics as JSON to stdout");
+    ("--topology-derived", Arg.String (fun f -> topology_derived := true; emit_core_ast_file := Some f),
+     " <file.march>  With --topology: print the capabilities and roles each pool's code reaches, one per line");
   ] in
   (* Tail-recursion-modulo-cons always runs; there is no flag or env var
      to turn it off (--trmc/--no-trmc removed 2026-09-22, MARCH_NO_TRMC

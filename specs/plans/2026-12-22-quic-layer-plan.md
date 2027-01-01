@@ -344,7 +344,8 @@ The objects are compiled only for a program that reaches QUIC.
 wakes whoever is parked on it; it is clean under TSAN; and it interoperates with one independent
 implementation in both directions.
 
-**4. Shards and speed.** Shard-carrying IDs, handover between shards, GSO and GRO, finer deadlines
+**4. Shards and speed.** *Done for HTTP/3: `specs/progress/2026-12-29-quic-shards-and-speed.md`. `Quic` has GSO and
+GRO, and still one shard.* Shard-carrying IDs, handover between shards, GSO and GRO, finer deadlines
 if measurement calls for them.
 *Done when* a client changing address mid-transfer keeps its connection, and throughput and CPU
 per GiB on Linux are recorded.
@@ -388,3 +389,4 @@ Order: 1, 2, 3 in sequence, then 5, 6, 7, and 4 last: HTTP/3 is the first use of
    picotls from the start.
 3. **Is there a public host to test on?** Alt-Svc needs a real certificate, and forgepm sits behind
    a Cloudflare Tunnel, which carries no QUIC to the origin server for browsers.
+   *Answered 2026-12-28: forgepm, later, on a name that does not go through the tunnel.*

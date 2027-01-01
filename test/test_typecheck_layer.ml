@@ -650,10 +650,14 @@ let classified : (string * cls) list = [
   "builtin_type_keys", Skip "filled once from a static table";
   "ctor_index_cache", Skip "memo keyed by the identity of env.ctors";
   "registry_fn_scheme", Skip "a hook";
+  "early", Skip "one table per check: [finish_early] has resolved every name bound to an entry";
+  "early_shape_of", Skip "a hook";
   "program_private_ctors", Key;
   (* typecheck_exhaustive.ml, typecheck_modcaps.ml *)
   "send_roots_for_tests", Skip "test knob with no writer";
   "proof_based_panic_surface", Key;
+  "building", Skip "Typecheck_entry: a program it refuses uses no layer";
+  "listed_files", Skip "Typecheck_entry: a program it refuses uses no layer";
   (* typecheck_nominal.ml: computed from the whole program before pass 1 *)
   "refs", Key; "user_reserved_refs", Key; "current_entry", Key; "arity_tbl", Key;
   "short_tbl", Key; "std_identity_tbl", Key;
@@ -663,7 +667,7 @@ let classified : (string * cls) list = [
   "base_shadow_tbl", Key; "record_refs", Key; "record_short", Key; "ambiguous_refs", Key;
   (* typecheck_reorder.ml *)
   "order_trace_unit", Skip "MARCH_TC_ORDER_TRACE only, which turns layers off";
-  "order_placeholders", State; "order_ph_by_short", State; "order_active", State;
+  "order_placeholders", State; "order_ph_by_short", State;
   "order_prebound", State;
   "last_dep_groups", Skip "set by each reorder_decls call and read straight after";
   (* typecheck_retire.ml, typecheck_suggest.ml *)

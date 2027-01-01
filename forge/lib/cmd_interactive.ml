@@ -46,24 +46,8 @@ let run_here () =
     if rc = 0 then Ok ()
     else Error (Printf.sprintf "march REPL exited with code %d" rc)
 
-(** forge's part of a REPL the March program starts (forge/march/cmd_interactive.march):
-    the dependency preflight and the FFI step.  The program reports a
-    forge.toml that cannot be read. *)
-let prepare () =
-  match Project.load_optional () with
-  | Error _ | Ok None -> Ok ""
-  | Ok (Some proj) ->
-    match Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release:false proj) proj with
-    | Error _ as error -> error
-    | Ok () -> Cmd_build.ffi_flags_full proj
-
+(* The March program does it when there is one (forge/march/cmd_interactive.march). *)
 let run () =
-  match March_program.locate () with
+  match March_program.run_result ~deps:(March_program.Unchecked { quiet = false }) [ "interactive" ] with
+  | Some r -> r
   | None -> run_here ()
-  | Some _ ->
-    match prepare () with
-    | Error e -> Error e
-    | Ok ffi_flags ->
-      match March_program.run_result ([ "interactive" ] @ (if ffi_flags = "" then [] else [ "--flags"; ffi_flags ])) with
-      | Some r -> r
-      | None -> run_here ()

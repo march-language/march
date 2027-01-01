@@ -1,0 +1,10 @@
+-- `Tool` and `ToolTest` are loaded (one has an `impl`, the other tests) but
+-- this program does not use them: they import `App` for themselves.
+mod App do
+  needs IO.Console
+  type Colour = Red | Shade(Int)
+  fn bump(n : Int) : Int do n + 1 end
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(bump(1))))
+  end
+end

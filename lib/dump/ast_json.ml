@@ -196,6 +196,12 @@ let constraint_to_json : T.constraint_ -> string = function
         ("ty", resolved_ty_to_json t) ]
   | T.CTNatBound t ->
     Dump.json_obj [ ("kind", Dump.json_string "CTNatBound"); ("ty", resolved_ty_to_json t) ]
+  | T.CField (r, n, t) ->
+    Dump.json_obj
+      [ ("kind", Dump.json_string "CField");
+        ("ty", resolved_ty_to_json r);
+        ("name", Dump.json_string n);
+        ("field_ty", resolved_ty_to_json t) ]
 
 (* [resolved_ty] annotation plumbing for --emit-core-ast v2.
 

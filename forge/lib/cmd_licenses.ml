@@ -20,9 +20,9 @@ let frozen_error ~drifted ~frozen = drifted && frozen
 let format rows ~json =
   if json then
     let item (n, v, l) =
-      Printf.sprintf "  {\"name\": %S, \"version\": %s, \"license\": %s}" n
-        (match v with Some x -> Printf.sprintf "%S" x | None -> "null")
-        (match license_str l with Some x -> Printf.sprintf "%S" x | None -> "null")
+      Printf.sprintf "  {\"name\": %s, \"version\": %s, \"license\": %s}" (Json_text.quoted n)
+        (match v with Some x -> Json_text.quoted x | None -> "null")
+        (match license_str l with Some x -> Json_text.quoted x | None -> "null")
     in
     "[\n" ^ String.concat ",\n" (List.map item rows) ^ "\n]"
   else
@@ -38,9 +38,11 @@ let format rows ~json =
 (* Git/registry deps are installed under [~/.march/cas/deps/<name>] (see
    [Project.dep_root_dir]) — NOT under the project root. [base] is the
    directory of the project that DECLARED [dep], needed to resolve a
-   relative PathDep. *)
-let dep_dir ~base ~name ~dep =
-  match Project.dep_root_dir ~project_root:base (name, dep) with
+   relative PathDep. [coords] is what the forge.lock of the project the
+   command runs in names ([Project.dep_coords]): the cache holds every version
+   any project uses. *)
+let dep_dir ?coords ~base ~name ~dep () =
+  match Project.dep_root_dir ?coords ~project_root:base (name, dep) with
   | Some d -> d
   | None -> Filename.concat base name
 
@@ -48,10 +50,11 @@ let dep_dir ~base ~name ~dep =
    forge.toml; deps that can't be read are listed with no metadata. *)
 let collect proj =
   let root = proj.Project.root in
+  let coords = Project.dep_coords ~project_root:root in
   let tbl = Hashtbl.create 32 in
   let rec visit ~base ~name ~dep =
     if not (Hashtbl.mem tbl name) then begin
-      let dir = dep_dir ~base ~name ~dep in
+      let dir = dep_dir ~coords ~base ~name ~dep () in
       match Project.load_from_dir dir with
       | Ok p ->
         Hashtbl.replace tbl name (Some p.Project.version, p.Project.license);

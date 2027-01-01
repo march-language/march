@@ -146,7 +146,9 @@ let env_for_key () : string list =
       String.starts_with ~prefix:"MARCH_" kv
       && not (List.exists (fun own -> String.starts_with ~prefix:own kv)
                 [ "MARCH_TYPECHECK_LAYERS="; "MARCH_TYPECHECK_LAYERS_DEBUG=";
-                  "MARCH_TYPECHECK_LAYER_MAX_MB=" ]))
+                  "MARCH_TYPECHECK_LAYER_MAX_MB=";
+                  (* Where the proofs run, after this stage ([Proof_overlap]). *)
+                  "MARCH_PROOF_OVERLAP=" ]))
   |> List.sort String.compare
 
 (** The driver's half of the layer key, joined with the check's half

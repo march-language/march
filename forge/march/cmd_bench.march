@@ -1,0 +1,156 @@
+-- ForgeCmdBench: `forge bench` (forge/lib/cmd_bench.ml): compile each
+-- program in bench/ for release, run it, and report how long it took.
+mod ForgeCmdBench do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- A benchmark's name, the nanoseconds it ran, and whether it ended well.
+  type FbResult = FbResult(String, Int, Bool)
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  -- ── Names ─────────────────────────────────────────────────────────────
+
+  pfn only_dots(s : String, i : Int) : Bool do
+    i >= len(s) || (string_byte_at(s, i) == 46 && only_dots(s, i + 1))
+  end
+
+  doc """
+  The name of a benchmark file: without `.march`.  A name that is nothing but
+  dots before it has no extension to take off, as OCaml sees it.
+  """
+  fn bench_name(file : String) : String do
+    let stem = string_slice(file, 0, len(file) - 6)
+    if only_dots(stem, 0) do file else stem end
+  end
+
+  pfn is_march(file : String) : Bool do
+    len(file) >= 6 && string_slice(file, len(file) - 6, 6) == ".march"
+  end
+
+  pfn has_at(s : String, sub : String, i : Int) : Bool do
+    i + len(sub) <= len(s) && (string_slice(s, i, len(sub)) == sub || has_at(s, sub, i + 1))
+  end
+
+  -- The benchmarks of a project whose name has `pattern` in it: name and path.
+  pfn discover(root : String, pattern : String) : List((String, String)) do
+    let dir = ForgeProject.concat(root, "bench")
+    let files = List.filter(ForgeBuildPaths.sorted_entries(dir), fn f -> is_march(f))
+    List.filter(List.map(files, fn f -> (bench_name(f), ForgeProject.concat(dir, f))), fn pair ->
+      match pair do
+        (name, _) -> has_at(name, pattern, 0)
+      end)
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────
+
+  pfn zeros(s : String, width : Int) : String do
+    if len(s) >= width do s else zeros("0" ++ s, width) end
+  end
+
+  doc "`ns` nanoseconds in seconds, with `digits` decimals (at most 9), rounded."
+  fn seconds(ns : Int, digits : Int) : String do
+    let unit = int_pow(10, 9 - digits)
+    let units = (ns + unit / 2) / unit
+    let one = int_pow(10, digits)
+    int_to_string(units / one) ++ "." ++ zeros(int_to_string(units % one), digits)
+  end
+
+  pfn padded(s : String, width : Int) : String do
+    if len(s) >= width do s else padded(s ++ " ", width) end
+  end
+
+  doc "The report: a line for each benchmark, or a JSON array."
+  fn report(results : List(FbResult), json : Bool) : String do
+    if json && List.is_empty(results) do "[]"
+    else if json do
+      let items = List.map(results, fn r ->
+        match r do
+          FbResult(name, ns, ok) ->
+            "  {\"name\": " ++ ForgeText.json_quoted(name) ++ ", \"seconds\": " ++ seconds(ns, 6) ++ ", \"ok\": " ++ bool_to_string(ok) ++ "}"
+        end)
+      "[\n" ++ string_join(items, ",\n") ++ "\n]"
+    else
+      string_join(List.map(results, fn r ->
+        match r do
+          FbResult(name, ns, true) -> "  " ++ padded(name, 28) ++ " " ++ seconds(ns, 3) ++ "s"
+          FbResult(name, _, false) -> "  " ++ padded(name, 28) ++ " FAILED"
+        end), "\n")
+    end end
+  end
+
+  -- ── forge bench ───────────────────────────────────────────────────────
+
+  -- Compile and run each of them, in order.  `aside` goes after each command:
+  -- where its stdout goes, or "".
+  pfn measure(env : ForgeCheck.FxEnv, tty : Bool, aside : String, prefix : String, grant : String, flags : String, out_dir : String,
+              benches : List((String, String)), done : List(FbResult)) : List(FbResult) do
+    match benches do
+      Nil -> List.reverse(done)
+      Cons((name, path), rest) ->
+        let bin = ForgeProject.concat(out_dir, name)
+        Authority.ignore(IO.warn("  compiling " ++ name ++ " ..."))
+        let result = match ForgeCheck.run_capturing_stderr(env, tty, ForgeCmdBuild.compile_command(prefix, bin, flags, path) ++ aside) do
+          (0, _) ->
+            let started = System.monotonic_ns()
+            let rc = ForgeRun.status("sh", ["-c", grant ++ ForgeText.shell_quoted(bin) ++ aside])
+            FbResult(name, System.monotonic_ns() - started, rc == 0)
+          _ -> FbResult(name, 0, false)
+        end
+        measure(env, tty, aside, prefix, grant, flags, out_dir, rest, Cons(result, done))
+    end
+  end
+
+  pfn passed(r : FbResult) : Bool do
+    match r do
+      FbResult(_, _, ok) -> ok
+    end
+  end
+
+  doc """
+  `forge bench` in the project `cwd` is in, for the benchmarks with `pattern`
+  in their name (all of them for "").  `o` has the compiler options forge
+  worked out; `grant` is the assignment of the person's MARCH_GRANT, or "".
+  With `json`, only the report goes to stdout: what else is printed there
+  goes to stderr.
+  """
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : ForgeCmdBuild.FbOptions, grant : String,
+         json : Bool, pattern : String) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            match discover(proj.root, pattern) do
+              Nil ->
+                let none = "no benchmarks found in bench/" ++ (if pattern == "" do "" else " matching " ++ ForgeText.quoted(pattern) end)
+                if json do
+                  Authority.ignore(IO.warn(none))
+                  println(report(Nil, true))
+                else println(none) end
+                Ok(())
+              benches ->
+                let? prepared = ForgeFfi.prepare(world, cwd, printed, None, ForgeBuildPaths.build_scope(false, proj), proj)
+                let printed2 = Tuple.first(prepared)
+                match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, false, true, proj) do
+                  (granted, loads) ->
+                    let _ = ForgeCheck.warn_loads(world, printed2, loads)
+                    match granted do
+                      Err(e) -> Err(e)
+                      Ok(prefix) ->
+                        let out_dir = ForgeProject.concat(proj.root, ".march/bench")
+                        Authority.ignore(Dir.mkdir_p(out_dir))
+                        let flags = ForgeCmdBuild.compile_flags({ o with flags: Tuple.second(prepared) }, proj.pin_main, None)
+                        let results = measure(env, ForgeCheck.stderr_is_tty(), (if json do " >&2" else "" end), grant ++ prefix, grant, flags, out_dir, benches, Nil)
+                        println(report(results, json))
+                        if List.all(results, fn r -> passed(r)) do Ok(()) else Err("some benchmarks failed") end
+                    end
+                end
+            end
+        end
+    end
+  end
+end

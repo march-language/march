@@ -49,14 +49,14 @@ mod ForgeCmdLicenses do
     match r do
       FlRow(n, v, l) ->
         let version = match v do
-          Some(x) -> ForgeText.quoted(x)
+          Some(x) -> ForgeText.json_quoted(x)
           None -> "null"
         end
         let license = match license_str(l) do
-          Some(x) -> ForgeText.quoted(x)
+          Some(x) -> ForgeText.json_quoted(x)
           None -> "null"
         end
-        "  {\"name\": " ++ ForgeText.quoted(n) ++ ", \"version\": " ++ version ++ ", \"license\": " ++ license ++ "}"
+        "  {\"name\": " ++ ForgeText.json_quoted(n) ++ ", \"version\": " ++ version ++ ", \"license\": " ++ license ++ "}"
     end
   end
 
@@ -101,7 +101,7 @@ mod ForgeCmdLicenses do
   -- Visit `name` once: read the manifest in `dir`, record its version and
   -- license, then visit each of its dependencies.
   @[no_warn_recursion]
-  pfn visit(world : ForgeProject.FpWorld, st : FlState, dir : String, name : String) : FlState do
+  pfn visit(world : ForgeProject.FpWorld, coords : List((String, String)), st : FlState, dir : String, name : String) : FlState do
     match st do
       FlState(rows, printed) ->
         if listed(rows, name) do st
@@ -110,7 +110,7 @@ mod ForgeCmdLicenses do
             (path, ws, loaded) ->
               let now = ForgeWarn.fresh(world, printed, path, ws)
               match loaded do
-                Ok(p) -> visit_all(world, FlState(Cons(FlRow(name, Some(p.version), p.license), rows), now), dir, p.deps)
+                Ok(p) -> visit_all(world, coords, FlState(Cons(FlRow(name, Some(p.version), p.license), rows), now), dir, p.deps)
                 Err(_) -> FlState(Cons(FlRow(name, None, None), rows), now)
               end
           end
@@ -120,11 +120,11 @@ mod ForgeCmdLicenses do
 
   -- `base` is the directory of the project that declared `deps`.
   @[no_warn_recursion]
-  pfn visit_all(world : ForgeProject.FpWorld, st : FlState, base : String, deps : List((String, ForgeProject.FpDep))) : FlState do
+  pfn visit_all(world : ForgeProject.FpWorld, coords : List((String, String)), st : FlState, base : String, deps : List((String, ForgeProject.FpDep))) : FlState do
     match deps do
       Nil -> st
       Cons((name, dep), rest) ->
-        visit_all(world, visit(world, st, ForgeProject.dep_dir(world, base, name, dep), name), base, rest)
+        visit_all(world, coords, visit(world, coords, st, ForgeProject.dep_dir_locked(world, coords, base, name, dep), name), base, rest)
     end
   end
 
@@ -136,7 +136,7 @@ mod ForgeCmdLicenses do
         match loaded do
           Err(e) -> Err(e)
           Ok(proj) ->
-            match visit_all(world, FlState(Nil, printed), proj.root, proj.deps) do
+            match visit_all(world, ForgeBuildPaths.coords_of(proj.root), FlState(Nil, printed), proj.root, proj.deps) do
               FlState(Nil, _) ->
                 println("no dependencies")
                 Ok(())

@@ -1,0 +1,30 @@
+555
+first 579
+middle 159
+last 175
+original 179
+several 473
+in a row 169
+11
+uses itself 129
+param [("a", 1), ("b", 5), ("c", 9)]
+known [("a", 1), ("b", 5), ("z", "z")]
+two [("a", 2), ("b", 7), ("c", 3)]
+75 25
+[879, 829]
+match [("a", 1), ("b", 4), ("c", 9)]
+tuple [("a", 1), ("b", 3), ("c", 9)]
+original [("a", 1), ("b", 7), ("c", 9)]
+4.5 2.5
+3.5 6
+new1! new1!x1 t1 old1x1
+new2! new2!x2 t2 old2x2
+5upper 1inner
+9upper 3xy
+3
+175why?
+put [("a", 5), ("x", 7), ("y", "why?")]
+stringwhy?1
+8179
+7
+1 800

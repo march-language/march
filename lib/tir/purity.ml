@@ -30,7 +30,7 @@ let impure_builtins = [
   "random_bytes"; "stdlib_random_bytes"; "random_int";
   "uuid_v4";
   (* Time *)
-  "unix_time"; "unix_time_ms"; "sys_uptime_ms";
+  "unix_time"; "unix_time_ms"; "sys_uptime_ms"; "sys_uptime_ns";
   (* ocap phase 1: two checks must never be merged; the authority they read
      changes between them from phase 4 on. *)
   "cap_check_raw";
@@ -100,6 +100,9 @@ let impure_named = [
   "panic"; "panic_"; "todo_"; "unreachable_";
   (* records the next panic's call site: kept, in order, before that call *)
   "__panic_site";
+  (* an in-place record update ([Drop.update_fn_for]) and what it is made of:
+     [strip_specialization_suffix] leaves "__upd" of its name *)
+  "__upd"; Tir_names.rc_unique_op; Tir_names.record_store_op;
   (* a failed assert's report (diverges); a test's panic header (stored) *)
   "__assert_fail"; "__test_header";
   (* random / time-derived *)

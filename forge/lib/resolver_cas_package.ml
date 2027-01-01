@@ -80,7 +80,11 @@ let collect_files ?(appledouble = false) root_dir =
              let rel_path = if rel_dir = "" then name
                else rel_dir ^ "/" ^ name in
              let abs_path = Filename.concat abs_dir name in
-             if Sys.is_directory abs_path then
+             (* [Sys.is_directory] raises on a link that leads nowhere.  Such
+                a link is a file with no content: left to raise, it ended the
+                walk of this directory, and the files not yet seen were not
+                part of the hash. *)
+             if (try Sys.is_directory abs_path with Sys_error _ -> false) then
                walk ancestors rel_path abs_path
              else
                files := rel_path :: !files

@@ -50,20 +50,26 @@ let find_march_doc_root () =
 (* Command                                                             *)
 (* ------------------------------------------------------------------ *)
 
+let task_args ~output_dir ~include_private ~stdlib_only ~try_it ~site_base =
+  ["-o"; output_dir]
+  @ (if include_private then ["--private"] else [])
+  @ (if stdlib_only then ["--stdlib"] else [])
+  @ (if try_it then ["--try-it"] else [])
+  @ (if site_base <> "" then ["--site-base"; site_base] else [])
+
 let run ?(output_dir = "doc") ?(include_private = false) ?(stdlib_only = false)
     ?(try_it = false) ?(site_base = "") () =
+  (* Args matching what the task expects. *)
+  let args = task_args ~output_dir ~include_private ~stdlib_only ~try_it ~site_base in
+  (* The March program does it when there is one (forge/march/tasks.march). *)
+  match March_program.run ([ "doc"; "--" ] @ args) with
+  | Some 0 -> Ok ()
+  | Some status -> exit status
+  | None ->
   match find_march_doc_root () with
   | None ->
     Error "march_doc archive not found. Install it with: forge install march-doc"
   | Some root ->
-    (* Build args list matching what the task expects *)
-    let args =
-      ["-o"; output_dir]
-      @ (if include_private then ["--private"] else [])
-      @ (if stdlib_only then ["--stdlib"] else [])
-      @ (if try_it then ["--try-it"] else [])
-      @ (if site_base <> "" then ["--site-base"; site_base] else [])
-    in
     let task_file = Filename.concat root "forge/doc.march" in
     let lib_paths = Archive_store.lib_paths_for_root root in
     let rc = Archive_store.run_task task_file lib_paths args in

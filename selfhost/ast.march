@@ -1,0 +1,461 @@
+-- MarchAst: the March syntax tree, as March types.
+--
+-- A port of the types in `lib/ast/ast.ml`, in the same order, with the same
+-- constructor and field names, so the two files can be read side by side.
+-- What each node means is documented there and not repeated here.
+--
+-- Differences, all forced by the language:
+--
+--   * Type names carry the prefix `Ast` (`AstExpr`, `AstTy`, `AstDecl`):
+--     March has one namespace for types and these load next to the stdlib.
+--   * Constructors are visible everywhere without a module name, so the few
+--     that the stdlib already has are renamed: linearity is `LinLinear`
+--     (stdlib `Linear` is a regression model), restart types and strategies
+--     are `RestartPermanent`, `StratOneForOne` (the stdlib's are
+--     `DistSupervisor`'s), and literals are `AstLitInt` (`LitInt` is a
+--     `DataFrame` column literal).
+--   * OCaml's `module_` is `AstModule`, and `ty` the type is `AstTy`.
+--   * `repl_input` is not here: the REPL is not part of this port.
+--
+-- Below the types are the pure helpers of ast.ml that later pieces need
+-- (`show_ty`, `show_needs`, `proof_children`, the defaults).  `show_ty` is
+-- held equal to the OCaml one by selfhost/test/test_selfhost.ml on generated
+-- types, which also shows that the types here can hold what the OCaml ones
+-- hold.
+mod MarchAst do
+
+  type AstSpan = { file : String, start_line : Int, start_col : Int, end_line : Int, end_col : Int }
+
+  type AstName = { txt : String, span : AstSpan }
+
+  type AstLinearity = LinUnrestricted | LinLinear | LinAffine | LinGhost
+
+  type AstVisibility = Private | Public
+
+  type AstLiteral =
+      AstLitInt(Int)
+    | AstLitFloat(Float)
+    | AstLitString(String)
+    | AstLitBool(Bool)
+    | AstLitAtom(String)
+
+  type AstPattern =
+      PatWild(AstSpan)
+    | PatVar(AstName)
+    | PatCon(AstName, List(AstPattern))
+    | PatAtom(String, List(AstPattern), AstSpan)
+    | PatTuple(List(AstPattern), AstSpan)
+    | PatLit(AstLiteral, AstSpan)
+    | PatRecord(List((AstName, AstPattern)), AstSpan)
+    | PatAs(AstPattern, AstName, AstSpan)
+    | PatOr(List(AstPattern), AstSpan)
+
+  type AstExpr =
+      ELit(AstLiteral, AstSpan)
+    | EVar(AstName)
+    | EApp(AstExpr, List(AstExpr), AstSpan)
+    | ECon(AstName, List(AstExpr), AstSpan)
+    | ELam(List(AstParam), AstExpr, AstSpan)
+    | EBlock(List(AstExpr), AstSpan)
+    | ELet(AstBinding, AstSpan)
+    | EMatch(AstExpr, List(AstBranch), AstSpan)
+    | ETuple(List(AstExpr), AstSpan)
+    | ERecord(List((AstName, AstExpr)), AstSpan)
+    | ERecordUpdate(AstExpr, List((AstName, AstExpr)), AstSpan)
+    | EField(AstExpr, AstName, AstSpan)
+    | EIf(AstExpr, AstExpr, AstExpr, AstSpan)
+    | ERestrict(List(AstExpr), AstExpr, AstSpan)
+    | EMock(List(AstExpr), AstExpr, AstExpr, AstSpan)
+    | ECond(List((AstExpr, AstExpr)), AstSpan)
+    | EPipe(AstExpr, AstExpr, AstSpan)
+    | EAnnot(AstExpr, AstTy, AstSpan)
+    | EHole(Option(AstName), AstSpan)
+    | EAtom(String, List(AstExpr), AstSpan)
+    | ESend(AstExpr, AstExpr, AstSpan)
+    | ESpawn(AstExpr, AstSpan)
+    | EResultRef(Option(Int))
+    | EDbg(Option(AstExpr), AstSpan)
+    | ELetFn(AstName, List(AstParam), Option(AstTy), AstExpr, AstSpan)
+    | ELetQ(AstPattern, AstExpr, AstExpr, AstSpan)
+    | ELetStar(AstPattern, AstExpr, AstExpr, AstSpan)
+    | EAssert(AstExpr, AstSpan)
+    | ESigil(String, AstExpr, AstSpan)
+    | EProof(AstProof, AstSpan)
+    | ERefineMsg(AstExpr, String, AstSpan)
+
+  type AstProof =
+      PAssertBy(AstExpr, List(AstExpr))
+    | PExistsBy(AstExpr, AstExpr)
+    | PReveal(AstExpr)
+    | PWithFuel(AstExpr, Int, List(AstExpr))
+    | PCalc(AstExpr, List(AstCalcStep))
+
+  type AstCalcStep = { cs_op : String, cs_rhs : AstExpr, cs_hint : List(AstExpr), cs_span : AstSpan }
+
+  type AstParam = { param_name : AstName, param_ty : Option(AstTy), param_lin : AstLinearity }
+
+  type AstBinding = {
+    bind_pat : AstPattern, bind_ty : Option(AstTy), bind_lin : AstLinearity, bind_expr : AstExpr
+  }
+
+  type AstBranch = { branch_pat : AstPattern, branch_guard : Option(AstExpr), branch_body : AstExpr }
+
+  type AstTy =
+      TyCon(AstName, List(AstTy))
+    | TyVar(AstName)
+    | TyArrow(AstTy, AstTy)
+    | TyTuple(List(AstTy))
+    | TyRecord(List((AstName, AstTy)))
+    | TyLinear(AstLinearity, AstTy)
+    | TyScoped(AstTy)
+    | TyNeeds(AstTy, List(AstNeedsElem))
+    | TyNat(Int)
+    | TyNatOp(AstNatOp, AstTy, AstTy)
+    | TyChan(AstName, AstName)
+    | TyRefine(AstTy, Option(AstName), AstExpr)
+
+  type AstNeedsElem = NeedsVar(AstName) | NeedsScope(List(AstName), Option(String))
+
+  type AstNatOp = NatAdd | NatMul
+
+  type AstTransition = {
+    tr_resource : AstName, tr_from : AstName, tr_to : AstName, tr_via : AstName, tr_span : AstSpan
+  }
+
+  type AstDecl =
+      DFn(AstFnDef, AstSpan)
+    | DLet(AstVisibility, AstBinding, AstSpan)
+    | DType(AstVisibility, AstName, List(AstName), AstTypeDef, AstSpan)
+    | DActor(AstVisibility, AstName, AstActorDef, AstSpan)
+    | DProtocol(AstName, AstProtocolDef, AstSpan)
+    | DMod(AstName, AstVisibility, List(AstDecl), AstSpan)
+    | DSig(AstName, AstSigDef, AstSpan)
+    | DInterface(AstInterfaceDef, AstSpan)
+    | DImpl(AstImplDef, AstSpan)
+    | DExtern(AstExternDef, AstSpan)
+    | DUse(AstUseDecl, AstSpan)
+    | DAlias(AstAliasDecl, AstSpan)
+    | DNeeds(List((List(AstName), Option(String))), AstSpan)
+    | DProofCap(AstName, Option(AstName), AstSpan)
+    | DOpts(List(String), AstSpan)
+    | DAlwaysLinearType(AstLinearity, AstVisibility, AstName, List(AstName), AstTypeDef, AstSpan)
+    | DTransitions(AstName, List(AstTransition), AstSpan)
+    | DApp(AstAppDef, AstSpan)
+    | DDeriving(AstName, List(AstName), AstSpan)
+    | DSatisfy(List(AstName), List(AstName), AstSpan)
+    | DTest(AstTestDef, AstSpan)
+    | DDescribe(String, List(AstDecl), AstSpan)
+    | DSetup(AstExpr, AstSpan)
+    | DSetupAll(AstExpr, AstSpan)
+
+  type AstTestDef = { test_name : String, test_body : AstExpr }
+
+  type AstAppDef = {
+    app_name : AstName, app_body : AstExpr, app_on_start : Option(AstExpr), app_on_stop : Option(AstExpr)
+  }
+
+  type AstUseDecl = { use_path : List(AstName), use_sel : AstUseSelector }
+
+  type AstAliasDecl = { alias_path : List(AstName), alias_name : AstName }
+
+  type AstUseSelector = UseAll | UseNames(List(AstName)) | UseSingle | UseExcept(List(AstName))
+
+  type AstFnDef = {
+    fn_name : AstName,
+    fn_vis : AstVisibility,
+    fn_doc : Option(String),
+    fn_attrs : List(String),
+    fn_ret_ty : Option(AstTy),
+    fn_clauses : List(AstFnClause),
+    fn_bounds : List((AstName, AstTy)),
+    fn_attr_args : List((String, List(AstExpr))),
+    fn_needs : Option((List((List(AstName), Option(String))), AstSpan))
+  }
+
+  type AstFnClause = {
+    fc_params : List(AstFnParam),
+    fc_guard : Option(AstExpr),
+    fc_body : AstExpr,
+    fc_span : AstSpan,
+    fc_params_span : AstSpan
+  }
+
+  type AstFnParam = FPPat(AstPattern) | FPNamed(AstParam) | FPDefault(AstParam, AstExpr)
+
+  type AstTypeDef =
+      TDAlias(AstTy, List((AstName, AstTy)))
+    | TDVariant(List(AstVariant))
+    | TDRecord(List(AstField))
+
+  type AstVariant = { var_name : AstName, var_args : List(AstTy), var_vis : AstVisibility }
+
+  type AstField = { fld_name : AstName, fld_ty : AstTy, fld_lin : AstLinearity }
+
+  type AstRestartStrategy = StratOneForOne | StratOneForAll | StratRestForOne
+
+  type AstRestartType = RestartPermanent | RestartTransient | RestartTemporary
+
+  type AstShutdownSpec = ShutdownBrutal | ShutdownMs(Int) | ShutdownInfinity
+
+  type AstSuperviseField = {
+    sf_name : AstName,
+    sf_ty : AstTy,
+    sf_init_args : List(AstExpr),
+    sf_restart : AstRestartType,
+    sf_shutdown : AstShutdownSpec
+  }
+
+  type AstBackoffConfig = { bo_base_ms : Int, bo_cap_ms : Int, bo_jitter_pct : Int }
+
+  type AstSuperviseConfig = {
+    sc_fields : List(AstSuperviseField),
+    sc_strategy : AstRestartStrategy,
+    sc_max_restarts : Int,
+    sc_window_secs : Int,
+    sc_order : List(AstName),
+    sc_backoff : AstBackoffConfig
+  }
+
+  type AstActorDef = {
+    actor_state : List(AstField),
+    actor_init_params : List(AstParam),
+    actor_init : AstExpr,
+    actor_handlers : List(AstActorHandler),
+    actor_supervise : Option(AstSuperviseConfig),
+    actor_compat : String,
+    actor_invariant : Option(AstExpr),
+    actor_mailbox : Option((Int, Int)),
+    actor_remote : Bool,
+    actor_on_stop : Option(AstActorHandler),
+    actor_migrate : Option((AstName, AstExpr)),
+    actor_internal : Bool
+  }
+
+  type AstActorHandler = {
+    ah_msg : AstName, ah_params : List(AstParam), ah_ensures : Option(AstExpr), ah_body : AstExpr
+  }
+
+  type AstProtocolDef = { proto_steps : List(AstProtocolStep), proto_attrs : List(String) }
+
+  type AstProtocolStep =
+      ProtoMsg(AstName, AstName, AstTy, Option(AstName))
+    | ProtoLoop(List(AstProtocolStep), Bool)
+    | ProtoChoice(AstName, List((AstName, List(AstProtocolStep))))
+    | ProtoStop(AstSpan)
+    | ProtoMayCrash(List(AstName), AstSpan)
+    | ProtoCrashOr(AstProtocolStep, List(AstProtocolStep), AstSpan)
+    | ProtoRoleNeeds(AstName, List(AstName), AstSpan)
+
+  type AstInterfaceDef = {
+    iface_name : AstName,
+    iface_param : AstName,
+    iface_superclasses : List((AstName, List(AstTy))),
+    iface_assoc_types : List(AstAssocTypeDecl),
+    iface_methods : List(AstMethodDecl),
+    iface_laws : List(AstFnDef)
+  }
+
+  type AstAssocTypeDecl = { at_name : AstName, at_constraints : List(AstTy) }
+
+  type AstMethodDecl = {
+    md_name : AstName,
+    md_ty : AstTy,
+    md_default : Option(AstExpr),
+    md_needs : Option((List(List(AstName)), AstSpan))
+  }
+
+  type AstImplDef = {
+    impl_iface : AstName,
+    impl_ty : AstTy,
+    impl_constraints : List((AstName, List(AstTy))),
+    impl_assoc_types : List((AstName, AstTy)),
+    impl_methods : List((AstName, AstFnDef))
+  }
+
+  type AstSigDef = { sig_types : List((AstName, List(AstName))), sig_fns : List((AstName, AstTy)) }
+
+  type AstExternDef = { ext_lib_name : String, ext_cap_ty : AstTy, ext_fns : List(AstExternFn) }
+
+  type AstExternFn = {
+    ef_name : AstName,
+    ef_params : List((AstName, AstTy)),
+    ef_param_consumed : List(Bool),
+    ef_blocking : Bool,
+    ef_raises : Bool,
+    ef_ret_ty : AstTy,
+    ef_symbol : Option(String)
+  }
+
+  type AstModule = { mod_name : AstName, mod_decls : List(AstDecl) }
+
+  -- ── values and helpers ────────────────────────────────────────────────
+
+  doc "The span of a node that has no source text.  Its file is `<none>`."
+  fn dummy_span() : AstSpan do
+    { file: "<none>", start_line: 0, start_col: 0, end_line: 0, end_col: 0 }
+  end
+
+  doc "A name with no source position."
+  fn bare(txt : String) : AstName do
+    { txt: txt, span: dummy_span() }
+  end
+
+  doc "The backoff curve of a `supervise` block with no `backoff` clause."
+  fn default_backoff() : AstBackoffConfig do
+    { bo_base_ms: 25, bo_cap_ms: 5000, bo_jitter_pct: 25 }
+  end
+
+  doc "How long `stop` waits for a child with no `shutdown` modifier."
+  fn default_shutdown() : AstShutdownSpec do
+    ShutdownMs(5000)
+  end
+
+  doc "A shutdown spec as the runtime takes it: -1 infinity, 0 brutal, else milliseconds."
+  fn shutdown_ms(s : AstShutdownSpec) : Int do
+    match s do
+      ShutdownInfinity -> -1
+      ShutdownBrutal -> 0
+      ShutdownMs(n) -> n
+    end
+  end
+
+  doc "An actor's message handlers, then its `on_stop` callback if it has one."
+  fn actor_body_handlers(a : AstActorDef) : List(AstActorHandler) do
+    match a.actor_on_stop do
+      None -> a.actor_handlers
+      Some(h) -> List.append(a.actor_handlers, Cons(h, Nil))
+    end
+  end
+
+  doc "The expressions a proof statement holds, in source order."
+  fn proof_children(p : AstProof) : List(AstExpr) do
+    match p do
+      PAssertBy(e, hints) -> Cons(e, hints)
+      PExistsBy(e, witness) -> Cons(e, Cons(witness, Nil))
+      PReveal(f) -> Cons(f, Nil)
+      PWithFuel(f, _, body) -> Cons(f, body)
+      PCalc(e0, steps) -> Cons(e0, List.flat_map(steps, fn s -> Cons(s.cs_rhs, s.cs_hint)))
+    end
+  end
+
+  pfn names(ns : List(AstName)) : List(String) do
+    List.map(ns, fn n -> n.txt)
+  end
+
+  doc "One element of a capture set, as written."
+  fn show_needs_elem(e : AstNeedsElem) : String do
+    match e do
+      NeedsVar(n) -> n.txt
+      NeedsScope(path, scope) ->
+        let suffix = match scope do
+          Some(s) -> "(" ++ s ++ ")"
+          None -> ""
+        end
+        string_join(names(path), ".") ++ suffix
+    end
+  end
+
+  doc "A capture set as written: one element bare, several in parentheses, none as `()`."
+  fn show_needs(es : List(AstNeedsElem)) : String do
+    match es do
+      Cons(e, Nil) -> show_needs_elem(e)
+      _ -> "(" ++ string_join(List.map(es, fn e -> show_needs_elem(e)), ", ") ++ ")"
+    end
+  end
+
+  -- Whether a definer's synthetic binder (`$x...`), which only the parser makes.
+  pfn synthetic_binder(txt : String) : Bool do
+    string_byte_length(txt) >= 2 && string_slice(txt, 0, 2) == "\$x"
+  end
+
+  @[no_warn_recursion]
+  pfn show_tys(ts : List(AstTy)) : String do
+    string_join(List.map(ts, fn t -> show_ty(t)), ", ")
+  end
+
+  -- Recursion here is as deep as the type is nested, not as long as a list.
+  doc "A type as source text, the way hover and error messages show it."
+  @[no_warn_recursion]
+  fn show_ty(t : AstTy) : String do
+    match t do
+      TyCon(n, Nil) -> n.txt
+      TyCon(n, args) -> n.txt ++ "(" ++ show_tys(args) ++ ")"
+      TyVar(n) -> n.txt
+      TyArrow(TyRefine(d, Some(binder), ELit(AstLitBool(true), _)), b) ->
+        if synthetic_binder(binder.txt) do show_ty(TyArrow(d, b))
+        else show_arrow(TyRefine(d, Some(binder), ELit(AstLitBool(true), dummy_span())), b) end
+      TyArrow(a, b) -> show_arrow(a, b)
+      TyTuple(ts) -> "(" ++ show_tys(ts) ++ ")"
+      TyRecord(flds) ->
+        "{ " ++ string_join(List.map(flds, fn fld -> show_field(fld)), ", ") ++ " }"
+      TyScoped(inner) -> "scoped " ++ show_ty(inner)
+      TyNeeds(inner, es) -> show_ty(inner) ++ " needs " ++ show_needs(es)
+      TyLinear(LinLinear, inner) -> "linear " ++ show_ty(inner)
+      TyLinear(LinAffine, inner) -> "affine " ++ show_ty(inner)
+      TyLinear(_, inner) -> show_ty(inner)
+      TyNat(n) -> int_to_string(n)
+      TyNatOp(NatAdd, a, b) -> show_ty(a) ++ " + " ++ show_ty(b)
+      TyNatOp(NatMul, a, b) -> show_ty(a) ++ " * " ++ show_ty(b)
+      TyChan(role, proto) -> "Chan(" ++ role.txt ++ ", " ++ proto.txt ++ ")"
+      TyRefine(base, binder, pred) -> show_refine(base, binder, pred)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn show_field(fld : (AstName, AstTy)) : String do
+    match fld do
+      (n, ft) -> n.txt ++ " : " ++ show_ty(ft)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn show_arrow(a : AstTy, b : AstTy) : String do
+    show_ty(a) ++ " -> " ++ show_ty(b)
+  end
+
+  -- `T[p]`: the abstract-refinement shorthand, which the parser marks with
+  -- the binder `_` over `p(_)`, or over `_ == p(...)` for a definer's
+  -- codomain.  Any other refinement shows its base and `...`.
+  @[no_warn_recursion]
+  pfn show_refine(base : AstTy, binder : Option(AstName), pred : AstExpr) : String do
+    match binder do
+      None -> "{ " ++ show_ty(base) ++ " | ... }"
+      Some(v) ->
+        match abstract_pred(v.txt, pred) do
+          Some(p) -> show_ty(base) ++ "[" ++ p ++ "]"
+          None -> "{ " ++ v.txt ++ " : " ++ show_ty(base) ++ " | ... }"
+        end
+    end
+  end
+
+  pfn abstract_pred(binder : String, pred : AstExpr) : Option(String) do
+    if binder != "_" do None
+    else
+      match pred do
+        EApp(EVar(p), Cons(EVar(arg), Nil), _) -> if arg.txt == "_" do Some(p.txt) else None end
+        EApp(EVar(op), Cons(EVar(lhs), Cons(EApp(EVar(p), _, _), Nil)), _) ->
+          if op.txt == "==" && lhs.txt == "_" do Some(p.txt) else None end
+        _ -> None
+      end
+    end
+  end
+
+  doc "Whether a state field of this type has no printable value (it mentions a function, a type variable or a channel)."
+  @[no_warn_recursion]
+  fn inspect_unprintable_ty(t : AstTy) : Bool do
+    match t do
+      TyArrow(_, _) -> true
+      TyVar(_) -> true
+      TyChan(_, _) -> true
+      TyCon(_, args) -> List.any(args, fn a -> inspect_unprintable_ty(a))
+      TyTuple(args) -> List.any(args, fn a -> inspect_unprintable_ty(a))
+      TyRecord(fs) -> List.any(fs, fn fld -> match fld do (_, ft) -> inspect_unprintable_ty(ft) end)
+      TyLinear(_, inner) -> inspect_unprintable_ty(inner)
+      TyScoped(inner) -> inspect_unprintable_ty(inner)
+      TyNeeds(inner, _) -> inspect_unprintable_ty(inner)
+      TyRefine(inner, _, _) -> inspect_unprintable_ty(inner)
+      TyNat(_) -> false
+      TyNatOp(_, _, _) -> false
+    end
+  end
+end

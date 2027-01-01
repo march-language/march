@@ -936,34 +936,79 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
     in
     emit_chain branches branch_lbls
   end else if is_string_case then begin
-    (* String pattern matching: emit if-else chain with march_string_eq.
-       Each arm's literal is an immortal per-site string
-       ([intern_string_site]), not a fresh [march_string_lit]: the pattern
-       literal is not a TIR value, so no Perceus op ever releases it, and a
-       fresh rc=1 cell leaked once per comparison (every arm tried, on every
-       evaluation).  march_string_eq borrows both operands. *)
-    let rec emit_chain brs lbls =
-      match brs, lbls with
-      | [], [] -> Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" default_lbl)
-      | br :: rest_brs, lbl :: rest_lbls ->
-        let next_lbl = Llvm_ctx.fresh_block ctx "str_next" in
-        let s = String.sub br.Tir.br_tag 1 (String.length br.Tir.br_tag - 2) in
+    (* A switch on the byte length, then a compare with each literal of that
+       length, in arm order.  A literal is a pattern, not a TIR value: short
+       ones are compared as integer constants, so an arm costs no call and
+       needs no string of its own.  Only the native runtime keeps a string's
+       bytes in its cell; the WASM one's cell points at them (with the length
+       at the same offset), so there every compare is a runtime call. *)
+    let lits = List.map2 (fun br lbl ->
+        (String.sub br.Tir.br_tag 1 (String.length br.Tir.br_tag - 2), lbl))
+        branches branch_lbls in
+    let lengths = List.sort_uniq compare (List.map (fun (s, _) -> String.length s) lits) in
+    let groups = List.map (fun n -> (n, Llvm_ctx.fresh_block ctx "str_len")) lengths in
+    let p = Llvm_ctx.coerce ctx scrut_ty scrut_val "ptr" in
+    let field off =
+      let r = Llvm_ctx.fresh ctx "sp" in
+      Llvm_ctx.emit ctx (Printf.sprintf "%s = getelementptr i8, ptr %s, i64 %d" r p off);
+      r in
+    let len_p = field 16 in
+    let len = Llvm_ctx.fresh ctx "slen" in
+    Llvm_ctx.emit ctx (Printf.sprintf "%s = load i64, ptr %s, align 8" len len_p);
+    Llvm_ctx.emit_term ctx (Printf.sprintf "switch i64 %s, label %%%s [ %s ]" len default_lbl
+        (String.concat " " (List.map (fun (n, l) ->
+             Printf.sprintf "i64 %d, label %%%s" n l) groups)));
+    (* i1: the string, already known to be as long as [s], is [s]. *)
+    let equals s =
+      let n = String.length s in
+      if n > 32 || not ctx.Llvm_ctx.native_rt then begin
         let (gname, cell) = Llvm_ctx.intern_string_site ctx s in
         let slit = Llvm_ctx.fresh ctx "sl" in
         Llvm_ctx.emit ctx (Printf.sprintf
                     "%s = call ptr @march_string_lit_static(ptr %s, i64 %d, ptr %s)"
-                    slit gname (String.length s) cell);
+                    slit gname n cell);
         let eq = Llvm_ctx.fresh ctx "seq" in
         Llvm_ctx.emit ctx (Printf.sprintf "%s = call i64 @march_string_eq(ptr %s, ptr %s)"
-                    eq scrut_val slit);
+                    eq p slit);
         let cmp = Llvm_ctx.fresh ctx "cmp" in
         Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp ne i64 %s, 0" cmp eq);
-        Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s" cmp lbl next_lbl);
-        Llvm_ctx.emit_label ctx next_lbl;
-        emit_chain rest_brs rest_lbls
-      | _ -> ()
-    in
-    emit_chain branches branch_lbls
+        cmp
+      end else begin
+        (* Every target is little-endian. *)
+        let rec go off acc =
+          let left = n - off in
+          if left = 0 then acc
+          else begin
+            let (w, bits, const) =
+              if left >= 8 then (8, "i64", Int64.to_string (String.get_int64_le s off))
+              else if left >= 4 then (4, "i32", Int32.to_string (String.get_int32_le s off))
+              else if left >= 2 then (2, "i16", string_of_int (String.get_int16_le s off))
+              else (1, "i8", string_of_int (String.get_int8 s off)) in
+            let q = field (24 + off) in
+            let v = Llvm_ctx.fresh ctx "sw" in
+            Llvm_ctx.emit ctx (Printf.sprintf "%s = load %s, ptr %s, align 1" v bits q);
+            let c = Llvm_ctx.fresh ctx "cmp" in
+            Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp eq %s %s, %s" c bits v const);
+            let acc = match acc with
+              | None -> c
+              | Some a ->
+                let b = Llvm_ctx.fresh ctx "cmp" in
+                Llvm_ctx.emit ctx (Printf.sprintf "%s = and i1 %s, %s" b a c);
+                b in
+            go (off + w) (Some acc)
+          end in
+        Option.value (go 0 None) ~default:"true"
+      end in
+    List.iter (fun (n, group_lbl) ->
+        Llvm_ctx.emit_label ctx group_lbl;
+        List.iter (fun (s, lbl) ->
+            let next_lbl = Llvm_ctx.fresh_block ctx "str_next" in
+            let cmp = equals s in
+            Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s" cmp lbl next_lbl);
+            Llvm_ctx.emit_label ctx next_lbl)
+          (List.filter (fun (s, _) -> String.length s = n) lits);
+        Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" default_lbl))
+      groups
   end else begin
     (* Detect boolean case: all branch tags are "true"/"false" — emit br i1 *)
     let is_bool_tag t = t = "true" || t = "True" || t = "false" || t = "False" in
@@ -1348,6 +1393,23 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
     let scrut_name = match scrut_atom with
       | Tir.AVar v -> Some v.Tir.v_name | _ -> None
     in
+    let settles_token sn body =
+      Case_handoff.reuse_is_last_mention sn body
+      (* An actor's state is always written in place. *)
+      && not (match scrut_atom with
+          | Tir.AVar { Tir.v_ty = Tir.TCon (n, _); _ } ->
+            Kind.is_actor_struct_type ctx.Llvm_ctx.k_table n
+          | _ -> false)
+      (* Nor may the body read the cell under another name. *)
+      && not (Hashtbl.fold (fun k _ acc ->
+          acc || (not (String.equal k sn)
+                  && String.equal (Llvm_ctx.alias_root ctx k) (Llvm_ctx.alias_root ctx sn)
+                  && Perceus_liveness.name_free_in k body))
+          ctx.Llvm_ctx.let_alias false)
+      && (let root = Llvm_ctx.alias_root ctx sn in
+          String.equal root sn || not (Perceus_liveness.name_free_in root body))
+    in
+    let settled = ref None in
     let body_to_emit =
       match scrut_name, !heap_field_vals with
       | Some sn, (_ :: _ as fields) ->
@@ -1430,6 +1492,62 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
            Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" body_lbl);
            Llvm_ctx.emit_label ctx body_lbl;
            rest   (* emit the rest of the body without the leading dec_rc *)
+         | None when settles_token sn br.Tir.br_body ->
+           (* The reuse is the scrutinee's last mention, so settle here who
+              gets the cell.  The releases that lead the arm go first: one of
+              them may be the parent that holds the other reference.  Then
+              unique: the cell is the token, its fields pass to the binders.
+              Shared: as on the leading-dec path above, IncRC the fields,
+              release the cell, and hand on a null token.  See
+              [Case_handoff.reuse_is_last_mention]. *)
+           let first, rest =
+             Case_handoff.leading_releases ~binders:br.Tir.br_vars br.Tir.br_body in
+           let tail = ctx.Llvm_ctx.tco_in_tail and ret = ctx.Llvm_ctx.norm_ret_pos in
+           ctx.Llvm_ctx.tco_in_tail <- false;
+           ctx.Llvm_ctx.norm_ret_pos <- false;
+           List.iter (fun op -> ignore (emit_expr ctx op)) first;
+           ctx.Llvm_ctx.tco_in_tail <- tail;
+           ctx.Llvm_ctx.norm_ret_pos <- ret;
+           let rc = Llvm_ctx.fresh ctx "scrut_rc" in
+           Llvm_ctx.emit ctx (Printf.sprintf
+             "%s = load atomic i64, ptr %s acquire, align 8" rc scrut_val);
+           let uniq = Llvm_ctx.fresh ctx "scrut_uniq" in
+           Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 1" uniq rc);
+           let slot = Llvm_ctx.alloca_name ctx (Llvm_ctx.llvm_name sn) in
+           Hashtbl.replace ctx.Llvm_ctx.var_llvm_ty slot "ptr";
+           Llvm_ctx.emit ctx (Printf.sprintf "%%%s.addr = alloca ptr" slot);
+           Llvm_ctx.emit ctx (Printf.sprintf "store ptr %s, ptr %%%s.addr" scrut_val slot);
+           let shared_lbl = Llvm_ctx.fresh_block ctx "tok_shared" in
+           let late_lbl   = Llvm_ctx.fresh_block ctx "tok_shared_freed" in
+           let body_lbl   = Llvm_ctx.fresh_block ctx "tok_body" in
+           Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s"
+                            uniq body_lbl shared_lbl);
+           Llvm_ctx.emit_label ctx shared_lbl;
+           Llvm_ctx.emit ctx (Printf.sprintf "store ptr null, ptr %%%s.addr" slot);
+           List.iter (fun fv ->
+             Llvm_ctx.emit ctx (Printf.sprintf "call void @march_incrc(ptr %s)" fv)
+           ) fields;
+           let freed = Llvm_ctx.fresh ctx "freed" in
+           Llvm_ctx.emit ctx (Printf.sprintf "%s = call i64 @march_decrc_freed(ptr %s)"
+                       freed scrut_val);
+           let freed_bool = Llvm_ctx.fresh ctx "freed_b" in
+           Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp ne i64 %s, 0" freed_bool freed);
+           Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s"
+                            freed_bool late_lbl body_lbl);
+           (* Another thread let go in between and this release freed the
+              cell: give back its references to the fields and its boxes.
+              Out of line: inlined, the pointer tests shared with the
+              increments above cost the whole function two saved registers
+              (10% on bench/tree_transform.march). *)
+           Llvm_ctx.emit_label ctx late_lbl;
+           List.iter (fun fv ->
+             Llvm_ctx.emit ctx
+               (Printf.sprintf "call void @march_decrc(ptr %s) cold noinline" fv)
+           ) (fields @ !reuse_orphan_vals);
+           Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" body_lbl);
+           Llvm_ctx.emit_label ctx body_lbl;
+           settled := Some sn;
+           rest
          | None when body_reuses_scrut sn br.Tir.br_body ->
            (* Reuse counterpart of the leading-dec shared path.  The scrutinee
               box is NOT freed at entry — the tail EReuse consumes it.  So here
@@ -1498,7 +1616,16 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
          | _ -> br.Tir.br_body)
       | _ -> br.Tir.br_body
     in
+    (* Off for an arm that did not settle: the name may shadow one that did. *)
+    let outer_settled = match scrut_name with
+      | Some sn -> Hashtbl.mem ctx.Llvm_ctx.settled_tokens sn | None -> false in
+    let mark on = match scrut_name with
+      | Some sn when on -> Hashtbl.replace ctx.Llvm_ctx.settled_tokens sn ()
+      | Some sn -> Hashtbl.remove ctx.Llvm_ctx.settled_tokens sn
+      | None -> () in
+    mark (!settled <> None);
     let (br_ty, br_val) = emit_expr ctx body_to_emit in
+    mark outer_settled;
     (match reuse_key, prev_orphans with
      | Some k, Some prev -> Hashtbl.replace ctx.Llvm_ctx.reuse_orphan_boxes k prev
      | Some k, None -> Hashtbl.remove ctx.Llvm_ctx.reuse_orphan_boxes k

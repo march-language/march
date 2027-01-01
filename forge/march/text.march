@@ -40,6 +40,32 @@ mod ForgeText do
     "\"" ++ string_join(List.reverse(escaped_from(s, 0, 0, Nil)), "") ++ "\""
   end
 
+  pfn hex(n : Int) : String do string_slice("0123456789abcdef", n, 1) end
+
+  pfn json_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do Cons(string_slice(s, start, i - start), acc)
+    else
+      let b = at(s, i)
+      let e =
+        if b == 34 do "\\\""
+        else if b == 92 do "\\\\"
+        else if b == 10 do "\\n"
+        else if b == 13 do "\\r"
+        else if b == 9 do "\\t"
+        else if b == 8 do "\\b"
+        else if b == 12 do "\\f"
+        else if b < 32 || b == 127 do "\\u00" ++ hex(b / 16) ++ hex(b % 16)
+        else "" end end end end end end end end
+      if e == "" do json_from(s, i + 1, start, acc)
+      else json_from(s, i + 1, i + 1, Cons(e, Cons(string_slice(s, start, i - start), acc))) end
+    end
+  end
+
+  doc "The text as a string in JSON, in double quotes. `quoted` is not one: it writes a byte over 126 as `\\195`."
+  fn json_quoted(s : String) : String do
+    "\"" ++ string_join(List.reverse(json_from(s, 0, 0, Nil)), "") ++ "\""
+  end
+
   pfn shell_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
     if i >= len(s) do Cons(string_slice(s, start, i - start), acc)
     else if at(s, i) == 39 do shell_from(s, i + 1, i + 1, Cons("'\\''", Cons(string_slice(s, start, i - start), acc)))
@@ -61,8 +87,8 @@ mod ForgeText do
     else if at(a, i) < at(b, i) do -1 else 1 end end end end end
   end
 
-  -- Not named `compare`: a compiled call to `M.compare` on two strings runs
-  -- the builtin (specs/todos/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md).
+  -- Not named `compare`: a compiled call to `M.compare` on two strings used to
+  -- run the builtin (specs/progress/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md).
   doc "-1, 0 or 1: the order of two texts byte by byte, which is the order OCaml's `compare` gives strings."
   fn order(a : String, b : String) : Int do
     compare_from(a, b, 0)

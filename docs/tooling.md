@@ -87,6 +87,7 @@ trying to do, and the table after it goes from a task to the command.
 | Understand what the compiler did to a function | `forge query fn Name`, `forge query origin`, `forge query why-miss` |
 | Find the function that makes `main` need a capability, or run your own rules over the call graph | `forge facts --why-cap IO.Network`, `forge facts --rules FILE GOAL` |
 | See which actors may wait for each other for good, and which messages nothing sends | `forge facts --actors` |
+| See which dependencies have a newer release, and what holds each one back | `forge outdated` |
 | See what an upgrade of a dependency would break | `forge impact` |
 | Add a dependency, or see what it would newly be allowed to do | `forge add`, `forge audit`, `forge outdated` |
 | Get refinement contracts proposed, or written | `forge refine --infer --diff`, `forge refine --infer --apply`; one function: `forge refine fn_name` |
@@ -341,7 +342,7 @@ mod App do
 end
 ```
 
-Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` will write a `package.json` and run `npm install` automatically:
+Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` puts them in `package.json` and runs `npm install` automatically. It writes that file if you have none, and otherwise only adds the entries that are missing:
 
 ```toml
 [js_deps]
@@ -732,6 +733,37 @@ forge test --release
 forge test --affected
 ```
 
+#### Functions that tests share
+
+Put them in `test/test_helpers.march`:
+
+```march
+mod TestHelpers do
+  let vat = 20
+  fn basket(prices : List(Int)) : Int do List.sum_int(prices) end
+end
+```
+
+Every test file can use the module, without an `import`:
+
+```march
+mod PriceTest do
+  test "a basket with tax" do
+    let total = TestHelpers.basket([100, 200])
+    assert total + total * TestHelpers.vat / 100 == 360
+  end
+end
+```
+
+The file needs no `main` and no tests, and nothing in it runs by itself. `march test FILE` finds it too,
+beside the file or in a directory above it, up to `test/`. Under `forge test`, any other file in `test/`
+that is not named like a test file is a helper as well.
+
+`forge test` loads all test files into one program with an empty main module, so test files can also use
+each other. To run some of them, `forge test test/price_test.march` loads that file and the helpers. That is
+why shared code belongs in a helper. Each file needs a module name of its own: two files with `mod Tests` are
+an error, because the tests of one would not run.
+
 #### Only the affected tests
 
 `forge test --affected` builds the test binary as usual, then runs only the tests whose
@@ -786,14 +818,17 @@ forge lint --strict      # treat warnings as errors; exit 1 on any finding
 forge lint --all         # also report hint-level findings
 ```
 
-Rules are configurable via `.march-lint.toml` at the project root:
+Set the severity of a rule (`error`, `warning`, `hint` or `off`) in `.march-lint.toml` at the project
+root. The [coding standards](coding-standards.md) name every rule:
 
 ```toml
 [rules]
-snake_case_functions = "error"
-unused_let           = "warning"
-missing_doc          = "off"
+"naming/snake-case-functions"  = "error"
+"dead-code/unused-private-fn"  = "warning"
+"style/doc-comment-public-fn"  = "off"
 ```
+
+The [coding standards](coding-standards.md#configuration) list every rule and its default.
 
 ### Watch Mode
 
@@ -1190,6 +1225,60 @@ forge cap run --allow-only IO.Console ./untrusted          # run untrusted code 
 
 ---
 
+## Outdated Dependencies
+
+`forge outdated` lists the registry dependencies that have a newer release, and says what keeps
+you from it. It changes nothing.
+
+```
+$ forge outdated
+NAME     CURRENT  STATUS
+bastion  0.8.0    OUTDATED -> 0.9.0
+                  caps: no new capabilities
+conduit  0.4.0    up to date
+depot    0.4.1    OUTDATED -> 0.9.1
+                  caps: no new capabilities
+
+2 dependencies are outdated.
+
+bastion 0.9.0 is held back:
+  forge.toml asks for "0.8.0"
+
+depot 0.9.1 is held back:
+  bastion 0.8.0 asks for "0.4.1"
+    bastion 0.9.0 does not allow it either: it asks for "0.4.1"
+  conduit 0.4.0 asks for "0.4.1"
+    there is no newer conduit
+```
+
+Here nothing you do to `forge.toml` lets `bastion`, `conduit` and `depot` 0.9.1 agree: their
+authors have to release first. When a newer release of a package would help, the line under it
+says `allows it`. A package you do not name yourself is shown with the way to it, as in
+`web 0.10.0 (shop -> site -> web)`.
+
+`forge deps` does not combine requirements. It goes by the one nearest to your project, so what
+`forge.toml` asks for always wins, even against a package that needs something else. Two parts of
+the report are about that:
+
+- **`forge deps` goes by forge.toml, and would now change** lists the dependencies named in
+  `forge.toml` that the next `forge deps` would move, and whose requirement that would go against.
+- **Installed against a requirement** lists the ones where that is so already. The build may
+  still work; the package's author did not promise it.
+
+`forge deps` and `forge add` warn about the second kind when they install:
+
+```
+warning: depot 0.10.0 is installed, but web 0.10.0 (shop -> site -> web) asks for "0.9.1"
+  `forge deps` uses the requirement nearest to your project and does not check the others.
+```
+
+The install still succeeds. There is no warning for a package you override under `[patch]`.
+
+A pre-release counts as newer only when you are on one. For what an upgrade would do to your code,
+use `forge impact`.
+
+---
+
 ## Upgrade Impact
 
 `forge impact NAME` shows what another version of a dependency would change for your project. It
@@ -1292,6 +1381,13 @@ forge licenses --strict    # exit non-zero if any dependency has no license
 Use `forge add` to add a dependency without manually editing `forge.toml`:
 
 ```sh
+# From the registry: the newest stable release that fits
+forge add depot
+
+# From the registry: a release of your choice
+forge add depot@1.4.2
+forge add 'depot@~> 1.4'
+
 # Git dependency (pinned to a tag)
 forge add depot --git https://github.com/march-language/depot --tag v1.2.0
 
@@ -1310,12 +1406,21 @@ forge add check --git https://github.com/march-language/check --tag v0.4.0 --dev
 # Test-only dependency
 forge add fixtures --path ../fixtures --test
 
-# Overwrite an existing dependency entry
+# Replace an existing entry; its `grant` stays
+forge add depot --force
 forge add depot --git https://github.com/march-language/depot --tag v1.3.0 --force
 
 # Keep a dependency that asks for capabilities forge.caps.lock does not grant
 forge add fs_helpers --path ../fs_helpers --accept-caps
 ```
+
+`forge add NAME` writes a requirement such as `~> 1.4`. It looks at what the other sections of
+`forge.toml` and the packages you have installed ask of the same package, takes the newest stable
+release that suits all of them, and says so when that is not the newest one. When none does, it
+changes nothing.
+
+When the dependency cannot be installed, from any source, `forge add` puts `forge.toml` and
+`forge.lock` back as they were and exits 1.
 
 With a capability baseline (`forge.caps.lock`, see
 [Capability Audit](capability-audit.md)), `forge add` refuses a dependency
@@ -1460,6 +1565,34 @@ Archive tasks are invoked as `forge <archive>.<task>`:
 ```sh
 forge march_doc.build    # run the `build` task of march_doc
 ```
+
+An archive declares each task in its `forge.toml`:
+
+```toml
+[archive.task.serve]
+command = "my_tool.serve"
+module  = "lib/tasks/serve.march"
+doc     = "Start the server"
+compile = true
+```
+
+Without `compile`, forge interprets the task's source on every run. March first checks every module the archive and
+its dependencies have, which can take ten seconds. With `compile = true`, forge interprets the first run, compiles the
+task in the background, and runs the compiled program from then on. It starts in a fraction of a second. After a change
+to the archive, a dependency or the toolchain, the next run is interpreted again. A task that does not compile
+is always interpreted.
+
+Test a task both ways before you add `compile = true`. `Process.run` differs: in the interpreter the child's stdin is
+closed, and in a compiled program the child shares the task's stdin. Use `Process.run_inherit` for a child whose output
+the user should see.
+
+| Variable | Effect |
+|---|---|
+| `FORGE_TASK_COMPILE=off` | Always interpret |
+| `FORGE_TASK_COMPILE=wait` | Compile before the first run, not behind it. Useful in tests and CI |
+| `FORGE_MARCH_TRACE=1` | Say on stderr which one forge runs |
+
+The programs are in `~/.march/cas/tasks-v1/`. forge keeps the 40 used last. You can delete the directory at any time.
 
 ---
 
@@ -1877,7 +2010,7 @@ Open `tools/gc-viewer.html` after running with `MARCH_TRACE_GC=1`:
 ```sh
 forge bench                   # run all benchmarks under bench/
 forge bench list_ops          # run only benchmarks whose name contains "list_ops"
-forge bench --json            # emit timings as JSON (for CI tracking)
+forge bench --json            # print only the timings, as JSON, on stdout (for CI tracking)
 ```
 
 Each `bench/*.march` file is a standalone benchmark program with a `main()` function. Benchmarks are compiled at `-O2` and timed.

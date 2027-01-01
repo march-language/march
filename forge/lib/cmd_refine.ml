@@ -120,74 +120,32 @@ let ask ~lib_path_env ~budget ~mode file : fn_result list =
 
 (* ── Applying an edit ─────────────────────────────────────────────────────── *)
 
-(* The splice itself lives in [March_refactor.Refine_edit] because the LSP's
-   `march.suggestRefinement` command must produce a byte-identical edit; see
-   that module's header. *)
+(* [March_refactor.Refine_apply] writes the edit; the splice below it is the one
+   the LSP's `march.suggestRefinement` command uses, so both make the same edit. *)
+module Refine_apply = March_refactor.Refine_apply
 
-let read_file path =
-  let ic = open_in_bin path in
-  let n = in_channel_length ic in
-  let s = Bytes.create n in
-  really_input ic s 0 n;
-  close_in ic;
-  Bytes.to_string s
+let short_name fn =
+  match String.rindex_opt fn '.' with
+  | Some i -> String.sub fn (i + 1) (String.length fn - i - 1)
+  | None -> fn
 
-let write_file path content =
-  let oc = open_out_bin path in
-  output_string oc content;
-  close_out oc
-
-(* A spliced file must still parse.  This is the backstop for every shape
-   [Refine_edit]'s scanner did not anticipate: a file that no longer
-   parses is never written. *)
-let parses (src : string) (filename : string) : bool =
-  try
-    let lexbuf = Lexing.from_string src in
-    lexbuf.Lexing.lex_curr_p <-
-      { lexbuf.Lexing.lex_curr_p with Lexing.pos_fname = filename };
-    ignore
-      (March_parser.Parse.module_of_lexbuf lexbuf);
-    true
-  with _ -> false
+let applied ~fn ~file ~what ~where (o : Refine_apply.outcome) : (string, string) result =
+  match o with
+  | Written -> Ok (Printf.sprintf "%s: applied %s to %s" fn what file)
+  | Unreadable _ -> Error (Printf.sprintf "cannot read %s" file)
+  | Unwritable _ -> Error (Printf.sprintf "cannot write %s" file)
+  | Not_found p -> Error (Printf.sprintf "%s: could not locate the %s in %s — apply it by hand" fn (where p) file)
+  | Unparsed ->
+    Error (Printf.sprintf "%s: the edited source no longer parses, so nothing was written to %s" fn file)
 
 let apply_result (r : fn_result) : (string, string) result =
   if r.rs_suggestions = [] then Error (Printf.sprintf "%s: nothing to apply" r.rs_fn)
   else
-    match (try Some (read_file r.rs_file) with Sys_error m -> prerr_endline m; None) with
-    | None -> Error (Printf.sprintf "cannot read %s" r.rs_file)
-    | Some src0 ->
-      let short_fn =
-        match String.rindex_opt r.rs_fn '.' with
-        | Some i -> String.sub r.rs_fn (i + 1) (String.length r.rs_fn - i - 1)
-        | None -> r.rs_fn
-      in
-      let rec go src = function
-        | [] -> Ok src
-        | s :: tl ->
-          (match
-             March_refactor.Refine_edit.splice ~src ~line:r.rs_line ~fn:short_fn
-               ~param:s.sg_param ~annotation:s.sg_annotation
-           with
-           | None ->
-             Error
-               (Printf.sprintf
-                  "%s: could not locate the annotation for `%s` in %s — apply it by hand"
-                  r.rs_fn s.sg_param r.rs_file)
-           | Some src' -> go src' tl)
-      in
-      (match go src0 r.rs_suggestions with
-       | Error _ as e -> e
-       | Ok src' ->
-         if not (parses src' r.rs_file) then
-           Error
-             (Printf.sprintf
-                "%s: the edited source no longer parses, so nothing was written to %s"
-                r.rs_fn r.rs_file)
-         else begin
-           write_file r.rs_file src';
-           Ok (Printf.sprintf "%s: applied %d refinement(s) to %s" r.rs_fn
-                 (List.length r.rs_suggestions) r.rs_file)
-         end)
+    applied ~fn:r.rs_fn ~file:r.rs_file
+      ~what:(Printf.sprintf "%d refinement(s)" (List.length r.rs_suggestions))
+      ~where:(Printf.sprintf "annotation for `%s`")
+      (Refine_apply.apply ~file:r.rs_file ~line:r.rs_line ~fn:(short_name r.rs_fn)
+         (Params (List.map (fun s -> (s.sg_param, s.sg_annotation)) r.rs_suggestions)))
 
 (* ── Postconditions ───────────────────────────────────────────────────────────
    A postcondition proposal is one annotation on the RETURN, not a list of
@@ -246,33 +204,8 @@ let ask_posts ~lib_path_env ~budget ~mode file : post_result list =
 let apply_post (r : post_result) : (string, string) result =
   if r.po_pred = "" then Error (Printf.sprintf "%s: nothing to apply" r.po_fn)
   else
-    match (try Some (read_file r.po_file) with Sys_error m -> prerr_endline m; None) with
-    | None -> Error (Printf.sprintf "cannot read %s" r.po_file)
-    | Some src ->
-      let short_fn =
-        match String.rindex_opt r.po_fn '.' with
-        | Some i -> String.sub r.po_fn (i + 1) (String.length r.po_fn - i - 1)
-        | None -> r.po_fn
-      in
-      (match
-         March_refactor.Refine_edit.splice_return ~src ~line:r.po_line ~fn:short_fn
-           ~annotation:r.po_annotation
-       with
-       | None ->
-         Error
-           (Printf.sprintf
-              "%s: could not locate the return annotation in %s — apply it by hand"
-              r.po_fn r.po_file)
-       | Some src' ->
-         if not (parses src' r.po_file) then
-           Error
-             (Printf.sprintf
-                "%s: the edited source no longer parses, so nothing was written to %s"
-                r.po_fn r.po_file)
-         else begin
-           write_file r.po_file src';
-           Ok (Printf.sprintf "%s: applied a postcondition to %s" r.po_fn r.po_file)
-         end)
+    applied ~fn:r.po_fn ~file:r.po_file ~what:"a postcondition" ~where:(fun _ -> "return annotation")
+      (Refine_apply.apply ~file:r.po_file ~line:r.po_line ~fn:(short_name r.po_fn) (Return r.po_annotation))
 
 let print_post ~root (r : post_result) =
   let rel =
@@ -386,7 +319,7 @@ let run_posts ~root ~lib_path_env ~files ~all ~apply ~budget ~target :
     end
   end
 
-let run_once ~root ~lib_path_env ~files ~all ~apply ~budget ~target ~quiet :
+let run_once ~root ~lib_path_env ~files ~all ~apply ~budget ~target :
     (int, string) result =
   let mode =
     if all then "--refine-suggest-all"
@@ -412,7 +345,7 @@ let run_once ~root ~lib_path_env ~files ~all ~apply ~budget ~target ~quiet :
     if all then Ok 0
     else Error (Printf.sprintf "no user function named `%s` in this project" target)
   else begin
-    if not quiet then List.iter (print_result ~root) results;
+    List.iter (print_result ~root) results;
     let applicable = List.filter (fun r -> r.rs_suggestions <> []) results in
     if not apply then Ok 0
     else begin
@@ -428,16 +361,6 @@ let run_once ~root ~lib_path_env ~files ~all ~apply ~budget ~target ~quiet :
       | fs -> Error (String.concat "\n" (List.rev fs))
     end
   end
-
-(* A contract only becomes visible to a CALLER once the callee carries it, so one
-   pass propagates exactly one call hop.  `--fixpoint` repeats until a pass
-   applies nothing.
-
-   The cap is not decoration.  A loop that silently stopped would report
-   "converged" for a run that was actually truncated — the same failure mode as
-   a budget that reports "no candidate", and the reason [Budget_exhausted]
-   exists.  So exhausting the cap is its own message. *)
-let max_rounds = 10
 
 (* `forge refine --infer` (design specs/2026-10-20-refinement-suggest-lite-design.md
    §4.1): each project file through `march --check --refine-infer`, which runs
@@ -600,7 +523,7 @@ let run_infer ~lib_path_env ~files ~apply ~diff ?(apply_public = false)
         Ok [ ("the project", why) ]
   end
 
-let run ?(all = false) ?(apply = false) ?(fixpoint = false) ?(postconditions = false)
+let run_here ?(all = false) ?(apply = false) ?(fixpoint = false) ?(postconditions = false)
     ?(infer = false) ?(diff = false) ?(apply_public = false) ?(allow_caller_violations = false)
     ?(budget = default_budget) ~(target : string) () : (string, string) result =
   match P.load () with
@@ -630,49 +553,46 @@ let run ?(all = false) ?(apply = false) ?(fixpoint = false) ?(postconditions = f
                  (List.length sk) (List.length files))
          | Error e -> Error e)
       else
-      let once ?(quiet = false) () =
+      let once () =
         if postconditions then
           run_posts ~root ~lib_path_env ~files ~all ~apply ~budget ~target
-        else run_once ~root ~lib_path_env ~files ~all ~apply ~budget ~target ~quiet
+        else run_once ~root ~lib_path_env ~files ~all ~apply ~budget ~target
       in
-      if not (fixpoint && apply) then
-        match once () with
-        | Error _ as e -> e
-        | Ok applied ->
-          if not apply then
-            if applied = 0 then
-              (* Distinguish "nothing proposed" from "proposals are waiting". *)
-              Ok "run with --apply to write the annotations, if any were proposed above"
-            else Ok "done"
-          else if applied = 0 then Ok "nothing to apply"
-          else
-            Ok
-              (Printf.sprintf
-                 "applied %d function(s) — contracts propagate one call hop per \
-                  round, so re-run (or use --fixpoint) to catch newly-exposed callers"
-                 applied)
-      else begin
-        let total = ref 0 in
-        let rec loop round =
-          if round > max_rounds then
-            Error
-              (Printf.sprintf
-                 "stopped at the %d-round cap with a round still applying changes — \
-                  re-run to continue (applied %d function(s) so far)"
-                 max_rounds !total)
-          else begin
-            Printf.printf "round %d:\n%!" round;
-            match once () with
-            | Error _ as e -> e
-            | Ok 0 ->
-              Ok
-                (Printf.sprintf "fixpoint reached after %d round(s); applied %d function(s)"
-                   (round - 1) !total)
-            | Ok n ->
-              total := !total + n;
-              loop (round + 1)
-          end
-        in
-        loop 1
-      end
+      match once () with
+      | Error _ as e -> e
+      | Ok applied ->
+        if not apply then Ok "run with --apply to write the annotations, if any were proposed above"
+        else if applied = 0 then Ok "nothing to apply"
+        else
+          Ok
+            (Printf.sprintf
+               "applied %d function(s) — contracts propagate one call hop per \
+                round, so re-run (or use --fixpoint) to catch newly-exposed callers"
+               applied)
     end
+
+(* The March program does it when there is one (forge/march/cmd_refine.march).
+   It ends with 3, having done nothing, when an edit is asked for and the
+   project's toolchain has no `march refine-edit`. *)
+let through_program ~all ~apply ~postconditions ~infer ~diff ~apply_public ~allow_caller_violations ~budget ~target () =
+  let flag name on = if on then [ name ] else [] in
+  match
+    March_program.run
+      ([ "refine"; "--budget"; string_of_int budget ] @ flag "--all" all @ flag "--apply" apply
+       @ flag "--postconditions" postconditions @ flag "--infer" infer @ flag "--diff" diff
+       @ flag "--apply-public" apply_public @ flag "--allow-caller-violations" allow_caller_violations
+       @ if target = "" then [] else [ "--"; target ])
+  with
+  | None | Some 3 -> None
+  | Some status -> Some status
+
+let run ?(all = false) ?(apply = false) ?(fixpoint = false) ?(postconditions = false)
+    ?(infer = false) ?(diff = false) ?(apply_public = false) ?(allow_caller_violations = false)
+    ?(budget = default_budget) ~target () : (string, string) result =
+  match
+    through_program ~all ~apply ~postconditions ~infer:(infer || fixpoint) ~diff ~apply_public
+      ~allow_caller_violations ~budget ~target ()
+  with
+  | Some status -> exit status
+  | None ->
+    run_here ~all ~apply ~fixpoint ~postconditions ~infer ~diff ~apply_public ~allow_caller_violations ~budget ~target ()

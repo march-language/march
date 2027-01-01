@@ -35,8 +35,8 @@ let expand_paths paths =
     else [p]
   ) paths
 
-(** The [.march] files under [dir], recursively, that are not test files:
-    fixtures and helpers the test modules use. *)
+(** The [.march] files under [dir], recursively, that the tests share: those
+    that are not test files, and [test_helpers.march], which is named like one. *)
 let find_helper_files dir =
   let rec go ancestors dir =
   match March_fswalk.Fswalk.enter ancestors dir with
@@ -46,7 +46,8 @@ let find_helper_files dir =
   |> List.concat_map (fun entry ->
     let path = Filename.concat dir entry in
     if Sys.file_exists path && Sys.is_directory path then go ancestors path
-    else if Filename.check_suffix entry ".march" && not (is_test_file entry) then [path]
+    else if entry = "test_helpers.march"
+         || (Filename.check_suffix entry ".march" && not (is_test_file entry)) then [path]
     else [])
   in
   go March_fswalk.Fswalk.root dir
@@ -350,18 +351,24 @@ let run_lemma_tests ~lib_path_env (files : string list) : (unit, string) result 
          if failed = [] then []
          else [ Printf.sprintf "lemma tests: the check failed in %s" (String.concat ", " failed) ]))
 
+let preprocess proj =
+  let gen_dir = Filename.concat proj.Project.root ".forge/generated" in
+  let src_dir = Filename.concat proj.Project.root "src" in
+  let lib_dir = Filename.concat proj.Project.root "lib" in
+  let _ = Cmd_build.run_preprocessors ~proj ~src_dir ~gen_dir in
+  let _ = Cmd_build.run_preprocessors ~proj ~src_dir:lib_dir ~gen_dir in
+  ()
+
+let test_scope proj = proj.Project.deps @ proj.Project.dev_deps @ proj.Project.test_deps
+
 (** What comes before the tests of a project are compiled: the preprocessors,
     the dependency preflight and the FFI step (which may run cargo).  Gives
     the compiler flags of the [[ffi]] shims, the same ones `forge build` uses:
     without them a test that calls into native code fails to link, or to find
     its symbol in the interpreter. *)
 let prepare_project proj =
-  let gen_dir = Filename.concat proj.Project.root ".forge/generated" in
-  let src_dir = Filename.concat proj.Project.root "src" in
-  let lib_dir = Filename.concat proj.Project.root "lib" in
-  let _ = Cmd_build.run_preprocessors ~proj ~src_dir ~gen_dir in
-  let _ = Cmd_build.run_preprocessors ~proj ~src_dir:lib_dir ~gen_dir in
-  let scope = proj.Project.deps @ proj.Project.dev_deps @ proj.Project.test_deps in
+  preprocess proj;
+  let scope = test_scope proj in
   match Cmd_build.deps_preflight ~scope proj with
   | Error e -> Error e
   | Ok () -> Cmd_build.ffi_flags_full ~scope proj
@@ -392,14 +399,12 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
       | r -> r
     in
     with_lemmas @@ with_parity @@
-    if use_interp then
-      invoke_march_interp ~verbose ~filter ~coverage ~seed ~skip_properties ~ffi_flags ~lib_path_env test_files
-    else begin
-      (* Compiled path: we need a single entry point.  When multiple test files
-         are present, use the first one as entry — MARCH_LIB_PATH includes the
-         test dir so all test files are resolved as imports.
-         For multi-file test suites, the convention is that test files live in
-         test/ and the compiler auto-discovers them via MARCH_LIB_PATH. *)
+    begin
+      (* test/ is on the library path, so every test file and helper is loaded.
+         The compiler builds the test file it is given as one of those modules,
+         under an empty main (March_driver.Test_program), so which one comes
+         first does not matter.  The interpreter runs the files one by one with
+         the same path. *)
       let full_test_dir = Filename.concat proj.Project.root "test" in
       (* Named files that are only part of the suite: compile and run just
          those (plus test/'s helpers), not every test module test/ holds. *)
@@ -426,6 +431,10 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
                (Filename.quote test_dir)
         else lib_path_env
       in
+      if use_interp then
+        invoke_march_interp ~verbose ~filter ~coverage ~seed ~skip_properties ~ffi_flags
+          ~lib_path_env:lib_path_with_test test_files
+      else
       (* Use first test file as entry; MARCH_LIB_PATH provides the rest. *)
       let entry = match staged with Some e -> e | None -> List.hd test_files in
       invoke_compiled ~verbose ~filter ~seed ~skip_properties ~release ~ffi_flags ~lib_path_env:lib_path_with_test ~output entry
@@ -456,23 +465,6 @@ let run_here ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_p
           run_files ~verbose ~filter ~coverage ~seed ~skip_properties ~release ~reflection_parity test_files
       end
 
-(** forge's part of a run the March program finishes (forge/march/cmd_test.march):
-    [prepare_project], when there is a project and a test file to run.  The
-    program finds the tests again, and reports what stops it before that. *)
-let prepare ~files () =
-  let found =
-    if files <> [] then expand_paths files <> []
-    else
-      match find_test_dir () with
-      | Ok (Some dir) -> Sys.file_exists dir && find_test_files dir <> []
-      | Ok None | Error _ -> false
-  in
-  if not found then Ok ""
-  else
-    match Project.load_optional () with
-    | Error _ | Ok None -> Ok ""
-    | Ok (Some proj) -> prepare_project proj
-
 (** [affected]: `--affected` ([Some explain]), which runs the tests that a
     change can reach.  The choice and the record of the last run are the March
     program's (forge/march/affected.march); without that program there is
@@ -494,18 +486,15 @@ let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_proper
   match March_program.locate () with
   | None -> here ()
   | Some _ ->
-    match prepare ~files () with
-    | Error e -> Error e
-    | Ok ffi_flags ->
       let flag on name = if on then [ name ] else [] in
       let value v name = if v = "" then [] else [ name; v ] in
       match
-        March_program.run_result
+        March_program.run_result ~deps:(March_program.Unchecked { quiet = false })
           ([ "test" ] @ flag verbose "--verbose" @ flag coverage "--coverage"
            @ flag skip_properties "--skip-properties" @ flag release "--release"
            @ flag reflection_parity "--reflection-parity"
            @ flag (affected <> None) "--affected" @ flag (affected = Some true) "--explain"
-           @ value filter "--filter" @ value seed "--seed" @ value ffi_flags "--flags"
+           @ value filter "--filter" @ value seed "--seed"
            @ List.concat_map (fun f -> [ "--file"; f ]) files)
       with
       | Some r -> r

@@ -394,7 +394,7 @@ let known_keys_of_section (name : string) : string list option =
   | "hot-reload.env" -> Some [ "name"; "ssh_host"; "socket"; "public_key" ]
   | "contracts" -> Some [ "no_alloc" ]
   | "refine" -> Some [ "rlimit" ]
-  | _ when has_prefix "archive.task." -> Some [ "command"; "module"; "doc" ]
+  | _ when has_prefix "archive.task." -> Some [ "command"; "module"; "doc"; "compile" ]
   | _ when has_prefix "patch." -> Some dep_table_keys
   | _ when List.exists has_prefix [ "deps."; "dev-deps."; "dev-only-deps."; "test-deps." ] ->
     Some dep_section_keys
@@ -437,6 +437,22 @@ let warned_paths () : string list =
       | None -> acc)
     warned []
   |> List.sort_uniq compare
+
+(** The March program has printed these warnings, two lines for each: the
+    manifest's path and the warning.  They are not printed again. *)
+let rec mark_warned : string list -> unit = function
+  | path :: warning :: rest -> Hashtbl.replace warned (path ^ "\000" ^ warning) (); mark_warned rest
+  | _ -> ()
+
+(** [f ()] without the warnings about the manifests it reads; whoever reads
+    them next for their own sake gives them. *)
+let quietly f =
+  let before = Hashtbl.copy warned and sink = !warning_sink in
+  warning_sink := ignore;
+  Fun.protect f ~finally:(fun () ->
+      warning_sink := sink;
+      Hashtbl.reset warned;
+      Hashtbl.replace_seq warned (Hashtbl.to_seq before))
 
 let load_from root =
   let path = Filename.concat root "forge.toml" in
@@ -782,17 +798,32 @@ let dep_root_dir ?coords ~project_root (dep_name, dep) =
        report whether a dep is installed, so it must still name a location when
        nothing is installed yet. Returning [None] there would send them back to
        a project-relative path, which is the exact bug test_dep_dir.ml exists to
-       prevent. So: the coordinate directory when one is resolvable, else the
-       container under $HOME. *)
-    (match dep_cache_dir ?coords dep_name with
+       prevent.
+
+       That location must not be read as the package. The container
+       deps/<name> holds every version any project uses: it has no forge.toml,
+       so a walk that stopped there never saw what the package depends on, and
+       a capability a new version brought in through a dependency of its own
+       passed the audit. A version forge.lock names is that one or not
+       installed, as for a build. *)
+    (match dep_cache_dir ?coords ~strict_locked:true dep_name with
      | Some d -> Some d
      | None ->
        (match Sys.getenv_opt "HOME" with
         | None -> None
         | Some home ->
-          Some (Filename.concat home
-                  (Filename.concat ".march"
-                     (Filename.concat "cas" (Filename.concat "deps" dep_name))))))
+          let container =
+            Filename.concat home
+              (Filename.concat ".march"
+                 (Filename.concat "cas" (Filename.concat "deps" dep_name))) in
+          let holds_versions =
+            (try Sys.readdir container <> [||] with Sys_error _ -> false)
+            && not (Sys.file_exists (Filename.concat container "lib")
+                    || Sys.file_exists (Filename.concat container "forge.toml")) in
+          (match Option.bind coords (fun locked -> Hashtbl.find_opt locked dep_name) with
+           | Some coord -> Some (Filename.concat container coord)
+           | None when holds_versions -> Some (Filename.concat container "not-in-forge.lock")
+           | None -> Some container)))
 
 (** Create a directory and all its parents. *)
 let mkdir_p dir =

@@ -24,11 +24,11 @@ def load(path, stdlib=False):
     doc = json.loads(subprocess.check_output(args + ["--emit-core-ast", path], text=True))
     require(doc["format_version"] == 3 and doc["verdict"] == "accept", doc["diagnostics"])
     decls = doc["module"]["decls"]
-    if stdlib:
+    if stdlib and Path(path).name == "map.march":
         variants = {d["name"]["txt"]: {v["name"]["txt"]: len(v["args"])
                     for v in d["def"]["variants"]} for d in decls if d["kind"] == "DType"}
-        require(variants["Map"] == {"HamtMap": 1} and variants["HEntry"] ==
-                {"HEmpty": 0, "HLeaf": 3, "HCollision": 2, "HBranch": 2},
+        require(variants["Map"] == {"HamtMap": 1} and variants["MapNode"] ==
+                {"MapEmpty": 0, "MapLeaf": 3, "MapBucket": 2, "MapBranch": 2},
                 "update the induction cases for the changed representation")
     functions = {}
     for decl in decls:
@@ -38,6 +38,15 @@ def load(path, stdlib=False):
             require(name not in functions, f"ambiguous definition of {name}")
             functions[name] = fn["clauses"]
     return functions
+
+
+# Map calls these helpers of Hamt. Their bodies are read from Hamt's source and
+# run under the names Map calls them by.
+SHARED = ("hash_slot", "bitmap_has", "bitmap_rank")
+
+
+def with_shared(functions, hamt):
+    return {**functions, **{f"Hamt.{name}": hamt[name] for name in SHARED}}
 
 
 def word(n):
@@ -121,7 +130,7 @@ class Run:
             return self.rules[name](*args)
         if name in self.functions:
             return self.body(name, *args)
-        ops = {"==": "=", "<": "bvslt", "<=": "bvsle", "int_and": "bvand", "int_shr": "bvashr",
+        ops = {"==": "=", "<": "bvslt", "<=": "bvsle", ">=": "bvsge", "int_and": "bvand", "int_shr": "bvashr",
                "int_shl": "bvshl", "int_popcount": "pop", "hash": "raw",
                "+": "bvadd", "-": "bvsub", "*": "bvmul"}
         op = ops[name]
@@ -136,7 +145,7 @@ class Run:
     def body(self, name, *args):
         clause, = self.functions[name]
         guard = clause["guard"]
-        require(guard is None or (name == "get" and guard["kind"] == "ECon"
+        require(guard is None or (name in ("get", "raw_get") and guard["kind"] == "ECon"
                 and guard["name"]["txt"] == "Hash"), f"unsupported guard in {name}")
         names = [(p["param"] if p["kind"] == "FPNamed" else p["pattern"])["name"]["txt"]
                  for p in clause["params"]]
@@ -243,10 +252,10 @@ def root(r):
     # The adapter made by get must implement equality for *any* two keys,
     # independently of the query it closes over. lt need only have equality
     # as its incomparability relation. No injectivity of Hash is required.
-    def tree(node, key, h, equal, level):
+    def tree(node, key, h, cmp, level):
         require(node == ("root",), "get changed the root")
         r.goals.extend([eq(key, "q"), eq(h, HASH), eq(level, ZERO),
-                        eq(equal("left", "right"), eq("left", "right"))])
+                        eq(r.call("cmp_eq", cmp, "left", "right"), eq("left", "right"))])
         return "answer"
 
     r.rules["node_get"] = tree
@@ -272,6 +281,7 @@ def collision(r, pairs, expected):
         return "suffix"
 
     r.rules["coll_find"] = tail
+    as_equality(r)
     r.goals.append(eq(r.body("coll_find", pairs, "q", eq), expected))
 
 
@@ -283,9 +293,9 @@ def nth(r):
         r.goals.append(app("bvult", i, app("bvsub", "length", ONE)))
         return app("rest", i)
 
-    r.rules["list_nth_safe"] = tail
+    r.rules["child_at"] = tail
     xs = ("Cons", "head", ("remaining",))
-    actual = r.body("list_nth_safe", xs, "index")
+    actual = r.body("child_at", xs, "index")
     expected = app("ite", eq("index", ZERO), "head", app("rest", app("bvsub", "index", ONE)))
     r.goals.append(eq(actual, expected))
 
@@ -295,13 +305,26 @@ def bitmap(r, i):
     here = eq(bit("bitmap", i), "#b1")
     rank = count("bitmap", i)
     r.goals.extend([
-        eq(r.call("bitmap_has", "bitmap", slot), here),
-        eq(r.call("bitmap_rank", "bitmap", slot), rank),
+        eq(r.call("Hamt.bitmap_has", "bitmap", slot), here),
+        eq(r.call("Hamt.bitmap_rank", "bitmap", slot), rank),
         app("=>", here, app("bvult", rank, count("bitmap", 32))),
     ])
 
 
+def as_equality(r):
+    # The node functions take the comparator and ask `cmp_eq` of it. Inside a
+    # node proof the comparator is the marker `eq`: `cmp_eq` of it is
+    # equality. That `cmp_eq` of the real comparator is equality is the
+    # root proof's obligation.
+    def cmp_eq(cmp, a, b):
+        require(cmp is eq, "changed collision equality")
+        return eq(a, b)
+
+    r.rules["cmp_eq"] = cmp_eq
+
+
 def node(r, entry, expected):
+    as_equality(r)
     result = r.body("node_get", entry, "q", HASH, eq, "level")
     r.goals.append(eq(result, expected))
 
@@ -315,7 +338,7 @@ def bucket(r):
         return {("Nil",): "Miss", ("bucket",): "answer"}[pairs]
 
     r.rules["coll_find"] = find
-    node(r, ("HCollision", "stored", ("bucket",)), "answer")
+    node(r, ("MapBucket", "stored", ("bucket",)), "answer")
 
 
 def branch(r):
@@ -340,8 +363,9 @@ def branch(r):
         r.goals.extend([eq(key, "q"), eq(h, HASH), eq(level, app("bvadd", "level", ONE))])
         return app("contents", entry[1])
 
-    r.rules.update(bitmap_has=has, bitmap_rank=rank, list_nth_safe=select, node_get=child)
-    result = r.body("node_get", ("HBranch", "bitmap", ("children",)), "q", HASH, eq, "level")
+    r.rules.update({"Hamt.bitmap_has": has, "Hamt.bitmap_rank": rank,
+                    "child_at": select, "node_get": child})
+    result = r.body("node_get", ("MapBranch", "bitmap", ("children",)), "q", HASH, eq, "level")
     # Soundness: a hit has an actual binding in an occupied child.
     # Completeness: an arbitrary child binding for q must be returned.
     r.goals.extend([
@@ -368,9 +392,9 @@ def proofs(functions):
     prove("dense child induction", nth, "(bvult index length)", f"(bvule length {word(32)})")
     for i in range(32):
         prove(f"bitmap slot {i}", lambda r: bitmap(r, i), BITMAP)
-    prove("empty node", lambda r: node(r, ("HEmpty",), "Miss"))
+    prove("empty node", lambda r: node(r, ("MapEmpty",), "Miss"))
     prove("leaf binding", lambda r: node(
-        r, ("HLeaf", "(masked k)", "k", "val"), "(ite (= k q) (Hit val) Miss)"))
+        r, ("MapLeaf", "(masked k)", "k", "val"), "(ite (= k q) (Hit val) Miss)"))
     prove("collision binding", bucket, f"(=> (distinct answer Miss) (= stored {HASH}))")
     # An arbitrary occupied child containing q must be at q's slice.
     # Neither the parent's answer nor existence of a binding is assumed.
@@ -386,23 +410,45 @@ def proofs(functions):
 # Typecheck the controls together, then replace just ONE function per proof.
 # A parse/type error, timeout, or unsupported term never counts as a rejection.
 CONTROLS = [
-    ("get", "node_get(node, key, h, eq, 0)", "node_get(node, key, h, eq, 1)",
+    ("raw_get", "node_get(node, key, key_hash(key), cmp, 0)", "node_get(node, key, key_hash(key), cmp, 1)",
      "Map.get hash, comparator and root"),
     ("key_hash", "int_and(hash(k), 1073741823)", "int_and(hash(k), 1073741822)",
      "Map.get hash, comparator and root"),
     ("cmp_eq", "lt_ba(a)", "lt_ba(b)", "Map.get hash, comparator and root"),
     ("int_cmp", "fn int_cmp(a) do fn b -> a < b end", "fn int_cmp(a) do fn b -> a <= b end",
      "integer comparator"),
-    ("coll_find", "else coll_find(rest, key, eq) end", "else None end", "collision first match"),
-    ("list_nth_safe", "list_nth_safe(t, n - 1)", "list_nth_safe(t, n)", "dense child induction"),
-    ("hash_slot", "int_shr(h, level * 5)", "int_shr(h, level * 4)", "branch depth 1"),
-    ("bitmap_rank", "int_shl(1, idx) - 1", "int_shl(1, idx) - 0", "bitmap slot 0"),
-    ("node_get", "node_get(child, key, h, eq, level + 1)",
-     "node_get(child, key, h, eq, level)", "branch depth 0"),
+    ("coll_find", "      else coll_find(rest, key, cmp) end\n", "      else None end\n", "collision first match"),
+    ("child_at", "child_at(t, n - 1)", "child_at(t, n)", "dense child induction"),
+    # `level + 2` and not `level`: the walk must still be shown to end, or the
+    # mutant is refused before the independent check sees it.
+    ("node_get", "node_get(child, key, h, cmp, level + 1)",
+     "node_get(child, key, h, cmp, level + 2)", "branch depth 0"),
 ]
 
 
-def controls(source, functions):
+# The same for the helpers in Hamt.
+HAMT_CONTROLS = [
+    ("hash_slot", "int_shr(h, level * 5)", "int_shr(h, level * 4)", "branch depth 1"),
+    ("bitmap_rank", "int_shl(1, idx) - 1", "int_shl(1, idx) - 0", "bitmap slot 0"),
+]
+
+
+def broken_hamt(source):
+    text = source.read_text()
+    for name, old, new, _ in HAMT_CONTROLS:
+        require(text.count(old) == 1, f"expected one mutation site in {name}")
+        text = text.replace(old, new)
+    # Hamt's own laws, all at the end of the module, already reject the
+    # broken bodies. Drop them so the independent check gets to see one.
+    laws = text.index("  @[lemma]")
+    text = text[:laws] + "end\n"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / source.name
+        path.write_text(text)
+        return load(path, stdlib=True)
+
+
+def controls(source, functions, hamt_source):
     text = source.read_text()
     for name, old, new, _ in CONTROLS:
         require(text.count(old) == 1, f"expected one mutation site in {name}")
@@ -423,7 +469,7 @@ def controls(source, functions):
                 len(errors) == len(roots) and all(d["code"] == "lemma_unproved" for d in errors)
                 and {d["message"] for d in errors} == expected, errors)
         # Remove only those three proof declarations in this temporary
-        # copy. Require an accepted, typed AST for all nine counterexamples.
+        # copy. Require an accepted, typed AST for every counterexample.
         for name in roots:
             start = text.index(f"  @[lemma]\n  @[symbolic]\n  fn {name}(")
             end = text.index("do () end", start) + len("do () end")
@@ -434,6 +480,9 @@ def controls(source, functions):
     failures = {}
     for name, _, _, claim in CONTROLS:
         failures[f"{name} / {claim}"] = proofs({**functions, name: changed[name]})[claim]
+    changed = broken_hamt(hamt_source)
+    for name, _, _, claim in HAMT_CONTROLS:
+        failures[f"Hamt.{name} / {claim}"] = proofs({**functions, f"Hamt.{name}": changed[name]})[claim]
     verify(failures, expected="sat")
     print(f"Map.get: found {len(failures)} mutation counterexamples.")
 
@@ -443,13 +492,14 @@ def main():
     parser.add_argument("--mutations", action="store_true", help="also require counterexamples for broken code")
     args = parser.parse_args()
     source = ROOT / "stdlib/map.march"
-    functions = load(source, stdlib=True)
+    hamt_source = ROOT / "stdlib/hamt.march"
+    functions = with_shared(load(source, stdlib=True), load(hamt_source, stdlib=True))
     functions["before"] = load(ROOT / "test/refine/quantifiers/hamt_collision.march")["before"]
     obligations = proofs(functions)
     verify(obligations)
     print(f"Map.get: proved {len(obligations)} obligations.")
     if args.mutations:
-        controls(source, functions)
+        controls(source, functions, hamt_source)
 
 
 if __name__ == "__main__":

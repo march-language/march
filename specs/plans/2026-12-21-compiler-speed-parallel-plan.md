@@ -646,8 +646,8 @@ from-root ones.
 ### Lane D
 
 **D3 is replaced (2026-12-29)** by `specs/plans/2026-12-29-resident-compiler-plan.md`: overlapping the
-proofs with code generation comes first, then two experiments, then the server. The text below is
-kept for its cancellation and test requirements.
+proofs with code generation is done, two experiments found that disk does as well as memory, and the
+server is dropped. The text below is kept as a record.
 
 **D3. `march serve`** (incremental plan, Phase 3). Requires D2's initialization audit and tests.
   Repeat D2's alternating-project matrix through live servers before and after warm-up.

@@ -71,7 +71,9 @@ val free_port : unit -> int
 
 (** [n] distinct ports, each free a moment ago. Use this, not [n] calls to
     [free_port], when several processes need ports at once: the sockets are all
-    held until every port is read, so the list has no duplicates. *)
-val free_ports : int -> int list
+    held until every port is read, so the list has no duplicates.
+    With [also], the port that many above each one is free as well, and is
+    nobody else's in the list. *)
+val free_ports : ?also:int -> int -> int list
 
 val string_of_status : Unix.process_status -> string

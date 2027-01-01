@@ -412,6 +412,7 @@ forge search --callers List.map                # reverse reference: who calls/us
 forge search "" --law "rev(rev"                # lemmas whose theorem contains the text
 
 # Questions about the whole project (the forge-ask skill has recipes)
+forge outdated                    # newer releases, and whose requirement holds each one back
 forge impact PKG --to 2.0.0       # what another version of a dependency would break or change
 forge facts --why-cap IO.Network  # which code needs a capability, and how main reaches it
 forge facts --rules q.dl 'dead(F)'  # your own Datalog question
@@ -1139,7 +1140,7 @@ The raw descriptor builtins (`tcp_*`, `udp_*`, `tls_*`, `file_open`, `process_sp
 | Builtin | Description |
 |---------|-------------|
 | `System.now()` / `System.now_ms()` | Current Unix time (s / ms); returns `Result(_, CapError)` |
-| `sys_uptime_ms()` | Uptime in ms |
+| `sys_uptime_ms()` / `sys_uptime_ns()` | Uptime in ms / ns (`System.monotonic_time` / `System.monotonic_ns`) |
 | `sys_heap_bytes()` | Heap memory usage |
 | `sys_cpu_count()` | CPU count |
 | `sys_actor_count()` | Live actor count |

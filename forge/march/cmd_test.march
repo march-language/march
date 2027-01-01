@@ -1,9 +1,6 @@
--- ForgeCmdTest: `forge test`, from after forge's own preparation
--- (forge/lib/cmd_test.ml).
+-- ForgeCmdTest: `forge test` (forge/lib/cmd_test.ml).
 --
--- forge's OCaml code runs the preprocessors, the dependency preflight and
--- the FFI step, and gives this program the compiler flags they produced.
--- This finds the test files, compiles them into one program and runs it (or
+-- forge's OCaml code runs the preprocessors.  This finds the test files, compiles them into one program and runs it (or
 -- runs them in the interpreter), then runs the reflection parity net and the
 -- lemma tests.
 mod ForgeCmdTest do
@@ -68,9 +65,12 @@ mod ForgeCmdTest do
     ForgeBuildPaths.files_named(dir, true, fn n -> ForgeBuildPaths.is_test_file(n))
   end
 
-  doc "The other `.march` files under `dir`: the helpers the tests use."
+  doc """
+  The files under `dir` that the tests share: every `.march` file that is not a
+  test file, and `test_helpers.march`, the usual place, which is named like one.
+  """
   fn find_helper_files(dir : String) : List(String) do
-    ForgeBuildPaths.files_named(dir, true, fn n -> is_march(n) && !ForgeBuildPaths.is_test_file(n))
+    ForgeBuildPaths.files_named(dir, true, fn n -> n == "test_helpers.march" || (is_march(n) && !ForgeBuildPaths.is_test_file(n)))
   end
 
   doc "Every `.march` file under a project's lib/ and src/."
@@ -308,26 +308,25 @@ mod ForgeCmdTest do
     let build_dir = join(proj.root, ".march/build")
     let output_dir = join(build_dir, "test")
     Authority.ignore(Dir.mkdir_p(output_dir))
-    let tested =
-      if o.interpreter do interpret(o, prefix, o.flags, files)
-      else
-        let whole = join(proj.root, "test")
-        let selected = join(build_dir, "test-selected")
-        let pair = match stage(whole, selected, files) do
-          Some(entry) -> (selected, entry)
-          None ->
-            match files do
-              Cons(first, _) -> (whole, first)
-              Nil -> (whole, "")
-            end
+    -- The tests may call each other and their helpers by module name, so the
+    -- directory they are in is on the library path, in both ways to run them.
+    let whole = join(proj.root, "test")
+    let selected = join(build_dir, "test-selected")
+    let pair = match stage(whole, selected, files) do
+      Some(entry) -> (selected, entry)
+      None ->
+        match files do
+          Cons(first, _) -> (whole, first)
+          Nil -> (whole, "")
         end
-        match pair do
-          (dir, entry) ->
-            -- lib/ before test/: the modules are checked in this order, and tests call into lib/.
-            let with_tests = if exists(dir) do library ++ ":" ++ quoted(dir) ++ " " else prefix end
-            compile_and_run(o, with_tests, join(output_dir, proj.name ++ "_test"), entry)
-        end
-      end
+    end
+    let tested = match pair do
+      (dir, entry) ->
+        -- lib/ before test/: the modules are checked in this order, and tests call into lib/.
+        let with_tests = if exists(dir) do library ++ ":" ++ quoted(dir) ++ " " else prefix end
+        if o.interpreter do interpret(o, with_tests, o.flags, files)
+        else compile_and_run(o, with_tests, join(output_dir, proj.name ++ "_test"), entry) end
+    end
     let? _ = tested
     let sources = project_sources(proj.root)
     let? _ = if o.parity do parity(o, env, prefix, sources) else Ok(()) end
@@ -339,16 +338,19 @@ mod ForgeCmdTest do
     match found do
       None -> interpret(o, "", "", files)
       Some(proj) ->
+        ForgePrepare.preprocess(proj)
         let scope = List.append(proj.deps, List.append(proj.dev_deps, proj.test_deps))
+        let? prepared = ForgeFfi.prepare(world, cwd, printed, None, scope, proj)
+        let printed2 = Tuple.first(prepared)
         match ForgeBuildPaths.scoped_lib_paths(world, scope, proj) do
           (paths, loads) ->
             let toolchain = ForgeBuildPaths.toolchain_prefix(env.march_home, cwd)
             match ForgeBuildPaths.dep_grants_env(world, cwd, scope, paths, proj) do
               (granted, more) ->
-                let _ = ForgeCheck.warn_loads(world, printed, List.append(loads, more))
+                let _ = ForgeCheck.warn_loads(world, printed2, List.append(loads, more))
                 match granted do
                   Err(e) -> Err(e)
-                  Ok(g) -> run_in(env, o, proj, toolchain ++ g, paths, files)
+                  Ok(g) -> run_in(env, { o with flags: Tuple.second(prepared) }, proj, toolchain ++ g, paths, files)
                 end
             end
         end

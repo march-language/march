@@ -62,17 +62,18 @@ mod Map do
 
   -- ── Internal representation ────────────────────────────────────────────────
 
-  -- Map(k, v) wraps a Hamt.HEntry(k, v) trie node.
-  -- We use HEntry directly as the Map type to avoid an extra wrapper allocation.
-  ptype Map(k, v) = HamtMap(HEntry(k, v))
+  -- Map(k, v) wraps a trie node of the same shape as Hamt.HEntry(k, v).
+  ptype Map(k, v) = HamtMap(MapNode(k, v))
 
-  -- Re-export the HEntry constructors under Map-local names so pattern
-  -- matching stays inside this module.
-  ptype HEntry(k, v) =
-    HEmpty
-    | HLeaf(Int, k, v)
-    | HBranch(Int, List(HEntry(k, v)))
-    | HCollision(Int, List((k, v)))
+  -- The node type and its constructors have names of their own (not
+  -- `HEntry`, `HLeaf`, ... as in `Hamt` and `HashMap`): the refinement
+  -- checker tells types and constructors apart by name, and the laws at the
+  -- end of this module are about this type.
+  ptype MapNode(k, v) =
+    MapEmpty
+    | MapLeaf(Int, k, v)
+    | MapBranch(Int, List(MapNode(k, v)))
+    | MapBucket(Int, List((k, v)))
 
   -- ── Private helpers ────────────────────────────────────────────────────────
 
@@ -100,303 +101,209 @@ mod Map do
     int_and(hash(k), 1073741823)
   end
 
-  -- ── Low-level bit helpers (duplicated from Hamt for self-containedness) ───
-
-  pfn hash_slot(h, level) do
-    int_and(int_shr(h, level * 5), 31)
-  end
-
-  pfn bitmap_has(bitmap, idx) do
-    int_and(int_shr(bitmap, idx), 1) == 1
-  end
-
-  pfn bitmap_rank(bitmap, idx) do
-    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))
-  end
-
-  pfn bitmap_set(bitmap, idx) do
-    int_or(bitmap, int_shl(1, idx))
-  end
-
-  pfn bitmap_clear(bitmap, idx) do
-    int_and(bitmap, int_not(int_shl(1, idx)))
-  end
-
   -- ── Dense-list helpers ─────────────────────────────────────────────────────
 
-  pfn list_insert_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst) + 1} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc) + 1} do
-      if i == 0 do rev_onto(acc, Cons(elem, xs))
-      else match xs do
-        Nil        -> rev_onto(acc, Cons(elem, Nil))
-        Cons(h, t) -> go(t, i - 1, Cons(h, acc))
-        end end
-    end
-    go(lst, idx, Nil)
-  end
-
-  pfn list_replace_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst)} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc)} do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, Cons(elem, t))
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
-    end
-    go(lst, idx, Nil)
-  end
-
-  pfn list_delete_at(lst : List(a), idx : Int)
-    : {List(a) | !(0 <= idx && idx < len(lst)) || len(_) == len(lst) - 1} do
-    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs : List(a), i : Int, acc : List(a))
-      : {List(a) | !(0 <= i && i < len(xs)) || len(_) == len(xs) + len(acc) - 1} do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, t)
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
-    end
-    go(lst, idx, Nil)
-  end
-
-  pfn list_nth_safe(lst, n) do
-    match lst do
-    Nil -> panic("Map: HAMT node index out of range")
+  -- The child at index `n` of a branch's dense list. An index outside the
+  -- list gives the empty node: it cannot happen in a trie this module built
+  -- (`child_in_range` at the end of the module), and a function that can
+  -- panic has no meaning the laws below could use.
+  pfn child_at(children : List(MapNode(k, v)), n : Int) : MapNode(k, v) do
+    match children do
+    Nil -> MapEmpty
     Cons(h, t) ->
-      if n == 0 do h else list_nth_safe(t, n - 1) end
+      if n == 0 do h else child_at(t, n - 1) end
     end
   end
 
   -- ── Collision helpers ──────────────────────────────────────────────────────
+  -- These take the comparator itself (not an equality closure built from it)
+  -- and are written without an inner loop, so that the laws at the end of
+  -- this module can name them. TRMC compiles each to one pass over the list.
 
-  pfn coll_find(pairs, key, eq) do
+  pfn coll_find(pairs, key, cmp) do
     match pairs do
     Nil -> None
     Cons(pair, rest) -> do
       let (k, v) = pair
-      if eq(k, key) do Some(v)
-      else coll_find(rest, key, eq) end
+      if cmp_eq(cmp, k, key) do Some(v)
+      else coll_find(rest, key, cmp) end
     end
     end
   end
 
-  pfn coll_insert(pairs, key, val, eq) do
-    fn rev_onto(rev_xs, ys) do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
+  pfn coll_insert(pairs, key, val, cmp) do
+    match pairs do
+    Nil -> Cons((key, val), Nil)
+    Cons(pair, rest) -> do
+      let (k, _) = pair
+      if cmp_eq(cmp, k, key) do Cons((key, val), rest)
+      else Cons(pair, coll_insert(rest, key, val, cmp)) end
     end
-    fn go(ps, acc) do
-      match ps do
-      Nil -> rev_onto(acc, Cons((key, val), Nil))
-      Cons(pair, rest) -> do
-        let (k, v) = pair
-        if eq(k, key) do rev_onto(acc, Cons((key, val), rest))
-        else go(rest, Cons(pair, acc)) end
-      end
-      end
     end
-    go(pairs, Nil)
   end
 
   -- Remove at most one entry, regardless of the comparator's result.
-  pfn coll_remove(pairs : List((k, v)), key : k, eq : k -> k -> Bool needs c)
+  pfn coll_remove(pairs : List((k, v)), key : k, cmp : k -> k -> Bool needs c)
     : {List((k, v)) | len(_) == len(pairs) || len(_) + 1 == len(pairs)} needs c do
-    fn rev_onto(rev_xs : List((k, v)), ys : List((k, v)))
-      : {List((k, v)) | len(_) == len(rev_xs) + len(ys)} do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
+    match pairs do
+    Nil -> Nil
+    Cons(pair, rest) -> do
+      let (k, _) = pair
+      if cmp_eq(cmp, k, key) do rest
+      else Cons(pair, coll_remove(rest, key, cmp)) end
     end
-    fn go(ps : List((k, v)), acc : List((k, v)))
-      : {List((k, v)) | len(_) == len(ps) + len(acc) || len(_) + 1 == len(ps) + len(acc)} do
-      match ps do
-      Nil -> rev_onto(acc, Nil)
-      Cons(pair, rest) -> do
-        let (k, v) = pair
-        if eq(k, key) do rev_onto(acc, rest)
-        else go(rest, Cons(pair, acc)) end
-      end
-      end
     end
-    go(pairs, Nil)
   end
 
   -- ── HAMT core ─────────────────────────────────────────────────────────────
 
-  -- Check the hash before calling a possibly effectful comparator.
-  pfn lookup_hash(stored : Int, h : Int) : Bool do stored == h end
-
-  pfn lookup_bucket(stored : Int, h : Int, pairs : List((k, v))) : List((k, v)) do
-    if lookup_hash(stored, h) do pairs else Nil end
-  end
-
-  pfn leaf_result(equal : Bool, value : v) : Option(v) do
-    if equal do Some(value) else None end
-  end
-
-  pfn node_get(node, key, h, eq, level) do
+  -- `7 - level` falls at every step. A key's hash has 30 bits (`key_hash`),
+  -- so it picks a slot at levels 0 to 5 and a trie this module built has no
+  -- branch at level 7: the test for one never fires. It is what shows the
+  -- checker that the walk ends (the same test as in `Hamt.hamt_get`).
+  @[decreases(7 - level)]
+  pfn node_get(node, key, h, cmp, level : Int) do
     match node do
-    HEmpty -> None
-    HLeaf(lh, lk, lv) -> do
-      let equal = if lookup_hash(lh, h) do eq(lk, key) else false end
-      leaf_result(equal, lv)
-    end
-    HCollision(ch, pairs) -> coll_find(lookup_bucket(ch, h, pairs), key, eq)
-    HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
-        let child = list_nth_safe(children, idx)
-        node_get(child, key, h, eq, level + 1)
+    MapEmpty -> None
+    -- The hash is tested before the comparator is called: the comparator
+    -- may have effects, and runs only for a key the hash does not rule out.
+    MapLeaf(lh, lk, lv) -> do
+      if lh == h do
+        if cmp_eq(cmp, lk, key) do Some(lv) else None end
       else None end
     end
-    end
-  end
-
-  pfn make_branch(h1, k1, v1, h2, k2, v2, level) do
-    fn apply_slots(node, slots) do
-      match slots do
-      Nil -> node
-      Cons(s, rest) ->
-        apply_slots(HBranch(bitmap_set(0, s), Cons(node, Nil)), rest)
-      end
-    end
-    fn go(lvl, slots_acc) do
-      if lvl > 6 do
-        apply_slots(HCollision(h1, Cons((k1, v1), Cons((k2, v2), Nil))), slots_acc)
+    MapBucket(ch, pairs) -> if ch == h do coll_find(pairs, key, cmp) else None end
+    MapBranch(bitmap, children) -> do
+      if level >= 7 do None
       else do
-        let s1 = hash_slot(h1, lvl)
-        let s2 = hash_slot(h2, lvl)
-        if s1 == s2 do
-          go(lvl + 1, Cons(s1, slots_acc))
-        else do
-          let leaf1 = HLeaf(h1, k1, v1)
-          let leaf2 = HLeaf(h2, k2, v2)
-          let bm = bitmap_set(bitmap_set(0, s1), s2)
-          let base_node =
-            if s1 < s2 do HBranch(bm, Cons(leaf1, Cons(leaf2, Nil)))
-            else HBranch(bm, Cons(leaf2, Cons(leaf1, Nil))) end
-          apply_slots(base_node, slots_acc) end
-        end end
+        let slot = Hamt.hash_slot(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let idx = Hamt.bitmap_rank(bitmap, slot)
+          let child = child_at(children, idx)
+          node_get(child, key, h, cmp, level + 1)
+        else None end
+      end
       end
     end
-    go(level, Nil)
+    end
   end
 
-  pfn node_insert(node, key, val, h, eq, level) do
+  -- Put two nodes whose hashes differ under one branch: a chain of
+  -- single-child branches down to the first level where the two hashes pick
+  -- different slots. `n1` and `n2` are leaves or collision buckets and `h1`,
+  -- `h2` their hashes. Two different 30-bit hashes differ at a level below 6,
+  -- so the test for level 7 never fires; it bounds the recursion.
+  -- At most seven frames deep (one per level).
+  @[no_warn_recursion]
+  @[decreases(7 - level)]
+  pfn split(n1, h1 : Int, n2, h2 : Int, level : Int) do
+    if level >= 7 do n1
+    else do
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      if s1 == s2 do
+        MapBranch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil))
+      else do
+        let bm = Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2)
+        if s1 < s2 do MapBranch(bm, Cons(n1, Cons(n2, Nil)))
+        else MapBranch(bm, Cons(n2, Cons(n1, Nil))) end
+      end end
+    end end
+  end
+
+  -- At most seven frames deep.
+  @[no_warn_recursion]
+  @[decreases(7 - level)]
+  pfn node_insert(node, key, val, h, cmp, level : Int) do
     match node do
-    HEmpty -> HLeaf(h, key, val)
-    HLeaf(lh, lk, lv) -> do
+    MapEmpty -> MapLeaf(h, key, val)
+    MapLeaf(lh, lk, lv) -> do
       if lh == h do
-        if eq(lk, key) do HLeaf(h, key, val)
-        else HCollision(h, Cons((lk, lv), Cons((key, val), Nil))) end
+        if cmp_eq(cmp, lk, key) do MapLeaf(h, key, val)
+        else MapBucket(h, Cons((lk, lv), Cons((key, val), Nil))) end
       else
-        make_branch(lh, lk, lv, h, key, val, level)
+        split(node, lh, MapLeaf(h, key, val), h, level)
       end
     end
-    HCollision(ch, pairs) -> do
+    MapBucket(ch, pairs) -> do
       if ch == h do
-        HCollision(ch, coll_insert(pairs, key, val, eq))
-      else do
-        fn expand(nd, ps) do
-          match ps do
-          Nil -> nd
-          Cons(pair, rest) -> do
-            let (ck, cv) = pair
-            expand(node_insert(nd, ck, cv, ch, eq, level), rest)
-          end
-          end
-        end
-        expand(node_insert(HEmpty, key, val, h, eq, level), pairs) end
+        MapBucket(ch, coll_insert(pairs, key, val, cmp))
+      else
+        -- Another hash: the bucket stays as it is, beside the new leaf.
+        split(node, ch, MapLeaf(h, key, val), h, level)
       end
     end
-    HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
-        let child = list_nth_safe(children, idx)
-        let new_child = node_insert(child, key, val, h, eq, level + 1)
-        HBranch(bitmap, list_replace_at(children, idx, new_child))
+    MapBranch(bitmap, children) -> do
+      if level >= 7 do node
       else do
-        let idx = bitmap_rank(bitmap, slot)
-        HBranch(bitmap_set(bitmap, slot), list_insert_at(children, idx, HLeaf(h, key, val)))
+        let slot = Hamt.hash_slot(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let idx = Hamt.bitmap_rank(bitmap, slot)
+          let child = child_at(children, idx)
+          let new_child = node_insert(child, key, val, h, cmp, level + 1)
+          MapBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))
+        else do
+          let idx = Hamt.bitmap_rank(bitmap, slot)
+          MapBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, idx, MapLeaf(h, key, val)))
+        end end
       end end
     end
     end
   end
 
-  pfn node_remove(node, key, h, eq, level) do
+  -- At most seven frames deep.
+  @[no_warn_recursion]
+  @[decreases(7 - level)]
+  pfn node_remove(node, key, h, cmp, level : Int) do
     match node do
-    HEmpty -> HEmpty
-    HLeaf(lh, lk, lv) -> do
+    MapEmpty -> MapEmpty
+    MapLeaf(lh, lk, lv) -> do
       if lh == h do
-        if eq(lk, key) do HEmpty else node end
+        if cmp_eq(cmp, lk, key) do MapEmpty else node end
       else node end
     end
-    HCollision(ch, pairs) -> do
+    MapBucket(ch, pairs) -> do
       if ch != h do node
       else do
-        let new_pairs = coll_remove(pairs, key, eq)
+        let new_pairs = coll_remove(pairs, key, cmp)
         match new_pairs do
-        Nil -> HEmpty
+        Nil -> MapEmpty
         Cons(sole, Nil) -> do
           let (ok, ov) = sole
-          HLeaf(ch, ok, ov)
+          MapLeaf(ch, ok, ov)
         end
-        _ -> HCollision(ch, new_pairs)
+        _ -> MapBucket(ch, new_pairs)
         end end
       end
     end
-    HBranch(bitmap, children) -> do
-      let slot = hash_slot(h, level)
-      if bitmap_has(bitmap, slot) do
-        let idx = bitmap_rank(bitmap, slot)
-        let child = list_nth_safe(children, idx)
-        let new_child = node_remove(child, key, h, eq, level + 1)
-        match new_child do
-        HEmpty -> do
-          let new_bm = bitmap_clear(bitmap, slot)
-          let new_children = list_delete_at(children, idx)
-          match new_children do
-          Nil -> HEmpty
-          Cons(sole, Nil) ->
-            match sole do
-            HLeaf(_, _, _) -> sole
-            HCollision(_, _) -> sole
-            _ -> HBranch(new_bm, new_children)
+    MapBranch(bitmap, children) -> do
+      if level >= 7 do node
+      else do
+        let slot = Hamt.hash_slot(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let idx = Hamt.bitmap_rank(bitmap, slot)
+          let child = child_at(children, idx)
+          let new_child = node_remove(child, key, h, cmp, level + 1)
+          match new_child do
+          MapEmpty -> do
+            let new_bm = Hamt.bitmap_clear(bitmap, slot)
+            let new_children = Hamt.list_delete_at(children, idx)
+            match new_children do
+            Nil -> MapEmpty
+            Cons(sole, Nil) ->
+              match sole do
+              MapLeaf(_, _, _) -> sole
+              MapBucket(_, _) -> sole
+              _ -> MapBranch(new_bm, new_children)
+              end
+            _ -> MapBranch(new_bm, new_children)
             end
-          _ -> HBranch(new_bm, new_children)
           end
-        end
-        _ ->
-          HBranch(bitmap, list_replace_at(children, idx, new_child))
-        end
-      else node end
+          _ ->
+            MapBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))
+          end
+        else node end
+      end end
     end
     end
   end
@@ -404,9 +311,9 @@ mod Map do
   -- Left fold over all (key, value) pairs.  f(acc, key, val) = new_acc
   pfn node_fold(acc, node, f) do
     match node do
-    HEmpty -> acc
-    HLeaf(_, k, v) -> f(acc, k, v)
-    HCollision(_, pairs) -> do
+    MapEmpty -> acc
+    MapLeaf(_, k, v) -> f(acc, k, v)
+    MapBucket(_, pairs) -> do
       fn go(a, ps) do
         match ps do
         Nil -> a
@@ -418,7 +325,7 @@ mod Map do
       end
       go(acc, pairs)
     end
-    HBranch(_, children) -> do
+    MapBranch(_, children) -> do
       fn go(a, cs) do
         match cs do
         Nil -> a
@@ -433,9 +340,9 @@ mod Map do
 
   pfn node_size(node) do
     match node do
-    HEmpty -> 0
-    HLeaf(_, _, _) -> 1
-    HCollision(_, pairs) -> do
+    MapEmpty -> 0
+    MapLeaf(_, _, _) -> 1
+    MapBucket(_, pairs) -> do
       fn count(ps, n) do
         match ps do
         Nil -> n
@@ -444,7 +351,7 @@ mod Map do
       end
       count(pairs, 0)
     end
-    HBranch(_, children) -> do
+    MapBranch(_, children) -> do
       fn go(acc, cs) do
         match cs do
         Nil -> acc
@@ -453,6 +360,36 @@ mod Map do
       end
       go(0, children)
     end
+    end
+  end
+
+  -- ── The code of `get`, `insert` and `remove` ───────────────────────────────
+  -- `get`, `insert` and `remove` state their key sets as assumed contracts,
+  -- and a function with an assumed contract has no definition in the
+  -- refinement checker's logic. These three are their code, with no contract,
+  -- so that the laws at the end of this module can be about what runs.
+
+  doc "The code of `get`, without its assumed contract. Internal to the standard library."
+  @[stdlib_internal]
+  fn raw_get(m : Map(k, v), key : k, cmp : k -> k -> Bool needs c) : Option(v) needs c when Hash(k) do
+    match m do
+    HamtMap(node) -> node_get(node, key, key_hash(key), cmp, 0)
+    end
+  end
+
+  doc "The code of `insert`, without its assumed contract. Internal to the standard library."
+  @[stdlib_internal]
+  fn raw_insert(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool needs c) : Map(k, v) needs c when Hash(k) do
+    match m do
+    HamtMap(node) -> HamtMap(node_insert(node, key, val, key_hash(key), cmp, 0))
+    end
+  end
+
+  doc "The code of `remove`, without its assumed contract. Internal to the standard library."
+  @[stdlib_internal]
+  fn raw_remove(m : Map(k, v), key : k, cmp : k -> k -> Bool needs c) : Map(k, v) needs c when Hash(k) do
+    match m do
+    HamtMap(node) -> HamtMap(node_remove(node, key, key_hash(key), cmp, 0))
     end
   end
 
@@ -475,7 +412,7 @@ mod Map do
   """
   @[assume]
   fn empty() : {Map(k, v) | keys(_) == empty} do
-    HamtMap(HEmpty)
+    HamtMap(MapEmpty)
   end
 
   doc """
@@ -494,7 +431,7 @@ mod Map do
   @[assume]
   fn singleton(key : k, val : v) : {Map(k, v) | keys(_) == singleton(key)} when Hash(k) do
     let h = key_hash(key)
-    HamtMap(HLeaf(h, key, val))
+    HamtMap(MapLeaf(h, key, val))
   end
 
   -- ── Default comparators ───────────────────────────────────────────────────
@@ -580,7 +517,7 @@ mod Map do
   @[assume]
   fn is_empty(m) : {Bool | _ == (keys(m) == empty)} do
     match m do
-    HamtMap(HEmpty) -> true
+    HamtMap(MapEmpty) -> true
     _               -> false
     end
   end
@@ -626,13 +563,7 @@ mod Map do
   """
   @[assume]
   fn get(m : Map(k, v), key : k, cmp : k -> k -> Bool needs c) : {Option(v) | is_Some(_) == member(key, keys(m))} needs c when Hash(k) do
-    match m do
-    HamtMap(node) -> do
-      let h = key_hash(key)
-      let eq = fn (a, b) -> cmp_eq(cmp, a, b)
-      node_get(node, key, h, eq, 0)
-    end
-    end
+    raw_get(m, key, cmp)
   end
 
   doc """
@@ -700,13 +631,7 @@ mod Map do
   """
   @[assume]
   fn insert(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool needs c) : {Map(k, v) | keys(_) == union(keys(m), singleton(key))} needs c when Hash(k) do
-    match m do
-    HamtMap(node) -> do
-      let h = key_hash(key)
-      let eq = fn (a, b) -> cmp_eq(cmp, a, b)
-      HamtMap(node_insert(node, key, val, h, eq, 0))
-    end
-    end
+    raw_insert(m, key, val, cmp)
   end
 
   doc """
@@ -729,13 +654,7 @@ mod Map do
   """
   @[assume]
   fn remove(m : Map(k, v), key : k, cmp : k -> k -> Bool needs c) : {Map(k, v) | keys(_) == diff(keys(m), singleton(key))} needs c when Hash(k) do
-    match m do
-    HamtMap(node) -> do
-      let h = key_hash(key)
-      let eq = fn (a, b) -> cmp_eq(cmp, a, b)
-      HamtMap(node_remove(node, key, h, eq, 0))
-    end
-    end
+    raw_remove(m, key, cmp)
   end
 
   -- ---- Traversal ----
@@ -872,9 +791,9 @@ mod Map do
   fn map_values(m : Map(k, v), f : v -> w needs c) : {Map(k, w) | keys(_) == keys(m)} needs c do
     fn go(node) do
       match node do
-      HEmpty -> HEmpty
-      HLeaf(h, k, v) -> HLeaf(h, k, f(v))
-      HBranch(bm, children) -> do
+      MapEmpty -> MapEmpty
+      MapLeaf(h, k, v) -> MapLeaf(h, k, f(v))
+      MapBranch(bm, children) -> do
         fn map_cs(cs) do
           fn go_cs(lst, acc) do
             match lst do
@@ -884,9 +803,9 @@ mod Map do
           end
           go_cs(cs, Nil)
         end
-        HBranch(bm, map_cs(children))
+        MapBranch(bm, map_cs(children))
       end
-      HCollision(h, pairs) -> do
+      MapBucket(h, pairs) -> do
         fn map_ps(ps) do
           fn go_ps(lst, acc) do
             match lst do
@@ -899,7 +818,7 @@ mod Map do
           end
           go_ps(ps, Nil)
         end
-        HCollision(h, map_ps(pairs))
+        MapBucket(h, map_ps(pairs))
       end
       end
     end
@@ -1010,18 +929,6 @@ mod Map do
     go(entries(b), a)
   end
 
-  doc "A leaf returns its value exactly when both hash and key match."
-  @[lemma]
-  fn lookup_leaf(stored : Int, h : Int, equal : Bool, value : v)
-    : {Unit | leaf_result((if lookup_hash(stored, h) do equal else false end), value) ==
-              (if stored == h && equal do Some(value) else None end)} do () end
-
-  doc "A matching collision retains every pair in order. A hash miss skips the bucket."
-  @[lemma]
-  fn lookup_collision(stored : Int, h : Int, pairs : List((k, v)))
-    : {Unit | lookup_bucket(stored, h, pairs) == (if stored == h do pairs else Nil end)} do () end
-
-
   -- The collector must prepend the specified projection on each visit.
   -- Reverse exactly once to restore the original traversal order.
 
@@ -1059,29 +966,1460 @@ mod Map do
   @[lemma]
   @[symbolic]
   fn empty_root(m : Map(Int, v))
-    : {Unit | is_empty(m) == (match m do HamtMap(HEmpty) -> true | _ -> false end)} do () end
+    : {Unit | is_empty(m) == (match m do HamtMap(MapEmpty) -> true | _ -> false end)} do () end
 
   @[lemma]
   @[symbolic]
   fn get_root_arguments(m : Map(Int, v), key : Int, cmp : Int -> Int -> Bool, reply : Option(v))
     : {Unit | on_result(get(m, key, cmp),
                 node_get(match m do HamtMap(node) -> node end, key,
-                  int_and(hash(key), 1073741823), fn (a, b) -> cmp_eq(cmp, a, b), 0),
+                  int_and(hash(key), 1073741823), cmp, 0),
                 reply, reply)} do () end
 
   @[lemma]
   @[symbolic]
-  fn insert_root_arguments(m : Map(Int, v), key : Int, value : v, cmp : Int -> Int -> Bool, reply : HEntry(Int, v))
+  fn insert_root_arguments(m : Map(Int, v), key : Int, value : v, cmp : Int -> Int -> Bool, reply : MapNode(Int, v))
     : {Unit | on_result(insert(m, key, value, cmp),
                 node_insert(match m do HamtMap(node) -> node end, key, value,
-                  int_and(hash(key), 1073741823), fn (a, b) -> cmp_eq(cmp, a, b), 0),
+                  int_and(hash(key), 1073741823), cmp, 0),
                 reply, HamtMap(reply))} do () end
 
   @[lemma]
   @[symbolic]
-  fn remove_root_arguments(m : Map(Int, v), key : Int, cmp : Int -> Int -> Bool, reply : HEntry(Int, v))
+  fn remove_root_arguments(m : Map(Int, v), key : Int, cmp : Int -> Int -> Bool, reply : MapNode(Int, v))
     : {Unit | on_result(remove(m, key, cmp),
                 node_remove(match m do HamtMap(node) -> node end, key,
-                  int_and(hash(key), 1073741823), fn (a, b) -> cmp_eq(cmp, a, b), 0),
+                  int_and(hash(key), 1073741823), cmp, 0),
                 reply, HamtMap(reply))} do () end
+
+  -- ── Laws: lookup after insert and remove ───────────────────────────────────
+  -- A key's hash: 30 bits.
+  ghost fn hash30(x : Int) : Bool do x >= 0 && x < 1073741824 end
+
+  -- Two hashes that are not the same still differ at `level` or above.
+  ghost fn apart_from(a : Int, b : Int, level : Int) : Bool do
+    a == b || int_shr(a, 5 * level) != int_shr(b, 5 * level)
+  end
+
+  -- A node that holds the entries of one hash: a leaf or a bucket.
+  ghost fn tagged(node : MapNode(k, v), t : Int) : Bool do
+    match node do
+    MapLeaf(x, _, _) -> x == t
+    MapBucket(x, _) -> x == t
+    _ -> false
+    end
+  end
+
+  @[lemma]
+  pfn shr_zero(x : Int) : {Unit | int_shr(x, 0) == x} do () end
+
+  @[lemma]
+  pfn shr_step(x : Int, n : Int)
+    : {Unit | n < 1 || n > 61 || int_shr(x, n) == int_shr(int_shr(x, 1), n - 1)} do () end
+
+  @[lemma]
+  @[decreases(a + 1)]
+  pfn shr_add(x : Int, a : Int, b : Int)
+    : {Unit | a < 0 || b < 0 || a + b > 61 || int_shr(int_shr(x, a), b) == int_shr(x, a + b)} do
+    if a <= 0 do shr_zero(x)
+    else
+      shr_step(x, a)
+      shr_step(x, a + b)
+      shr_add(int_shr(x, 1), a - 1, b)
+    end
+  end
+
+  @[lemma]
+  pfn split_five(x : Int)
+    : {Unit | x < 0 || (x == 32 * int_shr(x, 5) + int_and(x, 31) && int_and(x, 31) >= 0 && int_and(x, 31) < 32 && int_shr(x, 5) >= 0)} do () end
+
+  @[lemma]
+  pfn shr_same(x : Int, n : Int, m : Int) : {Unit | n != m || int_shr(x, n) == int_shr(x, m)} do () end
+
+  @[lemma]
+  pfn shr_small(x : Int) : {Unit | x < 0 || x >= 1073741824 || int_shr(x, 30) == 0} do () end
+
+  @[lemma]
+  pfn shr_small_at(x : Int, l : Int) : {Unit | l != 6 || x < 0 || x >= 1073741824 || int_shr(x, 5 * l) == 0} do
+    shr_small(x)
+    shr_same(x, 5 * l, 30)
+  end
+
+  @[lemma]
+  pfn shr_nonneg(x : Int, n : Int) : {Unit | x < 0 || n < 0 || n > 61 || int_shr(x, n) >= 0} do () end
+
+  -- Two hashes that pick the same slot at `level` still differ above it.
+  @[lemma]
+  pfn apart_step(a : Int, b : Int, level : Int)
+    : {Unit | !hash30(a) || !hash30(b) || level < 0 || level > 5 || !apart_from(a, b, level)
+              || Hamt.hash_slot(a, level) != Hamt.hash_slot(b, level) || apart_from(a, b, level + 1)} do
+    shr_add(a, 5 * level, 5)
+    shr_add(b, 5 * level, 5)
+    shr_nonneg(a, 5 * level)
+    shr_nonneg(b, 5 * level)
+    split_five(int_shr(a, 5 * level))
+    split_five(int_shr(b, 5 * level))
+  end
+
+  -- Two 30-bit hashes have nothing left to differ in at level 6.
+  @[lemma]
+  pfn apart_end_at(a : Int, b : Int, l : Int)
+    : {Unit | !hash30(a) || !hash30(b) || l != 6 || !apart_from(a, b, l) || a == b} do
+    shr_small_at(a, l)
+    shr_small_at(b, l)
+  end
+
+  @[lemma]
+  pfn apart_end(a : Int, b : Int)
+    : {Unit | !hash30(a) || !hash30(b) || !apart_from(a, b, 6) || a == b} do
+    apart_end_at(a, b, 6)
+  end
+
+  @[lemma]
+  pfn apart_start(a : Int, b : Int) : {Unit | apart_from(a, b, 0)} do
+    shr_zero(a)
+    shr_zero(b)
+  end
+  -- ── Bitmaps of one and two slots ──
+
+  @[lemma]
+  pfn empty_bitmap(s : Int)
+    : {Unit | s < 0 || s >= 32 || (!Hamt.bitmap_has(0, s) && Hamt.bitmap_rank(0, s) == 0)} do () end
+
+  @[lemma]
+  pfn one_slot(s1 : Int, s : Int)
+    : {Unit | s1 < 0 || s1 >= 32 || s < 0 || s >= 32
+              || (Hamt.bitmap_has(Hamt.bitmap_set(0, s1), s) == (s == s1) && Hamt.bitmap_rank(Hamt.bitmap_set(0, s1), s1) == 0)} do
+    if s1 < 0 || s1 >= 32 || s < 0 || s >= 32 do () else
+      empty_bitmap(s)
+      empty_bitmap(s1)
+      Hamt.bitmap_has_set(0, s1)
+      Hamt.bitmap_rank_set_higher(0, s1, s1)
+      if s == s1 do () else Hamt.bitmap_has_set_other(0, s1, s) end
+    end
+  end
+
+  -- The branch `split` builds for two different slots: the lower slot's
+  -- child is first.
+  @[lemma]
+  pfn two_slots_first(s1 : Int, s2 : Int)
+    : {Unit | s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2
+              || (Hamt.bitmap_has(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), s1)
+                  && (s1 > s2 || Hamt.bitmap_rank(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), s1) == 0)
+                  && (s1 < s2 || Hamt.bitmap_rank(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), s1) == 1))} do
+    if s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2 do () else
+      one_slot(s1, s1)
+      one_slot(s1, s2)
+      Hamt.bitmap_has_set_other(Hamt.bitmap_set(0, s1), s2, s1)
+      if s1 < s2 do
+        Hamt.bitmap_rank_set_higher(Hamt.bitmap_set(0, s1), s2, s1)
+      else
+        Hamt.bitmap_rank_set_lower(Hamt.bitmap_set(0, s1), s2, s1)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn two_slots_second(s1 : Int, s2 : Int)
+    : {Unit | s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2
+              || (Hamt.bitmap_has(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), s2)
+                  && (s1 > s2 || Hamt.bitmap_rank(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), s2) == 1)
+                  && (s1 < s2 || Hamt.bitmap_rank(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), s2) == 0))} do
+    if s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2 do () else
+      empty_bitmap(s1)
+      empty_bitmap(s2)
+      Hamt.bitmap_has_set(Hamt.bitmap_set(0, s1), s2)
+      Hamt.bitmap_rank_set_higher(Hamt.bitmap_set(0, s1), s2, s2)
+      if s1 < s2 do
+        Hamt.bitmap_rank_set_lower(0, s1, s2)
+      else
+        Hamt.bitmap_rank_set_higher(0, s1, s2)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn two_slots_other(s1 : Int, s2 : Int, s : Int)
+    : {Unit | s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s < 0 || s >= 32 || s == s1 || s == s2
+              || !Hamt.bitmap_has(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), s)} do
+    if s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s < 0 || s >= 32 || s == s1 || s == s2 do () else
+      one_slot(s1, s)
+      Hamt.bitmap_has_set_other(Hamt.bitmap_set(0, s1), s2, s)
+    end
+  end
+
+  -- ── One step of each function, as an equation ──
+  --
+  -- The checker follows a call's definition one step. Each law below is one
+  -- arm of a function, so a proof can take the steps it needs by name.
+
+  -- An index `List.nth_opt` finds is one `child_at` reads.
+  @[lemma]
+  pfn child_at_of_opt(xs : List(MapNode(k, v)), i : Int, c : MapNode(k, v))
+    : {Unit | List.nth_opt(xs, i) != Some(c) || child_at(xs, i) == c} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> if i <= 0 do () else child_at_of_opt(t, i - 1, c) end
+    end
+  end
+
+  @[lemma]
+  pfn nth_opt_second(x : a, y : a, t : List(a)) : {Unit | List.nth_opt(Cons(x, Cons(y, t)), 1) == Some(y)} do () end
+
+  @[lemma]
+  pfn get_empty_node(key : k, h : Int, cmp : k -> k -> Bool, level : Int, none : Option(v))
+    : {Unit | none != None || node_get(MapEmpty, key, h, cmp, level) == none} do () end
+
+  doc "A leaf answers with its value exactly when the hash and the key both match."
+  @[lemma]
+  fn get_leaf(lh : Int, lk : k, lv : v, key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | node_get(MapLeaf(lh, lk, lv), key, h, cmp, level)
+              == (if lh == h && cmp_eq(cmp, lk, key) do Some(lv) else None end)} do () end
+
+  @[lemma]
+  pfn find_nil(key : k, cmp : k -> k -> Bool, none : Option(v))
+    : {Unit | none != None || coll_find(Nil, key, cmp) == none} do () end
+
+  doc "A bucket is searched in order when the hash matches, and skipped when it does not."
+  @[lemma]
+  fn get_bucket(ch : Int, ps : List((k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | node_get(MapBucket(ch, ps), key, h, cmp, level)
+              == (if ch == h do coll_find(ps, key, cmp) else None end)} do () end
+
+  -- A branch passes the lookup on to the child its bitmap names.
+  @[lemma]
+  pfn get_branch(bitmap : Int, children : List(MapNode(k, v)), c : MapNode(k, v), key : k, h : Int,
+                 cmp : k -> k -> Bool, level : Int)
+    : {Unit | level >= 7 || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || List.nth_opt(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))) != Some(c)
+              || node_get(MapBranch(bitmap, children), key, h, cmp, level) == node_get(c, key, h, cmp, level + 1)} do
+    child_at_of_opt(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)), c)
+  end
+
+  @[lemma]
+  pfn get_branch_miss(bitmap : Int, children : List(MapNode(k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || node_get(MapBranch(bitmap, children), key, h, cmp, level) == None} do () end
+
+  -- A leaf or a bucket answers the same at every level.
+  @[lemma]
+  pfn get_tagged_level(n : MapNode(k, v), t : Int, key : k, h : Int, cmp : k -> k -> Bool, l1 : Int, l2 : Int)
+    : {Unit | !tagged(n, t) || node_get(n, key, h, cmp, l1) == node_get(n, key, h, cmp, l2)} do () end
+
+  -- And has nothing for another hash.
+  @[lemma]
+  pfn get_tagged_miss(n : MapNode(k, v), t : Int, key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | !tagged(n, t) || h == t || node_get(n, key, h, cmp, level) == None} do
+    match n do
+    MapLeaf(lh, lk, lv) -> get_leaf(lh, lk, lv, key, h, cmp, level)
+    MapBucket(ch, ps) -> get_bucket(ch, ps, key, h, cmp, level)
+    _ -> ()
+    end
+  end
+
+  @[lemma]
+  pfn split_same(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, level : Int)
+    : {Unit | level >= 7 || Hamt.hash_slot(h1, level) != Hamt.hash_slot(h2, level)
+              || split(n1, h1, n2, h2, level)
+                 == MapBranch(Hamt.bitmap_set(0, Hamt.hash_slot(h1, level)), Cons(split(n1, h1, n2, h2, level + 1), Nil))} do () end
+
+  @[lemma]
+  pfn split_low(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, level : Int)
+    : {Unit | level >= 7 || Hamt.hash_slot(h1, level) >= Hamt.hash_slot(h2, level)
+              || split(n1, h1, n2, h2, level)
+                 == MapBranch(Hamt.bitmap_set(Hamt.bitmap_set(0, Hamt.hash_slot(h1, level)), Hamt.hash_slot(h2, level)),
+                            Cons(n1, Cons(n2, Nil)))} do () end
+
+  @[lemma]
+  pfn split_high(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, level : Int)
+    : {Unit | level >= 7 || Hamt.hash_slot(h1, level) <= Hamt.hash_slot(h2, level)
+              || split(n1, h1, n2, h2, level)
+                 == MapBranch(Hamt.bitmap_set(Hamt.bitmap_set(0, Hamt.hash_slot(h1, level)), Hamt.hash_slot(h2, level)),
+                            Cons(n2, Cons(n1, Nil)))} do () end
+
+  -- ── `split` ──
+  --
+  -- Looking a key up in the branch `split` builds finds what its node held:
+  -- `n1` for the hash `h1`, `n2` for `h2`, nothing for any other hash.
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn split_get_first(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, key : k, cmp : k -> k -> Bool, level : Int)
+    : {Unit | !tagged(n1, h1) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+              || level < 0 || level > 6 || !apart_from(h1, h2, level)
+              || node_get(split(n1, h1, n2, h2, level), key, h1, cmp, level) == node_get(n1, key, h1, cmp, level)} do
+    if level < 0 do ()
+    else if level >= 6 do apart_end_at(h1, h2, level)
+    else if !tagged(n1, h1) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+            || !apart_from(h1, h2, level) do ()
+    else
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      Hamt.hash_slot_range(h1, level)
+      Hamt.hash_slot_range(h2, level)
+      if s1 == s2 do
+        apart_step(h1, h2, level)
+        split_same(n1, h1, n2, h2, level)
+        split_get_first(n1, h1, n2, h2, key, cmp, level + 1)
+        get_tagged_level(n1, h1, key, h1, cmp, level, level + 1)
+        one_slot(s1, s1)
+        get_branch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil), split(n1, h1, n2, h2, level + 1),
+                   key, h1, cmp, level)
+      else
+        two_slots_first(s1, s2)
+        get_tagged_level(n1, h1, key, h1, cmp, level, level + 1)
+        if s1 < s2 do
+          split_low(n1, h1, n2, h2, level)
+          get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n1, Cons(n2, Nil)), n1, key, h1, cmp, level)
+        else
+          split_high(n1, h1, n2, h2, level)
+          nth_opt_second(n2, n1, Nil)
+          get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n2, Cons(n1, Nil)), n1, key, h1, cmp, level)
+        end
+      end
+    end end end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn split_get_second(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, key : k, cmp : k -> k -> Bool, level : Int)
+    : {Unit | !tagged(n2, h2) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+              || level < 0 || level > 6 || !apart_from(h1, h2, level)
+              || node_get(split(n1, h1, n2, h2, level), key, h2, cmp, level) == node_get(n2, key, h2, cmp, level)} do
+    if level < 0 do ()
+    else if level >= 6 do apart_end_at(h1, h2, level)
+    else if !tagged(n2, h2) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+            || !apart_from(h1, h2, level) do ()
+    else
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      Hamt.hash_slot_range(h1, level)
+      Hamt.hash_slot_range(h2, level)
+      if s1 == s2 do
+        apart_step(h1, h2, level)
+        split_same(n1, h1, n2, h2, level)
+        split_get_second(n1, h1, n2, h2, key, cmp, level + 1)
+        get_tagged_level(n2, h2, key, h2, cmp, level, level + 1)
+        one_slot(s1, s1)
+        get_branch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil), split(n1, h1, n2, h2, level + 1),
+                   key, h2, cmp, level)
+      else
+        two_slots_second(s1, s2)
+        get_tagged_level(n2, h2, key, h2, cmp, level, level + 1)
+        if s1 < s2 do
+          split_low(n1, h1, n2, h2, level)
+          nth_opt_second(n1, n2, Nil)
+          get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n1, Cons(n2, Nil)), n2, key, h2, cmp, level)
+        else
+          split_high(n1, h1, n2, h2, level)
+          get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n2, Cons(n1, Nil)), n2, key, h2, cmp, level)
+        end
+      end
+    end end end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn split_get_other(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | !tagged(n1, h1) || !tagged(n2, h2) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+              || level < 0 || level > 6 || !apart_from(h1, h2, level) || h == h1 || h == h2
+              || node_get(split(n1, h1, n2, h2, level), key, h, cmp, level) == None} do
+    if level < 0 do ()
+    else if level >= 6 do apart_end_at(h1, h2, level)
+    else if !tagged(n1, h1) || !tagged(n2, h2) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+            || !apart_from(h1, h2, level) || h == h1 || h == h2 do ()
+    else
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      let s = Hamt.hash_slot(h, level)
+      Hamt.hash_slot_range(h1, level)
+      Hamt.hash_slot_range(h2, level)
+      Hamt.hash_slot_range(h, level)
+      if s1 == s2 do
+        apart_step(h1, h2, level)
+        split_same(n1, h1, n2, h2, level)
+        one_slot(s1, s)
+        if s == s1 do
+          split_get_other(n1, h1, n2, h2, key, h, cmp, level + 1)
+          get_branch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil), split(n1, h1, n2, h2, level + 1),
+                     key, h, cmp, level)
+        else
+          get_branch_miss(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil), key, h, cmp, level)
+        end
+      else
+        if s1 < s2 do
+          split_low(n1, h1, n2, h2, level)
+          if s == s1 do
+            two_slots_first(s1, s2)
+            get_tagged_miss(n1, h1, key, h, cmp, level + 1)
+            get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n1, Cons(n2, Nil)), n1, key, h, cmp, level)
+          else if s == s2 do
+            two_slots_second(s1, s2)
+            get_tagged_miss(n2, h2, key, h, cmp, level + 1)
+            nth_opt_second(n1, n2, Nil)
+            get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n1, Cons(n2, Nil)), n2, key, h, cmp, level)
+          else
+            two_slots_other(s1, s2, s)
+            get_branch_miss(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n1, Cons(n2, Nil)), key, h, cmp, level)
+          end end
+        else
+          split_high(n1, h1, n2, h2, level)
+          if s == s1 do
+            two_slots_first(s1, s2)
+            get_tagged_miss(n1, h1, key, h, cmp, level + 1)
+            nth_opt_second(n2, n1, Nil)
+            get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n2, Cons(n1, Nil)), n1, key, h, cmp, level)
+          else if s == s2 do
+            two_slots_second(s1, s2)
+            get_tagged_miss(n2, h2, key, h, cmp, level + 1)
+            get_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n2, Cons(n1, Nil)), n2, key, h, cmp, level)
+          else
+            two_slots_other(s1, s2, s)
+            get_branch_miss(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n2, Cons(n1, Nil)), key, h, cmp, level)
+          end end
+        end
+      end
+    end end end
+  end
+
+  -- ── A collision bucket ──
+  --
+  -- A bucket is an association list searched from the front. `cmp` is any
+  -- pure function; what a law needs of it is in the law's condition.
+
+  @[lemma]
+  pfn find_cons(k1 : k, v1 : v, rest : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | coll_find(Cons((k1, v1), rest), key, cmp)
+              == (if cmp_eq(cmp, k1, key) do Some(v1) else coll_find(rest, key, cmp) end)} do () end
+
+  -- The equality built from a comparator is symmetric, whatever the comparator.
+  @[lemma]
+  pfn cmp_eq_symmetric(a : k, b : k, cmp : k -> k -> Bool)
+    : {Unit | cmp_eq(cmp, a, b) == cmp_eq(cmp, b, a)} do () end
+
+  -- No entry of the bucket is equal to both `a` and `b`.
+  ghost fn no_bridge(ps : List((k, v)), a : k, b : k, cmp : k -> k -> Bool) : Bool do
+    match ps do
+    Nil -> true
+    Cons(pair, rest) -> do
+      let (k1, _) = pair
+      !(cmp_eq(cmp, k1, a) && cmp_eq(cmp, k1, b)) && no_bridge(rest, a, b, cmp)
+    end
+    end
+  end
+
+  -- A key equal to itself is found after it is put in a bucket.
+  @[lemma]
+  pfn bucket_insert_hit(ps : List((k, v)), key : k, val : v, cmp : k -> k -> Bool)
+    : {Unit | !cmp_eq(cmp, key, key) || coll_find(coll_insert(ps, key, val, cmp), key, cmp) == Some(val)} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> bucket_insert_hit(rest, key, val, cmp)
+    end
+  end
+
+  -- Putting `key` in a bucket leaves the answer for `other` alone, when the
+  -- two are not equal and no entry is equal to both.
+  @[lemma]
+  pfn bucket_insert_other(ps : List((k, v)), key : k, val : v, other : k, cmp : k -> k -> Bool)
+    : {Unit | cmp_eq(cmp, key, other) || !no_bridge(ps, key, other, cmp)
+              || coll_find(coll_insert(ps, key, val, cmp), other, cmp) == coll_find(ps, other, cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> bucket_insert_other(rest, key, val, other, cmp)
+    end
+  end
+
+  -- ── One step of `node_insert` ──
+
+  @[lemma]
+  pfn insert_empty(key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | node_insert(MapEmpty, key, val, h, cmp, level) == MapLeaf(h, key, val)} do () end
+
+  @[lemma]
+  pfn insert_leaf_same(lh : Int, lk : k, lv : v, key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | lh != h || !cmp_eq(cmp, lk, key)
+              || node_insert(MapLeaf(lh, lk, lv), key, val, h, cmp, level) == MapLeaf(h, key, val)} do () end
+
+  @[lemma]
+  pfn insert_leaf_bucket(lh : Int, lk : k, lv : v, key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | lh != h || cmp_eq(cmp, lk, key)
+              || node_insert(MapLeaf(lh, lk, lv), key, val, h, cmp, level)
+                 == MapBucket(h, Cons((lk, lv), Cons((key, val), Nil)))} do () end
+
+  @[lemma]
+  pfn insert_leaf_split(lh : Int, lk : k, lv : v, key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | lh == h
+              || node_insert(MapLeaf(lh, lk, lv), key, val, h, cmp, level)
+                 == split(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, level)} do () end
+
+  @[lemma]
+  pfn insert_bucket_same(ch : Int, ps : List((k, v)), key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | ch != h
+              || node_insert(MapBucket(ch, ps), key, val, h, cmp, level) == MapBucket(ch, coll_insert(ps, key, val, cmp))} do () end
+
+  @[lemma]
+  pfn insert_bucket_split(ch : Int, ps : List((k, v)), key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | ch == h
+              || node_insert(MapBucket(ch, ps), key, val, h, cmp, level)
+                 == split(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, level)} do () end
+
+  @[lemma]
+  pfn insert_branch_new(bitmap : Int, children : List(MapNode(k, v)), key : k, val : v, h : Int,
+                        cmp : k -> k -> Bool, level : Int)
+    : {Unit | level >= 7 || Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || node_insert(MapBranch(bitmap, children), key, val, h, cmp, level)
+                 == MapBranch(Hamt.bitmap_set(bitmap, Hamt.hash_slot(h, level)),
+                              Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)),
+                                                  MapLeaf(h, key, val)))} do () end
+
+  @[lemma]
+  pfn insert_branch_old(bitmap : Int, children : List(MapNode(k, v)), key : k, val : v, h : Int,
+                        cmp : k -> k -> Bool, level : Int)
+    : {Unit | level >= 7 || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || node_insert(MapBranch(bitmap, children), key, val, h, cmp, level)
+                 == MapBranch(bitmap,
+                              Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)),
+                                node_insert(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))),
+                                            key, val, h, cmp, level + 1)))} do () end
+
+  -- ── The path of one hash ──
+  --
+  -- `path_ok(node, p, level)`: along the path the hash `p` takes from `node`
+  -- (which sits at depth `level`), every branch has one child per occupied
+  -- slot and is above level 6, and the leaf or bucket the path ends in holds
+  -- a 30-bit hash that is `p` or still differs from `p` at this depth or
+  -- deeper. A trie is well formed when this holds for every hash.
+
+  @[decreases(7 - level)]
+  ghost pfn path_ok(node : MapNode(k, v), p : Int, level : Int) : Bool do
+    match node do
+    MapEmpty -> true
+    MapLeaf(lh, _, _) -> lh >= 0 && lh < 1073741824 && apart_from(lh, p, level)
+    MapBucket(ch, _) -> ch >= 0 && ch < 1073741824 && apart_from(ch, p, level)
+    MapBranch(bitmap, children) ->
+      if level >= 6 do false
+      else
+        if bitmap >= 0 && List.length(children) == int_popcount(bitmap) do
+          if Hamt.bitmap_has(bitmap, Hamt.hash_slot(p, level)) do
+            path_ok(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(p, level))), p, level + 1)
+          else true end
+        else false end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn path_leaf(lh : Int, lk : k, lv : v, p : Int, level : Int)
+    : {Unit | path_ok(MapLeaf(lh, lk, lv), p, level) == (lh >= 0 && lh < 1073741824 && apart_from(lh, p, level))} do () end
+
+  @[lemma]
+  pfn path_bucket(ch : Int, ps : List((k, v)), p : Int, level : Int)
+    : {Unit | path_ok(MapBucket(ch, ps), p, level) == (ch >= 0 && ch < 1073741824 && apart_from(ch, p, level))} do () end
+
+  @[lemma]
+  pfn path_branch_shape(bitmap : Int, children : List(MapNode(k, v)), p : Int, level : Int)
+    : {Unit | !path_ok(MapBranch(bitmap, children), p, level)
+              || (level < 6 && bitmap >= 0 && len(children) == int_popcount(bitmap))} do () end
+
+  @[lemma]
+  pfn path_branch_in(bitmap : Int, children : List(MapNode(k, v)), p : Int, level : Int)
+    : {Unit | level >= 6 || bitmap < 0 || len(children) != int_popcount(bitmap)
+              || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(p, level))
+              || path_ok(MapBranch(bitmap, children), p, level)
+                 == path_ok(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(p, level))), p, level + 1)} do () end
+
+  @[lemma]
+  pfn path_branch_out(bitmap : Int, children : List(MapNode(k, v)), p : Int, level : Int)
+    : {Unit | level >= 6 || bitmap < 0 || len(children) != int_popcount(bitmap)
+              || Hamt.bitmap_has(bitmap, Hamt.hash_slot(p, level))
+              || path_ok(MapBranch(bitmap, children), p, level)} do () end
+
+  -- ── The dense list, read with `child_at` ──
+
+  @[lemma]
+  pfn child_at_some(xs : List(MapNode(k, v)), i : Int)
+    : {Unit | i < 0 || i >= len(xs) || List.nth_opt(xs, i) == Some(child_at(xs, i))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> if i <= 0 do () else child_at_some(t, i - 1) end
+    end
+  end
+
+  -- The rank of an occupied slot is an index into a list with one child per
+  -- occupied slot.
+  @[lemma]
+  pfn child_in_range(bitmap : Int, children : List(MapNode(k, v)), slot : Int)
+    : {Unit | bitmap < 0 || len(children) != int_popcount(bitmap) || slot < 0 || slot >= 32
+              || !Hamt.bitmap_has(bitmap, slot)
+              || (Hamt.bitmap_rank(bitmap, slot) >= 0 && Hamt.bitmap_rank(bitmap, slot) < len(children)
+                  && List.nth_opt(children, Hamt.bitmap_rank(bitmap, slot))
+                     == Some(child_at(children, Hamt.bitmap_rank(bitmap, slot))))} do
+    if bitmap < 0 || slot < 0 || slot >= 32 do () else
+      Hamt.bitmap_rank_range(bitmap, slot)
+      Hamt.bitmap_rank_below_popcount(bitmap, slot)
+      child_at_some(children, Hamt.bitmap_rank(bitmap, slot))
+    end
+  end
+
+  @[lemma]
+  pfn replace_at_hit(xs : List(MapNode(k, v)), i : Int, c : MapNode(k, v))
+    : {Unit | i < 0 || i >= len(xs) || List.nth_opt(Hamt.list_replace_at(xs, i, c), i) == Some(c)} do
+    if i < 0 || i >= List.length(xs) do () else Hamt.list_replace_at_hit(xs, i, c) end
+  end
+
+  @[lemma]
+  pfn replace_at_other(xs : List(MapNode(k, v)), i : Int, c : MapNode(k, v), j : Int)
+    : {Unit | i < 0 || j < 0 || i == j || List.nth_opt(Hamt.list_replace_at(xs, i, c), j) == List.nth_opt(xs, j)} do
+    if i < 0 || j < 0 || i == j do () else Hamt.list_replace_at_other(xs, i, c, j) end
+  end
+
+  -- ── Lookup after insert ──
+
+  @[lemma]
+  pfn find_pair_second(k1 : k, v1 : v, key : k, val : v, cmp : k -> k -> Bool)
+    : {Unit | cmp_eq(cmp, k1, key) || !cmp_eq(cmp, key, key)
+              || coll_find(Cons((k1, v1), Cons((key, val), Nil)), key, cmp) == Some(val)} do
+    find_cons(k1, v1, Cons((key, val), Nil), key, cmp)
+    find_cons(key, val, Nil, key, cmp)
+  end
+
+  -- The inserted key is found, when it is equal to itself and its own path
+  -- is well formed.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn insert_then_get(node : MapNode(k, v), key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | level < 0 || level > 6 || h < 0 || h >= 1073741824 || !cmp_eq(cmp, key, key) || !path_ok(node, h, level)
+              || node_get(node_insert(node, key, val, h, cmp, level), key, h, cmp, level) == Some(val)} do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if h < 0 || h >= 1073741824 || !cmp_eq(cmp, key, key) || !path_ok(node, h, level) do ()
+    else
+      match node do
+      MapEmpty ->
+        insert_empty(key, val, h, cmp, level)
+        get_leaf(h, key, val, key, h, cmp, level)
+      MapLeaf(lh, lk, lv) ->
+        path_leaf(lh, lk, lv, h, level)
+        get_leaf(h, key, val, key, h, cmp, level)
+        if lh == h do
+          if cmp_eq(cmp, lk, key) do insert_leaf_same(lh, lk, lv, key, val, h, cmp, level)
+          else
+            insert_leaf_bucket(lh, lk, lv, key, val, h, cmp, level)
+            get_bucket(h, Cons((lk, lv), Cons((key, val), Nil)), key, h, cmp, level)
+            find_pair_second(lk, lv, key, val, cmp)
+          end
+        else
+          insert_leaf_split(lh, lk, lv, key, val, h, cmp, level)
+          split_get_second(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, key, cmp, level)
+        end
+      MapBucket(ch, ps) ->
+        path_bucket(ch, ps, h, level)
+        if ch == h do
+          insert_bucket_same(ch, ps, key, val, h, cmp, level)
+          get_bucket(ch, coll_insert(ps, key, val, cmp), key, h, cmp, level)
+          bucket_insert_hit(ps, key, val, cmp)
+        else
+          insert_bucket_split(ch, ps, key, val, h, cmp, level)
+          split_get_second(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, key, cmp, level)
+          get_leaf(h, key, val, key, h, cmp, level)
+        end
+      MapBranch(bitmap, children) ->
+        path_branch_shape(bitmap, children, h, level)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let r = Hamt.bitmap_rank(bitmap, slot)
+          child_in_range(bitmap, children, slot)
+          path_branch_in(bitmap, children, h, level)
+          insert_then_get(child_at(children, r), key, val, h, cmp, level + 1)
+          insert_branch_old(bitmap, children, key, val, h, cmp, level)
+          replace_at_hit(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1))
+          get_branch(bitmap, Hamt.list_replace_at(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1)),
+                     node_insert(child_at(children, r), key, val, h, cmp, level + 1), key, h, cmp, level)
+        else
+          insert_branch_new(bitmap, children, key, val, h, cmp, level)
+          Hamt.branch_insert_then_get(bitmap, children, slot, MapLeaf(h, key, val))
+          get_branch(Hamt.bitmap_set(bitmap, slot),
+                     Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val)),
+                     MapLeaf(h, key, val), key, h, cmp, level)
+          get_leaf(h, key, val, key, h, cmp, level + 1)
+        end
+      end
+    end end end
+  end
+
+  -- ── Insert leaves other keys alone ──
+
+  @[lemma]
+  pfn branch_insert_others(bitmap : Int, children : List(MapNode(k, v)), slot : Int, leaf : MapNode(k, v), other : Int)
+    : {Unit | bitmap < 0 || len(children) != int_popcount(bitmap) || slot < 0 || slot >= 32 || other < 0 || other >= 32
+              || Hamt.bitmap_has(bitmap, slot) || other == slot
+              || (Hamt.bitmap_has(Hamt.bitmap_set(bitmap, slot), other) == Hamt.bitmap_has(bitmap, other)
+                  && (!Hamt.bitmap_has(bitmap, other)
+                      || List.nth_opt(Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), leaf),
+                                      Hamt.bitmap_rank(Hamt.bitmap_set(bitmap, slot), other))
+                         == List.nth_opt(children, Hamt.bitmap_rank(bitmap, other))))} do
+    if bitmap < 0 || List.length(children) != int_popcount(bitmap) || slot < 0 || slot >= 32 || other < 0 || other >= 32
+       || Hamt.bitmap_has(bitmap, slot) || other == slot do ()
+    else
+      Hamt.bitmap_has_set_other(bitmap, slot, other)
+      if Hamt.bitmap_has(bitmap, other) do Hamt.branch_insert_keeps_others(bitmap, children, slot, leaf, other) else () end
+    end
+  end
+
+  -- Two occupied slots never share an index.
+  @[lemma]
+  pfn rank_distinct(bitmap : Int, s1 : Int, s2 : Int)
+    : {Unit | s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2 || !Hamt.bitmap_has(bitmap, s1) || !Hamt.bitmap_has(bitmap, s2)
+              || Hamt.bitmap_rank(bitmap, s1) != Hamt.bitmap_rank(bitmap, s2)} do
+    if s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2 do ()
+    else if s1 < s2 do Hamt.bitmap_rank_strict(bitmap, s1, s2)
+    else Hamt.bitmap_rank_strict(bitmap, s2, s1) end end
+  end
+
+  -- A well-formed branch hands a lookup to the child at the rank of its slot.
+  @[lemma]
+  pfn get_child(bitmap : Int, children : List(MapNode(k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | level < 0 || level >= 7 || bitmap < 0 || len(children) != int_popcount(bitmap)
+              || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || node_get(MapBranch(bitmap, children), key, h, cmp, level)
+                 == node_get(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level + 1)} do
+    Hamt.hash_slot_range(h, level)
+    child_in_range(bitmap, children, Hamt.hash_slot(h, level))
+    get_branch(bitmap, children, child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level)
+  end
+
+  -- After the child of a slot is replaced, a lookup through that slot goes
+  -- to the new child.
+  @[lemma]
+  pfn get_replaced_child(bitmap : Int, children : List(MapNode(k, v)), grown : MapNode(k, v), key : k, h : Int,
+                         cmp : k -> k -> Bool, level : Int)
+    : {Unit | level < 0 || level >= 7 || bitmap < 0 || len(children) != int_popcount(bitmap)
+              || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || node_get(MapBranch(bitmap, Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)), grown)),
+                          key, h, cmp, level)
+                 == node_get(grown, key, h, cmp, level + 1)} do
+    Hamt.hash_slot_range(h, level)
+    child_in_range(bitmap, children, Hamt.hash_slot(h, level))
+    replace_at_hit(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)), grown)
+    get_branch(bitmap, Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)), grown), grown,
+               key, h, cmp, level)
+  end
+
+  -- And a lookup through any other slot goes where it went.
+  @[lemma]
+  pfn get_beside_replaced(bitmap : Int, children : List(MapNode(k, v)), slot : Int, grown : MapNode(k, v), key : k, h : Int,
+                          cmp : k -> k -> Bool, level : Int)
+    : {Unit | level < 0 || level >= 7 || bitmap < 0 || len(children) != int_popcount(bitmap)
+              || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot) || slot == Hamt.hash_slot(h, level)
+              || node_get(MapBranch(bitmap, Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, slot), grown)), key, h, cmp, level)
+                 == node_get(MapBranch(bitmap, children), key, h, cmp, level)} do
+    if level < 0 || level >= 7 || bitmap < 0 || List.length(children) != int_popcount(bitmap)
+       || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot) || slot == Hamt.hash_slot(h, level) do ()
+    else
+      let slot2 = Hamt.hash_slot(h, level)
+      Hamt.hash_slot_range(h, level)
+      if Hamt.bitmap_has(bitmap, slot2) do
+        child_in_range(bitmap, children, slot)
+        child_in_range(bitmap, children, slot2)
+        rank_distinct(bitmap, slot, slot2)
+        replace_at_other(children, Hamt.bitmap_rank(bitmap, slot), grown, Hamt.bitmap_rank(bitmap, slot2))
+        get_branch(bitmap, Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, slot), grown),
+                   child_at(children, Hamt.bitmap_rank(bitmap, slot2)), key, h, cmp, level)
+        get_branch(bitmap, children, child_at(children, Hamt.bitmap_rank(bitmap, slot2)), key, h, cmp, level)
+      else
+        get_branch_miss(bitmap, Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, slot), grown), key, h, cmp, level)
+        get_branch_miss(bitmap, children, key, h, cmp, level)
+      end
+    end
+  end
+
+  -- A key with another hash gets the answer it had.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn insert_other_hash(node : MapNode(k, v), key : k, val : v, h : Int, other : k, h2 : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | level < 0 || level > 6 || h < 0 || h >= 1073741824 || h2 == h || !path_ok(node, h, level)
+              || node_get(node_insert(node, key, val, h, cmp, level), other, h2, cmp, level) == node_get(node, other, h2, cmp, level)} do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if h < 0 || h >= 1073741824 || h2 == h || !path_ok(node, h, level) do ()
+    else
+      match node do
+      MapEmpty ->
+        insert_empty(key, val, h, cmp, level)
+        get_leaf(h, key, val, other, h2, cmp, level)
+        get_empty_node(other, h2, cmp, level, None)
+      MapLeaf(lh, lk, lv) ->
+        path_leaf(lh, lk, lv, h, level)
+        get_leaf(lh, lk, lv, other, h2, cmp, level)
+        if lh == h do
+          if cmp_eq(cmp, lk, key) do
+            insert_leaf_same(lh, lk, lv, key, val, h, cmp, level)
+            get_leaf(h, key, val, other, h2, cmp, level)
+          else
+            insert_leaf_bucket(lh, lk, lv, key, val, h, cmp, level)
+            get_bucket(h, Cons((lk, lv), Cons((key, val), Nil)), other, h2, cmp, level)
+          end
+        else
+          insert_leaf_split(lh, lk, lv, key, val, h, cmp, level)
+          if h2 == lh do
+            split_get_first(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, other, cmp, level)
+          else
+            split_get_other(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, other, h2, cmp, level)
+          end
+        end
+      MapBucket(ch, ps) ->
+        path_bucket(ch, ps, h, level)
+        get_bucket(ch, ps, other, h2, cmp, level)
+        if ch == h do
+          insert_bucket_same(ch, ps, key, val, h, cmp, level)
+          get_bucket(ch, coll_insert(ps, key, val, cmp), other, h2, cmp, level)
+        else
+          insert_bucket_split(ch, ps, key, val, h, cmp, level)
+          if h2 == ch do
+            split_get_first(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, other, cmp, level)
+          else
+            split_get_other(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, other, h2, cmp, level)
+          end
+        end
+      MapBranch(bitmap, children) ->
+        path_branch_shape(bitmap, children, h, level)
+        let slot = Hamt.hash_slot(h, level)
+        let slot2 = Hamt.hash_slot(h2, level)
+        Hamt.hash_slot_range(h, level)
+        Hamt.hash_slot_range(h2, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let r = Hamt.bitmap_rank(bitmap, slot)
+          let grown = node_insert(child_at(children, r), key, val, h, cmp, level + 1)
+          insert_branch_old(bitmap, children, key, val, h, cmp, level)
+          if slot2 == slot do
+            path_branch_in(bitmap, children, h, level)
+            insert_other_hash(child_at(children, r), key, val, h, other, h2, cmp, level + 1)
+            get_replaced_child(bitmap, children, grown, other, h2, cmp, level)
+            get_child(bitmap, children, other, h2, cmp, level)
+          else
+            get_beside_replaced(bitmap, children, slot, grown, other, h2, cmp, level)
+          end
+        else
+          let leaf = MapLeaf(h, key, val)
+          let wider = Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), leaf)
+          insert_branch_new(bitmap, children, key, val, h, cmp, level)
+          if slot2 == slot do
+            Hamt.branch_insert_then_get(bitmap, children, slot, leaf)
+            get_branch(Hamt.bitmap_set(bitmap, slot), wider, leaf, other, h2, cmp, level)
+            get_leaf(h, key, val, other, h2, cmp, level + 1)
+            get_branch_miss(bitmap, children, other, h2, cmp, level)
+          else
+            branch_insert_others(bitmap, children, slot, leaf, slot2)
+            if Hamt.bitmap_has(bitmap, slot2) do
+              child_in_range(bitmap, children, slot2)
+              get_branch(Hamt.bitmap_set(bitmap, slot), wider, child_at(children, Hamt.bitmap_rank(bitmap, slot2)), other, h2, cmp, level)
+              get_branch(bitmap, children, child_at(children, Hamt.bitmap_rank(bitmap, slot2)), other, h2, cmp, level)
+            else
+              get_branch_miss(Hamt.bitmap_set(bitmap, slot), wider, other, h2, cmp, level)
+              get_branch_miss(bitmap, children, other, h2, cmp, level)
+            end
+          end
+        end
+      end
+    end end end
+  end
+
+  -- Along the path of `h`, no stored key with that hash is equal to both
+  -- `a` and `b`. An equality that is transitive and symmetric makes this
+  -- hold whenever `a` and `b` are not equal.
+  @[decreases(7 - level)]
+  ghost pfn no_bridge_on_path(node : MapNode(k, v), a : k, b : k, h : Int, cmp : k -> k -> Bool, level : Int) : Bool do
+    match node do
+    MapEmpty -> true
+    MapLeaf(lh, lk, _) -> lh != h || !(cmp_eq(cmp, lk, a) && cmp_eq(cmp, lk, b))
+    MapBucket(ch, ps) -> ch != h || no_bridge(ps, a, b, cmp)
+    MapBranch(bitmap, children) ->
+      if level >= 6 do true
+      else
+        if Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level)) do
+          no_bridge_on_path(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), a, b, h, cmp, level + 1)
+        else true end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn bridge_branch(bitmap : Int, children : List(MapNode(k, v)), a : k, b : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | level >= 6 || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || no_bridge_on_path(MapBranch(bitmap, children), a, b, h, cmp, level)
+                 == no_bridge_on_path(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), a, b, h, cmp, level + 1)} do () end
+
+  @[lemma]
+  pfn find_pair(k1 : k, v1 : v, k2 : k, v2 : v, key : k, cmp : k -> k -> Bool)
+    : {Unit | coll_find(Cons((k1, v1), Cons((k2, v2), Nil)), key, cmp)
+              == (if cmp_eq(cmp, k1, key) do Some(v1) else if cmp_eq(cmp, k2, key) do Some(v2) else None end end)} do
+    find_cons(k1, v1, Cons((k2, v2), Nil), key, cmp)
+    find_cons(k2, v2, Nil, key, cmp)
+  end
+
+  -- A key with the same hash that is not equal to the inserted one gets the
+  -- answer it had.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn insert_same_hash(node : MapNode(k, v), key : k, val : v, h : Int, other : k, cmp : k -> k -> Bool, level : Int)
+    : {Unit | level < 0 || level > 6 || h < 0 || h >= 1073741824 || cmp_eq(cmp, key, other) || !path_ok(node, h, level)
+              || !no_bridge_on_path(node, key, other, h, cmp, level)
+              || node_get(node_insert(node, key, val, h, cmp, level), other, h, cmp, level) == node_get(node, other, h, cmp, level)} do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if h < 0 || h >= 1073741824 || cmp_eq(cmp, key, other) || !path_ok(node, h, level)
+            || !no_bridge_on_path(node, key, other, h, cmp, level) do ()
+    else
+      match node do
+      MapEmpty ->
+        insert_empty(key, val, h, cmp, level)
+        get_leaf(h, key, val, other, h, cmp, level)
+        get_empty_node(other, h, cmp, level, None)
+      MapLeaf(lh, lk, lv) ->
+        path_leaf(lh, lk, lv, h, level)
+        get_leaf(lh, lk, lv, other, h, cmp, level)
+        get_leaf(h, key, val, other, h, cmp, level)
+        if lh == h do
+          if cmp_eq(cmp, lk, key) do
+            insert_leaf_same(lh, lk, lv, key, val, h, cmp, level)
+          else
+            insert_leaf_bucket(lh, lk, lv, key, val, h, cmp, level)
+            get_bucket(h, Cons((lk, lv), Cons((key, val), Nil)), other, h, cmp, level)
+            find_pair(lk, lv, key, val, other, cmp)
+          end
+        else
+          insert_leaf_split(lh, lk, lv, key, val, h, cmp, level)
+          split_get_second(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, other, cmp, level)
+        end
+      MapBucket(ch, ps) ->
+        path_bucket(ch, ps, h, level)
+        get_bucket(ch, ps, other, h, cmp, level)
+        if ch == h do
+          insert_bucket_same(ch, ps, key, val, h, cmp, level)
+          get_bucket(ch, coll_insert(ps, key, val, cmp), other, h, cmp, level)
+          bucket_insert_other(ps, key, val, other, cmp)
+        else
+          insert_bucket_split(ch, ps, key, val, h, cmp, level)
+          split_get_second(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, other, cmp, level)
+          get_leaf(h, key, val, other, h, cmp, level)
+        end
+      MapBranch(bitmap, children) ->
+        path_branch_shape(bitmap, children, h, level)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let r = Hamt.bitmap_rank(bitmap, slot)
+          path_branch_in(bitmap, children, h, level)
+          bridge_branch(bitmap, children, key, other, h, cmp, level)
+          insert_same_hash(child_at(children, r), key, val, h, other, cmp, level + 1)
+          insert_branch_old(bitmap, children, key, val, h, cmp, level)
+          get_replaced_child(bitmap, children, node_insert(child_at(children, r), key, val, h, cmp, level + 1), other, h, cmp, level)
+          get_child(bitmap, children, other, h, cmp, level)
+        else
+          insert_branch_new(bitmap, children, key, val, h, cmp, level)
+          Hamt.branch_insert_then_get(bitmap, children, slot, MapLeaf(h, key, val))
+          get_branch(Hamt.bitmap_set(bitmap, slot),
+                     Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val)),
+                     MapLeaf(h, key, val), other, h, cmp, level)
+          get_leaf(h, key, val, other, h, cmp, level + 1)
+          get_branch_miss(bitmap, children, other, h, cmp, level)
+        end
+      end
+    end end end
+  end
+
+  -- ── Insert keeps every path well formed ──
+
+  @[lemma]
+  pfn path_tagged(n : MapNode(k, v), t : Int, p : Int, level : Int)
+    : {Unit | !tagged(n, t) || path_ok(n, p, level) == (t >= 0 && t < 1073741824 && apart_from(t, p, level))} do () end
+
+  @[lemma]
+  pfn child_at_second(x : MapNode(k, v), y : MapNode(k, v), t : List(MapNode(k, v)))
+    : {Unit | child_at(Cons(x, Cons(y, t)), 1) == y} do () end
+
+  @[lemma]
+  pfn one_slot_shape(s : Int)
+    : {Unit | s < 0 || s >= 32 || (Hamt.bitmap_set(0, s) >= 0 && int_popcount(Hamt.bitmap_set(0, s)) == 1)} do
+    if s < 0 || s >= 32 do () else
+      empty_bitmap(s)
+      Hamt.bitmap_set_nonneg(0, s)
+      Hamt.bitmap_popcount_set(0, s)
+    end
+  end
+
+  @[lemma]
+  pfn two_slots_shape(s1 : Int, s2 : Int)
+    : {Unit | s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2
+              || (Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2) >= 0
+                  && int_popcount(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2)) == 2)} do
+    if s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2 do () else
+      one_slot_shape(s1)
+      one_slot(s1, s2)
+      Hamt.bitmap_set_nonneg(Hamt.bitmap_set(0, s1), s2)
+      Hamt.bitmap_popcount_set(Hamt.bitmap_set(0, s1), s2)
+    end
+  end
+
+  -- The path of `p` through a branch with one child.
+  @[lemma]
+  pfn path_single(c : MapNode(k, v), s1 : Int, p : Int, level : Int)
+    : {Unit | level < 0 || level >= 6 || s1 < 0 || s1 >= 32
+              || path_ok(MapBranch(Hamt.bitmap_set(0, s1), Cons(c, Nil)), p, level)
+                 == (Hamt.hash_slot(p, level) != s1 || path_ok(c, p, level + 1))} do
+    if level < 0 || level >= 6 || s1 < 0 || s1 >= 32 do () else
+      Hamt.hash_slot_range(p, level)
+      one_slot(s1, Hamt.hash_slot(p, level))
+      one_slot_shape(s1)
+      if Hamt.hash_slot(p, level) == s1 do
+        path_branch_in(Hamt.bitmap_set(0, s1), Cons(c, Nil), p, level)
+      else
+        path_branch_out(Hamt.bitmap_set(0, s1), Cons(c, Nil), p, level)
+      end
+    end
+  end
+
+  -- The path of `p` through a branch with two children: `lo` in the lower
+  -- slot `s_lo`, `hi` in the higher slot `s_hi`.
+  @[lemma]
+  pfn path_pair(lo : MapNode(k, v), hi : MapNode(k, v), s_lo : Int, s_hi : Int, p : Int, level : Int)
+    : {Unit | level < 0 || level >= 6 || s_lo < 0 || s_hi >= 32 || s_lo >= s_hi
+              || (path_ok(MapBranch(Hamt.bitmap_set(Hamt.bitmap_set(0, s_lo), s_hi), Cons(lo, Cons(hi, Nil))), p, level)
+                  == ((Hamt.hash_slot(p, level) != s_lo || path_ok(lo, p, level + 1))
+                      && (Hamt.hash_slot(p, level) != s_hi || path_ok(hi, p, level + 1)))
+                  && path_ok(MapBranch(Hamt.bitmap_set(Hamt.bitmap_set(0, s_hi), s_lo), Cons(lo, Cons(hi, Nil))), p, level)
+                     == ((Hamt.hash_slot(p, level) != s_lo || path_ok(lo, p, level + 1))
+                         && (Hamt.hash_slot(p, level) != s_hi || path_ok(hi, p, level + 1))))} do
+    if level < 0 || level >= 6 || s_lo < 0 || s_hi >= 32 || s_lo >= s_hi do () else
+      let s = Hamt.hash_slot(p, level)
+      Hamt.hash_slot_range(p, level)
+      two_slots_shape(s_lo, s_hi)
+      two_slots_shape(s_hi, s_lo)
+      if s == s_lo do
+        two_slots_first(s_lo, s_hi)
+        two_slots_second(s_hi, s_lo)
+        path_branch_in(Hamt.bitmap_set(Hamt.bitmap_set(0, s_lo), s_hi), Cons(lo, Cons(hi, Nil)), p, level)
+        path_branch_in(Hamt.bitmap_set(Hamt.bitmap_set(0, s_hi), s_lo), Cons(lo, Cons(hi, Nil)), p, level)
+      else if s == s_hi do
+        two_slots_second(s_lo, s_hi)
+        two_slots_first(s_hi, s_lo)
+        child_at_second(lo, hi, Nil)
+        path_branch_in(Hamt.bitmap_set(Hamt.bitmap_set(0, s_lo), s_hi), Cons(lo, Cons(hi, Nil)), p, level)
+        path_branch_in(Hamt.bitmap_set(Hamt.bitmap_set(0, s_hi), s_lo), Cons(lo, Cons(hi, Nil)), p, level)
+      else
+        two_slots_other(s_lo, s_hi, s)
+        two_slots_other(s_hi, s_lo, s)
+        path_branch_out(Hamt.bitmap_set(Hamt.bitmap_set(0, s_lo), s_hi), Cons(lo, Cons(hi, Nil)), p, level)
+        path_branch_out(Hamt.bitmap_set(Hamt.bitmap_set(0, s_hi), s_lo), Cons(lo, Cons(hi, Nil)), p, level)
+      end end
+    end
+  end
+
+  -- The branch `split` builds is well formed along the path of any hash
+  -- that could reach it.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn split_path(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, p : Int, level : Int)
+    : {Unit | !tagged(n1, h1) || !tagged(n2, h2) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824
+              || p < 0 || p >= 1073741824 || h1 == h2 || level < 0 || level > 6
+              || !apart_from(h1, h2, level) || !apart_from(h1, p, level) || !apart_from(h2, p, level)
+              || path_ok(split(n1, h1, n2, h2, level), p, level)} do
+    if level < 0 do ()
+    else if level >= 6 do apart_end_at(h1, h2, level)
+    else if !tagged(n1, h1) || !tagged(n2, h2) || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824
+            || p < 0 || p >= 1073741824 || h1 == h2
+            || !apart_from(h1, h2, level) || !apart_from(h1, p, level) || !apart_from(h2, p, level) do ()
+    else
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      Hamt.hash_slot_range(h1, level)
+      Hamt.hash_slot_range(h2, level)
+      apart_step(h1, p, level)
+      apart_step(h2, p, level)
+      if s1 == s2 do
+        apart_step(h1, h2, level)
+        split_same(n1, h1, n2, h2, level)
+        split_path(n1, h1, n2, h2, p, level + 1)
+        path_single(split(n1, h1, n2, h2, level + 1), s1, p, level)
+      else
+        path_tagged(n1, h1, p, level + 1)
+        path_tagged(n2, h2, p, level + 1)
+        if s1 < s2 do
+          split_low(n1, h1, n2, h2, level)
+          path_pair(n1, n2, s1, s2, p, level)
+        else
+          split_high(n1, h1, n2, h2, level)
+          path_pair(n2, n1, s2, s1, p, level)
+        end
+      end
+    end end end
+  end
+
+  -- Replacing the child of slot `slot` keeps the path of `p` well formed,
+  -- when the new child is, or `p` goes another way.
+  @[lemma]
+  pfn path_replaced(bitmap : Int, children : List(MapNode(k, v)), slot : Int, grown : MapNode(k, v), p : Int, level : Int)
+    : {Unit | level < 0 || level >= 6 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot)
+              || !path_ok(MapBranch(bitmap, children), p, level)
+              || (slot == Hamt.hash_slot(p, level) && !path_ok(grown, p, level + 1))
+              || path_ok(MapBranch(bitmap, Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, slot), grown)), p, level)} do
+    if level < 0 || level >= 6 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot)
+       || !path_ok(MapBranch(bitmap, children), p, level) do ()
+    else
+      let r = Hamt.bitmap_rank(bitmap, slot)
+      let sp = Hamt.hash_slot(p, level)
+      let wider = Hamt.list_replace_at(children, r, grown)
+      path_branch_shape(bitmap, children, p, level)
+      Hamt.hash_slot_range(p, level)
+      Hamt.len_list_replace_at(children, r, grown)
+      if Hamt.bitmap_has(bitmap, sp) do
+        child_in_range(bitmap, children, slot)
+        child_in_range(bitmap, children, sp)
+        path_branch_in(bitmap, children, p, level)
+        path_branch_in(bitmap, wider, p, level)
+        if sp == slot do
+          replace_at_hit(children, r, grown)
+          child_at_of_opt(wider, r, grown)
+        else
+          rank_distinct(bitmap, slot, sp)
+          replace_at_other(children, r, grown, Hamt.bitmap_rank(bitmap, sp))
+          child_at_of_opt(wider, Hamt.bitmap_rank(bitmap, sp), child_at(children, Hamt.bitmap_rank(bitmap, sp)))
+        end
+      else
+        path_branch_out(bitmap, wider, p, level)
+      end
+    end
+  end
+
+  -- A new leaf in an empty slot keeps the path of `p` well formed.
+  @[lemma]
+  pfn path_widened(bitmap : Int, children : List(MapNode(k, v)), slot : Int, leaf : MapNode(k, v), p : Int, level : Int)
+    : {Unit | level < 0 || level >= 6 || slot < 0 || slot >= 32 || Hamt.bitmap_has(bitmap, slot)
+              || !path_ok(MapBranch(bitmap, children), p, level)
+              || (slot == Hamt.hash_slot(p, level) && !path_ok(leaf, p, level + 1))
+              || path_ok(MapBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), leaf)),
+                         p, level)} do
+    if level < 0 || level >= 6 || slot < 0 || slot >= 32 || Hamt.bitmap_has(bitmap, slot)
+       || !path_ok(MapBranch(bitmap, children), p, level) do ()
+    else
+      let sp = Hamt.hash_slot(p, level)
+      let wide = Hamt.bitmap_set(bitmap, slot)
+      let wider = Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), leaf)
+      path_branch_shape(bitmap, children, p, level)
+      Hamt.hash_slot_range(p, level)
+      Hamt.branch_insert_keeps_shape(bitmap, children, slot, leaf)
+      Hamt.bitmap_set_nonneg(bitmap, slot)
+      if sp == slot do
+        Hamt.branch_insert_then_get(bitmap, children, slot, leaf)
+        child_at_of_opt(wider, Hamt.bitmap_rank(wide, slot), leaf)
+        path_branch_in(wide, wider, p, level)
+      else
+        branch_insert_others(bitmap, children, slot, leaf, sp)
+        if Hamt.bitmap_has(bitmap, sp) do
+          child_in_range(bitmap, children, sp)
+          child_at_of_opt(wider, Hamt.bitmap_rank(wide, sp), child_at(children, Hamt.bitmap_rank(bitmap, sp)))
+          path_branch_in(bitmap, children, p, level)
+          path_branch_in(wide, wider, p, level)
+        else
+          path_branch_out(wide, wider, p, level)
+        end
+      end
+    end
+  end
+
+  -- Insert keeps the path of any hash `p` well formed, given the paths of
+  -- `p` and of the inserted key's hash were.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn insert_keeps_path(node : MapNode(k, v), key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int, p : Int)
+    : {Unit | level < 0 || level > 6 || h < 0 || h >= 1073741824 || p < 0 || p >= 1073741824
+              || !path_ok(node, h, level) || !path_ok(node, p, level) || !apart_from(h, p, level)
+              || path_ok(node_insert(node, key, val, h, cmp, level), p, level)} do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if h < 0 || h >= 1073741824 || p < 0 || p >= 1073741824
+            || !path_ok(node, h, level) || !path_ok(node, p, level) || !apart_from(h, p, level) do ()
+    else
+      match node do
+      MapEmpty ->
+        insert_empty(key, val, h, cmp, level)
+        path_leaf(h, key, val, p, level)
+      MapLeaf(lh, lk, lv) ->
+        path_leaf(lh, lk, lv, h, level)
+        path_leaf(lh, lk, lv, p, level)
+        if lh == h do
+          if cmp_eq(cmp, lk, key) do
+            insert_leaf_same(lh, lk, lv, key, val, h, cmp, level)
+            path_leaf(h, key, val, p, level)
+          else
+            insert_leaf_bucket(lh, lk, lv, key, val, h, cmp, level)
+            path_bucket(h, Cons((lk, lv), Cons((key, val), Nil)), p, level)
+          end
+        else
+          insert_leaf_split(lh, lk, lv, key, val, h, cmp, level)
+          split_path(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, p, level)
+        end
+      MapBucket(ch, ps) ->
+        path_bucket(ch, ps, h, level)
+        path_bucket(ch, ps, p, level)
+        if ch == h do
+          insert_bucket_same(ch, ps, key, val, h, cmp, level)
+          path_bucket(ch, coll_insert(ps, key, val, cmp), p, level)
+        else
+          insert_bucket_split(ch, ps, key, val, h, cmp, level)
+          split_path(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, p, level)
+        end
+      MapBranch(bitmap, children) ->
+        path_branch_shape(bitmap, children, h, level)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let r = Hamt.bitmap_rank(bitmap, slot)
+          insert_branch_old(bitmap, children, key, val, h, cmp, level)
+          if slot == Hamt.hash_slot(p, level) do
+            path_branch_in(bitmap, children, h, level)
+            path_branch_in(bitmap, children, p, level)
+            apart_step(h, p, level)
+            insert_keeps_path(child_at(children, r), key, val, h, cmp, level + 1, p)
+            path_replaced(bitmap, children, slot, node_insert(child_at(children, r), key, val, h, cmp, level + 1), p, level)
+          else
+            path_replaced(bitmap, children, slot, node_insert(child_at(children, r), key, val, h, cmp, level + 1), p, level)
+          end
+        else
+          insert_branch_new(bitmap, children, key, val, h, cmp, level)
+          if slot == Hamt.hash_slot(p, level) do
+            apart_step(h, p, level)
+            path_leaf(h, key, val, p, level + 1)
+            path_widened(bitmap, children, slot, MapLeaf(h, key, val), p, level)
+          else
+            path_widened(bitmap, children, slot, MapLeaf(h, key, val), p, level)
+          end
+        end
+      end
+    end end end
+  end
+
+  -- ── Remove: one bucket, one leaf ──
+  --
+  -- `remove` is proved for a node that holds the entries of one hash. The
+  -- step from there to a whole trie is not proved: see the note at
+  -- `remove_leaf_get`.
+
+  -- No entry of the bucket is equal to `key`.
+  ghost fn absent(ps : List((k, v)), key : k, cmp : k -> k -> Bool) : Bool do
+    match ps do
+    Nil -> true
+    Cons(pair, rest) -> do
+      let (k1, _) = pair
+      !cmp_eq(cmp, k1, key) && absent(rest, key, cmp)
+    end
+    end
+  end
+
+  -- At most one entry of the bucket is equal to `key`.
+  ghost fn at_most_one(ps : List((k, v)), key : k, cmp : k -> k -> Bool) : Bool do
+    match ps do
+    Nil -> true
+    Cons(pair, rest) -> do
+      let (k1, _) = pair
+      if cmp_eq(cmp, k1, key) do absent(rest, key, cmp) else at_most_one(rest, key, cmp) end
+    end
+    end
+  end
+
+  @[lemma]
+  pfn absent_find(ps : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | !absent(ps, key, cmp) || coll_find(ps, key, cmp) == None} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> absent_find(rest, key, cmp)
+    end
+  end
+
+  -- A removed key is gone, when the bucket held it at most once.
+  @[lemma]
+  pfn bucket_remove_hit(ps : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | !at_most_one(ps, key, cmp) || coll_find(coll_remove(ps, key, cmp), key, cmp) == None} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) ->
+      absent_find(rest, key, cmp)
+      bucket_remove_hit(rest, key, cmp)
+    end
+  end
+
+  -- Removing `key` leaves the answer for `other` alone, when the two are
+  -- not equal and no entry is equal to both.
+  @[lemma]
+  pfn bucket_remove_other(ps : List((k, v)), key : k, other : k, cmp : k -> k -> Bool)
+    : {Unit | cmp_eq(cmp, key, other) || !no_bridge(ps, key, other, cmp)
+              || coll_find(coll_remove(ps, key, cmp), other, cmp) == coll_find(ps, other, cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> bucket_remove_other(rest, key, other, cmp)
+    end
+  end
+
+  -- What a lookup finds in a bucket node after a removal with the bucket's
+  -- hash: what `coll_find` finds in the shortened list `np`.
+  @[lemma]
+  pfn remove_bucket_get_at(ch : Int, ps : List((k, v)), key : k, other : k, cmp : k -> k -> Bool, level : Int,
+                           np : List((k, v)))
+    : {Unit | np != coll_remove(ps, key, cmp)
+              || node_get(node_remove(MapBucket(ch, ps), key, ch, cmp, level), other, ch, cmp, level)
+                 == coll_find(np, other, cmp)} do
+    match np do
+    Nil -> get_empty_node(other, ch, cmp, level, None)
+    Cons((ok, ov), rest) ->
+      match rest do
+      Nil ->
+        get_leaf(ch, ok, ov, other, ch, cmp, level)
+        find_cons(ok, ov, Nil, other, cmp)
+      Cons(_, _) -> get_bucket(ch, np, other, ch, cmp, level)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn remove_bucket_get(ch : Int, ps : List((k, v)), key : k, other : k, cmp : k -> k -> Bool, level : Int)
+    : {Unit | node_get(node_remove(MapBucket(ch, ps), key, ch, cmp, level), other, ch, cmp, level)
+              == coll_find(coll_remove(ps, key, cmp), other, cmp)} do
+    remove_bucket_get_at(ch, ps, key, other, cmp, level, coll_remove(ps, key, cmp))
+  end
+
+  -- A key removed from a leaf is gone. (A leaf holds one key.)
+  --
+  -- NOT PROVED for a whole trie: `node_remove` pulls a lone leaf up when its
+  -- sibling goes, and the lookup then meets that leaf one level higher. That
+  -- it still answers the same needs the leaf's hash to belong under the slot
+  -- it was in, a fact about a node off the removed key's path, which
+  -- `path_ok` does not state (see specs/todos/2026-12-31-map-global-invariant.md).
+  @[lemma]
+  pfn remove_leaf_get(lh : Int, lk : k, lv : v, key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | node_get(node_remove(MapLeaf(lh, lk, lv), key, h, cmp, level), key, h, cmp, level) == None} do
+    get_leaf(lh, lk, lv, key, h, cmp, level)
+    get_empty_node(key, h, cmp, level, None)
+  end
+
+  -- And every other key of the leaf's hash keeps its answer, when the leaf's
+  -- key is not equal to both.
+  @[lemma]
+  pfn remove_leaf_other(lh : Int, lk : k, lv : v, key : k, h : Int, other : k, h2 : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | (h2 == h && cmp_eq(cmp, lk, key) && cmp_eq(cmp, lk, other))
+              || node_get(node_remove(MapLeaf(lh, lk, lv), key, h, cmp, level), other, h2, cmp, level)
+                 == node_get(MapLeaf(lh, lk, lv), other, h2, cmp, level)} do
+    get_leaf(lh, lk, lv, other, h2, cmp, level)
+    get_empty_node(other, h2, cmp, level, None)
+  end
+
+  -- A key removed from a bucket node is gone, when the bucket held it at
+  -- most once.
+  @[lemma]
+  pfn remove_bucket_hit(ch : Int, ps : List((k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | !at_most_one(ps, key, cmp)
+              || node_get(node_remove(MapBucket(ch, ps), key, h, cmp, level), key, h, cmp, level) == None} do
+    if ch == h do
+      remove_bucket_get(ch, ps, key, key, cmp, level)
+      bucket_remove_hit(ps, key, cmp)
+    else
+      get_bucket(ch, ps, key, h, cmp, level)
+    end
+  end
+
+  -- And another key of the bucket keeps its answer.
+  @[lemma]
+  pfn remove_bucket_other(ch : Int, ps : List((k, v)), key : k, other : k, cmp : k -> k -> Bool, level : Int)
+    : {Unit | cmp_eq(cmp, key, other) || !no_bridge(ps, key, other, cmp)
+              || node_get(node_remove(MapBucket(ch, ps), key, ch, cmp, level), other, ch, cmp, level)
+                 == node_get(MapBucket(ch, ps), other, ch, cmp, level)} do
+    remove_bucket_get(ch, ps, key, other, cmp, level)
+    bucket_remove_other(ps, key, other, cmp)
+    get_bucket(ch, ps, other, ch, cmp, level)
+  end
+
+  -- ── The laws of a map ──
+  --
+  -- Stated about `raw_get`, `raw_insert` and `raw_remove`, the code of
+  -- `get`, `insert` and `remove`. `cmp` is any pure function and `hash` any
+  -- function of the key: what a law needs of them is in its condition.
+
+  -- The path of `key`'s hash through the map is well formed (`path_ok`).
+  -- It is for the empty map (`empty_paths`), and `raw_insert` keeps it for
+  -- every key (`insert_keeps_paths`).
+  ghost fn path_valid(m : Map(k, v), key : k) : Bool when Hash(k) do
+    match m do
+    HamtMap(node) -> path_ok(node, key_hash(key), 0)
+    end
+  end
+
+  -- No stored key with `a`'s hash is equal to both `a` and `b`.
+  ghost fn unbridged(m : Map(k, v), a : k, b : k, cmp : k -> k -> Bool) : Bool when Hash(k) do
+    match m do
+    HamtMap(node) -> no_bridge_on_path(node, a, b, key_hash(a), cmp, 0)
+    end
+  end
+
+  @[lemma]
+  pfn key_hash_range(key : k) : {Unit | key_hash(key) >= 0 && key_hash(key) < 1073741824} when Hash(k) do () end
+
+  doc "Nothing is found in the empty map."
+  @[lemma]
+  fn get_empty(key : k, cmp : k -> k -> Bool) : {Unit | raw_get(HamtMap(MapEmpty), key, cmp) == None} when Hash(k) do
+    get_empty_node(key, key_hash(key), cmp, 0, None)
+  end
+
+  doc "Every path of the empty map is well formed."
+  @[lemma]
+  fn empty_paths(key : k) : {Unit | path_valid(HamtMap(MapEmpty), key)} when Hash(k) do () end
+
+  doc """
+  `get` after `insert` of the same key finds the new value, for a key that
+  is equal to itself under `cmp`.
+  """
+  @[lemma]
+  fn get_after_insert(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool)
+    : {Unit | !cmp_eq(cmp, key, key) || !path_valid(m, key)
+              || raw_get(raw_insert(m, key, val, cmp), key, cmp) == Some(val)} when Hash(k) do
+    match m do
+    HamtMap(node) ->
+      key_hash_range(key)
+      insert_then_get(node, key, val, key_hash(key), cmp, 0)
+    end
+  end
+
+  doc """
+  `insert` leaves every other key's answer alone: a key with another hash,
+  or one that is not equal to the inserted key when no stored key is equal
+  to both.
+  """
+  @[lemma]
+  fn get_after_insert_other(m : Map(k, v), key : k, val : v, other : k, cmp : k -> k -> Bool)
+    : {Unit | !path_valid(m, key)
+              || (key_hash(other) == key_hash(key) && (cmp_eq(cmp, key, other) || !unbridged(m, key, other, cmp)))
+              || raw_get(raw_insert(m, key, val, cmp), other, cmp) == raw_get(m, other, cmp)} when Hash(k) do
+    match m do
+    HamtMap(node) ->
+      key_hash_range(key)
+      if key_hash(other) == key_hash(key) do
+        insert_same_hash(node, key, val, key_hash(key), other, cmp, 0)
+      else
+        insert_other_hash(node, key, val, key_hash(key), other, key_hash(other), cmp, 0)
+      end
+    end
+  end
+
+  doc "`insert` keeps the path of every key well formed."
+  @[lemma]
+  fn insert_keeps_paths(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool, probe : k)
+    : {Unit | !path_valid(m, key) || !path_valid(m, probe) || path_valid(raw_insert(m, key, val, cmp), probe)} when Hash(k) do
+    match m do
+    HamtMap(node) ->
+      key_hash_range(key)
+      key_hash_range(probe)
+      apart_start(key_hash(key), key_hash(probe))
+      insert_keeps_path(node, key, val, key_hash(key), cmp, 0, key_hash(probe))
+    end
+  end
 end

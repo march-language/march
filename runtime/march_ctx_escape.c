@@ -616,14 +616,19 @@ static int css_url_safe(unsigned char c) {
          space and control bytes terminate a CSS url-token */
 }
 
-static void esc_css_url(sink *s, const char *src, size_t len) {
+/* [attr]: the url( is in a style attribute. The browser decodes that value's
+   character references before the CSS parser runs, so a `&` kept verbatim lets
+   the value write any byte it likes, a `)` included. `&amp;` decodes back to
+   the `&` the URL meant. In a <style> body nothing is decoded and `&` stays. */
+static void esc_css_url(sink *s, const char *src, size_t len, int attr) {
     if (!url_scheme_is_allowed(src, len)) {
         put_str(s, MARCH_URL_UNSAFE_REPLACEMENT);
         return;
     }
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)src[i];
-        if (css_url_safe(c)) put1(s, (char)c);
+        if (attr && c == '&') put_str(s, "&amp;");
+        else if (css_url_safe(c)) put1(s, (char)c);
         else { put1(s, '%'); put_hex2(s, c); }
     }
 }
@@ -637,7 +642,8 @@ size_t march_ctx_escape(int escaper_id, const char *src, size_t len, char *out) 
     case MARCH_ESC_URL_WHOLE:     esc_url_whole(&s, src, len); break;
     case MARCH_ESC_CSS_VALUE:     esc_css(&s, src, len, 0); break;
     case MARCH_ESC_CSS_DECL:      esc_css(&s, src, len, 1); break;
-    case MARCH_ESC_CSS_URL:       esc_css_url(&s, src, len); break;
+    case MARCH_ESC_CSS_URL:       esc_css_url(&s, src, len, 0); break;
+    case MARCH_ESC_CSS_URL_ATTR:  esc_css_url(&s, src, len, 1); break;
     case MARCH_ESC_JS_STRING:     esc_js_string(&s, src, len); break;
     case MARCH_ESC_JS_EXPR:       esc_js_expr(&s, src, len); break;
     case MARCH_ESC_URL_PATH:      esc_url_path(&s, src, len); break;

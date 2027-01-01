@@ -14542,28 +14542,35 @@ let early_certs_suite =
              \    ()\n\
              \  end\n\
               end\n"))
-  ; gated "a metric search that succeeds restarts on the late route" (fun () ->
-        (* [up] has no written metric and a lemma needs it: the search proves
-           `hi - lo`.  The early pass is thrown away, then the late route runs
-           its own passes. *)
-        let l, e, n, _ =
-          both
-            "mod M do\n\
-            \  @[decreases(n)]\n\
-            \  fn cnt(n : {Int | _ >= 0}) : Int do\n\
-            \    if n == 0 do 0 else cnt(n - 1) + 1 end\n\
-            \  end\n\
-            \  fn down(n : Int) : Int do\n\
-            \    if n <= 0 do 0 else down(n - 1) end\n\
-            \  end\n\
-            \  @[lemma]\n\
-            \  fn down_zero(n : {Int | _ <= 0}) : {Unit | down(n) == 0} do\n\
-            \    ()\n\
-            \  end\n\
-             end\n"
+  ; gated "a metric search that succeeds restarts when it can reach an early certificate" (fun () ->
+        (* [down] has no written metric and a lemma needs it: the search
+           proves `n`.  [fixture extra] is the program; [extra] goes in the
+           lemma's theorem. *)
+        let fixture extra =
+          "mod M do\n\
+          \  @[decreases(n)]\n\
+          \  fn cnt(n : {Int | _ >= 0}) : Int do\n\
+          \    if n == 0 do 0 else cnt(n - 1) + 1 end\n\
+          \  end\n\
+          \  fn down(n : Int) : Int do\n\
+          \    if n <= 0 do 0 else down(n - 1) end\n\
+          \  end\n\
+          \  @[lemma]\n\
+          \  fn down_zero(n : {Int | _ <= 0}) : {Unit | down(n) == 0" ^ extra ^ "} do\n\
+          \    ()\n\
+          \  end\n\
+           end\n"
         in
+        (* Nothing the program reasons about reaches [cnt]: the search has
+           the same equations on both routes, and the early pass is kept. *)
+        let l, e, n, _ = both (fixture "") in
         Alcotest.(check int) "[cnt] was certified early" 1 n;
-        Alcotest.(check int) "one pass more than the late route" (l + 1) e)
+        Alcotest.(check int) "apart: as many passes as the late route" l e;
+        (* The lemma names [cnt]: the early pass is thrown away, then the
+           late route runs its own passes. *)
+        let l, e, n, _ = both (fixture " && cnt(0) == 0") in
+        Alcotest.(check int) "[cnt] was certified early" 1 n;
+        Alcotest.(check int) "reached: one pass more than the late route" (l + 1) e)
   ]
 
 let pass_memo_suite =
@@ -18389,7 +18396,7 @@ let element_only_ctor_suite =
                  March_ast.Ast.dummy_span),
               path )
           in
-          let mods = List.map load [ "list.march"; "map.march" ] in
+          let mods = List.map load [ "list.march"; "hamt.march"; "map.march" ] in
           let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
           let m = March_desugar.Desugar.desugar_module (parse src) in
           let m =
@@ -25636,7 +25643,7 @@ let fold_invariants_3_suite =
     lazy
       (let mods =
          List.map load_mod
-           [ "list.march"; "map.march"; "set.march"; "hash_map.march"; "array.march";
+           [ "list.march"; "hamt.march"; "map.march"; "set.march"; "hash_map.march"; "array.march";
              "rrb_vec.march"; "deque.march"; "native_array.march"; "seq.march";
              "sorted_set.march"; "ordered_map.march" ]
        in
@@ -28238,7 +28245,7 @@ let abstract_map_suite =
   in
   let stdlib =
     lazy
-      (let mods = List.map load_mod [ "list.march"; "map.march" ] in
+      (let mods = List.map load_mod [ "list.march"; "hamt.march"; "map.march" ] in
        let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
        (List.map fst mods, prelude_decls, prelude_path :: List.map snd mods))
   in
@@ -28547,7 +28554,7 @@ let abstract_multiarg_review_suite =
   in
   let stdlib =
     lazy
-      (let mods = List.map load_mod [ "list.march"; "map.march" ] in
+      (let mods = List.map load_mod [ "list.march"; "hamt.march"; "map.march" ] in
        let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
        (List.map fst mods, prelude_decls, prelude_path :: List.map snd mods))
   in
@@ -30482,7 +30489,7 @@ let gap_map_std =
            (md.March_ast.Ast.mod_name, March_ast.Ast.Public, md.March_ast.Ast.mod_decls, March_ast.Ast.dummy_span),
          path )
      in
-     let mods = List.map load [ "list.march"; "map.march" ] in
+     let mods = List.map load [ "list.march"; "hamt.march"; "map.march" ] in
      let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
      (List.map fst mods, prelude_decls, prelude_path :: List.map snd mods))
 
@@ -30652,7 +30659,7 @@ let cg_weak = ("skipped", "abstract-refinement-too-weak")
    entry, `HashMap(k[p], v[p])`), rows m1-m8 of the multi-arg design §0 over
    `HashMap` (specs/progress/2026-10-26-hashmap-filter-entry-fact.md). *)
 let hashmap_filter_suite =
-  let run, slugs, detail = container_gap_harness [ "list.march"; "hash_map.march" ] in
+  let run, slugs, detail = container_gap_harness [ "list.march"; "hamt.march"; "hash_map.march" ] in
   let needs =
     {|  fn need_vals(_m : HashMap(String, {Int | _ > 0})) : Int do 0 end
   fn need_ivals(_m : HashMap(Int, {Int | _ > 0})) : Int do 0 end
@@ -30750,7 +30757,7 @@ let hashmap_filter_suite =
    the demanded variable: the argument maps' slots and the bare key/value
    arguments.  Nothing is assumed. *)
 let map_flow_suite =
-  let run, slugs, detail = container_gap_harness [ "list.march"; "option.march"; "map.march" ] in
+  let run, slugs, detail = container_gap_harness [ "list.march"; "option.march"; "hamt.march"; "map.march" ] in
   let needs =
     {|  fn need_vals(_m : Map(String, {Int | _ > 0})) : Int do 0 end
   fn need_keys(_m : Map({Int | _ > 0}, String)) : Int do 0 end
@@ -31062,7 +31069,7 @@ let p1_record_suite =
    time).  `dflt` is an interface method `Int -> t` whose `Int` impl returns
    `0 - 5`. *)
 let p2_value_refs_suite =
-  let run, slugs, _detail = container_gap_harness [ "list.march"; "option.march"; "map.march" ] in
+  let run, slugs, _detail = container_gap_harness [ "list.march"; "option.march"; "hamt.march"; "map.march" ] in
   let pre =
     "  interface Dflt(t) do\n\
     \    fn dflt : Int -> t\n\
@@ -31238,7 +31245,7 @@ let stdlib_step_guard_suite =
 
 let opaque_by_decl_suite =
   let run, slugs, _detail =
-    container_gap_harness [ "list.march"; "option.march"; "map.march"; "set.march"; "array.march"; "rrb_vec.march" ]
+    container_gap_harness [ "list.march"; "option.march"; "hamt.march"; "map.march"; "set.march"; "array.march"; "rrb_vec.march" ]
   in
   let shape name =
     Printf.sprintf
@@ -32288,6 +32295,7 @@ let () =
       ("two-state", Test_refine_two_state.tests);
       ("business-workflow", Test_refine_business_workflow.tests);
       ("ghost", Test_refine_ghost.tests);
+      ("reflect-fn-lemma", Test_refine_fn_lemma.tests);
       ("reflect-lemma", Test_refine_lemma.scoped_asserts @ Test_refine_lemma.scoped_hint_bindings @ Test_refine_lemma.scoped_directives @ Test_refine_lemma.rules @ Test_refine_lemma.posts @ Test_refine_lemma.calls @ Test_refine_lemma.l4 @ Test_refine_lemma.erase @ Test_refine_lemma.drop_unreferenced_cases @ Test_refine_lemma.lemma_tests @ Test_refine_lemma.iface_laws @ Test_refine_lemma.hypotheses @ Test_refine_lemma.lemma_positions @ Test_refine_lemma.name_clashes @ Test_refine_lemma.let_match @ Test_refine_lemma.div_nonliteral @ Test_refine_lemma.lemma_test_len @ Test_refine_lemma.metric_cert @ Test_refine_lemma.match_value @ Test_refine_lemma.div_solver @ Test_refine_lemma.guard_call @ Test_refine_lemma.float_body @ Test_refine_lemma.float_ieee @ Test_refine_lemma.string_body @ Test_refine_lemma.record_body @ Test_refine_lemma.scalar_fields @ Test_refine_lemma.tuple_body @ Test_refine_lemma.derived_eq @ Test_refine_lemma.let_quirks);
       ("reflect-ctor", Test_refine_reflect1b.ctor_registry @ Test_refine_reflect1b.ctor_review @ Test_refine_reflect1b.ctor_review2 @ Test_refine_reflect1b.ctor_review3 @ Test_refine_reflect1b.ctor_review4 @ Test_refine_reflect1b.ctor_review5 @ Test_refine_reflect1b.builtin_names_cover_signatures);
       ("termination-structural", Test_refine_term.structural_suite);

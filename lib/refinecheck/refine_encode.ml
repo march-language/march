@@ -2442,6 +2442,26 @@ let tuple_adt (n : int) : string =
   end;
   adt
 
+(* Function values in lemmas ([Fn_value]): the datatype [$Fn(a, b)] of the
+   functions from [a] to [b].  Its one constructor is never written or
+   matched; it is there because a datatype needs one.  [Reflect_state]'s
+   [apply_sym] is the only symbol that says anything about a value of it, and
+   that symbol has no definition, so what the constructor holds means
+   nothing. *)
+let fn_adt () : string =
+  let adt = Reflect_state.fn_adt_name in
+  if not (Hashtbl.mem adt_ctors adt) then begin
+    let ctor = "$mkfn" in
+    adt_ctors_replace adt [ ctor ];
+    Hashtbl.replace adt_arity adt 2;
+    set_ctor_fields adt ctor [ Smt.SInt ];
+    Hashtbl.replace ctor_param_fields ctor [ Other ]
+  end;
+  adt
+
+(* On where a function-typed binder has the sort above. *)
+let fn_sorts : bool ref = Reflect_state.fn_sorts
+
 (* The SMT sort a measure sees for a constructor field: Int/Bool concrete, ANY
    registered ADT (self or another — so cross-ADT measure calls are well-sorted,
    M-c) its datatype sort, everything else (type params, unmodelled types) the
@@ -2464,6 +2484,7 @@ let rec instance_sort_of_ty (t : A.ty) : Smt.sort =
      2026-11-04-stdlib-lemma-sweep-s3): before, it was `Elem`, so a
      tuple-typed parameter in a predicate was declared Int. *)
   | A.TyTuple (_ :: _ :: _ as ts) -> Smt.SData (tuple_adt (List.length ts), List.map instance_sort_of_ty ts)
+  | A.TyArrow (a, b) when !fn_sorts -> Smt.SData (fn_adt (), [ instance_sort_of_ty a; instance_sort_of_ty b ])
   | A.TyCon ({ A.txt; _ }, args) when Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) txt) ->
     let adt = adt_sort_name ~arity:(List.length args) txt in
     let n = try Hashtbl.find adt_arity adt with Not_found -> 0 in
@@ -2503,6 +2524,7 @@ let sort_of_tc_ty (t : March_typecheck.Typecheck.ty) : Smt.sort option =
     | T.TCon ("Bool", []) -> Smt.SBool
     | T.TCon ("String", []) -> Smt.sdata str_sort
     | T.TCon ("Float", []) -> Smt.SFloat
+    | T.TArrow (a, b) when !fn_sorts -> Smt.SData (fn_adt (), [ inst a; inst b ])
     | T.TTuple (_ :: _ :: _ as ts) -> Smt.SData (tuple_adt (List.length ts), List.map inst ts)
     | T.TCon (n, args)
       when Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) (March_typecheck.Typecheck_nominal.refine_name n)) ->
@@ -2522,6 +2544,7 @@ let sort_of_tc_ty (t : March_typecheck.Typecheck.ty) : Smt.sort option =
   | T.TCon ("String", []) -> Some (Smt.sdata str_sort)
   (* A tuple value: the tuple datatype at its components' sorts. *)
   | T.TTuple (_ :: _ :: _) as ty -> Some (inst ty)
+  | T.TArrow _ as ty when !fn_sorts -> Some (inst ty)
   (* No `Set(t)` -> `SSet` arm: a March `Set` VALUE is a datatype here (the
      stdlib's `type Set(a) = …`), and the SMT set sort is only ever the
      result of a set measure over it (`elts(s)`, `keys(m)`), never the sort
@@ -2663,6 +2686,34 @@ let tester_ctor ?(srt : Smt.sort option) (c : string) : string option =
    `{Int | _ > 0}` field is an Int field.  Before 2026-09-13 this fell through
    to the opaque `Elem` sort, which is harmless while nothing reads a refined
    field, and wrong the moment a stored-field contract reflects one. *)
+(* A type written INSIDE a field's type (`Nd(k, v)` in `List(Nd(k, v))`, the
+   pair in `List((k, v))`), with [Smt.SParam i] for the declaring datatype's
+   own [i]th parameter at any depth.  Until 2026-12-31 this was
+   [instance_sort_of_ty], which reads a parameter as `Elem`: the field of
+   `type Nd(k, v) = B(Int, List(Nd(k, v)))` was `(M_List M_Nd)` at every
+   instance, so `M_Nd$Int$Int` declared its children as a list of the `Elem`
+   instance while every term put `M_Nd$Int$Int` nodes there, and z3 rejected
+   each query that named such a datatype at a concrete instance (every
+   lemma about a trie).  At the `Elem` instance the two readings agree. *)
+let rec nested_field_sort ~(pnames : string list) (t : A.ty) : Smt.sort =
+  match t with
+  | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> nested_field_sort ~pnames b
+  | A.TyVar v ->
+    (match List.find_index (fun n -> n = v.A.txt) pnames with
+     | Some i -> Smt.SParam i
+     | None -> Smt.sdata "Elem")
+  | A.TyTuple (_ :: _ :: _ as ts) ->
+    Smt.SData (tuple_adt (List.length ts), List.map (nested_field_sort ~pnames) ts)
+  | A.TyCon ({ A.txt; _ }, (_ :: _ as args))
+    when Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) txt)
+         && (try Hashtbl.find adt_arity (adt_sort_name ~arity:(List.length args) txt) with Not_found -> 0) > 0 ->
+    let adt = adt_sort_name ~arity:(List.length args) txt in
+    let n = Hashtbl.find adt_arity adt in
+    Smt.SData
+      (adt, List.init n (fun i ->
+           match List.nth_opt args i with Some a -> nested_field_sort ~pnames a | None -> Smt.sdata "Elem"))
+  | _ -> instance_sort_of_ty t
+
 let rec smt_sort_of_field ?(pnames : string list = []) (t : A.ty) : Smt.sort =
   match t with
   | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> smt_sort_of_field ~pnames b
@@ -2699,7 +2750,7 @@ let rec smt_sort_of_field ?(pnames : string list = []) (t : A.ty) : Smt.sort =
       let arg i =
         match List.nth_opt args i with
         | Some (A.TyVar v) when List.mem v.A.txt pnames -> smt_sort_of_field ~pnames (A.TyVar v)
-        | Some t -> instance_sort_of_ty t
+        | Some t -> nested_field_sort ~pnames t
         | None -> Smt.sdata "Elem"
       in
       Smt.SData (adt, List.init n arg)

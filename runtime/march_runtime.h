@@ -1488,6 +1488,7 @@ void   *march_dns_resolve(void *host);
 
 /* System introspection builtins (march_extras.c). */
 int64_t march_sys_uptime_ms(void);
+int64_t march_sys_uptime_ns(void);
 int64_t march_sys_cpu_count(void);
 int64_t march_sys_heap_bytes(void);
 int64_t march_sys_word_size(void);

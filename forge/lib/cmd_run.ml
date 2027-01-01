@@ -37,34 +37,9 @@ let context_of_project ?target proj =
     Ok { lib_path_env = Cmd_build.lib_path_env proj; ffi_flags;
          pin_main = proj.Project.pin_main }
 
-(** What an interpreted run needs before the March program takes over
-    (forge/march/cmd_run.march): the same checks, in the same order, as
-    [resolve_entry], and the part of the context that stays here.  [Ok] is
-    the FFI flags; the program works out the entry and the library path. *)
-let prepare_interpreted ?file () =
-  match file with
-  | Some f ->
-    if not (Sys.file_exists f) then
-      Error (Printf.sprintf "file not found: %s" f)
-    else if Sys.is_directory f then
-      Error (Printf.sprintf "not a file: %s" f)
-    else
-      (match Project.load_optional () with
-       | Error _ as e -> e
-       | Ok None -> Ok ""
-       | Ok (Some proj) -> prepare_context proj)
-  | None ->
-    match Project.load () with
-    | Error msg -> Error msg
-    | Ok proj ->
-      match Project.entry proj with
-      | Error e -> Error e
-      | Ok _ -> prepare_context proj
-
 (** The March program's arguments for an interpreted run. *)
-let interpreted_handover ~dump_phases ~ffi_flags ?file ~args () =
+let interpreted_handover ~dump_phases ?file ~args () =
   [ "run" ] @ (if dump_phases then [ "--dump-phases" ] else [])
-  @ [ "--ffi-flags"; ffi_flags ]
   @ (match file with Some f -> [ "--file"; f ] | None -> [])
   @ ("--" :: args)
 
@@ -200,35 +175,44 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
   (* The topology check runs before an interpreted or single-file run; the
      compiled project run goes through Cmd_build.build, which gates itself.
      A run outside any project (no forge.toml) has no topology to check. *)
-  let gated k =
+  let topology_checked, gate =
     match Project.load () with
-    | Ok proj -> (match Topology.gate ~proj () with Error m -> Error m | Ok () -> k ())
-    | Error _ -> k ()
+    | Ok proj ->
+      let checked = Topology.program_option ~root:proj.Project.root in
+      (* The March program does it, when there is one and it can. *)
+      if checked = [] && March_program.locate () <> None then ([], fun () -> Ok ())
+      else (checked, fun () -> Topology.gate ~proj ())
+    | Error _ -> ([], fun () -> Ok ())
+  in
+  let gated k = Result.bind (gate ()) k in
+  let through_program args k =
+    match March_program.run_checked (March_program.Unchecked { quiet = false }) (topology_checked @ args) with
+    | Some 0 -> Ok ()
+    | Some status -> exit status
+    | None -> k ()
+  in
+  let compiled_handover =
+    [ "run-compiled" ] @ (if dump_phases then [ "--dump-phases" ] else [])
+    @ (match (if file = None then Option.map Cmd_build.normalise_target target else target) with
+       | Some t -> [ "--target"; t ] | None -> [])
+    @ (match file with Some f -> [ "--file"; f ] | None -> [])
+    @ ("--" :: args)
   in
   match compiled, file with
   | true, None ->
-    (match Cmd_build.build ~release:false ~dump_phases ?target () with
+    through_program compiled_handover @@ fun () ->
+    (match Project.load () with
+     | Ok { Project.project_type = Project.Lib; _ } ->
+       Error "this is a library: there is no program to compile and run"
+     | _ ->
+     match Cmd_build.build ~release:false ~dump_phases ?target () with
      | Error msg -> Error msg
      | Ok output -> exec_output ~target ~args output)
   | false, _ ->
     gated @@ fun () ->
-    (* Half moved: what stays here is [prepare_interpreted]; the March
-       program finds the entry, works out the library path and runs the
-       interpreter. *)
-    let handed =
-      match March_program.locate () with
-      | None -> None
-      | Some _ ->
-        match prepare_interpreted ?file () with
-        | Error msg -> Some (Error msg)
-        | Ok ffi_flags ->
-          match March_program.run (interpreted_handover ~dump_phases ~ffi_flags ?file ~args ()) with
-          | None -> None
-          | Some 0 -> Some (Ok ())
-          | Some status -> exit status
-    in
-    (match handed with Some r -> r | None ->
-    match resolve_entry ?file () with
+    (* The March program does it when there is one (forge/march/cmd_run.march). *)
+    through_program (interpreted_handover ~dump_phases ?file ~args ()) @@ fun () ->
+    (match resolve_entry ?file () with
      | Error msg -> Error msg
      | Ok (entry, ctx) ->
        let dump_flag = if dump_phases then " --dump-phases" else "" in
@@ -245,6 +229,7 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
        else Error (Printf.sprintf "program exited with code %d" rc))
   | true, Some _ ->
     gated @@ fun () ->
+    through_program compiled_handover @@ fun () ->
     (match resolve_entry ?target ?file () with
      | Error msg -> Error msg
      | Ok (entry, ctx) ->

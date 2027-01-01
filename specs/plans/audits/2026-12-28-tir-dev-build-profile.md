@@ -120,7 +120,7 @@ Looking for it turned up two things that this edit does not show:
 | part | ms | |
 |---|---|---|
 | `Opt.run` round 1 | 850 | every function is new to it; `single-use-inline` and `dce` are half |
-| borrow inference | 660–950 | `specs/todos/2026-12-28-borrow-inference-cost.md` |
+| borrow inference | 660–950 | `specs/progress/2026-12-29-borrow-inference-callees-first.md` |
 | Perceus | 570–670 | not looked at |
 | erase lemmas and ghost code | 390 | five walks of the whole program |
 | lower the dependencies' unreached functions | about 100 (by share) | `specs/todos/2026-12-28-lazy-lowering-for-dependency-modules.md` |

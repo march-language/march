@@ -1,0 +1,185 @@
+-- ForgeCmdFormat: `forge format [--check] [--stdin]`.
+--
+-- A port of forge/lib/cmd_format.ml (see forge/march/README.md).  The
+-- formatter itself is selfhost/format.march, a port of lib/format, and the
+-- parser under it is selfhost/parse.march.  A file that does not parse, or
+-- whose formatted text fails the round-trip check, is left exactly as it was.
+--
+-- Where it differs from the OCaml command:
+--
+--   * A directory reached twice through a symbolic link.  OCaml knows a
+--     directory by its device and inode and enters it once.  `File.stat`
+--     gives no such identity, so this walk stops 64 levels down instead: a
+--     link back to an ancestor makes it visit the same files several times.
+--   * `--stdin`: forge reads standard input into a temporary file and names
+--     it here (`--stdin-file`), because a March program cannot read all of
+--     standard input.
+--   * A crash in the formatter.  OCaml catches it and reports the file as
+--     not formatted; here the program stops.
+--
+-- forge/test/test_forge_march.ml runs both forges on copies of the same
+-- project trees and compares what they print and what is left on disk.
+mod ForgeCmdFormat do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(suffix)
+    len(s) >= n && string_slice(s, len(s) - n, n) == suffix
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(yes) -> yes
+      Err(_) -> false
+    end
+  end
+
+  pfn names_in(dir : String) : List(String) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) -> List.sort_by(List.filter(names, fn n -> n != "." && n != ".."), fn (a, b) -> a <= b)
+      _ -> Nil
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn walk(dir : String, names : List(String), depth : Int, acc : List(String)) : List(String) do
+    match names do
+      Nil -> acc
+      Cons(name, rest) ->
+        let path = ForgeProject.concat(dir, name)
+        let acc1 =
+          if is_dir(path) do
+            if depth >= 64 do acc else walk(path, names_in(path), depth + 1, acc) end
+          else if ends_with(name, ".march") do Cons(path, acc)
+          else acc end end
+        walk(dir, rest, depth, acc1)
+    end
+  end
+
+  doc "Every `.march` file under `dir`, each directory's entries in byte order."
+  fn collect(dir : String) : List(String) do
+    if is_dir(dir) do List.reverse(walk(dir, names_in(dir), 0, Nil)) else Nil end
+  end
+
+  -- Replace a file's text through a temporary file and a rename, so an
+  -- interrupted write never leaves half a file.  The temporary file starts
+  -- as `cp` of the old one, which gives it the old file's permissions less
+  -- the umask: what OCaml forge's `open_out_gen` with the old mode gives.
+  pfn write_atomic(path : String, text : String) : Result((), String) do
+    let tmp = path ++ ".fmt.tmp"
+    if ForgeRun.status("cp", ["--", path, tmp]) != 0 do Err("cannot write " ++ tmp)
+    else
+      match File.write(tmp, text) do
+        Ok(Ok(_)) ->
+          match File.rename(tmp, path) do
+            Ok(Ok(_)) -> Ok(())
+            _ ->
+              Authority.ignore(File.delete(tmp))
+              Err("cannot replace " ++ path)
+          end
+        _ ->
+          Authority.ignore(File.delete(tmp))
+          Err("cannot write " ++ tmp)
+      end
+    end
+  end
+
+  -- What a run has seen so far: files that are not formatted (`--check`),
+  -- files that could not be formatted, and the codes whose explain pointer a
+  -- diagnostic has already shown.
+  type FmtTally = { unformatted : Int, failed : Int, shown : List(String) }
+
+  pfn one(check : Bool, path : String, tally : FmtTally) : Result(FmtTally, String) do
+    match File.read(path) do
+      Ok(Ok(src)) ->
+        match MarchFormat.format_source(path, src) do
+          FmtOk(text) ->
+            if text == src do Ok(tally)
+            else if check do
+              IO.warn(path ++ ": not formatted")
+              Ok({ unformatted: tally.unformatted + 1, failed: tally.failed, shown: tally.shown })
+            else
+              let? _ = write_atomic(path, text)
+              println("formatted " ++ path)
+              Ok(tally)
+            end end
+          FmtNoParse(d) ->
+            match MarchRender.render(src, path, d, tally.shown) do
+              (diag, shown) ->
+                IO.warn(diag ++ "\n" ++ path ++ ": does not parse; left unchanged")
+                Ok({ unformatted: tally.unformatted, failed: tally.failed + 1, shown: shown })
+            end
+          FmtRefused(why) ->
+            IO.warn(path ++ ": not formatted: " ++ why ++ ". This is a formatter bug; the file was left unchanged.")
+            Ok({ unformatted: tally.unformatted, failed: tally.failed + 1, shown: tally.shown })
+        end
+      _ -> Err("cannot read " ++ path)
+    end
+  end
+
+  pfn each(check : Bool, files : List(String), tally : FmtTally) : Result(FmtTally, String) do
+    match files do
+      Nil -> Ok(tally)
+      Cons(f, rest) ->
+        let? next = one(check, f, tally)
+        each(check, rest, next)
+    end
+  end
+
+  doc """
+  Format `files` in place, or with `check` only report the ones that are not
+  formatted.
+  """
+  fn format_files(check : Bool, files : List(String)) : Result((), String) do
+    let? tally = each(check, files, { unformatted: 0, failed: 0, shown: Nil })
+    if tally.failed > 0 do Err(int_to_string(tally.failed) ++ " file(s) could not be formatted (left unchanged)")
+    else if check && tally.unformatted > 0 do Err(int_to_string(tally.unformatted) ++ " file(s) not formatted")
+    else Ok(()) end end
+  end
+
+  doc "`forge format [--check]`: the project's lib/ and test/."
+  fn run(world : ForgeProject.FpWorld, cwd : String, check : Bool) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            let files = List.append(collect(ForgeProject.concat(proj.root, "lib")), collect(ForgeProject.concat(proj.root, "test")))
+            if List.is_empty(files) do
+              println("no .march files found")
+              Ok(())
+            else format_files(check, files) end
+        end
+    end
+  end
+
+  doc """
+  `forge format --stdin`, with standard input already in `file`.  Input that
+  does not parse is printed unchanged.  Output that fails the round-trip
+  check is a formatter bug: the input is printed, so nothing is lost, and the
+  command fails.
+  """
+  fn run_stdin(file : String) : Result((), String) do
+    match File.read(file) do
+      Ok(Ok(src)) ->
+        match MarchFormat.format_source("<stdin>", src) do
+          FmtOk(text) ->
+            let _ = IO.write(text)
+            Ok(())
+          FmtNoParse(_) ->
+            let _ = IO.write(src)
+            Ok(())
+          FmtRefused(why) ->
+            let _ = IO.write(src)
+            Err("not formatted: " ++ why ++ ". This is a formatter bug; the input is printed unchanged.")
+        end
+      _ -> Err("cannot read " ++ file)
+    end
+  end
+end

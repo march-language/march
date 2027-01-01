@@ -340,7 +340,12 @@ let stdlib_declares_nested (outer : string) (inner : string list) : bool =
 (** Recursively collect all .march files under [dir].
     Entries are sorted so discovery order is deterministic — raw
     [Sys.readdir] order is unspecified and filesystem-dependent, which
-    would make whole-program module discovery vary across machines. *)
+    would make whole-program module discovery vary across machines.
+
+    A directory named [_build] found on the way down is not entered: it holds
+    build output, which includes copies of the project's own sources.  [dir]
+    itself may be one, or be inside one (the staged stdlib is
+    [_build/default/stdlib]), so only entries are tested, never [dir]. *)
 let collect_lib_files dir =
   (* [March_fswalk]: a link back to a directory on the current path
      (`sub -> .`) is not entered again; two in one directory made this walk
@@ -372,7 +377,7 @@ let collect_lib_files dir =
              the link) raise [Sys_error]; skip any entry we can't stat rather
              than aborting the whole compile. *)
           match Sys.is_directory p with
-          | true -> walk ancestors acc p
+          | true -> if name = "_build" then acc else walk ancestors acc p
           | false -> if Filename.check_suffix p ".march" then p :: acc else acc
           | exception (Sys_error _ | Unix.Unix_error _) -> acc)
         acc entries
@@ -626,6 +631,7 @@ let dep_module_conflict_tag = "<dep_module_conflict>"
 let dep_root_nested_prefix = "<dep_module_conflict:nested:"
 
 (* The manifest position a nested-root tag carries. *)
+let duplicate_test_module_tag = "<duplicate_test_module>"
 let stdlib_module_reserved_tag = "<stdlib_module_reserved>"
 
 let nested_tag_at tag =
@@ -639,6 +645,7 @@ let error_code ((tag, _, _) : string * March_ast.Ast.span * string) : string =
   if tag = dep_module_conflict_tag || nested_tag_at tag <> None then
     March_errors.Code.dep_module_conflict
   else if tag = stdlib_module_reserved_tag then March_errors.Code.stdlib_module_reserved
+  else if tag = duplicate_test_module_tag then March_errors.Code.duplicate_test_module
   else March_errors.Code.import_unresolved
 
 (** The module a [resolve_imports] error says it could not find, if that is
@@ -648,6 +655,14 @@ let unresolved_module ((tag, _, msg) : string * March_ast.Ast.span * string)
   : string option =
   let prefix = Printf.sprintf "Module `%s` not found" tag in
   if String.starts_with ~prefix msg then Some tag else None
+
+(** The file itself, relative to the current directory when it is under it:
+    `forge test` hands over links to the files it was asked for. *)
+let real_display f =
+  let real p = try Unix.realpath p with Unix.Unix_error _ -> p in
+  let f = real f and cwd = (try real (Sys.getcwd ()) with Sys_error _ -> "") ^ "/" in
+  if cwd <> "/" && String.starts_with ~prefix:cwd f
+  then String.sub f (String.length cwd) (String.length f - String.length cwd) else f
 
 (** A [resolve_imports] error as a diagnostic, with its code (and, for a
     [dep_module_conflict], the notes and hint that go with it). *)
@@ -663,6 +678,9 @@ let diagnostic_of_error ((tag, span, msg) as e) : March_errors.Errors.diagnostic
       [ "the prelude, the standard library's own impls and generated code (`derive`, string \
          interpolation) call this module by name, so a program cannot replace it";
         "hint: rename your module" ]
+    else if tag = duplicate_test_module_tag then
+      [ "a test run loads every test file into one program, and only one module can have the name";
+        "hint: rename one of the two modules" ]
     else match nested_tag_at tag with
       | Some at ->
         [ "granted at " ^ at;
@@ -770,6 +788,12 @@ let drop_replaced_stdlib ~(decls : March_ast.Ast.decl list) (stdlib_decls : Marc
     describes. Type errors in a kept module were already fatal; this closes
     the parse-error half.
 
+    [tests] is for a test run, where the entry is an ordinary module beside the
+    others ([March_driver.Test_program]): it may not have the name of a stdlib
+    module that cannot be replaced, and two files that declare one module are an
+    error when either has tests, because one of them would not run.  An entry of
+    [extra_lib_paths] may be a file.
+
     [on_warning] gets a [stdlib_module_replaced] warning for every loaded user
     module that takes a stdlib module's place (a caller drops the stdlib copy).
 
@@ -777,7 +801,7 @@ let drop_replaced_stdlib ~(decls : March_ast.Ast.decl list) (stdlib_decls : Marc
     is every file loaded as user code (entry + imports + discovered libs) —
     callers use it to decide which typecheck diagnostics are fatal. *)
 let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
-    ?(strict_parse = false) ?session
+    ?(strict_parse = false) ?(tests = false) ?session
     ~(on_warning : March_errors.Errors.diagnostic -> unit)
     ~source_file (m : March_ast.Ast.module_) =
   (* Without a session (or with the cache off) the memos live for this call
@@ -883,6 +907,27 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
   Hashtbl.add loaded_paths canonical_source ();
   note_user_file source_file canonical_source;
   claim m.March_ast.Ast.mod_name source_file;
+  if tests && not grants_on then
+    (match stdlib_replacement m.March_ast.Ast.mod_name source_file with
+     | Reserved e -> errors := e :: !errors
+     | Unrelated | Replaces _ -> ());
+  (* Which file declares each module, and whether it has tests ([tests]). *)
+  let test_modules : (string, string * bool) Hashtbl.t = Hashtbl.create 16 in
+  let one_test_module (ast : March_ast.Ast.module_) file =
+    if tests then begin
+      let name = ast.March_ast.Ast.mod_name and real f = realpath_or f in
+      let has_tests = List.exists (function
+          | March_ast.Ast.DTest _ | March_ast.Ast.DDescribe _ -> true
+          | _ -> false) ast.March_ast.Ast.mod_decls in
+      match Hashtbl.find_opt test_modules name.March_ast.Ast.txt with
+      | Some (first, first_tests) ->
+        if (has_tests || first_tests) && real first <> real file then
+          errors := (duplicate_test_module_tag, name.March_ast.Ast.span,
+                     Printf.sprintf "Two files declare `mod %s`: `%s` and `%s`."
+                       name.March_ast.Ast.txt (real_display first) (real_display file)) :: !errors
+      | None -> Hashtbl.replace test_modules name.March_ast.Ast.txt (file, has_tests)
+    end in
+  one_test_module m source_file;
   (* A granted library root inside the entry's source directory, or strictly
      inside a library directory that belongs to no granted package (the
      project's own lib/), would have its files discovered as the project's
@@ -959,7 +1004,11 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
   let lib_files dir =
     match Hashtbl.find_opt dir_memo dir with
     | Some fs -> fs
-    | None -> let fs = collect_lib_files dir in Hashtbl.replace dir_memo dir fs; fs
+    | None ->
+      let fs =
+        if Filename.check_suffix dir ".march" && Sys.file_exists dir && not (Sys.is_directory dir)
+        then [ dir ] else collect_lib_files dir in
+      Hashtbl.replace dir_memo dir fs; fs
   in
   (* Does [path] declare `mod [mod_name]` at the start of a line?  A cheap
      textual check — enough to locate the file, which is then parsed
@@ -1093,6 +1142,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
                 []
               | P_ok d ->
                 let ast = d.d_ast in
+                one_test_module ast file_path;
                 claim ast.March_ast.Ast.mod_name file_path;
                 loaded_srcs := Lazy.force d.d_seed :: !loaded_srcs;
                 (* Mark resolved BEFORE recursing so cycles don't duplicate. *)
@@ -1372,6 +1422,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
           else begin
             Hashtbl.add loaded_paths canon_fp ();
             note_user_file orig_path canon_fp;
+            one_test_module ast orig_path;
             claim ast.March_ast.Ast.mod_name orig_path;
             let mn = mod_name_of ast in
             if Hashtbl.mem resolved mn then []

@@ -1,0 +1,5 @@
+mod Shows do
+  impl Show(App.Colour) do
+    fn show(_c) do "colour" end
+  end
+end

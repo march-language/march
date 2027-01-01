@@ -94,53 +94,58 @@ let direct_candidate_calls candidates expr =
     self-loop) is easy to introduce and hard to notice in either caller, and
     having two hand-rolled copies is exactly the "same predicate re-derived
     twice, one goes stale" trap this codebase has been bitten by before. *)
-let recursive_names_in_graph (successors : (string, SSet.t) Hashtbl.t)
-    : SSet.t =
-  let indices : (string, int) Hashtbl.t = Hashtbl.create 16 in
-  let lowlinks : (string, int) Hashtbl.t = Hashtbl.create 16 in
-  let index = ref 0 in
-  let stack = ref [] in
-  let on_stack = ref SSet.empty in
-  let recursive = ref SSet.empty in
-  let rec strongconnect name =
-    Hashtbl.add indices name !index;
-    Hashtbl.add lowlinks name !index;
+let recursive_nodes (successors : int list array) : bool array =
+  let n = Array.length successors in
+  let recursive = Array.make n false in
+  let indices = Array.make n (-1) and lowlinks = Array.make n 0 in
+  let on_stack = Array.make n false in
+  let index = ref 0 and stack = ref [] in
+  let rec strongconnect v =
+    indices.(v) <- !index;
+    lowlinks.(v) <- !index;
     incr index;
-    stack := name :: !stack;
-    on_stack := SSet.add name !on_stack;
-    SSet.iter (fun successor ->
-      if not (Hashtbl.mem indices successor) then begin
-        strongconnect successor;
-        let lowlink = min (Hashtbl.find lowlinks name)
-            (Hashtbl.find lowlinks successor) in
-        Hashtbl.replace lowlinks name lowlink
-      end else if SSet.mem successor !on_stack then begin
-        let lowlink = min (Hashtbl.find lowlinks name)
-            (Hashtbl.find indices successor) in
-        Hashtbl.replace lowlinks name lowlink
-      end
-    ) (Hashtbl.find successors name);
-    if Hashtbl.find lowlinks name = Hashtbl.find indices name then begin
+    stack := v :: !stack;
+    on_stack.(v) <- true;
+    List.iter (fun w ->
+        if indices.(w) < 0 then begin
+          strongconnect w;
+          lowlinks.(v) <- min lowlinks.(v) lowlinks.(w)
+        end else if on_stack.(w) then
+          lowlinks.(v) <- min lowlinks.(v) indices.(w))
+      successors.(v);
+    if lowlinks.(v) = indices.(v) then begin
       let rec pop_component component =
         match !stack with
-        | member :: rest ->
+        | w :: rest ->
           stack := rest;
-          on_stack := SSet.remove member !on_stack;
-          let component = SSet.add member component in
-          if String.equal member name then component
-          else pop_component component
+          on_stack.(w) <- false;
+          if w = v then w :: component else pop_component (w :: component)
         | [] -> assert false
       in
-      let component = pop_component SSet.empty in
-      if SSet.cardinal component > 1
-         || SSet.mem name (Hashtbl.find successors name) then
-        recursive := SSet.union !recursive component
+      match pop_component [] with
+      | [ _ ] -> recursive.(v) <- List.mem v successors.(v)
+      | component -> List.iter (fun w -> recursive.(w) <- true) component
     end
   in
-  Hashtbl.iter (fun name _ ->
-    if not (Hashtbl.mem indices name) then strongconnect name
-  ) successors;
-  !recursive
+  for v = 0 to n - 1 do
+    if indices.(v) < 0 then strongconnect v
+  done;
+  recursive
+
+(** [recursive_nodes] for a graph keyed on names.  Every successor must be a
+    key. *)
+let recursive_names_in_graph (successors : (string, SSet.t) Hashtbl.t)
+    : SSet.t =
+  let ids = Hashtbl.create (Hashtbl.length successors) in
+  Hashtbl.iter (fun name _ -> Hashtbl.replace ids name (Hashtbl.length ids))
+    successors;
+  let graph = Array.make (Hashtbl.length ids) [] in
+  Hashtbl.iter (fun name targets ->
+      graph.(Hashtbl.find ids name) <-
+        List.map (Hashtbl.find ids) (SSet.elements targets)) successors;
+  let recursive = recursive_nodes graph in
+  Hashtbl.fold (fun name id acc ->
+      if recursive.(id) then SSet.add name acc else acc) ids SSet.empty
 
 (** Return candidates that participate in recursive call-graph SCCs. *)
 let recursive_candidate_names (candidates : (string, Tir.fn_def) Hashtbl.t)
@@ -547,7 +552,7 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
        has several callers. Its mismatch arm releases the callback after
        Perceus, so the ordinary purity check excludes it. *)
     let exposes_native_map = fd.Tir.fn_name = "Gpu.map2" in
-    if is_small fd && not is_reloadable && (exposes_native_map || has_pure_body fd) then
+    if is_small fd && not is_reloadable && not (Tir_names.is_update_fn fd.Tir.fn_name) && (exposes_native_map || has_pure_body fd) then
       Hashtbl.add fn_env fd.Tir.fn_name fd
   ) m.Tir.tm_fns;
   let recursive = recursive_candidate_names fn_env in

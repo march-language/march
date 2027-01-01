@@ -1,10 +1,12 @@
-entry_referenced exit=0
+entry_referenced exit=1
+    `Entry.helper` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+    at 4 |   fn bad() do Entry.helper("not an int") end
 hard_cycle exit=1
     expected `TicketT` but got `String`. [type_mismatch]
     at 5 |   fn code() do Ticket.number("not a ticket") end
 module_cycle exit=1
-    expected `Int -> Int` but got `String -> Int`. [type_mismatch]
-    at 5 |   fn inc(x) do x + 1 end
+    expected `Int` but got `String`. [type_mismatch]
+    at 6 |   fn wrong() do Left.inc("not an int") end
 unread_actor exit=1
     expected `String` but got `Int`. [type_mismatch]
     at 7 |       { state with count: state.count + k + Zed.len(42) }

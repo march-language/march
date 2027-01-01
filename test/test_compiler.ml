@@ -9368,6 +9368,35 @@ let test_resolver_skips_dangling_symlink () =
   Alcotest.(check bool) "dangling symlink not collected"
     false (List.exists (fun p -> Filename.basename p = "broken") files)
 
+(** A dune project keeps a copy of its sources in `_build`, and tools leave
+    generated programs there.  None of it is library source, so the walk does
+    not enter a `_build` it meets.  A walk that STARTS in one still works: the
+    test suites and the staged stdlib live in `_build/default`. *)
+let test_resolver_skips_build_dir () =
+  let dir = Filename.temp_file "march_resolver_build_" "" in
+  Sys.remove dir;
+  let mkdir p = Unix.mkdir (Filename.concat dir p) 0o755 in
+  let write p =
+    let oc = open_out (Filename.concat dir p) in
+    output_string oc "mod M do\nend\n"; close_out oc in
+  List.iter mkdir
+    [ ""; "lib"; "lib/_build"; "_build"; "_build/default"; "my_build" ];
+  List.iter write
+    [ "foo.march"; "lib/bar.march"; "lib/_build/bar.march"; "_build/foo.march";
+      "_build/default/foo.march"; "my_build/baz.march"; "_build.march" ];
+  let found root =
+    let root = Filename.concat dir root in
+    let n = String.length root + 1 in
+    March_resolver.Resolver.collect_lib_files root
+    |> List.map (fun p -> String.sub p n (String.length p - n))
+    |> List.sort compare in
+  Alcotest.(check (list string)) "a nested _build is not entered"
+    [ "_build.march"; "foo.march"; "lib/bar.march"; "my_build/baz.march" ] (found ".");
+  Alcotest.(check (list string)) "a walk that starts at _build"
+    [ "default/foo.march"; "foo.march" ] (found "_build");
+  Alcotest.(check (list string)) "a walk that starts inside _build"
+    [ "foo.march" ] (found "_build/default")
+
 (** A symbolic link back to a directory on the walk's path is a cycle: two
     of them in one directory (`sub -> .`, `again -> .`) made
     [collect_lib_files] double at every level, so `march --check` with that
@@ -9880,6 +9909,20 @@ let check_user_file_loaded ~what files entry_src expected_file =
     (List.map (fun (_, _, msg) -> msg) errs);
   Alcotest.(check bool) (what ^ ": loads the user's " ^ expected_file) true
     (List.exists (fun f -> Filename.basename f = expected_file) user_files)
+
+(* The "Did you mean" module names are read from disk once, not once per
+   unresolved name: `forge lint` on an 80-file library took minutes instead of
+   seconds (specs/progress/2026-12-31-lint-rereads-stdlib.md). *)
+let test_stdlib_module_names_read_once () =
+  let module R = March_modules.Module_registry in
+  let first = R.stdlib_module_names () in
+  Alcotest.(check bool) "scanned the stdlib's modules" true (List.length first > 100);
+  List.iter (fun must ->
+      Alcotest.(check bool) (must ^ " is listed under its declared name") true
+        (List.mem must first))
+    [ "BigInt"; "Yaml"; "HttpClient" ];
+  Alcotest.(check bool) "the second call returns the cached list" true
+    (R.stdlib_module_names () == first)
 
 (* The other side of [test_use_every_stdlib_module_resolves]: a user module
    that shares a stdlib module's name still loads from the user's file,
@@ -11649,6 +11692,16 @@ let test_cap_deterministic_arithmetic_ok () =
    timing caller granted only IO.Console), so it has no `builtin_cap_table`
    row and neither banned set derived from that table contained it: both
    module caps accepted a clock read the docs say they ban. *)
+let test_sys_uptime_ns_like_ms () =
+  let check cap =
+    count_errors_with
+      (typecheck (Printf.sprintf "mod M do\n  %s\n  fn t() : Int do sys_uptime_ns() end\nend" cap))
+      "calls `sys_uptime_ns`, which" in
+  Alcotest.(check (list int)) "sys_uptime_ns: banned by cap pure and cap deterministic, ambient otherwise"
+    [ 1; 1; 0 ] (List.map check [ "cap pure"; "cap deterministic"; "" ]);
+  Alcotest.(check bool) "sys_uptime_ns needs no capability" false
+    (has_errors (typecheck "mod M do\n  fn t() : Int do sys_uptime_ns() end\nend"))
+
 let test_cap_pure_sys_uptime_ms_error () =
   let ctx = typecheck {|mod Pure do
     cap pure
@@ -16872,6 +16925,38 @@ let test_parse_diag_codes () =
     Alcotest.(check int) "hint is the one note" 1 (List.length d.notes)
   | _ -> Alcotest.fail "expected exactly one diagnostic"
 
+(* The lexer's interpolation depth is a global.  A parse that stops inside
+   `${ ... }` must not leave it set for the next parse in the process: there
+   a stray `}` would close an interpolation that is not open, and the lexer
+   would read the code after it as string text. *)
+let test_parse_resets_interpolation_state () =
+  let stuck_at src =
+    match March_parser.Parse.module_ src with
+    | Error [d] -> (d.span.March_ast.Ast.start_line, d.span.March_ast.Ast.start_col)
+    | _ -> Alcotest.fail "expected exactly one diagnostic" in
+  let stray = "mod T do\n  fn f() do g(}) end\n  fn h() do \"a\" end\nend" in
+  let fresh = stuck_at stray in
+  ignore (March_parser.Parse.module_ "mod T do\n  fn f() do \"a ${ ) \" end\nend");
+  Alcotest.(check (pair int int)) "same position after a parse that failed inside ${" fresh (stuck_at stray);
+  Alcotest.(check (pair int int)) "at the stray brace" (2, 14) fresh
+
+(* Two soft keywords in a row: the filter read `loop` to decide about `on`,
+   put `on`'s position back, then read `(` to decide about `loop`, and the
+   lexer gave `(` the line and column where `on` ended. *)
+let test_soft_keywords_in_a_row_keep_positions () =
+  let starts src =
+    let lexbuf = Lexing.from_string src in
+    let next = March_parser.Token_filter.make March_lexer.Lexer.token in
+    let rec go acc =
+      let tok = next lexbuf in
+      let p = lexbuf.Lexing.lex_start_p in
+      let acc = (p.Lexing.pos_lnum, p.pos_cnum - p.pos_bol) :: acc in
+      if tok = March_parser.Parser.EOF then List.rev acc else go acc in
+    go [] in
+  let check = Alcotest.(check (list (pair int int))) in
+  check "on one line" [ (1, 0); (1, 3); (1, 7); (1, 8); (1, 9); (1, 10) ] (starts "on loop(x)");
+  check "over three lines" [ (1, 0); (2, 1); (3, 2); (3, 3); (3, 4); (3, 5) ] (starts "on\n loop\n  (x)")
+
 (* D3: every rendered diagnostic ends its headline with ` [slug]` (appended to
    the FIRST line only, so a fragment grep of the headline still matches), and
    the explain pointer appears once per run per code that has a page. *)
@@ -17593,6 +17678,45 @@ end|} in
   let m = parse_module src in
   Alcotest.(check bool) "negative float-literal match arms parse to a module" true
     (List.length m.March_ast.Ast.mod_decls >= 1)
+
+(* A `match` inside a call, on a later line of an arm's body.  The newline
+   before `foo(` runs the arm lookahead, which leaves `foo ( match y do` in
+   the filter's buffer; the filter then peeked the token after `match` and
+   put it back BEHIND the buffered `do`, so the parser got `match do y` and
+   rejected the program.  The value check matters as much as the parse: a
+   reordering that still parsed would evaluate something else.
+   specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md *)
+let test_match_in_call_on_arm_body_line () =
+  let env = eval_module {|mod Reorder do
+  fn foo(n) do n end
+  fn f(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        foo(match y do
+          1 -> baz + 1
+          _ -> baz + 2
+        end)
+      _ -> 2
+    end
+  end
+  fn g(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        baz
+        |> foo
+        foo(
+          match y do 1 -> baz + 5 | _ -> 0 end)
+      _ -> 2
+    end
+  end
+end|} in
+  let int v = match v with March_eval.Eval.VInt n -> n | _ -> Alcotest.fail "not an Int" in
+  Alcotest.(check int) "f(0, 1)" 11 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "f(0, 7)" 12 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 7 ]));
+  Alcotest.(check int) "f(3, 1)" 2 (int (call_fn env "f" [ March_eval.Eval.VInt 3; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "g(0, 1)" 15 (int (call_fn env "g" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]))
 
 (* Audit of simple_pattern (parser.mly ~1289-1308) against is_pattern_start:
    simple_pattern's id = soft_lower_name case accepts several keyword tokens
@@ -19846,7 +19970,7 @@ let test_let_record_destructure_unknown_field_rejected () =
 let test_record_field_mismatch_note_polarity () =
   let ctx = typecheck {|mod T do
   needs IO.Console
-    fn width({ w: w }) : Int do w end
+    fn width(r : { w : Int }) : Int do r.w end
     fn main() : Unit needs IO.Console do Authority.ignore(println(int_to_string(width({ w: 8, h: 9 })))) end
   end|} in
   let notes =
@@ -20210,6 +20334,81 @@ let csrf_suite =
         test_csrf_two_forms_explicit_second;
       Alcotest.test_case "GET form never injected" `Quick
         test_csrf_get_form_never_injected;
+    ] )
+
+(* ── <island> tags in ~H ──────────────────────────────────────────────────
+   The pass used to look at the start of ONE string literal at a time and
+   replace the whole literal: markup after a tag was dropped, and a tag after
+   other markup was sent to the browser as it was. *)
+
+let island_src body =
+  Printf.sprintf
+    {|mod T do
+      mod IslandView do
+        fn island(n, s) : String do "[" ++ n ++ s ++ "]" end
+        fn island_ssr(n, j, h) : String do "[" ++ n ++ " " ++ j ++ " " ++ h ++ "]" end
+      end
+      mod Json do
+        fn to_string(s) : String do s end
+      end
+      mod Box do
+        fn create(p) : String do "<" ++ p ++ ">" end
+        fn render(s) : IOList do ~H"<b>${s}</b>" end
+      end
+      fn to_json(s) : String do "json" ++ s end
+      fn render(a, b) do IOList.to_string(~H"""%s""") end
+    end|} body
+
+let check_island ?(warnings = 0) name body expected =
+  Alcotest.test_case name `Quick (fun () ->
+      let src = island_src body in
+      let errors = March_errors.Errors.create () in
+      ignore (March_desugar.Desugar.desugar_module ~errors (parse_module src));
+      Alcotest.(check (list string)) "diagnostics"
+        (List.init warnings (fun _ -> "island_tag_invalid"))
+        (List.map (fun (d : March_errors.Errors.diagnostic) -> d.code)
+           (March_errors.Errors.sorted errors));
+      let v s = March_eval.Eval.VString s in
+      match call_fn (eval_with_html src) "render" [v "A"; v "B"] with
+      | March_eval.Eval.VString out -> Alcotest.(check string) name expected out
+      | _ -> Alcotest.fail "render did not return a String")
+
+let island_suite =
+  let box p = Printf.sprintf "[Box json<%s> <b>&lt;%s&gt;</b>]" p p in
+  ( "h_island_tags", [
+      check_island "markup after the tag is kept"
+        {|<island name='X' /><p>kept</p>|} "[X{}]<p>kept</p>";
+      check_island "markup after a tag with props is kept"
+        {|<island name='Box' props=${a} /><p>kept</p>${b}|} (box "A" ^ "<p>kept</p>B");
+      check_island "tag after other markup"
+        {|<div class="${b}"><island name="X"/></div>|} {|<div class="B">[X{}]</div>|};
+      check_island "tag with props after other markup"
+        {|<div><island name="Box" props=${a} /></div>|} ("<div>" ^ box "A" ^ "</div>");
+      check_island "several tags"
+        {|<island name='X' /><island name='Box' props=${a} /> - <island name='Box' props=${b} />|}
+        ("[X{}]" ^ box "A" ^ " - " ^ box "B");
+      check_island "props before name, quoted, spaced"
+        "<island props = \"${a}\"\n  name = 'Box'\n/>." (box "A" ^ ".");
+      check_island "> in another attribute" {|<island data-x="a>b" name='X' />.|} "[X{}].";
+      check_island "data-name is not name" {|<island data-name='Y' name='X' />|} "[X{}]";
+      check_island "closing tag directly after" {|<island name='X'> </island><p>k</p>|} "[X{}]<p>k</p>";
+      check_island "form after a tag"
+        {|<island name='X' /><form method="post"><b>f</b></form>|}
+        {|[X{}]<form method="post"><b>f</b></form>|};
+      check_island "longer tag names are not islands"
+        {|<island-map name='X'></island-map>|} {|<island-map name='X'></island-map>|};
+      check_island "tag in a comment, a script and an attribute"
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|}
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|};
+      check_island ~warnings:1 "literal props take no value from the page"
+        {|<island name='X' props='{}' /><p>${a}</p>|} "[X{}]<p>A</p>";
+      check_island ~warnings:1 "props with text around the value"
+        {|<island name='X' props="n${a}" />.|} "[X{}].";
+      check_island ~warnings:1 "value in another attribute"
+        {|<island name='X' data-id=${a} />.|} "[X{}].";
+      check_island ~warnings:1 "no name" {|<p><island class="c" /></p>|} {|<p><island class="c" /></p>|};
+      check_island ~warnings:1 "name is a hole"
+        {|<island name="${a}" /><island name='X' />|} {|<island name="A" />[X{}]|};
     ] )
 
 (* ---- restrict: the block form (ocap phase 5) ---- *)
@@ -21467,9 +21666,283 @@ let launch_request_suite =
       Alcotest.test_case "main's needs clause is the grant" `Quick test_main_needs_is_the_grant;
       Alcotest.test_case "a scoped fn needs formats" `Quick test_scoped_fn_needs_formats ] )
 
+(* Early uses: a use of a function checked before the function's type is known
+   is compared with the definition, and a recursive group is generalized
+   together (lib/typecheck/typecheck_early.ml).
+   specs/progress/2026-12-28-early-use-of-a-generic-function-unchecked.md *)
+let early_use_tests =
+  let diags body =
+    (typecheck ("mod Test do\n" ^ body ^ "\nend")).March_errors.Errors.diagnostics
+    |> List.filter (fun (d : March_errors.Errors.diagnostic) ->
+        d.severity = March_errors.Errors.Error) in
+  let messages ds =
+    String.concat " | "
+      (List.map (fun (d : March_errors.Errors.diagnostic) ->
+           Printf.sprintf "%d: %s" d.span.March_ast.Ast.start_line d.message) ds) in
+  let ok name body = Alcotest.test_case ("accepted: " ^ name) `Quick (fun () ->
+      Alcotest.(check string) "no errors" "" (messages (diags body))) in
+  (* One error, with [needle], on [line] of [body]. *)
+  let rejected name ~line needle body =
+    Alcotest.test_case ("refused: " ^ name) `Quick (fun () ->
+        match diags body with
+        | [ d ] when contains needle d.message
+                     && d.span.March_ast.Ast.start_line = line + 1 -> ()
+        | ds -> Alcotest.failf "expected one error with %S on line %d, got: %s" needle
+                  (line + 1) (messages ds)) in
+  let string_for_int = "expected `Int` but got `String`"
+  and int_for_string = "expected `String` but got `Int`" in
+  let id = "fn id(x) do x end\n" in
+  let actor body =
+    "actor Box do\nstate { n : Int, s : String }\ninit { n: 0, s: \"\" }\n\
+     on Bump() do\n" ^ body ^ "\nend\nend\n" in
+  let b = "fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end\n"
+  and a = "fn a(r, k) do if k == 0 do r else b(r, k - 1) end end\n"
+  and bad_call = "fn go() do a(\"s\", 3) end\n" in
+  let ping = "fn ping(x, n) do if n == 0 do 0 else pong(x, n - 1) + pong(\"s\", n - 1) end end\n"
+  and ping_ann = "fn ping(x : a, n : Int) : Int do if n == 0 do 0 else pong(x, n - 1) + pong(\"s\", n - 1) end end\n"
+  and pong = "fn pong(x, n) do if n == 0 do 1 else ping(x, n - 1) end end\n"
+  and pong_ann = "fn pong(x : a, n : Int) : Int do if n == 0 do 1 else ping(x, n - 1) end end\n"
+  and poly_calls = "fn go() do ping(true, 3) + ping(1, 3) + pong([], 3) + pong(\"s\", 3) end\n" in
+  let sp = "interface Sp(a) do fn sp : a -> String end\n\
+            impl Sp(Int) do fn sp(x) do \"i\" end end\n" in
+  let linear =
+    "always_linear type H = H(Int)\n\
+     fn eat(h : H) : Int do match h do H(n) -> n end end\n" in
+  (* The REPL checks one declaration at a time and uses the result in later,
+     separate checks.  A module's functions must leave their own check with
+     their final types, not a placeholder that only that check can resolve. *)
+  let session = Alcotest.test_case "a module checked alone, used by later checks" `Quick (fun () ->
+      let module T = March_typecheck.Typecheck in
+      let decls src =
+        (March_desugar.Desugar.desugar_module (parse_module ("mod Test do\n" ^ src ^ "\nend")))
+          .March_ast.Ast.mod_decls in
+      let env = T.base_env (March_errors.Errors.create ()) (Hashtbl.create 16) in
+      let env = List.fold_left T.check_decl env
+          (decls "mod M do\n\
+                  fn a(x, n) do if n == 0 do [x] else b(x, n - 1) end end\n\
+                  fn b(x, n) do if n == 0 do [x] else a(x, n - 1) end end\nend") in
+      let later src =
+        let errors = March_errors.Errors.create () in
+        let m = March_desugar.Desugar.desugar_module
+            (parse_module ("mod Later do\n" ^ src ^ "\nend")) in
+        let errs, _ = T.check_module_with_env { env with T.errors = errors } m in
+        messages (List.filter (fun (d : March_errors.Errors.diagnostic) ->
+            d.severity = March_errors.Errors.Error) errs.March_errors.Errors.diagnostics) in
+      List.iter (fun f ->
+          (match T.StrMap.find_opt ("M." ^ f) env.T.vars with
+           | Some (T.Poly ([ _ ], _, _)) -> ()
+           | _ -> Alcotest.failf "`M.%s` is not bound to its generic type" f);
+          Alcotest.(check string) "one type" ""
+            (later (Printf.sprintf "fn f() : List(Int) do M.%s(1, 2) end" f));
+          Alcotest.(check string) "another type" ""
+            (later (Printf.sprintf "fn f() : List(String) do M.%s(\"s\", 2) end" f));
+          let wrong = later (Printf.sprintf "fn f() : List(Int) do M.%s(\"s\", 2) end" f) in
+          if not (contains "String" wrong && contains "Int" wrong) then
+            Alcotest.failf "a wrong use of `M.%s` gave: %S" f wrong) [ "a"; "b" ]) in
+  [ session;
+    (* The two programs of the report. *)
+    rejected "a recursive group" ~line:3 string_for_int (b ^ a ^ bad_call);
+    rejected "a recursive group, the other order" ~line:3 string_for_int (a ^ b ^ bad_call);
+    rejected "an actor's handler, a field of the result" ~line:6 int_for_string
+      (actor "let p = h(state.n)\n{ state with n: string_byte_length(p.item) }"
+       ^ "fn h(x) do { item: x } end");
+    (* Two early uses of one generic function at two types are correct. *)
+    ok "two types from one function" ("fn f() do (id(1) + 1, id(\"s\") ++ \"t\") end\n" ^ id);
+    ok "two types from a handler" (actor "{ n: id(state.n), s: id(state.s) }" ^ id);
+    ok "two types across a let" ("fn f() do (id(1), id(\"s\")) end\nlet k = 1\n" ^ id);
+    ok "a generic wrapper across a let, at two types"
+      ("fn wrap(x) do id(x) end\nfn f() do (wrap(1), wrap(\"s\")) end\nlet k = 1\n" ^ id);
+    ok "two Float results are added"
+      ("actor A do\nstate { x : Float }\ninit { x: 1.5 }\n\
+        on U() do { x: id(state.x) + id(state.x) } end\nend\n" ^ id);
+    ok "a let that rests on an early use, at two types"
+      "let e = empty(0)\nfn empty(n) do [] end\n\
+       fn f() : List(Int) do e end\nfn g() : List(String) do e end";
+    (* Other places a use can come first. *)
+    rejected "across a let" ~line:1 int_for_string
+      ("fn f() do string_byte_length(id(1)) end\nlet k = 1\n" ^ id);
+    rejected "through a wrapper across a let" ~line:2 int_for_string
+      ("fn wrap(x) do id(x) end\nfn f() do string_byte_length(wrap(1)) end\nlet k = 1\n" ^ id);
+    rejected "a module-level let" ~line:3 int_for_string
+      "let r = h(1)\nfn h(x) do { item: x } end\nfn f() do r.item ++ \"x\" end";
+    rejected "a lambda in a module-level let" ~line:5 int_for_string
+      "let r = fn x -> h(x)\nfn h(x) do { item: x } end\nfn f() do\nlet p = r(1)\np.item ++ \"x\"\nend";
+    rejected "an impl's method" ~line:2 int_for_string
+      ("interface Sp(a) do fn sp : a -> String end\nimpl Sp(Int) do fn sp(x) do id(x) end end\n" ^ id);
+    rejected "a test" ~line:1 int_for_string
+      ("test \"t\" do assert string_byte_length(id(1)) == 0 end\n" ^ id);
+    rejected "an argument, at the argument" ~line:5 "expected `Int` but got `Bool`"
+      (actor "{ state with n: add1(state.n == 1) }" ^ "fn add1(x) do x + 1 end");
+    rejected "a function named like a builtin" ~line:5 int_for_string
+      (actor "{ state with n: string_byte_length(int_to_string(state.n)) }"
+       ^ "fn int_to_string(x) do x end");
+    (* Modules. *)
+    rejected "a group in a nested module" ~line:3 string_for_int
+      ("mod M do " ^ b ^ a ^ bad_call ^ "end");
+    rejected "a private group in a nested module" ~line:3 string_for_int
+      ("mod M do p" ^ b ^ "p" ^ a ^ bad_call ^ "end");
+    rejected "a nested module calls the entry module" ~line:1 int_for_string
+      ("mod M do fn f() do Test.id(1) ++ \"x\" end end\n" ^ id);
+    ok "a nested module calls the entry module at two types"
+      ("mod M do fn f() do (Test.id(1) + 1, Test.id(\"s\") ++ \"x\") end end\n" ^ id);
+    rejected "a cycle of modules" ~line:5 string_for_int
+      "mod A do\nfn b(r, k) do if k == 0 do r + 1 else B.a(r, k - 1) end end\nend\n\
+       mod B do fn a(r, k) do if k == 0 do r else A.b(r, k - 1) end end end\n\
+       fn go() do B.a(\"s\", 3) end";
+    (* Groups. *)
+    rejected "a group of three" ~line:4 string_for_int
+      ("fn a(r, k) do if k == 0 do r else b(r, k - 1) end end\n\
+        fn b(r, k) do if k == 0 do r else c(r, k - 1) end end\n\
+        fn c(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end\n" ^ bad_call);
+    ok "a generic group of two, at two types"
+      "fn ev(xs) do\nmatch xs do\nNil -> true\nCons(_, t) -> od(t)\nend\nend\n\
+       fn od(xs) do\nmatch xs do\nNil -> false\nCons(_, t) -> ev(t)\nend\nend\n\
+       fn f() do (ev([1]), ev([\"s\"]), od([1]), od([\"s\"])) end";
+    ok "a member used at two types inside its group"
+      "fn a(xs, k) do if k == 0 do 0 else b(k - 1) end end\n\
+       fn b(k) do if k == 0 do a([1], k) else a([\"s\"], k) end end";
+    rejected "partly annotated members" ~line:3 string_for_int
+      ("fn b(r, k : Int) do if k == 0 do r + 1 else a(r, k - 1) end end\n\
+        fn a(r, k : Int) do if k == 0 do r else b(r, k - 1) end end\n" ^ bad_call);
+    rejected "an annotation its group makes less generic" ~line:2 "is not generic"
+      (b ^ "fn a(r : x, k : Int) : x do if k == 0 do r else b(r, k - 1) end end");
+    ok "polymorphic recursion between annotated functions"
+      "fn f(x : a, n : Int) : Int do if n == 0 do 0 else g(\"s\", n - 1) + g(1, n - 1) end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f([], n - 1) end end";
+    (* One full annotation is enough, on either member and in either order. *)
+    ok "polymorphic recursion, the member used at two types is annotated, second"
+      (ping ^ pong_ann ^ poly_calls);
+    ok "polymorphic recursion, the member used at two types is annotated, first"
+      (pong_ann ^ ping ^ poly_calls);
+    ok "polymorphic recursion, the other member is annotated, second"
+      (pong ^ ping_ann ^ poly_calls);
+    ok "polymorphic recursion, the other member is annotated, first"
+      (ping_ann ^ pong ^ poly_calls);
+    ok "polymorphic recursion, one of three is annotated, last"
+      ("fn f(x, n) do if n == 0 do 0 else h(x, n - 1) + h(\"s\", n - 1) end end\n\
+        fn g(x, n) do if n == 0 do 1 else f(x, n - 1) + h(1, n - 1) end end\n\
+        fn h(x : a, n : Int) : Int do if n == 0 do 2 else g(x, n - 1) end end\n\
+        fn go() do f(true, 3) + g([], 3) + h(1.5, 3) end");
+    rejected "polymorphic recursion without an annotation" ~line:3 "expected `String` but got `Bool`"
+      (ping ^ pong ^ "fn go() do ping(true, 3) end");
+    rejected "an annotated member used at a wrong type inside its group" ~line:1 string_for_int
+      "fn f(x, n) do if n == 0 do 0 else g(x, \"s\") end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f(x, n - 1) end end";
+    rejected "an annotated member's result, through its group" ~line:3 int_for_string
+      (ping ^ pong_ann ^ "fn go() do string_byte_length(ping(true, 3)) end");
+    rejected "an annotated member that its group makes a number" ~line:2 "is not generic"
+      "fn f(x, n) do if n == 0 do x + 1 else g(x, n - 1) end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f(x, n - 1) end end";
+    rejected "a `when` bound of an annotated member" ~line:3 "does not implement interface `Sp`"
+      (sp ^ "fn f(x, n) do if n == 0 do \"\" else g(\"s\", n - 1) end end\n\
+             fn g(x : a, n : Int) : String when Sp(a) do if n == 0 do sp(x) else f(x, n - 1) end end");
+    ok "a `when` bound of an annotated member that holds"
+      (sp ^ "fn f(x, n) do if n == 0 do \"\" else g(1, n - 1) end end\n\
+             fn g(x : a, n : Int) : String when Sp(a) do if n == 0 do sp(x) else f(x, n - 1) end end\n\
+             fn go() do f(\"s\", 3) end");
+    rejected "members with needs" ~line:4 string_for_int
+      ("needs IO.Console\n\
+        fn b(r, k) needs IO.Console do if k == 0 do r + 1 else a(r, k - 1) end end\n\
+        fn a(r, k) needs IO.Console do if k == 0 do r else b(r, k - 1) end end\n\
+        fn go() needs IO.Console do a(\"s\", 3) end");
+    (* What a definition asks of its caller's type. *)
+    rejected "a `when` bound" ~line:3 "does not implement interface `Sp`"
+      (sp ^ "fn f() do say(\"s\") end\nlet k = 1\nfn say(x : a) : String when Sp(a) do sp(x) end");
+    ok "a `when` bound that holds"
+      (sp ^ "fn f() do say(1) end\nlet k = 1\nfn say(x : a) : String when Sp(a) do sp(x) end");
+    rejected "a field the definition updates" ~line:1 "does not have a field called `b`"
+      "fn f() do set({ a: 1 }) end\nlet k = 1\nfn set(r) do { r with b: 2 } end";
+    rejected "a linear value given to a function that copies it" ~line:7 "is generic in a parameter"
+      (linear ^ actor "let _ = dup(H(1))\nstate" ^ "fn dup(x) do 1 end");
+    rejected "a linear result that is dropped" ~line:7 "was never used"
+      (linear ^ actor "let h = mk(1)\nstate" ^ "fn mk(x) do H(x) end");
+    ok "a linear result that is used once"
+      (linear ^ actor "let h = mk(1)\n{ state with n: eat(h) }" ^ "fn mk(x) do H(x) end");
+  ]
+
+(* ── Fields of a record whose type is not known ───────────────────────────
+   `{ r with b: 5 }` and `{ b: x }` ask an unknown record for a field and leave
+   the rest of it open; the callers of a function that does so are checked.
+   specs/progress/2026-12-28-record-update-unknown-fields.md *)
+
+let unknown_record_tests =
+  let errors body =
+    (typecheck ("mod Test do\n" ^ body ^ "\nend")).March_errors.Errors.diagnostics
+    |> List.filter_map (fun (d : March_errors.Errors.diagnostic) ->
+        if d.severity = March_errors.Errors.Error then Some d.message else None) in
+  let ok name body = Alcotest.test_case name `Quick (fun () ->
+      Alcotest.(check (list string)) "no errors" [] (errors body)) in
+  let rejected name needle body = Alcotest.test_case name `Quick (fun () ->
+      match errors body with
+      | [ m ] when contains needle m -> ()
+      | es -> Alcotest.failf "expected one error with %S, got: %s" needle
+                (String.concat " | " es)) in
+  let set_b = "fn set_b(r, v : Int) do { r with b: v } end\n" in
+  let actor =
+    "actor Box do\n state { n : Int }\n init { n: 0 }\n\
+     on Bump() do\n h(state)\n end\n end\n" in
+  let cycle record =
+    "mod B do\n fn g(r, k) do\n let s = { r with x: 1 }\n s.x + A.f(k)\n end\n end\n\
+     mod A do\n fn f(k) do if k == 0 do 0 else B.g(" ^ record ^ ", k - 1) end end\n end" in
+  [ ok "the other fields of an updated record can be read"
+      "fn f(r) do\n let s = { r with b: 5 }\n s.a + s.b\n end";
+    ok "a caller's record may have more fields"
+      (set_b ^ "fn g() : Int do\n let s = set_b({ a: 1, b: 2 }, 3)\n s.a + s.b\n end");
+    ok "a pattern in a function takes any record with the field"
+      "fn f(r) do\n match r do\n { b: x } -> x\n end\n end\n\
+       fn g() : Int do f({ a: \"s\", b: 2 }) end";
+    ok "one function, two field types"
+      "fn set(r, v) do { r with b: v } end\n\
+       fn g() : Int do\n let s = set({ b: 1 }, 2)\n s.b\n end\n\
+       fn h() : String do\n let s = set({ b: \"x\" }, \"y\")\n s.b\n end";
+    ok "record_put with a new key gives a record that has it"
+      "fn f() : String do\n let r = record_put({ x: 1 }, \"a\", \"s\")\n r.a\n end";
+    rejected "a caller's record without the field" "does not have a field called `b`"
+      (set_b ^ "fn g() do set_b({ a: 1 }, 3) end");
+    rejected "a caller's field of another type" "expected `Int` but got `String`"
+      (set_b ^ "fn g() do set_b({ b: \"s\" }, 3) end");
+    rejected "a caller's value that is no record" "I need a record with a field `b`"
+      (set_b ^ "fn g() do set_b(3, 3) end");
+    rejected "two updates of one field at two types" "expected"
+      "fn f(r) do\n let s = { r with b: 5 }\n { s with b: \"x\" }\n end";
+    rejected "an updated field read at another type" "expected `String` but got `Int`"
+      "fn f(r) : String do\n let s = { r with b: 5 }\n s.b\n end";
+    rejected "a local function is not generic in a field of a record it captures"
+      "expected `Int` but got `String`"
+      "fn f(r) do\n let g = fn x -> { r with b: x }\n let p = g(1)\n g(\"s\")\n end";
+    ok "a type variable in the signature is asked for the field too"
+      "fn f(r : a) : a do { r with b: 5 } end\n\
+       fn p(r : a) : a do record_put(f(r), \"z\", 5) end\n\
+       fn g() : Int do\n let s = p({ a: 1, b: 2, z: 3 })\n s.a + s.b\n end";
+    rejected "a signature's type variable, a record without the field"
+      "does not have a field called `z`"
+      "fn p(r : a) : a do record_put(r, \"z\", 5) end\n\
+       fn g() do p({ x: 1 }) end";
+    rejected "record_put's result is not a record without the new field"
+      "but got `{ x : Int, z : Int }`"
+      "type P = { x : Int }\nfn f(p : P) : P do record_put(p, \"z\", 5) end";
+    rejected "record_put changes the type of the field it replaces"
+      "expected `Int` but got `String`"
+      "fn f() : Int do\n let r = record_put({ x: 1 }, \"x\", \"s\")\n r.x\n end";
+    (* Uses checked before the definition: a helper written below the actor that
+       calls it, and one member of a module cycle. *)
+    ok "an actor's helper written below it"
+      (actor ^ "fn h(s) do { s with n: s.n + 1 } end");
+    rejected "an actor's helper that needs a field the state lacks"
+      "does not have a field called `m`"
+      (actor ^ "fn h(s) do { s with m: 1 } end");
+    rejected "an actor's helper that changes a state field's type"
+      "expected `String` but got `Int`"
+      (actor ^ "fn h(s) do { s with n: \"x\" } end");
+    ok "module cycle, a record with the field" (cycle "{ x: 1, y: k }");
+    rejected "module cycle, a record without the field"
+      "does not have a field called `x`" (cycle "{ y: k }");
+  ]
+
 let compiler_suites =
   [
       launch_request_suite;
+      island_suite;
       handle_types_suite;
       sigil_interp_suite;
       csrf_suite;
@@ -21490,6 +21963,7 @@ let compiler_suites =
       ("unit-stability", Test_unit_stability.tests);
       ("object-store", Test_object_store.tests);
       ("emit-skip", Test_emit_skip.tests);
+      ("proof-overlap", Test_proof_overlap.tests);
       ("typecheck-layer", Test_typecheck_layer.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
@@ -21591,6 +22065,8 @@ let compiler_suites =
             test_resolver_skips_dangling_symlink;
           Alcotest.test_case "collect_lib_files stops at symlink cycles" `Quick
             test_resolver_symlink_cycle;
+          Alcotest.test_case "collect_lib_files does not enter a nested _build" `Quick
+            test_resolver_skips_build_dir;
           Alcotest.test_case
             "large multi-file MARCH_LIB_PATH check is not quadratic (record_use import_tracker)"
             `Slow test_large_multi_file_check_is_not_quadratic;
@@ -21645,6 +22121,8 @@ let compiler_suites =
           Alcotest.test_case
             "`use M.*` resolves for every stdlib module"
             `Quick test_use_every_stdlib_module_resolves;
+          Alcotest.test_case "stdlib module names are read once"
+            `Quick test_stdlib_module_names_read_once;
           Alcotest.test_case
             "a user module named like a stdlib module still loads from its file"
             `Quick test_user_module_named_like_stdlib_still_loads;
@@ -21781,6 +22259,8 @@ let compiler_suites =
         ] );
       ( "parser",
         [
+          Alcotest.test_case "a failed parse leaves no interpolation state" `Quick test_parse_resets_interpolation_state;
+          Alcotest.test_case "soft keywords in a row keep positions" `Quick test_soft_keywords_in_a_row_keep_positions;
           Alcotest.test_case "integer expr" `Quick test_parse_expr_int;
           Alcotest.test_case "atom expr" `Quick test_parse_expr_atom;
           Alcotest.test_case "pipe expr" `Quick test_parse_expr_pipe;
@@ -22352,6 +22832,7 @@ let compiler_suites =
           Alcotest.test_case "cap pure + sys_uptime_ms: error (#1180)" `Quick test_cap_pure_sys_uptime_ms_error;
           Alcotest.test_case "cap deterministic + sys_uptime_ms: error (#1180)" `Quick test_cap_deterministic_sys_uptime_ms_error;
           Alcotest.test_case "sys_uptime_ms stays ambient (#1180)" `Quick test_sys_uptime_ms_stays_ambient;
+          Alcotest.test_case "sys_uptime_ns is gated like sys_uptime_ms" `Quick test_sys_uptime_ns_like_ms;
           Alcotest.test_case "cap pure + any needs: error (#1180)" `Quick test_cap_pure_rejects_needs;
           Alcotest.test_case "cap deterministic + clock/random needs: error (#1180)" `Quick test_cap_deterministic_rejects_clock_and_random_needs;
           Alcotest.test_case "cap deterministic + ordinary needs: ok (#1180)" `Quick test_cap_deterministic_allows_ordinary_needs;
@@ -22764,6 +23245,7 @@ let compiler_suites =
       ( "token_filter_pattern_start", [
           Alcotest.test_case "FLOAT: newline-led float match arms parse"           `Quick test_float_literal_match_arm_parses;
           Alcotest.test_case "MINUS FLOAT: newline-led negative float arms parse"  `Quick test_negative_float_literal_match_arm_parses;
+        Alcotest.test_case "match in a call on a later arm-body line" `Quick test_match_in_call_on_arm_body_line;
           Alcotest.test_case "soft-keyword var pattern: newline-led arm parses"    `Quick test_soft_keyword_var_pattern_match_arm_parses;
         ] );
       ( "soft_keyword_names", [
@@ -22893,4 +23375,6 @@ let compiler_suites =
           Alcotest.test_case "fn pair -> match pair rewrite: no error"          `Quick test_curried_lambda_match_rewrite_ok;
           Alcotest.test_case "(pair) -> Int -> Int callback: no error"          `Quick test_curried_lambda_pair_then_arg_ok;
         ] );
+      ( "unknown_record_fields", unknown_record_tests );
+      ( "early_use", early_use_tests );
   ]

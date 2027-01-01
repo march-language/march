@@ -439,6 +439,8 @@ end
            every program: CI's test jobs doubled when Set's branch_nodes did
            (fixed by making it @[opaque]). *)
         let rechecks out = List.filter (fun l -> contains l "reflect-recheck:") (lines out) in
+        (* Without early certificates the stdlib's own metrics are late too. *)
+        let own = List.filter (fun l -> not (contains l "/stdlib/")) in
         let trivial = run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check" "mod Tv do\n  fn one() : Int do 1 end\nend\n" in
         Alcotest.(check (list string)) "no re-check for a trivial program" [] (rechecks trivial);
         let cnt =
@@ -446,9 +448,31 @@ end
             "mod Lc do\n  @[decreases(n)]\n  fn cnt(n : {Int | _ >= 0}) : Int do\n    if n == 0 do 0 else cnt(n - 1) + 1 end\n  end\nend\n"
         in
         reflected cnt "cnt";
-        match rechecks cnt with
+        match own (rechecks cnt) with
         | [ l ] when contains l "m.march:3:" -> ()
         | ls -> Alcotest.failf "expected one re-check naming m.march:3, got:\n%s" (String.concat "\n" ls));
+    gated "a searched metric keeps the early certificates it cannot reach" (fun () ->
+        (* The stdlib's written metrics are certified early in every program.
+           A metric search that succeeds used to drop them and start again:
+           one whole pass lost by any program with a lemma over an index
+           loop.  It restarts only when the search can reach one of them. *)
+        let loop = "  fn up(i : Int, n : Int) : Int do\n    if i >= n do 0 else 1 + up(i + 1, n) end\n  end\n  @[lemma]\n  fn up_zero(n : Int) : {Unit | up(n, n) == 0} do () end\n" in
+        let apart = run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check --refine-report-sites=all" ("mod Sk do\n" ^ loop ^ "end\n") in
+        Alcotest.(check bool) ("not abandoned:\n" ^ apart) false (contains apart "reflect-early: abandoned");
+        Alcotest.(check bool) "kept" true (contains apart "reflect-early: kept");
+        (match List.filter (fun l -> contains l "reflect-recheck:") (lines apart) with
+         | [ l ] when contains l "m.march:2:" -> ()
+         | ls -> Alcotest.failf "expected one re-check naming m.march:2, got:\n%s" (String.concat "\n" ls));
+        Test_refine_unfold.expect apart ~line:6 ~callee:"up_zero" "proved";
+        (* A program that reasons about an early-certified function restarts,
+           as before: its search could read that function's equation. *)
+        let reaching =
+          run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check --refine-report-sites=all"
+            ("mod Sr do\n" ^ loop
+             ^ "  @[lemma]\n  fn same(s : String) : {Unit | Html.escape_spec_accepts(false, s, s) == Html.escape_spec_accepts(false, s, s)} do () end\nend\n")
+        in
+        Alcotest.(check bool) ("abandoned:\n" ^ reaching) true (contains reaching "reflect-early: abandoned");
+        Test_refine_unfold.expect reaching ~line:6 ~callee:"up_zero" "proved");
     gated "a late metric certificate can unlock a second reflected function" (fun () ->
         let out = run ~env:"MARCH_REFLECT_DEBUG=1 MARCH_REFINE_EARLY_CERTS=0" ~args:"--check --refine-report-sites=all" {|mod MetricChain do
   cap verified
@@ -468,7 +492,9 @@ end
   end
 end
 |} in
-        let rechecks = List.filter (fun l -> contains l "reflect-recheck:") (lines out) in
+        let rechecks =
+          List.filter (fun l -> contains l "reflect-recheck:" && not (contains l "/stdlib/")) (lines out)
+        in
         Alcotest.(check int) "one recheck per unlocked metric" 2 (List.length rechecks);
         Test_refine_unfold.expect out ~line:15 ~callee:"countdown_base" "proved");
     gated "sites_all: Division obligations are listed (cap no_panic)" (fun () ->

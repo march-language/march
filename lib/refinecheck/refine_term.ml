@@ -184,6 +184,17 @@ let bind_vars env names = List.fold_left (fun env n -> SM.add n Var env) env nam
 
 let bind_params env names = List.fold_left (fun env n -> SM.add n Param env) env names
 
+(* A clause's guard as code: [None] for an interface constraint (`when
+   Hash(k)`: a constructor head, as [Desugar.is_class_constraint_guard] and
+   [Refine_param] read it).  A constraint is part of the function's scheme
+   and never runs; walked as an expression, its `k` was a value named
+   without being called, which kept every function with a `when` clause out
+   of the logic (rule R7; `Map.get`, 2026-12-31). *)
+let code_guard (c : A.fn_clause) : A.expr option =
+  match c.A.fc_guard with
+  | Some (A.ECon (n, _, _)) when n.A.txt <> "" && Char.uppercase_ascii n.A.txt.[0] = n.A.txt.[0] -> None
+  | g -> g
+
 let clause_params (c : A.fn_clause) : string option list * A.ty option list =
   List.split
     (List.map
@@ -938,6 +949,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
        prelude declares several).  Resolving the global first named that
        function as a value and refused every set measure on the command line. *)
     | None when !set_measure && List.mem n set_measure_vocab -> T_trusted
+    | None when n = Fn_value.apply_name -> T_trusted
     | None -> (
       let found =
         match lookup_global n with
@@ -1200,7 +1212,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
             in
             pred_sig env (snd (clause_params c)) def.A.fn_ret_ty;
             Option.iter (List.iter (pred_expr env)) (List.assoc_opt "local_delivery" def.A.fn_attr_args);
-            Option.iter (walk ~src:id ~owner ~lam:false env) c.A.fc_guard;
+            Option.iter (walk ~src:id ~owner ~lam:false env) (code_guard c);
             walk ~src:id ~owner ~lam:false env c.A.fc_body)
           def.A.fn_clauses
       | `Actor_init (id, owner, file, scope, fields, invariant) ->
@@ -1398,7 +1410,7 @@ let event_builtins =
     "tcp_recv_timeout"; "tls_accept"; "tls_read"; "tls_read_timeout"; "ws_recv"; "ws_select";
     "file_read"; "file_read_line"; "file_read_chunk"; "csv_next_row"; "io_read_byte"; "io_read_line"; "io_read_line_opt";
     "process_read_line"; "process_wait_proc"; "http_server_wait"; "unix_time"; "unix_time_ms";
-    "sys_uptime_ms"; "vault_get"; "vault_ns_get"; "vault_put_new"; "mailbox_size"; "mailbox_backlog" ]
+    "sys_uptime_ms"; "sys_uptime_ns"; "vault_get"; "vault_ns_get"; "vault_put_new"; "mailbox_size"; "mailbox_backlog" ]
 
 (** Is [u] marked [@[diverges]] (§2.2, phase 4)? *)
 let is_diverges (u : unit_) : bool = List.mem "diverges" u.u_attrs

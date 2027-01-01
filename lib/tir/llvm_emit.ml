@@ -170,6 +170,7 @@ type ctx = Llvm_ctx.ctx = {
   mutable tco_dup_bound : string list;
   mutable tco_defer_slot : string;
   reuse_orphan_boxes : (string, string list) Hashtbl.t;
+  settled_tokens : (string, unit) Hashtbl.t;
   let_alias : (string, string) Hashtbl.t;
   mutable mutual_tco_group      : string list;
   mutable mutual_tco_tag_slot   : string;
@@ -1530,6 +1531,13 @@ and emit_node ctx (e : Tir.expr) : string * string =
     emit ctx (Printf.sprintf "call void @march_drop_nested(ptr %s, ptr @%s)"
                 cp drop_fn.Tir.v_name);
     ("ptr", "null")
+
+  (* The two operations of an in-place record update ([Drop.update_fn_for]). *)
+  | Tir.EApp (f, [r]) when String.equal f.Tir.v_name Tir_names.rc_unique_op ->
+    Llvm_emit_data.emit_rc_unique ~emit_atom ctx r
+  | Tir.EApp (f, [r; Tir.ALit (March_ast.Ast.LitString field); v])
+    when String.equal f.Tir.v_name Tir_names.record_store_op ->
+    Llvm_emit_data.emit_record_store ~emit_atom ctx r field v
 
   (* ── Arithmetic builtins ───────────────────────────────────────────── *)
   | Tir.EApp (f, [a; b]) when is_int_arith f.Tir.v_name ->

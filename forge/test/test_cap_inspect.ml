@@ -135,11 +135,31 @@ let test_ceiling_violation_read_from_the_artifact () =
   Alcotest.(check (list string)) "declared program is clean" []
     (List.map March_caps.Cap_ceiling.describe (Cmd_cap.ceiling_violations ok))
 
+(* `forge cap coverage` said 0% for every project: it left the test files out,
+   and looked for `load` where a test calls `P.load`. *)
+let test_coverage_reaches_through_modules () =
+  let parse name src =
+    let m = March_parser.Parse.module_of_lexbuf (Lexing.from_string src) in
+    (name, March_caps.Cap_scan.entries ~name:m.March_ast.Ast.mod_name.txt m.March_ast.Ast.mod_decls) in
+  let files =
+    [ parse "lib/files.march"
+        "mod Files do\n  needs IO.FileRead\n  fn load(p : String) : String do inner(p) end\n  pfn inner(p : String) : String do p end\nend\n";
+      parse "lib/net.march" "mod Net do\n  needs IO.Network\n  fn get(u : String) : String do u end\nend\n";
+      parse "lib/time.march" "mod Deep.Time do\n  needs IO.Clock\n  fn now() : Int do 1 end\nend\n";
+      parse "lib/app.march" "mod App do\n  use Files.*\n  fn start(p : String) : String do load(p) end\nend\n";
+      parse "test/test_app.march"
+        "mod TestApp do\n  needs IO.Process\n  alias Deep.Time, as: T\n  test \"starts\" do assert App.start(\"x\") == \"x\" end\n\n  describe \"time\" do\n    test \"now\" do assert T.now() == 1 end\n  end\n\n  test \"nothing\" do assert true end\nend\n" ] in
+  Alcotest.(check (list (pair string (list string)))) "the tests that reach each capability"
+    [ ("IO.Clock", [ "now" ]); ("IO.FileRead", [ "starts" ]); ("IO.Network", []) ]
+    (Cmd_cap.capability_tests files)
+
 let tests =
   tests
   @ [
       Alcotest.test_case "ceiling violation read from the artifact" `Quick
         test_ceiling_violation_read_from_the_artifact;
+      Alcotest.test_case "coverage reaches capabilities through modules" `Quick
+        test_coverage_reaches_through_modules;
     ]
 
 let () = Alcotest.run "cap_audit" [ ("cap_audit", tests) ]

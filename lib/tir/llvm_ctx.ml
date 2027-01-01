@@ -277,6 +277,12 @@ type ctx = {
      [Llvm_emit_alloc] release them on exactly those paths.  Set and cleared
      by [Llvm_case.emit_case] around the branch body. *)
   reuse_orphan_boxes : (string, string list) Hashtbl.t;
+  (* Reuse tokens (TIR names) whose case arm already settled who gets the
+     cell: the token is the cell when it was unique at the arm's head, null
+     when it was shared and has been released there.  The reuse emitters take
+     a non-null one over without reading its count.  Set and cleared by
+     [Llvm_case.emit_case] around the branch body. *)
+  settled_tokens : (string, unit) Hashtbl.t;
   (* [let x = y] copies in the function being emitted: x -> the name it
      ultimately copies (inlining leaves `let o = $t` and then matches on [o]
      while Perceus reuses [$t]).  Lets [reuse_orphan_boxes] tie a reuse token
@@ -469,6 +475,7 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
   tco_stack_save = "";
   tco_dup_bound  = [];
   reuse_orphan_boxes = Hashtbl.create 4;
+  settled_tokens = Hashtbl.create 4;
   let_alias = Hashtbl.create 16;
   tco_defer_slot = "";
   mutual_tco_group      = [];
@@ -530,6 +537,7 @@ let unit_ctx (facts : ctx) : ctx =
     hr_so_slots = Hashtbl.create 16;
     var_llvm_ty = Hashtbl.create 32;
     reuse_orphan_boxes = Hashtbl.create 4;
+    settled_tokens = Hashtbl.create 4;
     let_alias = Hashtbl.create 16;
     atom_table_defined = false;
     rec_shape_globals = Hashtbl.create 16;
@@ -582,7 +590,8 @@ let never_unwinds sym =
   List.exists (fun prefix -> String.starts_with ~prefix sym)
     [ "llvm."; "march_incrc"; "march_decrc"; "march_free"; "march_alloc";
       "march_clo_"; "march_string_lit"; "march_unbox_"; "march_make_float";
-      "march_tco_defer_"; "march_dispatch_"; "march_frame_"; "__drop" ]
+      "march_tco_defer_"; "march_dispatch_"; "march_frame_"; "__drop";
+      Tir_names.update_fn_prefix ]
 
 (* [Some (dst, rest)] when [line] is a call that can be jumped over: [dst] is
    "%r = " or empty, [rest] what follows the word [call]. *)

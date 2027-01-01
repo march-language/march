@@ -37,13 +37,16 @@ let prepare () =
     end
 
 (** The last part of a check that passed so far: the project's own rules.
-    [Ok None] when the project has none.  [forge check] runs this also after
-    the March program has done the typechecking (forge/bin/main.ml), because
-    the facts the rules read are still collected in OCaml. *)
+    [Ok None] when the project has none. *)
 let project_rules (proj : Project.project) : (string option, string) result =
   match Cmd_facts.rules_file proj with
   | None -> Ok None
   | Some rules -> Result.map (fun () -> Some "project rules hold") (Cmd_facts.check_rules rules)
+
+(** [forge check] through the March program: [Some status], or [None] when
+    there is no program. *)
+let through_program () : int option =
+  March_program.run_checked (March_program.Unchecked { quiet = false }) [ "check" ]
 
 let check ?(_quiet = false) () =
   let t0 = Unix.gettimeofday () in
@@ -79,4 +82,5 @@ let check ?(_quiet = false) () =
         match project_rules proj with
         | Ok None -> Ok ok
         | Ok (Some held) -> Ok (ok ^ "\n" ^ held)
-        | Error e -> Error e
+        (* The files did pass: say so, as the March program has by now. *)
+        | Error e -> Printf.printf "%s\n%!" ok; Error e

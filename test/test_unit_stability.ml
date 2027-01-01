@@ -297,9 +297,35 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    and its overflow call names a source-position string constant.
    `Msgpack.str_bytes$own0` inlines the header writer and is emitted in the
    program's unit, as every `$own` copy is, so that constant renumbers with
-   the edit.  No function was added to the unit. *)
-let provenance_dev_pins = [ "body", 1, 90; "string", 1, 85; "fn", 1, 4 ]
-let provenance_hot_reload_pins = [ "body", 1, 29; "string", 1, 60; "fn", 1, 62 ]
+   the edit.  No function was added to the unit.
+
+   Raised by five in the dev build (90 to 95, 85 to 90) and by three, five and
+   five in the hot-reload one on 2026-12-30, when a record update of a dying
+   base became a call of a synthesized `__upd$..` function
+   (specs/progress/2026-12-30-record-update-in-place.md).  Each is emitted in
+   the program's unit, and its copying branch names the record's shape
+   constant (`@.str694`), which renumbers with the edit.
+
+   Lowered the same day, when `Map`, `Set` and `HashMap` began to call
+   `Hamt`'s bitmap and list helpers instead of private copies: fewer
+   functions in the program's unit.
+
+   Raised by three on 2026-12-31 (89 to 92, 84 to 87) when `Authority`'s
+   layered check was split into testing each layer (`layer_verdicts`) and
+   deciding from the verdicts (specs/progress/2026-12-31-authority-grant-laws.md).
+   The new top-level functions get ownership specializations
+   (`covering_mock$own0`, `is_mock$own0`, `is_mock_layer$own0`,
+   `layer_verdicts$own1_2_4` and its `$dps` twin; `mock_in$own0_1_3` is
+   gone), emitted in the program's unit as every `$own` copy is, where their
+   string constants renumber with the edit.  The stdlib's unit is still byte
+   for byte the base build's.  Same cause as the first raise above:
+   specs/todos/2026-12-24-own-specializations-in-program-unit.md. *)
+(* 2026-12-31: 89/84 and 26/63/65 before `Map`'s trie code lost its closures
+   and inner loops (specs/progress/2026-12-31-map-lookup-laws.md): the
+   program's unit holds fewer of `Map`'s functions for an edit to renumber.
+   Merged with `Authority`'s three above: 89 - 10 + 3 and 84 - 10 + 3. *)
+let provenance_dev_pins = [ "body", 1, 82; "string", 1, 77; "fn", 1, 4 ]
+let provenance_hot_reload_pins = [ "body", 1, 19; "string", 1, 62; "fn", 1, 64 ]
 
 let tests =
   [ Alcotest.test_case "provenance, dev build: only the program's unit changes" `Slow

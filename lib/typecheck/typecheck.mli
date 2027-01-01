@@ -125,6 +125,7 @@ type constraint_ =
   | CInterface of string * ty
   | CADTBound of string * ty
   | CTNatBound of ty
+  | CField of ty * string * ty
 type constraint_site = { cs_span : Ast.span; cs_name : string; }
 type scheme = Mono of ty | Poly of int list * constraint_ list * ty
 val _counter : int ref
@@ -177,6 +178,7 @@ type import_index = {
   ie_prefix_index : (string, import_entry list) Hashtbl.t;
 }
 val make_import_index : unit -> import_index
+val copy_import_index : import_index -> import_index
 val import_index_add_exact : import_index -> string -> import_entry -> unit
 type proto_info = {
   pi_def : Ast.protocol_def;
@@ -271,6 +273,7 @@ type env = {
   lin : lin_entry list;
   errors : Err.ctx;
   pending_constraints : (constraint_ * constraint_site option) list ref;
+  pending_fields : Typecheck_env.field_need list ref;
   decl_sites : (string, Ast.span) Hashtbl.t;
   type_map : (Ast.span, ty) Hashtbl.t;
   vault_calls : (Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
@@ -444,6 +447,9 @@ val panic_surface_contracted : StringSet.t
 val proof_based_panic_surface : bool ref
 val panic_surface_suggestion : string -> string
 val check_no_panic_module : Err.ctx -> env -> Ast.decl list -> unit
+
+(** Check one declaration as a check of its own (the REPL).  Every function it
+    adds to the environment has its final type, so later checks can use it. *)
 val check_decl : env -> Ast.decl -> env
 
 (** Bind an interface declared in module [prefix] under its qualified and bare
@@ -497,6 +503,15 @@ val forget_module : string -> env -> env
 (** The env without a module's qualified names and exported constructors: a
     session (the REPL, the editor) where a user module takes a stdlib module's
     place. *)
+
+(** Whether [decls] mention the module [name], or something in it. *)
+val mentions_module : string -> March_ast.Ast.decl list -> bool
+
+(** The references from a program's library modules to the program itself, its
+    entry module: [check_module_core] refuses them ([Typecheck_entry]).  The
+    REPL asks before it loads a file.  [stdlib] has the builtins and the
+    standard library in scope. *)
+val entry_references : stdlib:env Lazy.t -> March_ast.Ast.module_ -> Typecheck_entry.reference list
 
 val check_module :
   ?errors:Err.ctx -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t

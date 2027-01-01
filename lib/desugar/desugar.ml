@@ -167,144 +167,6 @@ let fold_concat3 (parts : expr list) (sp : span) : expr =
   | [x; y; z]     -> EApp (EVar { txt = "string_concat3"; span = sp }, [x; y; z], sp)
   | _             -> EApp (EVar { txt = "string_concat_n"; span = sp }, parts, sp)
 
-(* ── Island tag parsing in ~H ──────────────────────────────────────────── *)
-
-(** Try to extract the value of an attribute (name='value' or name="value")
-    from a raw HTML-like string.  Returns [Some value] or [None]. *)
-let extract_attr (attr_name : string) (s : string) : string option =
-  let pat_sq = attr_name ^ "='" in
-  let pat_dq = attr_name ^ "=\"" in
-  let try_quote pat close_char =
-    match String.split_on_char pat.[0] s with
-    | _ ->
-      (* Simple substring search *)
-      let plen = String.length pat in
-      let slen = String.length s in
-      let rec scan i =
-        if i + plen > slen then None
-        else if String.sub s i plen = pat then begin
-          let start = i + plen in
-          let rec find_end j =
-            if j >= slen then None
-            else if s.[j] = close_char then
-              Some (String.sub s start (j - start))
-            else find_end (j + 1)
-          in
-          find_end start
-        end
-        else scan (i + 1)
-      in
-      scan 0
-  in
-  match try_quote pat_sq '\'' with
-  | Some _ as r -> r
-  | None -> try_quote pat_dq '"'
-
-(** Check if a string literal starts an island tag: [<island ...].
-    Returns the module name if found, and whether the tag is self-closing
-    within this literal (i.e. contains [/>]). *)
-let detect_island_start (s : string) : string option =
-  let trimmed = String.trim s in
-  if String.length trimmed >= 7 &&
-     String.sub trimmed 0 7 = "<island" then
-    extract_attr "name" trimmed
-  else
-    None
-
-(** Check if a string contains the self-closing end of an island tag [/>]. *)
-let has_island_close (s : string) : bool =
-  let len = String.length s in
-  let rec scan i =
-    if i + 1 >= len then false
-    else if s.[i] = '/' && s.[i+1] = '>' then true
-    else scan (i + 1)
-  in
-  scan 0
-
-(** Process a list of parts from an ~H sigil, replacing <island> tags with
-    calls to [IslandView.island_ssr].
-
-    Recognises:
-      ~H"<island name='Counter' />                  — no props
-      ~H"<island name='Counter' props=${expr} />     — with props
-
-    Desugars to:
-      IslandView.island_ssr(name, Json.to_string(to_json(Mod.init(props))),
-                            IOList.to_string(Mod.render(Mod.init(props))))
-
-    When no props are given, uses the record literal [{}] as a dummy.
-    The props expression comes from the next interpolated part after the
-    opening string that contains [props=]. *)
-let process_island_tags (parts : expr list) (sp : span) : expr list =
-  let v s = EVar { txt = s; span = sp } in
-  let app f args = EApp (v f, args, sp) in
-  let rec go acc = function
-    | [] -> List.rev acc
-    (* String literal that contains an island tag *)
-    | ELit (LitString s, lsp) :: rest when detect_island_start s <> None ->
-      let module_name = match detect_island_start s with
-        | Some n -> n | None -> assert false in
-      (* Determine if props= appears in the string.  If so, the next
-         interpolated part is the props expression. *)
-      let has_props =
-        let len = String.length s in
-        let rec scan i =
-          if i + 6 > len then false
-          else if String.sub s i 6 = "props=" then true
-          else scan (i + 1)
-        in
-        scan 0
-      in
-      if has_props then begin
-        (* Expect: EApp(to_string, [props_expr]) :: ELit(" />") :: rest' *)
-        match rest with
-        | EApp (EVar { txt = "$to_string"; _ }, [props_expr], _) :: tail ->
-          (* Skip the closing " />" literal if present *)
-          let rest' = match tail with
-            | ELit (LitString closing, _) :: r when has_island_close closing -> r
-            | _ -> tail
-          in
-          let init_call = app (module_name ^ ".create") [props_expr] in
-          let state_json = app "Json.to_string" [app "to_json" [init_call]] in
-          let render_call = app "IOList.to_string" [
-            app (module_name ^ ".render") [
-              app (module_name ^ ".create") [props_expr]
-            ]
-          ] in
-          let island_expr =
-            app "IslandView.island_ssr" [
-              ELit (LitString module_name, sp);
-              state_json;
-              render_call
-            ]
-          in
-          go (island_expr :: acc) rest'
-        | _ ->
-          (* Malformed — treat as a no-props island *)
-          let island_expr = app "IslandView.island" [
-            ELit (LitString module_name, sp);
-            ELit (LitString "{}", lsp)
-          ] in
-          go (island_expr :: acc) rest
-      end
-      else begin
-        (* No props — skip to closing /> *)
-        let rest' = if has_island_close s then rest
-          else match rest with
-            | ELit (LitString closing, _) :: r when has_island_close closing -> r
-            | _ -> rest
-        in
-        let island_expr = app "IslandView.island" [
-          ELit (LitString module_name, sp);
-          ELit (LitString "{}", lsp)
-        ] in
-        go (island_expr :: acc) rest'
-      end
-    | part :: rest ->
-      go (part :: acc) rest
-  in
-  go [] parts
-
 (* ── CSRF token injection in ~H ──────────────────────────────────────────── *)
 
 (* B16 note: ~H used to auto-inject a `CSRF.tag_string(conn)` call after
@@ -658,6 +520,214 @@ let inject_csrf_tokens (parts : expr list) (sp : span) : expr list =
           (match List.assoc_opt ofs raw_strings with
            | Some call -> [call]
            | None -> [part])) placed
+  end
+
+(* ── Island tags in ~H ─────────────────────────────────────────────────── *)
+
+(** The attributes of the opening tag whose name ends at [i] in [text], as
+    [(name, value_start, value_stop)] in order (an attribute without a value is
+    left out), with the offset just after the tag's [>] and whether it ends in
+    [/>].  [None] when the text ends inside the tag.
+
+    Read the way the HTML standard's tokenizer does: a [>] inside a quoted value
+    does not end the tag, and spaces may surround the [=].  An unquoted value
+    ends at [/>], as in the escaper's table (specs/security/html-contexts.tbl). *)
+let html_tag_attrs (text : string) (i : int)
+    : ((string * int * int) list * int * bool) option =
+  let len = String.length text in
+  let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012' in
+  let rec skip f i = if i < len && f text.[i] then skip f (i + 1) else i in
+  let closes j = j + 1 < len && text.[j] = '/' && text.[j + 1] = '>' in
+  let rec go acc i =
+    let i = skip is_ws i in
+    if i >= len then None
+    else if text.[i] = '>' then Some (List.rev acc, i + 1, false)
+    else if closes i then Some (List.rev acc, i + 2, true)
+    else if text.[i] = '/' then go acc (i + 1)
+    else begin
+      let name_end =
+        skip (fun c -> not (is_ws c || c = '/' || c = '>' || c = '=')) (i + 1) in
+      let name = String.lowercase_ascii (String.sub text i (name_end - i)) in
+      let eq = skip is_ws name_end in
+      if eq >= len || text.[eq] <> '=' then go acc name_end
+      else begin
+        let v = skip is_ws (eq + 1) in
+        if v < len && (text.[v] = '"' || text.[v] = '\'') then
+          let stop = skip (fun c -> c <> text.[v]) (v + 1) in
+          go ((name, v + 1, stop) :: acc) (stop + 1)
+        else begin
+          let rec unquoted j =
+            if j >= len || is_ws text.[j] || text.[j] = '>' || closes j
+            then j else unquoted (j + 1) in
+          let stop = unquoted v in
+          go ((name, v, stop) :: acc) stop
+        end
+      end
+    end
+  in
+  go [] i
+
+(** Replace each [<island>] tag in an ~H sigil's parts with a call that renders
+    the component:
+
+      <island name='Counter' />                 -- no props
+      <island name='Counter' props=${expr} />   -- with props
+
+    become
+
+      IslandView.island("Counter", "{}")
+      IslandView.island_ssr("Counter", Json.to_string(to_json(Counter.create(expr))),
+                            IOList.to_string(Counter.render(Counter.create(expr))))
+
+    A hole splits a tag across several literals, and one literal can hold a tag
+    and other markup, so the scan reads the whole template: its literals with
+    one placeholder byte for each hole.  Only the tag itself is replaced, with
+    an [</island>] that follows it directly.  (Until 2026-12-28 this looked at
+    the START of one literal at a time and replaced the whole literal: markup
+    after a tag was dropped, and a tag after other markup was sent as is.)
+
+    A tag inside a comment, a script or an attribute value is text there, and
+    stays; the context automaton says which those are.  A tag this cannot turn
+    into a call, or a value in it that has no effect, is reported. *)
+let process_island_tags (parts : expr list) (sp : span) : expr list =
+  let module A = March_ctxesc.Automaton in
+  let tag = "<island" in
+  let find_tag text from =
+    let len = String.length text and n = String.length tag in
+    let rec go i =
+      match String.index_from_opt text i '<' with
+      | Some i when i + n > len -> None
+      | Some i ->
+        if String.sub text i n = tag
+           && (i + n = len
+               || (match text.[i + n] with
+                   | ' ' | '\t' | '\n' | '\r' | '\012' | '/' | '>' -> true
+                   | _ -> false))
+        then Some i else go (i + 1)
+      | None -> None
+    in
+    if from >= len then None else go from
+  in
+  let has_tag = function
+    | ELit (LitString s, _) -> find_tag s 0 <> None
+    | _ -> false in
+  if not (List.exists has_tag parts) then parts
+  else begin
+    let buf = Buffer.create 256 in
+    let placed = List.map (fun part ->
+        let ofs = Buffer.length buf in
+        (match part with
+         | ELit (LitString s, _) -> Buffer.add_string buf s
+         | _ -> Buffer.add_char buf '\000');
+        (ofs, Buffer.length buf, part)) parts in
+    let text = Buffer.contents buf in
+    let len = String.length text in
+    (* The holes and other non-literal parts that start in [a, b). *)
+    let holes a b = List.filter_map (fun (ofs, _, part) ->
+        match part with
+        | ELit (LitString _, _) -> None
+        | _ -> if ofs >= a && ofs < b then Some part else None) placed in
+    (* The parts of [a, b), with literals cut at its ends. *)
+    let slice a b = List.filter_map (fun (ofs, stop, part) ->
+        match part with
+        | ELit (LitString s, lsp) ->
+          let from = max a ofs and til = min b stop in
+          if from >= til then None
+          else Some (ELit (LitString (String.sub s (from - ofs) (til - from)), lsp))
+        | _ -> if ofs >= a && ofs < b then Some part else None) placed in
+    let tbl = Lazy.force A.default in
+    (* [None] at a position the automaton rejects: the escaping pass reports
+       that as an error. *)
+    let advance ctx ps = List.fold_left (fun ctx part ->
+        match ctx, part with
+        | None, _ -> None
+        | Some c, ELit (LitString s, _) ->
+          (match A.consume_literal tbl c s with
+           | Ok o -> Some o.A.ctx | Error _ -> None)
+        | Some c, EApp (EVar { txt = "$to_string"; _ }, _, _) ->
+          (match A.consume_interp tbl c with
+           | Ok (_, _, c) -> Some c | Error _ -> None)
+        | Some c, _ -> Some c) (Some ctx) ps in
+    (* A span of its own for each generated node.  The typechecker records types
+       by span and TIR lowering reads them back, so with one span for all of
+       them `to_json` got the template's type (IOList) as its argument's, and
+       no compiled program could have an island with props. *)
+    let fresh = Desugar_simulation.fresh_span sp in
+    let app f args = let s = fresh () in EApp (EVar { txt = f; span = s }, args, s) in
+    let str s = ELit (LitString s, fresh ()) in
+    let warn ?hint msg =
+      desugar_expr_warning ~code:Err.Code.island_tag_invalid ~sp ?hint msg in
+    let call name props =
+      match props with
+      | None -> app "IslandView.island" [str name; str "{}"]
+      | Some e ->
+        let create () = app (name ^ ".create") [e] in
+        app "IslandView.island_ssr" [
+          str name;
+          app "Json.to_string" [app "to_json" [create ()]];
+          app "IOList.to_string" [app (name ^ ".render") [create ()]] ] in
+    (* The component call for a tag with these attributes, if it has a usable
+       name. *)
+    let component attrs =
+      let attr n = List.find_opt (fun (a, _, _) -> a = n) attrs in
+      match attr "name" with
+      | Some (_, a, b) when a < b && holes a b = [] ->
+        let name = String.sub text a (b - a) in
+        let props = match attr "props" with
+          | None -> None
+          | Some (_, a, b) ->
+            (match holes a b with
+             | [EApp (EVar { txt = "$to_string"; _ }, [e], _)] when b - a = 1 -> Some e
+             | _ ->
+               warn ~hint:(Printf.sprintf
+                             "Interpolate one March value as the whole of `props`; \
+                              it is passed to `%s.create`." name)
+                 (Printf.sprintf
+                    "The `props` of the `%s` island is not a single \
+                     interpolated value, so the island is rendered without props."
+                    name);
+               None) in
+        List.iter (fun (n, a, b) ->
+            if n <> "name" && n <> "props" && holes a b <> [] then
+              warn ~hint:"Pass the value in `props`, or put it on an element around the island."
+                (Printf.sprintf
+                   "An <island> tag has only the attributes `name` and `props`, \
+                    so the value of `%s` is not used." n)) attrs;
+        Some (call name props)
+      | _ ->
+        warn ~hint:"Write the component's module name as the literal value of `name`."
+          "This <island> has no literal `name`, so ~H cannot tell which \
+           component to render. The tag is sent to the browser as it is.";
+        None in
+    (* An `</island>` directly after a tag that did not end in `/>`. *)
+    let skip_closing_tag i =
+      let rec ws i =
+        if i < len && (text.[i] = ' ' || text.[i] = '\t' || text.[i] = '\n' || text.[i] = '\r')
+        then ws (i + 1) else i in
+      let j = ws i and closing = "</island>" in
+      let n = String.length closing in
+      if j + n <= len && String.sub text j n = closing then j + n else i in
+    (* Everything before [from] is in [acc], and [ctx] is the context there. *)
+    let rec go acc ctx from search =
+      let rest () = List.rev (List.rev_append (slice from len) acc) in
+      match find_tag text search with
+      | None -> rest ()
+      | Some i ->
+        let before = slice from i in
+        (match advance ctx before with
+         | None -> rest ()
+         | Some at when at.March_ctxesc.Context.state = March_ctxesc.Context.Pcdata ->
+           (match html_tag_attrs text (i + String.length tag) with
+            | None -> rest ()
+            | Some (attrs, close, self_closing) ->
+              (match component attrs with
+               | None -> go acc ctx from close
+               | Some call ->
+                 let next = if self_closing then close else skip_closing_tag close in
+                 go (call :: List.rev_append before acc) at next next))
+         | Some _ -> go acc ctx from (i + String.length tag))
+    in
+    go [] March_ctxesc.Context.initial 0 0
   end
 
 (** Build an IOList directly from the parts of an ~H sigil interpolation.
@@ -2449,15 +2519,13 @@ let rec add_pat_vars (bound : string list) (pat : pattern) : string list =
   | PatOr (ps, _) -> List.fold_left add_pat_vars bound ps
   | PatWild _ | PatLit _ -> bound
 
-(** Return the expression walker for [prefix]/[own_names].
-    [go bound e] rewrites [EVar "name"] → [EVar "prefix.name"]
-    when [name ∈ own_names] and [name ∉ bound]. *)
-let make_qualifier (prefix : string) (own_names : string list) =
-  let is_own n = List.mem n own_names && not (String.contains n '.') in
+(** Rewrite every variable reference of an expression: [go bound e] replaces
+    [EVar n] by [EVar (rename bound n)], where [bound] holds the names bound
+    locally at that point (parameters, [let]s, patterns, local fns). *)
+let rename_vars (rename : string list -> name -> name) =
   let rec go bound e =
     match e with
-    | EVar n when is_own n.txt && not (List.mem n.txt bound) ->
-      EVar { n with txt = prefix ^ n.txt }
+    | EVar n -> EVar (rename bound n)
     | ELam (ps, body, sp) ->
       let bound' = List.fold_left (fun b p -> p.param_name.txt :: b) bound ps in
       ELam (ps, go bound' body, sp)
@@ -2466,7 +2534,8 @@ let make_qualifier (prefix : string) (own_names : string list) =
       (* RHS does not see its own binding; add_pat_vars is handled in go_block. *)
       ELet ({ b with bind_expr = go bound b.bind_expr }, sp)
     | ELetFn (nm, ps, ret, body, sp) ->
-      let bound' = List.fold_left (fun b p -> p.param_name.txt :: b) bound ps in
+      (* The fn is bound in its own body: a recursive call is to itself. *)
+      let bound' = List.fold_left (fun b p -> p.param_name.txt :: b) (nm.txt :: bound) ps in
       ELetFn (nm, ps, ret, go bound' body, sp)
     | ELetQ (pat, result, cont, sp) ->
       ELetQ (pat, go bound result, go (add_pat_vars bound pat) cont, sp)
@@ -2506,30 +2575,38 @@ let make_qualifier (prefix : string) (own_names : string list) =
     | EAtom (a, args, sp)       -> EAtom (a, List.map (go bound) args, sp)
     | ESigil (s, ex, sp)        -> ESigil (s, go bound ex, sp)
     | ERefineMsg (ex, s, sp)        -> ERefineMsg (go bound ex, s, sp)
-    | ELit _ | EVar _ | EHole _ | EResultRef _ | EDbg (None, _) -> e
+    | ELit _ | EHole _ | EResultRef _ | EDbg (None, _) -> e
   and go_block bound = function
     | [] -> []
     | ELet (b, sp) :: rest ->
       let b' = { b with bind_expr = go bound b.bind_expr } in
       ELet (b', sp) :: go_block (add_pat_vars bound b.bind_pat) rest
-    | ELetFn (nm, ps, ret, body, sp) :: rest ->
-      let bound' = List.fold_left (fun b p -> p.param_name.txt :: b) bound ps in
-      ELetFn (nm, ps, ret, go bound' body, sp) :: go_block (nm.txt :: bound) rest
+    | (ELetFn (nm, _, _, _, _) as e) :: rest ->
+      go bound e :: go_block (nm.txt :: bound) rest
     | e :: rest -> go bound e :: go_block bound rest
   in
   go
+
+(** Return the expression walker for [prefix]/[own_names].
+    [go bound e] rewrites [EVar "name"] → [EVar "prefix.name"]
+    when [name ∈ own_names] and [name ∉ bound]. *)
+let make_qualifier (prefix : string) (own_names : string list) =
+  let is_own n = List.mem n own_names && not (String.contains n '.') in
+  rename_vars (fun bound n ->
+      if is_own n.txt && not (List.mem n.txt bound)
+      then { n with txt = prefix ^ n.txt } else n)
+
+(** The names a clause's parameters bind. *)
+let param_bound (fps : fn_param list) : string list =
+  List.fold_left (fun acc fp -> match fp with
+    | FPNamed p | FPDefault (p, _) -> p.param_name.txt :: acc
+    | FPPat p -> add_pat_vars acc p) [] fps
 
 (** Qualify bare intra-module calls in [DFn]/[DLet]/[DActor] at the current
     level.  Does NOT descend into nested [DMod] — those are handled by
     [qualify_module_refs]'s recursive walk. *)
 let qualify_level (prefix : string) (own_names : string list) (decls : decl list) : decl list =
   let go = make_qualifier prefix own_names in
-  let param_bound fps =
-    List.fold_left (fun acc fp -> match fp with
-      | FPNamed p | FPDefault (p, _) -> p.param_name.txt :: acc
-      | FPPat (PatVar n) -> n.txt :: acc
-      | FPPat _ -> acc) [] fps
-  in
   List.map (function
     | DFn (def, sp) ->
       let def' = { def with fn_clauses = List.map (fun c ->
@@ -2621,10 +2698,18 @@ let qualify_module_refs ?(entry_prefix = "") (decls : decl list) : decl list =
     This strips ONLY the single leading [mod_name ^ "."] segment from every
     [EVar], so [Foo.wrapped -> wrapped] and [Outer.Inner.wrapped ->
     Inner.wrapped] (the nested [Inner.] survives to match the nested
-    definition's still-qualified emitted name). A dotted name can never be a
-    local binding, so no scope tracking is needed; constructor names ([ECon])
+    definition's still-qualified emitted name). Constructor names ([ECon])
     live in a separate namespace and are left untouched. Applied only to the
     entry module, before [qualify_module_refs].
+
+    The prefix stays when the bare name means something else where it is
+    written: a local ([fn f(id) do Foo.id(id) end]), or a member or import of
+    the nested module around it.  Stripping it there called the wrong
+    definition.  Every later stage resolves the dotted name to the entry's
+    public fn, as it does for a call from another file.  None of them knows
+    the entry's private fns, [let]s and externs by a dotted name (the
+    typechecker would take the bare one's type), so there the reference is
+    an error, reported to [errors].
 
     GUARD (must-name-something-of-ours): [mod_name] is only a genuine
     self-qualification prefix when the segment right after it names
@@ -2644,7 +2729,7 @@ let qualify_module_refs ?(entry_prefix = "") (decls : decl list) : decl list =
     genuine self-references, including nested ones like
     [Outer.Inner.wrapped] whose next segment ("Inner") IS a nested DMod
     declared directly in the entry's own [decls]. *)
-let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
+let strip_entry_self_qual ?errors ?(members_of : decl list option) (mod_name : string)
     (decls : decl list) : decl list =
   let prefix = mod_name ^ "." in
   let plen = String.length prefix in
@@ -2665,56 +2750,55 @@ let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
     in
     List.mem head direct_names || List.mem head nested_mod_names
   in
-  let rename (n : name) : name =
+  (* What a later stage can find under its dotted name. *)
+  let public_fns =
+    List.filter_map (function
+        | DFn (def, _) when def.fn_vis = Public -> Some def.fn_name.txt
+        | _ -> None) owner in
+  (* [hidden]: the names an enclosing nested module declares or imports. *)
+  let rename hidden (bound : string list) (n : name) : name =
     let len = String.length n.txt in
     if len > plen && String.sub n.txt 0 plen = prefix then
       let suffix = String.sub n.txt plen (len - plen) in
-      if names_something_of_ours suffix
+      let head = match String.index_opt suffix '.' with
+        | Some i -> String.sub suffix 0 i
+        | None -> suffix in
+      if not (names_something_of_ours suffix) then n
+      else if not (List.mem head bound) && not (hidden head)
       then { n with txt = suffix }
-      else n
+      else begin
+        if not (List.mem suffix public_fns) then
+          Option.iter (fun ctx ->
+              Err.error ~code:Err.Code.unknown_qualified_name ctx ~span:n.span
+                (Printf.sprintf
+                   "`%s` can't be used here, because another `%s` is in scope and hides it.\n\
+                    Rename one of the two." n.txt head))
+            errors;
+        n
+      end
     else n
   in
-  let rec rw e =
-    match e with
-    | EVar n -> EVar (rename n)
-    | ELit _ | EHole _ | EResultRef _ | EDbg (None, _) -> e
-    | ELam (ps, body, sp)       -> ELam (ps, rw body, sp)
-    | EBlock (es, sp)           -> EBlock (List.map rw es, sp)
-    | ELet (b, sp)              -> ELet ({ b with bind_expr = rw b.bind_expr }, sp)
-    | ELetFn (nm, ps, ret, body, sp) -> ELetFn (nm, ps, ret, rw body, sp)
-    | ELetQ (pat, result, cont, sp)  -> ELetQ (pat, rw result, rw cont, sp)
-    | ELetStar (pat, result, cont, sp) -> ELetStar (pat, rw result, rw cont, sp)
-    | EMatch (scrut, branches, sp) ->
-      let branches' = List.map (fun br ->
-          { br with branch_body  = rw br.branch_body
-                 ; branch_guard = Option.map rw br.branch_guard }) branches in
-      EMatch (rw scrut, branches', sp)
-    | EApp (f, args, sp)        -> EApp (rw f, List.map rw args, sp)
-    | ECon (n, args, sp)        -> ECon (n, List.map rw args, sp)
-    | ETuple (es, sp)           -> ETuple (List.map rw es, sp)
-    | ERecord (fs, sp)          -> ERecord (List.map (fun (n, ex) -> (n, rw ex)) fs, sp)
-    | ERecordUpdate (b, fs, sp) ->
-      ERecordUpdate (rw b, List.map (fun (n, ex) -> (n, rw ex)) fs, sp)
-    | EField (ex, n, sp)        -> EField (rw ex, n, sp)
-    | EIf (c, t, f, sp)         -> EIf (rw c, rw t, rw f, sp)
-    | ERestrict (es, b, sp)     -> ERestrict (List.map rw es, rw b, sp)
-    | EMock (es, h, b, sp)     -> EMock (List.map rw es, rw h, rw b, sp)
-    | ECond (arms, sp)          -> ECond (List.map (fun (c, b) -> (rw c, rw b)) arms, sp)
-    | EPipe (l, r, sp)          -> EPipe (rw l, rw r, sp)
-    | EAnnot (ex, ty, sp)       -> EAnnot (rw ex, ty, sp)
-    | EDbg (Some ex, sp)        -> EDbg (Some (rw ex), sp)
-    | ESend (cap, msg, sp)      -> ESend (rw cap, rw msg, sp)
-    | ESpawn (ex, sp)           -> ESpawn (rw ex, sp)
-    | EAssert (ex, sp)          -> EAssert (rw ex, sp)
-    | EProof (pr, sp)           -> EProof (map_proof rw pr, sp)
-    | EAtom (a, args, sp)       -> EAtom (a, List.map rw args, sp)
-    | ESigil (s, ex, sp)        -> ESigil (s, rw ex, sp)
-    | ERefineMsg (ex, s, sp)        -> ERefineMsg (rw ex, s, sp)
-  in
-  let rw_fn (def : fn_def) =
-    { def with fn_clauses = List.map (fun c ->
-        { c with fc_body  = rw c.fc_body
-               ; fc_guard = Option.map rw c.fc_guard }) def.fn_clauses }
+  (* What the bare name means inside a nested module: that module's own
+     member, or one it imports, hides the entry's.  Whether a glob import
+     brings the name in is not known here, so it counts only for a public fn,
+     which every later stage resolves under its dotted name too. *)
+  let hidden_in outer (inner : decl list) =
+    let own = collect_direct_names ~externs:true inner
+              @ List.concat_map (function
+                  | DMod (n, _, _, _) -> [ n.txt ]
+                  | DAlias (a, _) -> [ a.alias_name.txt ]
+                  | DInterface (i, _) -> List.map (fun m -> m.md_name.txt) i.iface_methods
+                  | _ -> []) inner in
+    let imports = List.filter_map (function
+        | DUse (u, _) -> Some u.use_sel | _ -> None) inner in
+    let named ns h = List.exists (fun (n : name) -> n.txt = h) ns in
+    fun h ->
+      List.mem h own || outer h
+      || List.exists (function
+          | UseAll -> List.mem h public_fns
+          | UseNames ns -> named ns h
+          | UseExcept ns -> List.mem h public_fns && not (named ns h)
+          | UseSingle -> false) imports
   in
   (* Exhaustive over [decl] — NO wildcard.  The `| d -> d` that used to close
      this match meant a self-qualified reference survived unstripped in every
@@ -2724,25 +2808,38 @@ let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
      checker silently raised no obligation for it while the identical call in a
      sibling `fn` was reported.  A new declaration form must be a compile error
      here rather than another silent asymmetry. *)
-  let rec strip_decls decls =
+  let rec strip_decls hidden decls =
+    let go = rename_vars (rename hidden) in
+    let rw = go [] in
+    let rw_fn (def : fn_def) =
+      { def with fn_clauses = List.map (fun c ->
+          let bound = param_bound c.fc_params in
+          { c with fc_body  = go bound c.fc_body
+                 ; fc_guard = Option.map (go bound) c.fc_guard }) def.fn_clauses }
+    in
     List.map (function
       | DFn (def, sp) -> DFn (rw_fn def, sp)
       | DLet (vis, b, sp) -> DLet (vis, { b with bind_expr = rw b.bind_expr }, sp)
       | DActor (vis, name, actor, sp) ->
+        let of_params ps = List.map (fun p -> p.param_name.txt) ps in
+        let fields = List.map (fun f -> f.fld_name.txt) actor.actor_state in
+        let init_bound = of_params actor.actor_init_params in
         let actor' = { actor with
-          actor_init      = rw actor.actor_init
+          actor_init      = go init_bound actor.actor_init
         ; actor_supervise = Option.map (fun sc ->
               { sc with sc_fields = List.map (fun sf ->
-                    { sf with sf_init_args = List.map rw sf.sf_init_args })
+                    { sf with sf_init_args = List.map (go init_bound) sf.sf_init_args })
                     sc.sc_fields }) actor.actor_supervise
         ; actor_handlers  = List.map (fun h ->
-              { h with ah_body = rw h.ah_body; ah_ensures = Option.map rw h.ah_ensures })
+              let bound = of_params h.ah_params in
+              { h with ah_body = go bound h.ah_body
+                     ; ah_ensures = Option.map (go ("state" :: "old" :: fields @ bound)) h.ah_ensures })
                               actor.actor_handlers
         ; actor_on_stop   = Option.map (fun h -> { h with ah_body = rw h.ah_body })
                               actor.actor_on_stop
-        ; actor_invariant = Option.map rw actor.actor_invariant } in
+        ; actor_invariant = Option.map (go ("state" :: "old" :: fields)) actor.actor_invariant } in
         DActor (vis, name, actor', sp)
-      | DMod (name, vis, inner, sp) -> DMod (name, vis, strip_decls inner, sp)
+      | DMod (name, vis, inner, sp) -> DMod (name, vis, strip_decls (hidden_in hidden inner) inner, sp)
       | DImpl (idf, sp) ->
         DImpl ({ idf with impl_methods =
                             List.map (fun (n, def) -> (n, rw_fn def)) idf.impl_methods }, sp)
@@ -2760,7 +2857,7 @@ let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
       | DSetupAll (e, sp) -> DSetupAll (rw e, sp)
       (* A `describe` block is part of its module's scope, so its decls are
          stripped against the SAME prefix — not re-derived like a nested mod. *)
-      | DDescribe (name, ds, sp) -> DDescribe (name, strip_decls ds, sp)
+      | DDescribe (name, ds, sp) -> DDescribe (name, strip_decls hidden ds, sp)
       (* ── Inert: no expression that can carry a self-qualified name. ────── *)
       | DType _ | DAlwaysLinearType _   (* type definitions: types only *)
       | DSig _                          (* signature: names and types only *)
@@ -2772,7 +2869,7 @@ let strip_entry_self_qual ?(members_of : decl list option) (mod_name : string)
       | DUse _ | DAlias _ as d -> d     (* import/alias paths, not references *)
     ) decls
   in
-  strip_decls decls
+  strip_decls (fun _ -> false) decls
 
 (** Expand the [DDeriving] and [DSatisfy] nodes of one declaration level into
     [DImpl]s (and default-argument variants, via [expand_defaults_decl]).
@@ -2977,7 +3074,7 @@ let desugar_module ?errors ?(is_entry = true) (m : module_) : module_ =
      [mod Foo]) must have that leading segment stripped before qualification,
      or the reference never converges on the bare-emitted definition. *)
   let decls =
-    if is_entry then strip_entry_self_qual m.mod_name.txt decls else decls in
+    if is_entry then strip_entry_self_qual ~errors m.mod_name.txt decls else decls in
   let entry_prefix = if is_entry then "" else m.mod_name.txt ^ "." in
   let decls = qualify_module_refs ~entry_prefix decls in
   (* A computed path in a module whose own `needs` scopes it is checked

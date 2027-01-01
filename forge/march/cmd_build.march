@@ -1,13 +1,9 @@
--- ForgeCmdBuild: the last part of `forge build` (forge/lib/cmd_build.ml:
--- `build` from where the compile starts, `compile_flags`, `start_compile`,
--- `finish_compile`, `build_islands` and what they use).
+-- ForgeCmdBuild: `forge build`.
 --
--- forge's OCaml code does what comes first: the topology check, the lockfile
--- and toolchain checks, the preprocessors, the dependency preflight, the FFI
--- and npm steps and the protocol flags.  It gives this program the compiler
--- flags those steps produced.  This works out the library path, compiles the
--- entry while it checks every other file, prints the summary and builds the
--- islands.
+-- A port of `build` in forge/lib/cmd_build.ml and what it uses (see
+-- forge/march/README.md).  forge/test/test_forge_march.ml holds the two
+-- equal.  forge's OCaml code first looks for zig (for another platform) and
+-- prints the closing line.
 mod ForgeCmdBuild do
   needs IO.Console
   needs IO.FileRead
@@ -15,13 +11,15 @@ mod ForgeCmdBuild do
   needs IO.Process
   needs IO.Clock
 
-  -- What forge passes on.  `flags` are compiler flags, each with a leading
-  -- space; `suffix` goes after the project's name in the output's name;
+  -- What forge passes on.  `flags` and `after` are compiler flags, each with
+  -- a leading space, for before and after those of the protocols; `protocols`
+  -- replaces those (a deploy has its own); `suffix` goes after the project's name in the output's name;
   -- `started` is when forge started, in milliseconds since 1970.
   -- `pmap_threshold` and `js_int_check` are MARCH_PMAP_THRESHOLD and
   -- MARCH_JS_INT_CHECK.
   type FbOptions = { release : Bool, hot_reload : Bool, dump_phases : Bool, target : Option(String), suffix : String, flags : String,
-                     started : Int, pmap_threshold : Option(String), js_int_check : Option(String) }
+                     after : String, protocols : Option(String), frozen : Bool, started : Int, pmap_threshold : Option(String), js_int_check : Option(String),
+                     overlay : Option(String), pools : Option(String) }
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
@@ -68,7 +66,8 @@ mod ForgeCmdBuild do
     end
   end
 
-  pfn lower(s : String) : String do string_join(List.reverse(lower_from(s, 0, Nil)), "") end
+  doc "`s` with its letters A to Z in lower case."
+  fn lower(s : String) : String do string_join(List.reverse(lower_from(s, 0, Nil)), "") end
 
   doc "True for a target that runs in a browser."
   fn is_browser_target(target : Option(String)) : Bool do
@@ -80,7 +79,7 @@ mod ForgeCmdBuild do
     end
   end
 
-  pfn is_js(target : Option(String)) : Bool do
+  fn is_js(target : Option(String)) : Bool do
     target == Some("js") || target == Some("javascript")
   end
 
@@ -130,7 +129,8 @@ mod ForgeCmdBuild do
     prefix ++ "march --compile -o " ++ ForgeText.shell_quoted(output) ++ flags ++ " " ++ ForgeText.shell_quoted(entry)
   end
 
-  pfn hot_reload_of(proj : ForgeProject.FpProject) : Option((String, String)) do
+  doc "The module prefix and the key of the project's hot reload section, when it has both."
+  fn hot_reload_of(proj : ForgeProject.FpProject) : Option((String, String)) do
     match proj.hot_reload do
       None -> None
       Some(hr) ->
@@ -363,10 +363,26 @@ mod ForgeCmdBuild do
   -- An app or a tool: compile the entry while the other files are checked.
   -- What is printed is what the two steps print one after the other.
   pfn build_app(env : ForgeCheck.FxEnv, o : FbOptions, proj : ForgeProject.FpProject, prefix : String, cache_dir : String,
-                files : List(String), entry : String) : Result((), String) do
+                files : List(String), entry : String, given : Result(String, String)) : Result((), String) do
     let real_entry = ForgeBuildPaths.real(entry)
     let others = List.filter(files, fn f -> ForgeBuildPaths.real(f) != real_entry)
-    let output = join(build_dir(proj.root, o), proj.name ++ o.suffix ++ output_ext(o.target))
+    match given do
+      -- Another file that does not typecheck is said first.
+      Err(e) ->
+        match ForgeCheck.check_all(env, false, prefix, cache_dir, others) do
+          (failed, te, tw) ->
+            if failed > 0 do
+              summary(o, te, tw)
+              Err("typecheck failed")
+            else Err(e) end
+        end
+      Ok(flags) -> compile_app(env, { o with flags: flags }, proj, prefix, cache_dir, others, entry)
+    end
+  end
+
+  pfn compile_app(env : ForgeCheck.FxEnv, o : FbOptions, proj : ForgeProject.FpProject, prefix : String, cache_dir : String,
+                  others : List(String), entry : String) : Result((), String) do
+    let output = output_of(proj, o)
     let flags = compile_flags(o, proj.pin_main, (if o.hot_reload do hot_reload_of(proj) else None end))
     match start(env, ForgeCheck.stderr_is_tty(), prefix, output, flags, entry) do
       Err(e) -> Err(e)
@@ -391,45 +407,115 @@ mod ForgeCmdBuild do
     end
   end
 
+  -- The flags for the compile: the C code and the Rust crates, what forge
+  -- passes on, and the protocols'.  The npm packages are installed on the way.
+  pfn compiler_flags(world : ForgeProject.FpWorld, cwd : String, o : FbOptions, printed : List(String), proj : ForgeProject.FpProject,
+                     sources : List(String)) : Result(String, String) do
+    match ForgeFfi.flags(world, cwd, printed, o.target, ForgeBuildPaths.build_scope(o.release, proj), proj) do
+      (_, Err(e)) -> Err(e)
+      (_, Ok(ffi)) ->
+        let? _ = if is_js(o.target) do ForgePrepare.npm_packages(proj) else Ok(()) end
+        let protocols = match o.protocols do
+          Some(f) -> f
+          None -> ForgePrepare.protocol_flags(proj.root, true, sources)
+        end
+        Ok(ffi ++ o.flags ++ protocols ++ o.after)
+    end
+  end
+
+  pfn built(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions, printed : List(String),
+            proj : ForgeProject.FpProject, files : List(String)) : Result(List(String), String) do
+    let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(o.release, proj))
+    match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, o.release, true, proj) do
+      (granted, loads) ->
+        let printed3 = ForgeCheck.warn_loads(world, printed2, loads)
+        match granted do
+          Err(e) -> Err(e)
+          Ok(prefix) ->
+            let cache_dir = join(proj.root, join(".forge", "check-cache"))
+            if proj.kind == "lib" do
+              match ForgeCheck.check_all(env, true, prefix, cache_dir, files) do
+                (failed, e, w) ->
+                  summary(o, e, w)
+                  if failed > 0 do Err("typecheck failed")
+                  else
+                    islands(prefix, proj.root, o.release)
+                    Ok(printed3)
+                  end
+              end
+            else
+              match ForgeProject.entry(proj, is_js(o.target)) do
+                Err(e) -> Err(e)
+                Ok(entry) ->
+                  let flags = compiler_flags(world, cwd, o, printed3, proj, Cons(entry, files))
+                  let? _ = build_app(env, o, proj, prefix, cache_dir, files, entry, flags)
+                  Ok(printed3)
+              end
+            end
+        end
+    end
+  end
+
+  doc "Where the build `o` of `proj` puts its output."
+  fn output_of(proj : ForgeProject.FpProject, o : FbOptions) : String do
+    join(build_dir(proj.root, o), proj.name ++ o.suffix ++ output_ext(o.target))
+  end
+
+  -- Building for the other platform takes zig, as its C compiler.
+  pfn cross_compiler(target : Option(String)) : Result((), String) do
+    match target do
+      Some(t) ->
+        if (t == "linux/amd64" || t == "linux/arm64") && ForgeRun.status("sh", ["-c", "command -v zig >/dev/null 2>&1"]) != 0 do
+          Err("cross target " ++ t ++ " requires `zig` (used as the C cross-compiler).\n  Install: brew install zig")
+        else Ok(()) end
+      None -> Ok(())
+    end
+  end
+
+  pfn topology_flags(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions, proj : ForgeProject.FpProject) : Result(String, String) do
+    let? flags = ForgeCmdTopology.gate(world, env.march_home, cwd, proj, o.overlay)
+    match (flags, o.pools) do
+      ("", _) -> Ok("")
+      (_, Some(ps)) -> Ok(flags ++ " --topology-pools " ++ ForgeText.shell_quoted(ps))
+      _ -> Ok(flags)
+    end
+  end
+
   doc """
-  The last part of `forge build` in the project `cwd` is in.  forge prints
+  `forge build` in the project `cwd` is in.  forge prints
   the closing line (`built: ...`), and the error when this gives one.
   """
   fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions) : Result((), String) do
+    let? _ = run_after(world, env, cwd, Nil, o)
+    Ok(())
+  end
+
+  doc """
+  `run`, for one of several builds.  `said` is the manifest warnings the ones
+  before it printed; the result is those and its own.
+  """
+  fn run_after(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, said : List(String), o : FbOptions) : Result(List(String), String) do
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
-        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        let printed = ForgeWarn.fresh(world, said, path, ws)
         match loaded do
           Err(e) -> Err(e)
           Ok(proj) ->
-            match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, o.release, true, proj) do
-              (granted, loads) ->
-                let _ = ForgeCheck.warn_loads(world, printed, loads)
-                match granted do
-                  Err(e) -> Err(e)
-                  Ok(prefix) ->
-                    let gen = join(proj.root, ".forge/generated")
-                    let generated = if exists(gen) do ForgeBuildPaths.find_march_files(gen) else Nil end
-                    let files = List.append(ForgeBuildPaths.find_march_files(join(proj.root, "lib")), generated)
-                    let cache_dir = join(proj.root, join(".forge", "check-cache"))
-                    if proj.kind == "lib" do
-                      match ForgeCheck.check_all(env, true, prefix, cache_dir, files) do
-                        (failed, e, w) ->
-                          summary(o, e, w)
-                          if failed > 0 do Err("typecheck failed")
-                          else
-                            islands(prefix, proj.root, o.release)
-                            Ok(())
-                          end
-                      end
-                    else
-                      match ForgeProject.entry(proj, is_js(o.target)) do
-                        Err(e) -> Err(e)
-                        Ok(entry) -> build_app(env, o, proj, prefix, cache_dir, files, entry)
-                      end
-                    end
-                end
+            let? _ = cross_compiler(o.target)
+            let? topology = topology_flags(world, env, cwd, o, proj)
+            let? _ = ForgePrepare.ready(env.march_home, cwd, o.frozen, proj)
+            Authority.ignore(Dir.mkdir_p(build_dir(proj.root, o)))
+            ForgePrepare.preprocess(proj)
+            let gen = join(proj.root, ".forge/generated")
+            let generated = if exists(gen) do ForgeBuildPaths.find_march_files(gen) else Nil end
+            let files = List.append(ForgeBuildPaths.find_march_files(join(proj.root, "lib")), generated)
+            let has_entry = match (proj.kind, ForgeProject.entry(proj, is_js(o.target))) do
+              ("lib", _) -> false
+              (_, Ok(_)) -> true
+              (_, Err(_)) -> false
             end
+            if files == Nil && !has_entry do Err("no .march files found in " ++ join(proj.root, "lib"))
+            else built(world, env, cwd, { o with flags: topology ++ o.flags }, printed, proj, files) end
         end
     end
   end

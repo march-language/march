@@ -86,9 +86,11 @@ let scope_note ~inferred =
 (* Git/registry deps are installed under [~/.march/cas/deps/<name>] (see
    [Project.dep_root_dir]) — NOT under the project root. [base] is the
    directory of the project that DECLARED [dep], needed to resolve a
-   relative PathDep. *)
-let dep_dir ~base ~name ~dep =
-  match Project.dep_root_dir ~project_root:base (name, dep) with
+   relative PathDep. [coords] is what the forge.lock of the project the
+   command runs in names ([Project.dep_coords]): the cache holds every version
+   any project uses. *)
+let dep_dir ?coords ~base ~name ~dep () =
+  match Project.dep_root_dir ?coords ~project_root:base (name, dep) with
   | Some d -> d
   | None -> Filename.concat base name
 
@@ -220,6 +222,7 @@ exception Toolchain_unusable of string
     the add actually changed, instead of re-analyzing the whole graph. *)
 let collect ?(inferred = false) ?only (proj : Project.project) : (collected, string) result =
   let root = proj.Project.root in
+  let coords = Project.dep_coords ~project_root:root in
   let wanted name = match only with None -> true | Some l -> List.mem name l in
   (* Each dependency is analyzed in ITS OWN scope. Using the application's
      lib path pulls the app's sources onto MARCH_LIB_PATH, so the app's own
@@ -272,7 +275,7 @@ let collect ?(inferred = false) ?only (proj : Project.project) : (collected, str
   let rec visit ~base ~name ~dep =
     if not (Hashtbl.mem seen name) then begin
       Hashtbl.replace seen name ();
-      let dir = dep_dir ~base ~name ~dep in
+      let dir = dep_dir ~coords ~base ~name ~dep () in
       let installed = Sys.file_exists dir && Sys.is_directory dir in
       let caps () =
         if not installed then Ok []
@@ -994,6 +997,14 @@ let update_baseline ~inferred path (updates : dep_caps list) =
     [Error] means the caller must undo the add.  [on_refused] and
     [on_accepted] are told [touched] while the new code is still in place
     ([Cmd_audit_paths]: this module cannot call it). *)
+let say_not_checked ~touched (c : collected) =
+  let looked_at n = List.exists (fun d -> d.dc_name = n) c.deps || List.mem_assoc n c.unanalyzable in
+  match List.filter (fun n -> not (looked_at n)) touched with
+  | [] -> ()
+  | skipped ->
+    Printf.printf "capabilities: not checked: %s (the audit reads [deps], not packages for development or tests)\n"
+      (String.concat ", " skipped)
+
 let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
     ?(on_accepted = fun _ -> ()) ~(accept : bool)
     ~(touched : string list) (proj : Project.project) : (unit, string) result =
@@ -1017,6 +1028,7 @@ let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
                Printf.printf "capabilities: %s — %s\n" d.dc_name
                  (if d.dc_caps = [] then "none declared" else String.concat ", " d.dc_caps))
           c.deps;
+        say_not_checked ~touched c;
         print_endline
           "(no forge.caps.lock: record one with `forge audit --record` to have \
            `forge add` refuse a dependency that asks for new capabilities)";
@@ -1039,9 +1051,12 @@ let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
           |> List.filter (function Removed _ -> false | _ -> true)
         in
         let escalations = List.filter is_escalation changes in
+        say_not_checked ~touched c;
         if escalations = [] && c.unanalyzable = [] then begin
-          Printf.printf "capabilities: no new authority requested (%s)\n"
-            (String.concat ", " touched);
+          (match List.filter (fun n -> List.exists (fun d -> d.dc_name = n) c.deps) touched with
+           | [] -> ()
+           | looked_at ->
+             Printf.printf "capabilities: no new authority requested (%s)\n" (String.concat ", " looked_at));
           Ok ()
         end
         else begin

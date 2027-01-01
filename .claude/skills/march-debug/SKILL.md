@@ -318,6 +318,12 @@ only in a project with dependencies. If that fixes it, `MARCH_TYPECHECK_LAYERS=v
 build runs both checks and exits 3 with the lines that differ (the two summaries are kept in the
 temporary directory). `rm -rf ~/.march/cas/tclayers-v1` empties the store.
 
+**The proofs run beside code generation** (`bin/proof_overlap.ml`, `specs/features/proof-overlap.md`)
+in an ordinary `--compile`, and beside the capability check in `march check`.
+`MARCH_PROOF_OVERLAP=0` proves first, as `--timings` does: try it when a build's text, exit status or side files look wrong. Until the proofs have passed,
+everything the parent prints is held in a file, so a debug print shows late, or not at all if the
+proofs reject the program. `scripts/proof-overlap-oracle.sh --only NAME` compares the two modes.
+
 ## Compile is slow
 
 **First command:** `--timings` prints per-stage stamps to stderr (each TIR
@@ -346,6 +352,15 @@ phase of each pass of `Refine_check.check_module_pass`, time and calls of the di
 (key, cache lookup, solver), the VC-cache hits and misses by stage, and `visit <file>` per
 source file. Two passes in the table mean a late metric certificate
 (`MARCH_REFLECT_DEBUG=1` names the functions). The switch only measures.
+**A lemma is skipped with `reflect-budget`, or a recursive lemma is refused (`invalid_lemma`,
+L4) although its recursion plainly ends:** `MARCH_REFLECT_DEBUG=budget` prints one
+`reflect-budget:` line per query that ran out of its 32 unfoldings, with the count per
+function (move the calls that dominate into a helper lemma, or give a small helper
+`@[reflect(fuel: 1)]`). `MARCH_REFLECT_DEBUG=ih` prints one `reflect-ih:` line per recursive
+lemma or function: `eligible`, or what keeps its induction hypothesis from being used (its
+own certificate, or a recursive callee without one). Check the file as the entry
+(`--check --stdlib-source stdlib/<m>.march`): the driver hides a stdlib file's diagnostics
+from a program that only uses it.
 A written metric the guards alone prove is decided before the encoder, which spares that second
 pass (`Refine_check.early_metric_certs`, a `reflect-early:` line per function);
 `MARCH_REFINE_EARLY_CERTS=0` puts every certificate back on the two-pass route, for an A/B.

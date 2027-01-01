@@ -1,0 +1,13 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_68.march
+
+expected `String` but got `Int`. [type_mismatch]
+
+10 |       { n: String.byte_size(p.item) }
+                                 ^^^^^^
+
+    The record's field `item` has another type.
+    Use `int_to_string(x)` to convert an Int to a String.
+    run `march --explain type_mismatch`
+
+

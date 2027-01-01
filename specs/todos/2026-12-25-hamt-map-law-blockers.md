@@ -46,3 +46,21 @@ list and one-branch laws are proved. The law about the whole trie is not. In ord
    parameter refined by `_ < len(acc) + i`. The cause was not investigated.
 9. **`int_popcount` has no step for a negative value**, so the popcount laws carry `b < 0 ||`.
    A bitmap is never negative; nothing states that as a type.
+
+**2026-12-30, later:** `hamt_get` terminates by `7 - level` and is defined for any `eq`
+(`specs/progress/2026-12-30-lemmas-over-functions.md`), so item 1 is done for lookup, and item 5's
+"a lemma cannot take a function" no longer holds. `hamt_insert` and `hamt_remove` are still out.
+
+**2026-12-30:** `Map`, `Set` and `HashMap` now call `Hamt`'s bitmap and list helpers, so the laws
+proved here cover all four. Lookup on its own is proved outside March by
+`scripts/check-map-lookup.py`; insertion and removal are not.
+
+**2026-12-31:** `Map.get` after `Map.insert` is proved, with the frame laws and "insert keeps
+every path well formed" (`specs/progress/2026-12-31-map-lookup-laws.md`). Of the items above:
+1 (for `Map`: `node_get`, `node_insert`, `node_remove` are reflected; the root cause that no
+lemma could use them was the encoding of a datatype that holds a list of itself), 2 (the
+laws are about the arms: one step lemma per arm), 3 (`path_ok`, along one path), 4 (for
+`Map`), 5 (`hash` is an unknown function in the logic; `cmp` is a lemma parameter) and 6
+(`apart_step`, `apart_end`: a chain over the shifts) are done. Still open: `Hamt`'s own
+`hamt_insert` and `hamt_remove`, items 7 to 9, and what
+`specs/todos/2026-12-31-map-global-invariant.md` lists.

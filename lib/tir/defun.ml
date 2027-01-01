@@ -326,11 +326,15 @@ let builtin_names : StringSet.t =
       "bytes_to_u8_arr"; "u8_arr_to_bytes"; "bytes_from_list";
       "stdlib_sha256"; "stdlib_sha512";
       "stdlib_base64_encode"; "stdlib_base64_decode";
+      "stdlib_gzip_encode"; "stdlib_gzip_decode";
+      "stdlib_deflate_encode"; "stdlib_deflate_decode";
+      "stdlib_zstd_encode"; "stdlib_zstd_decode";
+      "stdlib_brotli_encode"; "stdlib_brotli_decode";
       "stdlib_random_bytes";
       "random_int";
       (* System introspection builtins — eval-only in interpreter; in compiled mode
          these map to C stub functions that return sensible defaults. *)
-      "sys_uptime_ms"; "sys_heap_bytes"; "sys_word_size";
+      "sys_uptime_ms"; "sys_uptime_ns"; "sys_heap_bytes"; "sys_word_size";
       "sys_minor_gcs"; "sys_major_gcs";
       "sys_actor_count"; "sys_cpu_count";
       "sys_cpu_load_milli"; "sys_mem_total_bytes"; "sys_mem_available_bytes";

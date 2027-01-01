@@ -1421,10 +1421,11 @@ to annotate.
   `todo` or runtime `assert` does not stop reflection: the function is then
   reflected only [where it does not panic](#functions-that-can-panic).
 - Every `match` in it **covers every case**, guarded arms included.
-- It calls only reflected functions, constructors, and the arithmetic,
-  comparison and Boolean operators.
+- It calls only reflected functions, constructors, the arithmetic,
+  comparison and Boolean operators, the Int bit operations and `hash`.
 - It takes no function as a parameter and makes no lambda, except as described
   under [Functions that take functions](#functions-that-take-functions) below.
+  An interface constraint (`when Hash(k)`) is not a value and does not count.
 - Its parameters and result are `Int`, `Bool`, `Float`, `String`, data types
   (lists, options, your own types), records, tuples or type variables, and it
   does not return `Unit`.
@@ -1478,6 +1479,9 @@ Functions with several parameters, and functions that return a list or a
   every other literal, and the same value as that literal in a predicate. With
   `fn tag(n : Int) : String do if n > 0 do "a" else "b" end end`, both
   `tag(1) == "a"` and `tag(1) != tag(0)` are proved.
+  Two things more are known: the order of two strings
+  ([String order](#string-order-inside-a-reflected-function)) and four facts about
+  `string_starts_with` ([below](#string_starts_with-inside-a-reflected-function)).
 - **A record** is its declared type: `p.x`, `{ x: n, y: m }`, `{ p with x: n }`
   and a `{ x, y }` pattern in a `match` or a `let` all translate. Records are
   matched to their declared type by their field names, so a function over a
@@ -1746,7 +1750,9 @@ lambda's call of `bad` is `bad` calling itself, which does not terminate, so
 `bad` is not reflected.
 
 A predicate cannot call `g` itself (it cannot hold a lambda). `--reflect-report`
-lists `g` as `specialised`, with the number of calls that got a definition. The
+lists `g` as `specialised`, with the number of calls that got a definition. A
+[lemma that takes a function]({{ site.baseurl }}/docs/lemmas/#lemmas-over-functions) can name
+`g`: there `g` has one definition, for whatever pure function it is given. The
 fuel of those calls is `g`'s: `@[reflect(fuel: N)]` on `g` is accepted.
 
 **A body is part of its callers' proofs.** When a caller's proof uses a
@@ -2594,6 +2600,89 @@ and it is false.
 A comparison written directly in a predicate or as the condition of an `if` in a lemma body is
 not read yet (`{String | _ <= low}` is skipped). Put it in a small function and call that.
 
+### `string_starts_with` inside a reflected function
+
+`string_starts_with(s, p)` is understood when it appears in the body of a
+[reflected function](#reflection-your-functions-in-predicates). A function that tests a prefix
+is then reflectable, and laws about it are provable:
+
+```march
+fn under_any(name : String, prefixes : List(String)) : Bool do
+  match prefixes do
+  Nil -> false
+  Cons(p, rest) -> string_starts_with(name, p) || under_any(name, rest)
+  end
+end
+
+fn starts(a : String, b : String) : Bool do string_starts_with(a, b) end
+
+-- A name under a prefix that is itself under one of the list is under the list.
+@[lemma]
+fn under_any_step(n : String, p : String, ps : List(String))
+  : {Unit | !starts(n, p) || !under_any(p, ps) || under_any(n, ps)} do
+  match ps do
+  Nil -> ()
+  Cons(_, rest) -> under_any_step(n, p, rest)
+  end
+end
+```
+
+The logic does not know what a string contains. "Starts with" is an unknown relation between
+two strings, and the solver is told four facts about it. Nothing else is assumed.
+
+| Fact | In symbols |
+|---|---|
+| A string starts with itself. | `starts(a, a)` |
+| Every string starts with the empty string. | `starts(a, "")` |
+| The relation is transitive. | `starts(a, b)` and `starts(b, c)` give `starts(a, c)` |
+| A prefix is no longer than the string. | `starts(a, b)` gives `len(b) <= len(a)` |
+
+Each fact is true of all three implementations: the native runtime compares the first
+`len(p)` bytes after checking `len(s) >= len(p)`, the interpreter does the same on its byte
+strings, and the JavaScript runtime calls `startsWith` on UTF-16 code units, where a prefix in
+code units never encodes to more bytes than the whole string.
+
+What is not provable, because the checker is told nothing that would give it:
+
+- anything about a literal's content: `starts(a, "/")` is unknown, and so is
+  `string_starts_with("/srv", "/")`;
+- that a prefix of the same length is the same string;
+- any link to `++` (`starts(a ++ b, a)` is not proved).
+
+Statements that are false stay unproved: "if `a` starts with `b` then `b` starts with `a`",
+"a prefix is equal to the string", "of any two strings one starts with the other", "two
+prefixes of one string are prefixes of each other".
+
+The facts are stated for the applications that appear in the question, not as general rules.
+Transitivity is stated for each two applications whose middle strings may be equal. In a
+question with more than 24 applications it is stated only where the two middle strings are
+written the same way, which keeps the question small. A proof that chains more steps than
+the checker follows on its own can call a transitivity lemma of its own, as any lemma.
+
+A call written directly in a predicate is not read yet (`{Unit | string_starts_with(a, a)}` is
+skipped). Put it in a small function, as `starts` above, and call that.
+
+### A `match` on string literals inside a reflected function
+
+A `match` whose arms are string literals is read as the chain of `==` tests it runs:
+
+```march
+fn parent(k : String) : String do
+  match k do
+  "IO.FileRead" -> "IO.FileSystem"
+  "IO.FileSystem" -> "IO"
+  _ -> ""
+  end
+end
+
+@[lemma]
+fn chain_ends(k : String) : {Unit | parent(parent(parent(k))) == ""} do () end
+```
+
+Before, such a function was listed as reflected by `--reflect-report`, but every predicate
+that called it was skipped. A string literal nested inside a constructor pattern
+(`Cons("", rest) -> ..`) is still not read; match the constructor first and compare with `==`.
+
 ### Int builtins: remainders, shifts and bit operations
 
 `int_mod`, `int_div`, `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`,
@@ -2663,6 +2752,73 @@ A record value is still a limit here. A function that builds a record whose fiel
 another record type also declares (`Random.Rng` and `Gen.GenRng` both have `s0` to `s3`)
 is not reflected, whatever it computes. State such a law on a helper that returns the `Int`.
 
+### `hash`: a function of its argument, and nothing more
+
+`hash(x)` has a meaning in a reflected function body: an unknown function of `x`. The checker
+knows that the same value has the same hash, and nothing else about it.
+
+```march
+fn h(x : a) : Int when Hash(a) do hash(x) end
+
+@[lemma]
+fn same(x : a, y : a) : {Unit | x != y || h(x) == h(y)} do () end        -- proved
+
+@[lemma]
+fn injective(x : Int, y : Int) : {Unit | h(x) != h(y) || x == y} do () end   -- not proved
+
+@[lemma]
+fn not_negative(x : Int) : {Unit | h(x) >= 0} do () end                  -- not proved
+```
+
+Not known: the range of a hash, any relation between the hashes of two different values, how
+a container's hash is built from its parts, and what a program's own `impl Hash` computes
+(`h(P(n))` stays unknown even when `impl Hash(P)` is in the same file). A claim about a
+particular value, such as `h(x) == x`, is refuted by running it.
+
+This is sound because `hash` is a function of the value in every runtime: the interpreter, a
+compiled program and `--target js` each compute it from the value alone (the JS target
+computes a different number for a large hash; it is still one number per value), and a
+hand-written `impl Hash` cannot have an effect, since the `Hash` interface is bounded by
+`needs ()` (the error `cap_bound`).
+
+This is what `Map`'s lookup laws rest on: they hold for any key type, because they need only
+that a key has one hash. Call `hash` in a function and state the law about that function; a
+direct `hash(x)` in a predicate is not translated.
+
+### A byte of a string: `string_byte_at`
+
+`string_byte_at(s, i)` has a meaning in a reflected function body, so a function that walks a
+string byte by byte is no longer kept out of the logic for it. The checker knows three things
+about each call, and they are what every runtime does (compiled, interpreted, JavaScript):
+
+- the result is between -1 and 255;
+- it is 0 or more when `0 <= i < len(s)`;
+- it is -1 otherwise.
+
+It knows nothing about *which* byte a string holds, not even for a literal: equal strings and
+equal indices give equal bytes, and that is all.
+
+```march
+-- The bytes of `s` from index `i` on, as a list a lemma can reason about.
+@[decreases(len(s) - i)]
+ghost fn bytes_from(s : String, i : Int) : List(Int) do
+  if i < 0 || i >= string_byte_length(s) do Nil
+  else Cons(string_byte_at(s, i), bytes_from(s, i + 1)) end
+end
+
+fn byte(s : String, i : Int) : Int do string_byte_at(s, i) end
+
+@[lemma]
+fn one_step(s : String, i : {Int | _ >= 0})
+  : {Unit | byte(s, i) < 0 || bytes_from(s, i) == Cons(byte(s, i), bytes_from(s, i + 1))} do () end
+```
+
+A walk that counts an index up to the length needs `@[decreases(len(s) - i)]`: the metric
+search does not find it. The three facts reach lemmas and predicates, not the termination
+check, so a walk that stops at the first -1 must still compare its index with the length. Written directly in a predicate or as a lemma's argument,
+`string_byte_at` is not read yet (the obligation is skipped); call it through a small
+function, as `byte` above. `stdlib/html.march` proves `Html.escape` this way.
+
 ### What String refinements do *not* do
 
 The encoding models `String` as an **opaque sort** with `len` as an uninterpreted
@@ -2670,9 +2826,10 @@ function, intentionally outside any SMT string theory, so queries stay decidable
 and cheap. The consequence worth spelling out clearly:
 
 - **No prefix, suffix, contains, concatenation, or regex reasoning.** Only `len`,
-  `==`/`!=` against literals, and the order comparisons described above are understood. Any
-  other string operation in a predicate makes the obligation unreflectable, and unreflectable
-  means skipped.
+  `==`/`!=` against literals, the order comparisons and `string_byte_at` described above are
+  understood. Any other string operation in a predicate makes the obligation unreflectable,
+  and unreflectable means skipped. A law about what a string *contains* is stated on its
+  bytes (`bytes_from` above), one `string_byte_at` at a time.
 
 ### The measure soundness gate
 
@@ -5928,7 +6085,7 @@ The rules, in the order the report checks them:
   unguarded arms do not cover.
 - **R6**: every callee is itself reflected, or a builtin the solver understands
   (`+`, `-`, `*`, comparisons on `Int` and `Float`, `&&`, `||`, `not`, the
-  length functions). `==` is allowed when every `Eq` it can reach is itself
+  length functions, the Int bit operations, and `hash` as an unknown function). `==` is allowed when every `Eq` it can reach is itself
   total and pure. Any other interface call (`show`, string interpolation, a
   user `compare`) blocks.
 - **R7**: no function values: no lambda, no function-typed parameter, no
@@ -5936,7 +6093,10 @@ The rules, in the order the report checks them:
   that takes functions with a lambda or a reflected function's name
   ([Functions that take functions](#functions-that-take-functions)); the
   function taking them is listed `specialised`, with how many of its calls got
-  a definition.
+  a definition. In a lemma that takes a function, a function whose only
+  blockers are its own function parameters (taking, calling, capturing or
+  passing on one) has a definition too; `--reflect-report` lists it as `for any
+  function`.
 - **R8**: every parameter and the result have a solver sort; a function
   returning `Unit` is not reflected.
 - **R9**: not marked `@[trusted]`, `@[assume]` or `@[opaque]`.

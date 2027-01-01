@@ -75,6 +75,14 @@ let argv =
   end;
   argv
 
+(* Not a command for people: forge-march asks for the registry client. *)
+let () =
+  match Array.to_list argv with
+  | _ :: flag :: file :: rest when flag = March_program.client_flag ->
+    March_program.write_client ~file ~quiet:(rest = [ "--quiet" ]);
+    exit 0
+  | _ -> ()
+
 let () =
   if Array.length argv >= 2 then begin
     let cmd = argv.(1) in
@@ -95,9 +103,21 @@ let () =
           Array.to_list (Array.sub argv 2 (Array.length argv - 2))
         else []
       in
+      (* A task that asks for it runs as a compiled program (Task_program),
+         which the March program has no code for.  It cannot say so: its exit
+         status is the task's own.  So forge looks first; the March program
+         reports a file that cannot be read. *)
+      let compiled =
+        match Archive_store.find_task cmd with
+        | Some t -> t.Archive_store.compile
+        | None | exception _ -> false
+      in
+      if not compiled then
+        (match March_program.run ([ "task"; cmd; "--" ] @ args) with Some status -> exit status | None -> ());
       (match Archive_store.find_task cmd with
-       | Some (task_file, lib_paths) ->
-         exit (Archive_store.run_task task_file lib_paths args)
+       | exception Toml.Parse_error m -> Printf.eprintf "error: TOML parse error, %s\n%!" m; exit 1
+       | Some { Archive_store.task_file; lib_paths; compile } ->
+         exit (Archive_store.run_task ~compile task_file lib_paths args)
        | None ->
          let ns = String.sub cmd 0 (String.index cmd '.') in
          Printf.eprintf "error: unknown command '%s'\n%!" cmd;
@@ -246,26 +266,11 @@ let check_cmd =
     | Ok msg  -> Printf.printf "%s\n%!" msg
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
-  (* Half moved: the dependency preflight (it hashes cached trees and may
-     fetch one again) runs here, then the March program typechecks, then the
-     project's own rules run (Cmd_check.project_rules).  The March program
-     loads the project again; the preflight changes nothing it reads except a
-     dependency tree it had to replace. *)
   let run () =
-    match March_program.locate () with
+    match Cmd_check.through_program () with
     | None -> ocaml ()
-    | Some _ ->
-      match Cmd_check.prepare () with
-      | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
-      | Ok (proj, _, _, _) ->
-        match March_program.run [ "check" ] with
-        | None -> ocaml ()
-        | Some 0 ->
-          (match Cmd_check.project_rules proj with
-           | Ok None -> ()
-           | Ok (Some held) -> Printf.printf "%s\n%!" held
-           | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1)
-        | Some status -> exit status
+    | Some 0 -> ()
+    | Some status -> exit status
   in
   Cmd.v (Cmd.info "check"
            ~doc:"Typecheck every .march file in the project without producing a binary, and run the \
@@ -294,15 +299,17 @@ let fix_cmd =
                  `--only migrate_rename_suggested` adds the migrate clause the compiler \
                  proposes for a state field that looks renamed.") in
   let run d c only paths =
-    let result =
-      if paths = [] then
-        (if only <> [] && c then Error "--only does not combine with --contracts"
-         else Cmd_fix.run ~dry_run:d ~contracts:c ~only ())
-      else if c then Error "--contracts works on a project, not on paths"
-      else Cmd_fix.run_paths ~dry_run:d ~only paths in
-    match result with
-    | Ok msg  -> Printf.printf "%s\n%!" msg
-    | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+    let report = function
+      | Ok msg  -> Printf.printf "%s\n%!" msg
+      | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+    in
+    if paths = [] && only <> [] && c then report (Error "--only does not combine with --contracts")
+    else if paths <> [] && c then report (Error "--contracts works on a project, not on paths")
+    else
+      March_program.run_or (Cmd_fix.program_args ~dry_run:d ~contracts:c ~only paths) (fun () ->
+          report
+            (if paths = [] then Cmd_fix.run ~dry_run:d ~contracts:c ~only ()
+             else Cmd_fix.run_paths ~dry_run:d ~only paths))
   in
   Cmd.v (Cmd.info "fix"
            ~doc:"Apply safe auto-fixes for compiler diagnostics (missing needs, unused params, redundant arms)")
@@ -610,7 +617,23 @@ let format_cmd =
   let stdin =
     Arg.(value & flag & info ["stdin"] ~doc:"Read from stdin, write formatted output to stdout (for editor integration)")
   in
-  let run c s = handle (Cmd_format.run ~check:c ~stdin:s) in
+  let ocaml c s = handle (Cmd_format.run ~check:c ~stdin:s) in
+  let run c s =
+    if not s then March_program.run_or ("format" :: (if c then [ "--check" ] else [])) (fun () -> ocaml c false)
+    else
+      (* The March program cannot read all of standard input, so it gets the
+         text in a file. *)
+      match March_program.locate () with
+      | None -> ocaml c true
+      | Some _ ->
+        set_binary_mode_in Stdlib.stdin true;
+        let src = In_channel.input_all Stdlib.stdin in
+        let tmp = Filename.temp_file "forge-format" ".march" in
+        Out_channel.with_open_bin tmp (fun oc -> output_string oc src);
+        let status = March_program.run [ "format"; "--stdin-file"; tmp ] in
+        (try Sys.remove tmp with Sys_error _ -> ());
+        (match status with Some 0 | None -> () | Some n -> exit n)
+  in
   Cmd.v (Cmd.info "format" ~doc:"Format all .march source files")
     Term.(const run $ check $ stdin)
 
@@ -663,8 +686,7 @@ let deps_cmd =
   in
   let install_term =
     Term.(const (fun ac ->
-        handle (Cmd_audit.deps_with_gate ~on_refused:Cmd_audit_paths.explain_refusal
-                  ~on_accepted:(fun only -> Cmd_audit_paths.record ~only ()) ~accept:ac ~resolve:Cmd_deps.run))
+        handle (Dep_change.deps ~accept:ac ()))
           $ accept_caps)
   in
   Cmd.group ~default:install_term
@@ -676,7 +698,10 @@ let deps_cmd =
 let add_cmd =
   let name =
     Arg.(required & pos 0 (some string) None &
-         info [] ~docv:"NAME" ~doc:"Dependency name")
+         info [] ~docv:"NAME"
+           ~doc:"Dependency name. From the registry, $(b,NAME) takes the newest stable release that fits what the \
+                 project and its packages already ask of it; $(b,NAME@REQUIREMENT) (for example $(b,depot@1.4.2) or \
+                 $(b,'depot@~> 1.4')) takes one of your choice")
   in
   let git =
     Arg.(value & opt (some string) None &
@@ -708,7 +733,7 @@ let add_cmd =
     Arg.(value & flag & info ["test"] ~doc:"Add to [test-deps] (test only, not dev)")
   in
   let force =
-    Arg.(value & flag & info ["force"] ~doc:"Overwrite if dependency already exists")
+    Arg.(value & flag & info ["force"] ~doc:"Replace the dependency if it already exists. Its $(b,grant) stays")
   in
   let accept_caps =
     Arg.(value & flag & info ["accept-caps"]
@@ -718,7 +743,7 @@ let add_cmd =
                  forge.toml and forge.lock are left unchanged.")
   in
   let run n g t b r p d do_ td f ac =
-    handle (Cmd_add.run ~accept_caps:ac ~name:n ~git:g ~tag:t ~branch:b ~rev:r ~path:p
+    handle (Dep_change.add ~accept_caps:ac ~name:n ~git:g ~tag:t ~branch:b ~rev:r ~path:p
               ~dev:d ~dev_only:do_ ~test_dep:td ~force:f ())
   in
   Cmd.v (Cmd.info "add" ~doc:"Add a dependency to forge.toml"
@@ -916,6 +941,10 @@ let logout_cmd =
 
 (* -------------------------------------------------------------- forge install *)
 
+(* Offline, a clone is refused by the OCaml code. *)
+let archive_program args fallback = if Net_gate.is_offline () then fallback () else March_program.run_or args fallback
+let named = function Some n -> [ "--"; n ] | None -> []
+
 let install_cmd =
   let arg =
     Arg.(required & pos 0 (some string) None &
@@ -928,7 +957,8 @@ let install_cmd =
   let no_verify =
     Arg.(value & flag & info ["no-verify"] ~doc:"Skip checksum verification")
   in
-  let run a f v = handle (Cmd_archive.run_install a ~force:f ~no_verify:v) in
+  let run a f v =
+    archive_program ([ "install" ] @ (if f then [ "--force" ] else []) @ [ "--"; a ]) (fun () -> handle (Cmd_archive.run_install a ~force:f ~no_verify:v)) in
   Cmd.v (Cmd.info "install" ~doc:"Install a forge archive globally")
     Term.(const run $ arg $ force $ no_verify)
 
@@ -939,7 +969,7 @@ let uninstall_cmd =
     Arg.(required & pos 0 (some string) None &
          info [] ~docv:"NAME" ~doc:"Archive to remove")
   in
-  let run n = handle (Cmd_archive.run_uninstall n) in
+  let run n = March_program.run_or [ "uninstall"; "--"; n ] (fun () -> handle (Cmd_archive.run_uninstall n)) in
   Cmd.v (Cmd.info "uninstall" ~doc:"Remove a globally installed archive")
     Term.(const run $ name)
 
@@ -947,7 +977,7 @@ let uninstall_cmd =
 
 let archives_cmd =
   Cmd.v (Cmd.info "archives" ~doc:"List installed forge archives")
-    Term.(const (fun () -> Cmd_archive.run_list ()) $ const ())
+    Term.(const (fun () -> March_program.run_or [ "archives" ] (fun () -> Cmd_archive.run_list ())) $ const ())
 
 (* --------------------------------------------------------------- forge update *)
 
@@ -956,7 +986,7 @@ let update_cmd =
     Arg.(value & pos 0 (some string) None &
          info [] ~docv:"NAME" ~doc:"Archive to update (omit to update all)")
   in
-  let run n = handle (Cmd_archive.run_update n) in
+  let run n = archive_program ("update" :: named n) (fun () -> handle (Cmd_archive.run_update n)) in
   Cmd.v (Cmd.info "update" ~doc:"Update one or all installed archives")
     Term.(const run $ name)
 
@@ -967,11 +997,14 @@ let verify_cmd =
     Arg.(value & pos 0 (some string) None &
          info [] ~docv:"NAME" ~doc:"Archive to verify (omit to verify all)")
   in
-  let run n = handle (Cmd_archive.run_verify n) in
+  let run n = March_program.run_or ("verify" :: named n) (fun () -> handle (Cmd_archive.run_verify n)) in
   Cmd.v (Cmd.info "verify" ~doc:"Verify integrity of installed archives")
     Term.(const run $ name)
 
 (* ------------------------------------------------------------- forge toolchain *)
+
+(* A command that is nothing but network: offline, the OCaml code refuses. *)
+let online_program args fallback = if Net_gate.is_offline () then fallback () else March_program.run_or args fallback
 
 let toolchain_cmd =
   let install_sub =
@@ -981,7 +1014,9 @@ let toolchain_cmd =
              ~doc:"Release to install: a tag ($(b,v0.1.0), $(b,nightly-YYYYMMDD)), \
                    $(b,nightly) for the latest nightly, or omit for the latest stable.")
     in
-    let run v = handle (Toolchain.install v) in
+    (* Offline there is nothing to download, and the refusal is here. *)
+    let run v =
+      online_program ([ "toolchain"; "install" ] @ (match v with Some v -> [ "--"; v ] | None -> [])) (fun () -> handle (Toolchain.install v)) in
     Cmd.v (Cmd.info "install" ~doc:"Download and install a March toolchain")
       Term.(const run $ version)
   in
@@ -990,7 +1025,7 @@ let toolchain_cmd =
       Arg.(required & pos 0 (some string) None &
            info [] ~docv:"VERSION" ~doc:"Installed toolchain to activate")
     in
-    let run v = handle (Toolchain.use v) in
+    let run v = March_program.run_or [ "toolchain"; "use"; "--"; v ] (fun () -> handle (Toolchain.use v)) in
     Cmd.v (Cmd.info "use" ~doc:"Switch the active March toolchain")
       Term.(const run $ version)
   in
@@ -999,9 +1034,8 @@ let toolchain_cmd =
       Arg.(value & flag &
            info ["remote"] ~doc:"List versions available to install from GitHub releases")
     in
-    (* The local forms of `toolchain` have moved to March: see forge/lib/march_program.ml. *)
     let run r =
-      if r then handle (Toolchain.list_remote ())
+      if r then online_program [ "toolchain"; "list"; "--remote" ] (fun () -> handle (Toolchain.list_remote ()))
       else March_program.run_or [ "toolchain"; "list" ] (fun () -> handle (Toolchain.list ()))
     in
     Cmd.v (Cmd.info "list" ~doc:"List installed March toolchains ($(b,--remote): installable versions)")
@@ -1036,7 +1070,7 @@ let toolchain_cmd =
 
 let upgrade_cmd =
   Cmd.v (Cmd.info "upgrade" ~doc:"Install the latest March and make it the active toolchain")
-    Term.(const (fun () -> handle (Toolchain.upgrade ())) $ const ())
+    Term.(const (fun () -> online_program [ "upgrade" ] (fun () -> handle (Toolchain.upgrade ()))) $ const ())
 
 (* ------------------------------------------------------------- forge watch *)
 
@@ -1397,7 +1431,7 @@ let facts_cmd =
     | None, None ->
       if goal <> None || from <> None || all || explain then
         fail "a goal, --from, --all and --explain need --rules or --why-cap"
-      else handle (Cmd_facts.print ~obligations ())
+      else finish (Cmd_facts.print ~obligations ())
     end
   in
   Cmd.v (Cmd.info "facts"
@@ -1729,14 +1763,10 @@ let audit_cmd =
                  it (no `march caps --declared`, or a pin that is not
                  installed): then, and with no program, the OCaml audit. *)
               let flag on name = if on then [ name ] else [] in
-              let done_ status =
-                if status = 0 && r then Cmd_audit_paths.record ();
-                Ok status
-              in
               match March_program.run
                       ("audit" :: flag r "--record" @ flag inferred "--inferred"
                        @ flag allow_unanalyzable "--allow-unanalyzable") with
-              | Some status when status <> 3 -> done_ status
+              | Some status when status <> 3 -> Ok status
               | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()   (* no program: no calls either *)
               | Some _ ->
                 (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
@@ -2579,8 +2609,25 @@ let topology_compiler_derived proj =
     Printf.eprintf "warning: derived caps unavailable: %s\n%!" m;
     None
 
+(* The March program runs the command (forge/march/cmd_topology.march). When
+   the toolchain in use has no `march topology-index`, it writes into the file
+   of [--old-file] and the code here does it: a status cannot say so, because
+   that of `gen` can be a plugin's. *)
+let topology_in_march what env rest =
+  let value name = function Some v -> [ name; v ] | None -> [] in
+  if March_program.locate () <> None then begin
+    let file = Filename.temp_file "forge_topology" ".old" in
+    let status = March_program.run ([ "topology"; what; "--old-file"; file ] @ value "--env" env @ rest) in
+    let old = (try (Unix.stat file).Unix.st_size > 0 with Unix.Unix_error _ -> false) in
+    (try Sys.remove file with Sys_error _ -> ());
+    match status with
+    | Some status when not old -> exit status
+    | _ -> ()
+  end
+
 let topology_check_cmd =
   let run env =
+    topology_in_march "check" env [];
     match topology_load_checked env with
     | Ok (_, t, _, path) ->
       Printf.printf "topology ok: %d role%s, %d pool%s; digest written to %s\n%!"
@@ -2597,6 +2644,7 @@ let topology_check_cmd =
 let topology_export_cmd =
   let json = Arg.(value & flag & info ["json"] ~doc:"Print the export as JSON (the only format today).") in
   let run env _json =
+    topology_in_march "export" env [];
     match topology_load_checked env with
     | Ok (proj, t, index, _) ->
       print_endline (Yojson.Safe.pretty_to_string
@@ -2630,6 +2678,8 @@ let topology_gen_cmd =
                  /opt/march/APP/APP.")
   in
   let run env target out release_dir =
+    let value name = function Some v -> [ name; v ] | None -> [] in
+    topology_in_march "gen" env (value "--out" out @ value "--release-dir" release_dir @ [ "--"; target ]);
     match topology_load_checked env with
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
     | Ok (proj, t, index, _) ->

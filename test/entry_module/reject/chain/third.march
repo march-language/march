@@ -1,0 +1,3 @@
+mod Third do
+  fn go(n : Int) : Int do App.bump(n) end
+end

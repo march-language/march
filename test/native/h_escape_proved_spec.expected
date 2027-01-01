@@ -1,0 +1,64 @@
+the empty string and every one-byte string, disagreements: 0
+4096 two-byte strings, disagreements: 0
+2560 more two-byte strings, disagreements: 0
+2000 random strings, disagreements: 0
+2000 random strings of JS and CSS bytes, disagreements: 0
+24 URLs, disagreements: 0
+runs of dots, disagreements: 0
+37 JS cases, disagreements: 0
+72 CSS cases, disagreements: 0
+33 function names, 9 forms of each, disagreements: 0
+33 function names not kept as a call: 0
+24 CSS URLs, disagreements: 0
+unescaped `<`: refused
+wrong entity: refused
+extra output: refused
+missing output: refused
+backtick as content: accepted
+backtick in an attribute: refused
+backtick escaped in an attribute: accepted
+the right answer: accepted
+whole url: `javascript:` kept: refused
+whole url: `javascript:` replaced: accepted
+whole url: a tab inside the scheme, kept: refused
+whole url: `https:` with its `&` escaped: accepted
+whole url: `https:` replaced: refused
+whole url: a relative path with a colon: accepted
+url: a raw space: refused
+url: lower-case hex: refused
+url: the right answer: accepted
+path: `..` kept: refused
+path: `..` encoded: refused
+path: `..` replaced: accepted
+path: `..` as a component: accepted
+path: a version number: accepted
+js: a raw apostrophe: refused
+js: a backslash apostrophe: refused
+js: the apostrophe as \u0027: accepted
+js: a raw line separator: refused
+js: the line separator as \u2028: accepted
+js: the line separator as \u2029: refused
+js: `<` as upper-case \u003C: refused
+js: `<` as \u003c: accepted
+js: a lone backslash kept: refused
+js expression: no quotes: refused
+js expression: no closing quote: refused
+js expression: double quotes: refused
+js expression: text after the closing quote: refused
+js expression: the right answer: accepted
+css: `url(x)` kept: refused
+css: `url(x)` escaped: accepted
+css: `var(--a)` kept: accepted
+css: `var(--a)` escaped: refused
+css: an unclosed `var(` kept: refused
+css: an escape with no closing space: refused
+css: an escape in lower-case hex: refused
+css: the right escape: accepted
+css value: a colon kept: refused
+css declaration list: a colon kept: accepted
+css url: `)` kept: refused
+css url: `)` encoded: accepted
+css url: `/` encoded: refused
+css url: `javascript:` kept: refused
+css url: `javascript:` replaced: accepted
+css url: `x&#41;` is written as: x&#41;

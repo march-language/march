@@ -452,4 +452,443 @@ mod SortedSet do
     : {Unit | on_result(remove(m, key),
                 tree_delete(m.tree, m.cmp, key), updated,
                 {cmp: m.cmp, tree: updated})} do () end
+
+  -- ---- The tree stays an AVL tree ----
+  --
+  -- None of these laws needs the comparator. `tree_avl(t)`: every stored
+  -- height is the real one, and the two sides of every node differ by at most
+  -- one level. Lookups take O(log n) steps only while this holds.
+
+  ghost pfn tree_depth(t : AvlTree(a)) : Int do
+    match t do
+    AvlLeaf -> 0
+    AvlNode(l, _, r, _) -> if tree_depth(l) > tree_depth(r) do tree_depth(l) + 1 else tree_depth(r) + 1 end
+    end
+  end
+
+  ghost pfn tree_avl(t : AvlTree(a)) : Bool do
+    match t do
+    AvlLeaf -> true
+    AvlNode(l, _, r, h) ->
+      tree_avl(l) && tree_avl(r) && h == (if height(l) > height(r) do height(l) + 1 else height(r) + 1 end) &&
+      height(l) - height(r) <= 1 && height(r) - height(l) <= 1
+    end
+  end
+
+  -- The stored height of an AVL tree is its depth, and never negative.
+  @[lemma]
+  pfn avl_height_is_depth(t : AvlTree(a))
+    : {Unit | if tree_avl(t) do height(t) == tree_depth(t) && height(t) >= 0 else true end} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, _, r, _) ->
+      avl_height_is_depth(l)
+      avl_height_is_depth(r)
+    end
+  end
+
+  @[lemma]
+  pfn avl_height_positive(t : AvlTree(a))
+    : {Unit | if tree_avl(t) do height(t) >= 0 && (height(t) == 0) == (t == AvlLeaf) else true end} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, _, r, _) ->
+      avl_height_positive(l)
+      avl_height_positive(r)
+    end
+  end
+
+  -- Rotations and rebalancing keep the elements and their order.
+  @[lemma]
+  pfn list_of_node(l : AvlTree(a), k : a, r : AvlTree(a), h : Int, acc : List(a))
+    : {Unit | tree_to_list(AvlNode(l, k, r, h), acc) == tree_to_list(l, Cons(k, tree_to_list(r, acc))) &&
+              tree_to_list(make_node(l, k, r), acc) == tree_to_list(l, Cons(k, tree_to_list(r, acc)))} do () end
+
+  -- What each operation returns, as an equation on trees. These are lemmas and
+  -- not `assert`s inside the proofs below: an `assert` is ordinary code, where
+  -- `==` would need an `Eq` on the tree type, and one that compares shapes
+  -- would call two trees with the same elements different.
+  @[lemma]
+  pfn rotate_right_node(ll : AvlTree(a), lk : a, lr : AvlTree(a), lh : Int, k : a, r : AvlTree(a), h : Int)
+    : {Unit | rotate_right(AvlNode(AvlNode(ll, lk, lr, lh), k, r, h)) == make_node(ll, lk, make_node(lr, k, r))} do () end
+
+  @[lemma]
+  pfn rotate_left_node(l : AvlTree(a), k : a, rl : AvlTree(a), rk : a, rr : AvlTree(a), rh : Int, h : Int)
+    : {Unit | rotate_left(AvlNode(l, k, AvlNode(rl, rk, rr, rh), h)) == make_node(make_node(l, k, rl), rk, rr)} do () end
+
+  @[lemma]
+  pfn balance_single(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | (if height(l) - height(r) > 1 && bf(l) >= 0
+               do balance(AvlNode(l, k, r, h)) == rotate_right(AvlNode(l, k, r, h)) else true end) &&
+              (if height(l) - height(r) < 0 - 1 && bf(r) <= 0
+               do balance(AvlNode(l, k, r, h)) == rotate_left(AvlNode(l, k, r, h)) else true end) &&
+              (if height(l) - height(r) <= 1 && height(r) - height(l) <= 1
+               do balance(AvlNode(l, k, r, h)) == make_node(l, k, r) else true end)} do () end
+
+  @[lemma]
+  pfn delete_min_node(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | tree_delete_min(AvlNode(l, k, r, h))
+              == (if l == AvlLeaf do r else balance(make_node(tree_delete_min(l), k, r)) end)} do () end
+
+  @[lemma]
+  pfn rotate_right_keeps_list(t : AvlTree(a), acc : List(a))
+    : {Unit | tree_to_list(rotate_right(t), acc) == tree_to_list(t, acc)} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, k, r, h) ->
+      match l do
+      AvlLeaf -> ()
+      AvlNode(ll, lk, lr, lh) ->
+        rotate_right_node(ll, lk, lr, lh, k, r, h)
+        list_of_node(ll, lk, make_node(lr, k, r), 0, acc)
+        list_of_node(lr, k, r, 0, acc)
+        list_of_node(l, k, r, h, acc)
+        list_of_node(ll, lk, lr, lh, Cons(k, tree_to_list(r, acc)))
+      end
+    end
+  end
+
+  @[lemma]
+  pfn rotate_left_keeps_list(t : AvlTree(a), acc : List(a))
+    : {Unit | tree_to_list(rotate_left(t), acc) == tree_to_list(t, acc)} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, k, r, h) ->
+      match r do
+      AvlLeaf -> ()
+      AvlNode(rl, rk, rr, rh) ->
+        rotate_left_node(l, k, rl, rk, rr, rh, h)
+        list_of_node(make_node(l, k, rl), rk, rr, 0, acc)
+        list_of_node(l, k, rl, 0, Cons(rk, tree_to_list(rr, acc)))
+        list_of_node(l, k, r, h, acc)
+        list_of_node(rl, rk, rr, rh, acc)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn balance_keeps_list(t : AvlTree(a), acc : List(a))
+    : {Unit | tree_to_list(balance(t), acc) == tree_to_list(t, acc)} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, k, r, h) ->
+      list_of_node(l, k, r, h, acc)
+      if height(l) - height(r) > 1 do
+        if 0 > bf(l) do
+          balance_double_branch(l, k, r, h)
+          rotate_right_keeps_list(make_node(rotate_left(l), k, r), acc)
+          list_of_node(rotate_left(l), k, r, 0, acc)
+          rotate_left_keeps_list(l, Cons(k, tree_to_list(r, acc)))
+        else rotate_right_keeps_list(t, acc) end
+      else
+        if height(l) - height(r) < -1 do
+          if 0 < bf(r) do
+            balance_double_branch(l, k, r, h)
+            rotate_left_keeps_list(make_node(l, k, rotate_right(r)), acc)
+            list_of_node(l, k, rotate_right(r), 0, acc)
+            rotate_right_keeps_list(r, acc)
+          else rotate_left_keeps_list(t, acc) end
+        else () end
+      end
+    end
+  end
+
+  -- `t` is what `balance` has to return for the sides `l` and `r`: an AVL
+  -- tree as high as a node over them, or one level lower after a rotation.
+  ghost pfn rebalanced(t : AvlTree(a), hl : Int, hr : Int) : Bool do
+    tree_avl(t) && height(t) >= (if hl > hr do hl else hr end) &&
+    height(t) <= (if hl > hr do hl else hr end) + 1 &&
+    (hl - hr > 1 || hr - hl > 1 || height(t) == (if hl > hr do hl else hr end) + 1)
+  end
+
+  @[lemma]
+  pfn make_node_avl(l : AvlTree(a), k : a, r : AvlTree(a))
+    : {Unit | (if tree_avl(l) && tree_avl(r) && height(l) - height(r) <= 1 && height(r) - height(l) <= 1
+               do tree_avl(make_node(l, k, r)) else true end) &&
+              height(make_node(l, k, r)) == (if height(l) > height(r) do height(l) + 1 else height(r) + 1 end)} do () end
+
+  @[lemma]
+  pfn rotate_nodes(a1 : AvlTree(a), k1 : a, a2 : AvlTree(a), k2 : a, a3 : AvlTree(a))
+    : {Unit | rotate_left(make_node(a1, k1, make_node(a2, k2, a3))) == make_node(make_node(a1, k1, a2), k2, a3) &&
+              rotate_right(make_node(make_node(a1, k1, a2), k2, a3)) == make_node(a1, k1, make_node(a2, k2, a3))} do () end
+
+  -- What a double rotation builds: four trees of height `h` or, for the two
+  -- in the middle, `h` or `h - 1`.
+  @[lemma]
+  pfn double_node_avl(a1 : AvlTree(a), k1 : a, a2 : AvlTree(a), k2 : a, a3 : AvlTree(a), k3 : a, a4 : AvlTree(a), h : Int)
+    : {Unit | if tree_avl(a1) && tree_avl(a2) && tree_avl(a3) && tree_avl(a4) && height(a1) == h && height(a4) == h &&
+                 height(a2) <= h && height(a2) >= h - 1 && height(a3) <= h && height(a3) >= h - 1
+              do tree_avl(make_node(make_node(a1, k1, a2), k2, make_node(a3, k3, a4))) &&
+                 height(make_node(make_node(a1, k1, a2), k2, make_node(a3, k3, a4))) == h + 2
+              else true end} do
+    make_node_avl(a1, k1, a2)
+    make_node_avl(a3, k3, a4)
+    make_node_avl(make_node(a1, k1, a2), k2, make_node(a3, k3, a4))
+  end
+
+  -- The sides of an AVL node, one level at a time.
+  @[lemma]
+  pfn avl_parts(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | if tree_avl(AvlNode(l, k, r, h))
+              do tree_avl(l) && tree_avl(r) && h == (if height(l) > height(r) do height(l) + 1 else height(r) + 1 end) &&
+                 height(l) - height(r) <= 1 && height(r) - height(l) <= 1 && height(AvlNode(l, k, r, h)) == h
+              else true end} do () end
+
+  -- The branch `balance` takes for a double rotation.
+  @[lemma]
+  pfn balance_double_branch(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | (if height(l) - height(r) < 0 - 1 && bf(r) > 0
+               do balance(AvlNode(l, k, r, h)) == rotate_left(make_node(l, k, rotate_right(r))) else true end) &&
+              (if height(l) - height(r) > 1 && bf(l) < 0
+               do balance(AvlNode(l, k, r, h)) == rotate_right(make_node(rotate_left(l), k, r)) else true end)} do () end
+
+  @[lemma]
+  pfn node_height(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | height(AvlNode(l, k, r, h)) == h && bf(AvlNode(l, k, r, h)) == height(l) - height(r)} do () end
+
+  @[lemma]
+  pfn balance_right_double(l : AvlTree(a), k : a, rll : AvlTree(a), rlk : a, rlr : AvlTree(a), rlh : Int, rk : a, rr : AvlTree(a), rh : Int, h : Int)
+    : {Unit | if height(l) - rh < 0 - 1 && rlh - height(rr) > 0
+              do balance(AvlNode(l, k, AvlNode(AvlNode(rll, rlk, rlr, rlh), rk, rr, rh), h))
+                 == make_node(make_node(l, k, rll), rlk, make_node(rlr, rk, rr))
+              else true end} do
+    if height(l) - rh < 0 - 1 && rlh - height(rr) > 0 do
+      node_height(rll, rlk, rlr, rlh)
+      node_height(AvlNode(rll, rlk, rlr, rlh), rk, rr, rh)
+      balance_double_branch(l, k, AvlNode(AvlNode(rll, rlk, rlr, rlh), rk, rr, rh), h)
+      rotate_right_node(rll, rlk, rlr, rlh, rk, rr, rh)
+      rotate_nodes(l, k, rll, rlk, make_node(rlr, rk, rr))
+    else () end
+  end
+
+  @[lemma]
+  pfn balance_left_double(ll : AvlTree(a), lk : a, lrl : AvlTree(a), lrk : a, lrr : AvlTree(a), lrh : Int, lh : Int, k : a, r : AvlTree(a), h : Int)
+    : {Unit | if lh - height(r) > 1 && height(ll) - lrh < 0
+              do balance(AvlNode(AvlNode(ll, lk, AvlNode(lrl, lrk, lrr, lrh), lh), k, r, h))
+                 == make_node(make_node(ll, lk, lrl), lrk, make_node(lrr, k, r))
+              else true end} do
+    if lh - height(r) > 1 && height(ll) - lrh < 0 do
+      node_height(lrl, lrk, lrr, lrh)
+      node_height(ll, lk, AvlNode(lrl, lrk, lrr, lrh), lh)
+      balance_double_branch(AvlNode(ll, lk, AvlNode(lrl, lrk, lrr, lrh), lh), k, r, h)
+      rotate_left_node(ll, lk, lrl, lrk, lrr, lrh, lh)
+      rotate_nodes(make_node(ll, lk, lrl), lrk, lrr, k, r)
+    else () end
+  end
+
+  -- One insertion or removal below a node changes a side by one level, so
+  -- the sides differ by at most two when `balance` is called.
+  @[lemma]
+  pfn balance_right_heavy(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | if tree_avl(l) && tree_avl(r) && height(r) - height(l) == 2
+              do rebalanced(balance(AvlNode(l, k, r, h)), height(l), height(r)) else true end} do
+    if tree_avl(l) && tree_avl(r) && height(r) - height(l) == 2 do
+      match r do
+      AvlLeaf -> avl_height_positive(l)
+      AvlNode(rl, rk, rr, rh) ->
+        avl_parts(rl, rk, rr, rh)
+        if height(rl) - height(rr) > 0 do
+          match rl do
+          AvlLeaf -> avl_height_positive(rr)
+          AvlNode(rll, rlk, rlr, rlh) ->
+            avl_parts(rll, rlk, rlr, rlh)
+            balance_right_double(l, k, rll, rlk, rlr, rlh, rk, rr, rh, h)
+            double_node_avl(l, k, rll, rlk, rlr, rk, rr, height(l))
+          end
+        else
+          balance_single(l, k, r, h)
+          rotate_left_node(l, k, rl, rk, rr, rh, h)
+          make_node_avl(l, k, rl)
+          make_node_avl(make_node(l, k, rl), rk, rr)
+        end
+      end
+    else () end
+  end
+
+  @[lemma]
+  pfn balance_left_heavy(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | if tree_avl(l) && tree_avl(r) && height(l) - height(r) == 2
+              do rebalanced(balance(AvlNode(l, k, r, h)), height(l), height(r)) else true end} do
+    if tree_avl(l) && tree_avl(r) && height(l) - height(r) == 2 do
+      match l do
+      AvlLeaf -> avl_height_positive(r)
+      AvlNode(ll, lk, lr, lh) ->
+        avl_parts(ll, lk, lr, lh)
+        if height(ll) - height(lr) < 0 do
+          match lr do
+          AvlLeaf -> avl_height_positive(ll)
+          AvlNode(lrl, lrk, lrr, lrh) ->
+            avl_parts(lrl, lrk, lrr, lrh)
+            balance_left_double(ll, lk, lrl, lrk, lrr, lrh, lh, k, r, h)
+            double_node_avl(ll, lk, lrl, lrk, lrr, k, r, height(r))
+          end
+        else
+          balance_single(l, k, r, h)
+          rotate_right_node(ll, lk, lr, lh, k, r, h)
+          make_node_avl(lr, k, r)
+          make_node_avl(ll, lk, make_node(lr, k, r))
+        end
+      end
+    else () end
+  end
+
+  @[lemma]
+  pfn balance_restores_avl(l : AvlTree(a), k : a, r : AvlTree(a), h : Int)
+    : {Unit | if tree_avl(l) && tree_avl(r) && height(l) - height(r) <= 2 && height(r) - height(l) <= 2
+              do rebalanced(balance(AvlNode(l, k, r, h)), height(l), height(r)) else true end} do
+    if height(l) - height(r) == 2 do balance_left_heavy(l, k, r, h)
+    else if height(r) - height(l) == 2 do balance_right_heavy(l, k, r, h)
+    else
+      if height(l) - height(r) <= 1 && height(r) - height(l) <= 1 do
+        balance_single(l, k, r, h)
+        make_node_avl(l, k, r)
+      else () end
+    end end
+  end
+
+  -- The same for the call the tree operations make: `balance` of a node just
+  -- built over a side that changed by one level. `old` is the height before.
+  @[lemma]
+  pfn balance_step(l : AvlTree(a), k : a, r : AvlTree(a), hl : Int, hr : Int)
+    : {Unit | if tree_avl(l) && tree_avl(r) && hl - hr <= 1 && hr - hl <= 1 &&
+                 height(l) - hl <= 1 && hl - height(l) <= 1 && height(r) - hr <= 1 && hr - height(r) <= 1 &&
+                 (height(l) == hl || height(r) == hr)
+              do rebalanced(balance(make_node(l, k, r)), height(l), height(r)) else true end} do
+    make_node_is(l, k, r)
+    balance_restores_avl(l, k, r, height(make_node(l, k, r)))
+  end
+
+  @[lemma]
+  pfn make_node_is(l : AvlTree(a), k : a, r : AvlTree(a))
+    : {Unit | make_node(l, k, r) == AvlNode(l, k, r, if height(l) > height(r) do height(l) + 1 else height(r) + 1 end)} do () end
+
+  -- Removing the smallest element keeps the tree an AVL tree, at most one
+  -- level lower, and removes exactly that element.
+  @[lemma]
+  pfn delete_min_avl(t : AvlTree(a))
+    : {Unit | if tree_avl(t) do
+                tree_avl(tree_delete_min(t)) && height(tree_delete_min(t)) <= height(t) &&
+                height(t) - height(tree_delete_min(t)) <= 1
+              else true end} do
+    if tree_avl(t) do
+      match t do
+      AvlLeaf -> ()
+      AvlNode(l, k, r, h) ->
+        avl_parts(l, k, r, h)
+        match l do
+        AvlLeaf ->
+          avl_height_positive(r)
+          delete_min_node(l, k, r, h)
+          assert height(l) == 0
+        AvlNode(_, _, _, _) ->
+          delete_min_avl(l)
+          delete_min_node(l, k, r, h)
+          balance_step(tree_delete_min(l), k, r, height(l), height(r))
+          assert rebalanced(tree_delete_min(t), height(tree_delete_min(l)), height(r))
+        end
+      end
+    else () end
+  end
+
+  @[lemma]
+  pfn delete_min_list(t : AvlTree(a), smallest : a, acc : List(a))
+    : {Unit | if tree_min(t) == Some(smallest)
+              do tree_to_list(t, acc) == Cons(smallest, tree_to_list(tree_delete_min(t), acc)) else true end} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, k, r, h) ->
+      match l do
+      AvlLeaf -> list_of_node(l, k, r, h, acc)
+      AvlNode(_, _, _, _) ->
+        assert tree_min(t) == tree_min(l)
+        delete_min_node(l, k, r, h)
+        delete_min_list(l, smallest, Cons(k, tree_to_list(r, acc)))
+        list_of_node(l, k, r, h, acc)
+        balance_keeps_list(make_node(tree_delete_min(l), k, r), acc)
+        list_of_node(tree_delete_min(l), k, r, 0, acc)
+      end
+    end
+  end
+
+  -- The size is the number of elements listed.
+  @[lemma]
+  pfn tree_size_is_length(t : AvlTree(a), acc : List(a))
+    : {Unit | len(tree_to_list(t, acc)) == tree_size(t) + len(acc)} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, k, r, h) ->
+      tree_size_is_length(r, acc)
+      tree_size_is_length(l, Cons(k, tree_to_list(r, acc)))
+      list_of_node(l, k, r, h, acc)
+    end
+  end
+
+  @[lemma]
+  pfn tree_min_none(t : AvlTree(a)) : {Unit | (tree_min(t) == None) == (t == AvlLeaf)} do
+    match t do
+    AvlLeaf -> ()
+    AvlNode(l, _, _, _) ->
+      tree_min_none(l)
+      match l do
+      AvlLeaf -> ()
+      AvlNode(_, _, _, _) -> ()
+      end
+    end
+  end
+
+  -- Removing a node that has a right side puts that side's smallest element
+  -- in its place: the result is an AVL tree, at most one level lower, and its
+  -- list is the two sides' lists joined, without the removed element.
+  @[lemma]
+  pfn delete_root_avl(l : AvlTree(a), k : a, r : AvlTree(a), h : Int, rk : a)
+    : {Unit | if tree_avl(AvlNode(l, k, r, h)) && r != AvlLeaf
+              do tree_avl(balance(make_node(l, rk, tree_delete_min(r)))) &&
+                 height(balance(make_node(l, rk, tree_delete_min(r)))) <= h &&
+                 height(balance(make_node(l, rk, tree_delete_min(r)))) >= h - 1
+              else true end} do
+    avl_parts(l, k, r, h)
+    delete_min_avl(r)
+    balance_step(l, rk, tree_delete_min(r), height(l), height(r))
+  end
+
+  @[lemma]
+  pfn delete_root_list(l : AvlTree(a), r : AvlTree(a), rk : a, acc : List(a))
+    : {Unit | if tree_min(r) == Some(rk)
+              do tree_to_list(balance(make_node(l, rk, tree_delete_min(r))), acc) == tree_to_list(l, tree_to_list(r, acc))
+              else true end} do
+    delete_min_list(r, rk, acc)
+    balance_keeps_list(make_node(l, rk, tree_delete_min(r)), acc)
+    list_of_node(l, rk, tree_delete_min(r), 0, acc)
+  end
+
+  -- One level of an insertion: the changed side is an AVL tree at most one
+  -- level higher than it was, and so is the rebuilt node.
+  @[lemma]
+  pfn insert_step_avl(l : AvlTree(a), k : a, r : AvlTree(a), h : Int, l2 : AvlTree(a), r2 : AvlTree(a))
+    : {Unit | if tree_avl(AvlNode(l, k, r, h)) && tree_avl(l2) && tree_avl(r2) &&
+                 height(l2) - height(l) >= 0 && height(l2) - height(l) <= 1 && height(r2) - height(r) >= 0 && height(r2) - height(r) <= 1
+              do tree_avl(balance(make_node(l2, k, r))) && height(balance(make_node(l2, k, r))) >= h &&
+                 height(balance(make_node(l2, k, r))) <= h + 1 &&
+                 tree_avl(balance(make_node(l, k, r2))) && height(balance(make_node(l, k, r2))) >= h &&
+                 height(balance(make_node(l, k, r2))) <= h + 1
+              else true end} do
+    avl_parts(l, k, r, h)
+    balance_step(l2, k, r, height(l), height(r))
+    balance_step(l, k, r2, height(l), height(r))
+  end
+
+  -- One level of a removal: the same, at most one level lower.
+  @[lemma]
+  pfn delete_step_avl(l : AvlTree(a), k : a, r : AvlTree(a), h : Int, l2 : AvlTree(a), r2 : AvlTree(a))
+    : {Unit | if tree_avl(AvlNode(l, k, r, h)) && tree_avl(l2) && tree_avl(r2) &&
+                 height(l) - height(l2) >= 0 && height(l) - height(l2) <= 1 && height(r) - height(r2) >= 0 && height(r) - height(r2) <= 1
+              do tree_avl(balance(make_node(l2, k, r))) && height(balance(make_node(l2, k, r))) <= h &&
+                 height(balance(make_node(l2, k, r))) >= h - 1 &&
+                 tree_avl(balance(make_node(l, k, r2))) && height(balance(make_node(l, k, r2))) <= h &&
+                 height(balance(make_node(l, k, r2))) >= h - 1
+              else true end} do
+    avl_parts(l, k, r, h)
+    balance_step(l2, k, r, height(l), height(r))
+    balance_step(l, k, r2, height(l), height(r))
+  end
 end

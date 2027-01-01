@@ -16,7 +16,9 @@ forge add conduit
 forge add bastion
 ```
 
-Uses the forge archive registry. Choose the table with a flag:
+Takes the newest stable release that fits what the project and its packages already ask for, and
+writes a requirement such as `~> X.Y`. `forge add conduit@1.4.2` takes a release of your choice.
+If the add fails, it exits 1 and `forge.toml` and `forge.lock` stay as they were. Choose the table with a flag:
 
 ```bash
 forge add --dev some_helper        # [dev-deps]: dev and test
@@ -56,7 +58,7 @@ Use for local development when iterating on a library and its consumer together.
 Ask what the new version would do before you install it:
 
 ```bash
-forge outdated                       # which registry dependencies have a newer release
+forge outdated                       # which have a newer release, and whose requirement holds each one back
 forge impact my_lib                  # the newest release, or the head of the branch it follows
 forge impact my_lib --to v2.0.0      # a release, or a git tag, branch or commit
 forge impact my_lib --path ../my_lib # a copy on disk
@@ -64,7 +66,11 @@ forge impact my_lib --path ../my_lib # a copy on disk
 
 It lists what would stop compiling with the change behind each error, new warnings, and code that
 still compiles but runs changed code. It changes nothing on disk; status 1 means something breaks.
-Fix or plan for that list, then upgrade with `forge deps update my_lib`. If the project has a
+Fix or plan for that list, then upgrade: for a registry or tag dependency change its version in
+`forge.toml` and run `forge deps`; for a branch dependency run `forge deps update my_lib`.
+`forge deps` goes by the requirement nearest to the project. When another package asks for
+something else it installs anyway and prints `warning: ... is installed, but ... asks for ...`:
+don't ignore that line, pick versions that agree, or tell the user. If the project has a
 capability baseline, `forge audit --paths` then shows which calls reach something new.
 
 ### Overwrite existing
@@ -73,7 +79,9 @@ capability baseline, `forge audit --paths` then shows which calls reach somethin
 forge add my_lib --force
 ```
 
-Required if `my_lib` is already in `forge.toml`.
+Required if `my_lib` is already in `forge.toml`. It changes the entry in
+place and keeps its `grant`. An entry on several lines, or with a table of its
+own, you edit by hand.
 
 ## After adding
 

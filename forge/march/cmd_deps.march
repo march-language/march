@@ -1,0 +1,904 @@
+-- ForgeCmdDeps: `forge deps`, `forge deps --offline` and `forge deps update`.
+--
+-- A port of `run` and `run_update` in forge/lib/cmd_deps.ml (see
+-- forge/march/README.md).  `forge add` runs it too.  The capability gate
+-- around it (`Cmd_audit.deps_with_gate`) is still OCaml.
+--
+-- A dependency lives in ~/.march/cas/deps/<name>/<coordinate>: the commit of
+-- a git dependency, the version of a registry package.  So two projects can
+-- use two versions of one package.
+--
+-- Two steps take turns until neither finds anything new:
+--   1. install path and git dependencies, and what they depend on, level by
+--      level; registry requirements are only collected;
+--   2. choose versions for those, download and extract them, and read what
+--      they depend on in turn.
+-- forge.lock is written only when everything was found.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeCmdDeps do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn pid() : String do int_to_string(Authority.must(Process.pid())) end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn warn(line : String) : Unit do
+    Authority.ignore(IO.warn(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  pfn renamed(from : String, to : String) : Bool do
+    match File.rename(from, to) do
+      Ok(Ok(_)) -> true
+      _ -> false
+    end
+  end
+
+  pfn mkdir_p(dir : String) : Unit do
+    let _ = ForgeArchives.sh("mkdir -p " ++ quoted(dir))
+    ()
+  end
+
+  pfn deps_root(world : ForgeProject.FpWorld) : String do ForgeArchives.cas(world, "deps") end
+
+  pfn plural(n : Int, one : String, more : String) : String do if n == 1 do one else more end end
+
+  -- What a run carries along: the manifests whose warnings are printed, the
+  -- packages seen (the first, which is the nearest, wins), and the registry
+  -- requirements collected so far, the last one first.
+  type FdsState = { world : ForgeProject.FpWorld, printed : List(String), visited : List(String), wanted : List((String, String)) }
+
+  -- ── Where a dependency is kept ────────────────────────────────────────
+
+  -- The commit a repository is at.
+  pfn head_commit(dir : String) : Option(String) do
+    match ForgeArchives.temp_dir() do
+      None -> None
+      Some(tmp) ->
+        let file = join(tmp, "head")
+        let rc = ForgeArchives.sh("git -C " ++ quoted(dir) ++ " rev-parse HEAD > " ++ quoted(file))
+        let sha = string_trim(read(file))
+        ForgeArchives.rm_rf(tmp)
+        if rc == 0 && len(sha) >= 7 do Some(sha) else None end
+    end
+  end
+
+  -- Until September 2026 a package was at deps/<name> itself.  Such a copy
+  -- moves down to its commit; one that cannot say what it is moves aside.
+  pfn migrate(world : ForgeProject.FpWorld, name : String) : Unit do
+    let flat = join(deps_root(world), name)
+    if !(exists(join(flat, "forge.toml")) || exists(join(flat, "lib")) || exists(join(flat, ".git"))) do ()
+    else
+      let staging = flat ++ ".migrating." ++ pid()
+      ForgeArchives.rm_rf(staging)
+      let commit = head_commit(flat)
+      if !renamed(flat, staging) do warn("warning: " ++ name ++ ": could not move legacy cache dir aside")
+      else
+        mkdir_p(flat)
+        match commit do
+          Some(c) ->
+            let target = join(flat, c)
+            ForgeArchives.rm_rf(target)
+            let _ = renamed(staging, target)
+            out("  " ++ name ++ ": migrated cached copy to " ++ name ++ "/" ++ c)
+          None ->
+            let aside = flat ++ ".legacy-" ++ int_to_string(Authority.must(System.now_ms()) / 1000)
+            let _ = renamed(staging, aside)
+            out("  " ++ name ++ ": cached copy could not be identified; moved aside to " ++ aside)
+        end
+      end
+    end
+  end
+
+  -- ── Git ───────────────────────────────────────────────────────────────
+
+  pfn clone_command(url : String, ref_name : String, any_commit : Bool, into : String) : String do
+    -- A shallow clone cannot name any commit.
+    if any_commit do
+      "git clone " ++ quoted(url) ++ " " ++ quoted(into) ++ " && git -C " ++ quoted(into) ++ " checkout " ++ quoted(ref_name)
+    else "git clone --depth 1 --branch " ++ quoted(ref_name) ++ " " ++ quoted(url) ++ " " ++ quoted(into) end
+  end
+
+  -- Put a fresh clone at its commit's place.
+  pfn settle(name : String, commit : String, staging : String, dest : String) : Unit do
+    if exists(dest) do
+      if ForgeDepsCheck.hash_directory(dest, false) == ForgeDepsCheck.hash_directory(staging, false) do
+        -- Keep the copy that is there: another build may be reading it.
+        ForgeArchives.rm_rf(staging)
+        out("  " ++ name ++ ": already cached at " ++ commit)
+      else
+        -- Its hash must not get into forge.lock.
+        match ForgeDepsCheck.swap_in(staging, dest) do
+          Ok(_) -> out("  " ++ name ++ ": cached copy at " ++ commit ++ " did not match the commit; replaced it with the fresh clone")
+          Err(e) -> warn("warning: " ++ name ++ ": could not replace the cached copy at " ++ dest ++ ": " ++ e)
+        end
+      end
+    else
+      mkdir_p(ForgeProject.dirname(dest))
+      if renamed(staging, dest) do ()
+      else
+        let _ = ForgeArchives.sh("cp -R " ++ quoted(staging) ++ " " ++ quoted(dest))
+        ForgeArchives.rm_rf(staging)
+      end
+      out("  " ++ name ++ ": installed to " ++ dest)
+    end
+  end
+
+  -- The commit is known only after the clone, so that goes to a staging
+  -- directory first.
+  pfn clone(world : ForgeProject.FpWorld, name : String, url : String, ref_name : String, any_commit : Bool) : Result(ForgeLockfile.FkEntry, String) do
+    migrate(world, name)
+    let staging = join(deps_root(world), ".staging-" ++ name ++ "-" ++ pid())
+    ForgeArchives.rm_rf(staging)
+    out("  " ++ name ++ ": cloning " ++ url ++ " @ " ++ ref_name ++ "...")
+    let rc = ForgeArchives.sh(clone_command(url, ref_name, any_commit, staging))
+    if rc != 0 do
+      ForgeArchives.rm_rf(staging)
+      Err("failed to clone " ++ url ++ " @ " ++ ref_name ++ " (exit " ++ int_to_string(rc) ++ ")")
+    else
+      match head_commit(staging) do
+        None ->
+          ForgeArchives.rm_rf(staging)
+          Err(name ++ ": cloned " ++ url ++ " but could not resolve its commit")
+        Some(commit) ->
+          let dest = join(join(deps_root(world), name), commit)
+          settle(name, commit, staging, dest)
+          let source = "git:" ++ url
+          Ok({ name: name, version: None, source: source, commit: Some(commit),
+               hash: ForgeDepsCheck.store_directory(world, name, source, dest), checksum: None })
+      end
+    end
+  end
+
+  -- ── One path or git dependency ────────────────────────────────────────
+
+  pfn parts(path : String) : List(String) do
+    List.filter(ForgeText.split_on(path, 47), fn c -> c != "" && c != ".")
+  end
+
+  pfn past_common(a : List(String), b : List(String)) : (List(String), List(String)) do
+    match (a, b) do
+      (Cons(x, xs), Cons(y, ys)) -> if x == y do past_common(xs, ys) else (a, b) end
+      _ -> (a, b)
+    end
+  end
+
+  doc """
+  An absolute path as seen from `root`, so that forge.lock, which is shared,
+  says the same on every machine.  A relative one is left alone.
+  """
+  fn relative_to(root : String, path : String) : String do
+    if ForgeProject.is_relative(path) || root == "" || ForgeProject.is_relative(root) do path
+    else
+      match past_common(parts(root), parts(path)) do
+        (up, down) ->
+          match List.append(List.map(up, fn _ -> ".."), down) do
+            Nil -> "."
+            all -> string_join(all, "/")
+          end
+      end
+    end
+  end
+
+  pfn tag_version(name : String, tag : String) : String do
+    match ForgeVersion.parse(tag) do
+      Ok(v) -> ForgeVersion.to_string(v)
+      Err(_) ->
+        warn("warning: tag '" ++ tag ++ "' for " ++ name ++ " is not semver — stored as-is")
+        tag
+    end
+  end
+
+  -- Install a dependency the project in `root` declares.
+  pfn install(world : ForgeProject.FpWorld, root : String, name : String, dep : ForgeProject.FpDep) : Result(ForgeLockfile.FkEntry, String) do
+    mkdir_p(deps_root(world))
+    match dep do
+      ForgeProject.FpRegistry(_) -> Err(name ++ ": a registry package is not installed here")
+      ForgeProject.FpGitTag(url, tag) ->
+        let? e = clone(world, name, url, tag, false)
+        Ok({ e with version: Some(tag_version(name, tag)) })
+      ForgeProject.FpGitBranch(url, branch) -> clone(world, name, url, branch, false)
+      ForgeProject.FpGitRev(url, rev) -> clone(world, name, url, rev, true)
+      ForgeProject.FpPath(path) ->
+        let dir = if root == "" do path else ForgeProject.dep_dir_locked(world, Nil, root, name, dep) end
+        if exists(dir) do
+          out("  " ++ name ++ ": found at " ++ path)
+          let source = "path:" ++ relative_to(root, path)
+          Ok({ name: name, version: None, source: source, commit: None,
+               hash: ForgeDepsCheck.store_directory(world, name, source, dir), checksum: None })
+        else Err("path dep '" ++ name ++ "' not found: " ++ path) end
+    end
+  end
+
+  -- ── Step 1: path and git dependencies ─────────────────────────────────
+
+  type FdsNamed = FdsNamed(String, ForgeProject.FpDep)
+  type FdsResult = FdsResult(String, ForgeProject.FpDep, Result(ForgeLockfile.FkEntry, String))
+  -- The dependencies one project declares, with where that project is.
+  type FdsGroup = FdsGroup(String, List((String, ForgeProject.FpDep)))
+
+  -- What was not seen before; registry requirements go to `wanted`.
+  pfn claim(st : FdsState, wave : List((String, ForgeProject.FpDep)), acc : List(FdsNamed)) : (FdsState, List(FdsNamed)) do
+    match wave do
+      Nil -> (st, List.reverse(acc))
+      Cons((name, dep), rest) ->
+        if List.member(st.visited, name) do claim(st, rest, acc)
+        else
+          let seen = { st with visited: Cons(name, st.visited) }
+          match dep do
+            ForgeProject.FpRegistry(version) -> claim({ seen with wanted: Cons((name, version), seen.wanted) }, rest, acc)
+            _ -> claim(seen, rest, Cons(FdsNamed(name, dep), acc))
+          end
+        end
+    end
+  end
+
+  pfn install_each(world : ForgeProject.FpWorld, root : String, fresh : List(FdsNamed)) : List(FdsResult) do
+    match fresh do
+      Nil -> Nil
+      Cons(FdsNamed(name, dep), rest) ->
+        let r = install(world, root, name, dep)
+        Cons(FdsResult(name, dep, r), install_each(world, root, rest))
+    end
+  end
+
+  pfn add_group(groups : List(FdsGroup), root : String, deps : List((String, ForgeProject.FpDep))) : List(FdsGroup) do
+    match (groups, deps) do
+      (_, Nil) -> groups
+      (Nil, _) -> [FdsGroup(root, deps)]
+      (Cons(FdsGroup(r, ds), rest), _) ->
+        if r == root do Cons(FdsGroup(r, List.append(ds, deps)), rest) else Cons(FdsGroup(r, ds), add_group(rest, root, deps)) end
+    end
+  end
+
+  -- What the packages just installed depend on.
+  pfn children(st : FdsState, root : String, results : List(FdsResult), groups : List(FdsGroup)) : (FdsState, List(FdsGroup)) do
+    match results do
+      Nil -> (st, groups)
+      Cons(FdsResult(_, _, Err(_)), rest) -> children(st, root, rest, groups)
+      Cons(FdsResult(name, dep, Ok(e)), rest) ->
+        -- At the commit just installed: the cache can have several.
+        let coords = match e.commit do
+          Some(c) -> [(name, c)]
+          None -> Nil
+        end
+        let dir = ForgeProject.dep_dir_locked(st.world, coords, root, name, dep)
+        if !exists(join(dir, "forge.toml")) do children(st, root, rest, groups)
+        else
+          match ForgeProject.load_from_dir(dir) do
+            (path, ws, loaded) ->
+              let st2 = { st with printed: ForgeWarn.fresh(st.world, st.printed, path, ws) }
+              match loaded do
+                Ok(p) -> children(st2, root, rest, add_group(groups, dir, p.deps))
+                Err(why) ->
+                  warn("warning: " ++ name ++ ": could not read its forge.toml, so its own dependencies were not installed: " ++ why)
+                  children(st2, root, rest, groups)
+              end
+          end
+        end
+    end
+  end
+
+  -- `wave`, declared by the project in `root`, then what it depends on.
+  pfn install_wave(st : FdsState, root : String, wave : List((String, ForgeProject.FpDep))) : (FdsState, List(FdsResult)) do
+    match claim(st, wave, Nil) do
+      (st2, fresh) ->
+        let here = install_each(st2.world, root, fresh)
+        match children(st2, root, here, Nil) do
+          (st3, groups) -> install_groups(st3, groups, here)
+        end
+    end
+  end
+
+  pfn install_groups(st : FdsState, groups : List(FdsGroup), done : List(FdsResult)) : (FdsState, List(FdsResult)) do
+    match groups do
+      Nil -> (st, done)
+      Cons(FdsGroup(root, deps), rest) ->
+        match install_wave(st, root, deps) do
+          (st2, more) -> install_groups(st2, rest, List.append(done, more))
+        end
+    end
+  end
+
+  -- ── Step 2: registry packages ─────────────────────────────────────────
+
+  -- FdsKnown(package, its versions as the registry writes them)
+  type FdsKnown = FdsKnown(String, List(ForgeRegistry.FrVersion))
+
+  pfn usable(vs : List(ForgeRegistry.FrVersion)) : List(ForgeRegistry.FrVersion) do
+    List.filter(vs, fn v -> !v.retired && Result.is_ok(ForgeVersion.parse(v.version)))
+  end
+
+  pfn look_up(client : ForgeRegistry.FrClient, dir : String, found : List((String, List(ForgeRegistry.FrVersion))), reg : List((String, String)))
+      : Result(List(FdsKnown), String) do
+    match reg do
+      Nil -> Ok(Nil)
+      Cons((name, _), rest) ->
+        match ForgeRegistry.versions_of(client, dir, found, name) do
+          Err(e) -> Err(name ++ ": " ++ e)
+          Ok(Nil) -> Err(name ++ ": no versions found in registry metadata")
+          Ok(vs) ->
+            let? others = look_up(client, dir, found, rest)
+            Ok(Cons(FdsKnown(name, usable(vs)), others))
+        end
+    end
+  end
+
+  -- The registry's answer does not say what a version depends on, so the
+  -- solver chooses each package on its own.
+  pfn add_versions(index : ForgeSolver.FsIndex, name : String, vs : List(ForgeRegistry.FrVersion)) : ForgeSolver.FsIndex do
+    match vs do
+      Nil -> index
+      Cons(v, rest) ->
+        let next = match ForgeVersion.parse(v.version) do
+          Ok(version) -> ForgeSolver.add(index, name, { version: version, deps: Nil })
+          Err(_) -> index
+        end
+        add_versions(next, name, rest)
+    end
+  end
+
+  pfn index_of(known : List(FdsKnown), index : ForgeSolver.FsIndex) : ForgeSolver.FsIndex do
+    match known do
+      Nil -> index
+      Cons(FdsKnown(name, vs), rest) -> index_of(rest, add_versions(index, name, vs))
+    end
+  end
+
+  -- What to write for the newest release: it and the later ones that should
+  -- not break the project.  A pre-release is written in full, because an
+  -- ordinary requirement does not select one.
+  pfn newest_requirement(known : List(FdsKnown), name : String) : Option(String) do
+    match known do
+      Nil -> None
+      Cons(FdsKnown(n, vs), rest) ->
+        if n != name do newest_requirement(rest, name)
+        else
+          match Option.map(ForgeCmdOutdated.pick_latest(false, vs), fn latest -> ForgeVersion.parse(latest)) do
+            Some(Ok(v)) ->
+              if List.is_empty(v.pre) do Some("~> " ++ int_to_string(v.major) ++ "." ++ int_to_string(v.minor))
+              else Some("~> " ++ ForgeVersion.to_string(v)) end
+            _ -> None
+          end
+        end
+    end
+  end
+
+  -- An entry with no `version` is read as `*`.
+  pfn no_version(known : List(FdsKnown), name : String) : String do
+    let hint = match newest_requirement(known, name) do
+      Some(want) -> "; version = \"" ++ want ++ "\" would take the newest release"
+      None -> ""
+    end
+    name ++ ": the dependency does not say which version it needs" ++ hint
+  end
+
+  -- The requirements, the last one first.
+  pfn requirements(known : List(FdsKnown), reg : List((String, String)), acc : List((String, ForgeConstraint.FcConstraint))) : Result(List((String, ForgeConstraint.FcConstraint)), String) do
+    match reg do
+      Nil -> Ok(acc)
+      Cons((name, text), rest) ->
+        match ForgeConstraint.parse(text) do
+          Ok(c) -> requirements(known, rest, Cons((name, c), acc))
+          Err(e) ->
+            if text == "*" do Err(no_version(known, name))
+            else Err(name ++ ": invalid version constraint " ++ ForgeText.quoted(text) ++ ": " ++ e) end
+        end
+    end
+  end
+
+  -- The checksum of a version; of one listed twice, the last.
+  pfn checksum_in(vs : List(ForgeRegistry.FrVersion), version : String, last : Option(String)) : Option(String) do
+    match vs do
+      Nil -> last
+      Cons(v, rest) -> checksum_in(rest, version, if v.version == version do Some(v.checksum) else last end)
+    end
+  end
+
+  -- None: not a package that was looked up (a pinned one).
+  pfn checksum_of(known : List(FdsKnown), name : String, version : String) : Option(Option(String)) do
+    match known do
+      Nil -> None
+      Cons(FdsKnown(n, vs), rest) -> if n == name do Some(checksum_in(vs, version, None)) else checksum_of(rest, name, version) end
+    end
+  end
+
+  pfn releases(known : List(FdsKnown), chosen : List((String, ForgeVersion.FvVersion))) : List(ForgeRegistry.FrRelease) do
+    match chosen do
+      Nil -> Nil
+      Cons((name, v), rest) ->
+        let version = ForgeVersion.to_string(v)
+        match checksum_of(known, name, version) do
+          Some(Some(cs)) -> Cons(ForgeRegistry.FrRelease(name, version, cs), releases(known, rest))
+          _ -> releases(known, rest)
+        end
+    end
+  end
+
+  pfn unpack(world : ForgeProject.FpWorld, name : String, version : String, checksum : String, tarball : String) : Result(ForgeLockfile.FkEntry, String) do
+    let dest = join(join(deps_root(world), name), version)
+    if exists(dest) do ForgeArchives.rm_rf(dest) else () end
+    mkdir_p(dest)
+    let rc = ForgeArchives.sh(ForgeArchives.extract_command(tarball, dest, false))
+    if rc != 0 do Err(name ++ " " ++ version ++ ": tar extraction failed (exit " ++ int_to_string(rc) ++ ")")
+    else
+      out("  " ++ name ++ " " ++ version ++ ": installed to " ++ dest)
+      Ok({ name: name, version: Some(version), source: "registry:forge", commit: None,
+           hash: ForgeDepsCheck.store_directory(world, name, "registry:forge", dest), checksum: Some("sha256:" ++ checksum) })
+    end
+  end
+
+  pfn install_chosen(world : ForgeProject.FpWorld, client : ForgeRegistry.FrClient, dir : String, known : List(FdsKnown), fresh : List((String, String)),
+                     chosen : List((String, ForgeVersion.FvVersion))) : Result(List(ForgeLockfile.FkEntry), String) do
+    match chosen do
+      Nil -> Ok(Nil)
+      Cons((name, v), rest) ->
+        let version = ForgeVersion.to_string(v)
+        match checksum_of(known, name, version) do
+          None -> install_chosen(world, client, dir, known, fresh, rest)
+          Some(None) -> Err(name ++ " " ++ version ++ ": no checksum in registry metadata")
+          Some(Some(cs)) ->
+            migrate(world, name)
+            let? tarball = ForgeRegistry.archive_after(world, client, dir, ForgeRegistry.FrRelease(name, version, cs), fresh)
+            let? e = unpack(world, name, version, cs, tarball)
+            let? others = install_chosen(world, client, dir, known, fresh, rest)
+            Ok(Cons(e, others))
+        end
+    end
+  end
+
+  pfn with_answers(world : ForgeProject.FpWorld, client : ForgeRegistry.FrClient, dir : String, reg : List((String, String)), pinned : List(String))
+      : Result(List(ForgeLockfile.FkEntry), String) do
+    let found = ForgeRegistry.look_up_all(client, dir, ForgeAudit.sort_uniq(List.map(reg, fn r -> Tuple.first(r))))
+    let? known = look_up(client, dir, found, reg)
+    let? root = requirements(known, reg, Nil)
+    match ForgeSolver.solve(index_of(known, ForgeSolver.empty()), root, List.map(pinned, fn n -> (n, None))) do
+      Err(e) -> Err(ForgeSolver.error_text(e))
+      Ok(chosen) ->
+        mkdir_p(deps_root(world))
+        let fresh = ForgeRegistry.download_all(world, client, dir, releases(known, chosen))
+        install_chosen(world, client, dir, known, fresh, chosen)
+    end
+  end
+
+  pfn install_registry(world : ForgeProject.FpWorld, reg : List((String, String)), pinned : List(String)) : Result(List(ForgeLockfile.FkEntry), String) do
+    let? path = ForgeRegistry.client_path(world)
+    match ForgeArchives.temp_dir() do
+      None -> Err("no directory for temporary files")
+      Some(dir) ->
+        let r = with_answers(world, ForgeRegistry.client_at(world, path), dir, reg, pinned)
+        ForgeArchives.rm_rf(dir)
+        r
+    end
+  end
+
+  -- ── Both steps, in turn ───────────────────────────────────────────────
+
+  -- `error`: the first registry error, which ends the turns.
+  type FdsRun = { st : FdsState, results : List(FdsResult), packages : List(ForgeLockfile.FkEntry), asked : List(String), error : Option(String) }
+
+  -- The requirements not asked for yet, one for each package.  The list
+  -- comes with the last one first; the first one counts.
+  pfn unasked(pending : List((String, String)), pinned : List(String), asked : List(String), acc : List((String, String))) : (List((String, String)), List(String)) do
+    match pending do
+      Nil -> (List.reverse(acc), asked)
+      Cons((name, version), rest) ->
+        if List.member(pinned, name) || List.member(asked, name) do unasked(rest, pinned, asked, acc)
+        else unasked(rest, pinned, Cons(name, asked), Cons((name, version), acc)) end
+    end
+  end
+
+  -- What the registry packages just installed depend on: registry
+  -- requirements, the last one first, and the rest by declaring package.
+  pfn package_children(st : FdsState, es : List(ForgeLockfile.FkEntry), reg : List((String, String)), groups : List(FdsGroup))
+      : (FdsState, List((String, String)), List(FdsGroup)) do
+    match es do
+      Nil -> (st, reg, groups)
+      Cons(e, rest) ->
+        let version = match e.version do
+          Some(v) -> v
+          None -> ""
+        end
+        let dir = join(join(deps_root(st.world), e.name), version)
+        if !exists(join(dir, "forge.toml")) do package_children(st, rest, reg, groups)
+        else
+          match ForgeProject.load_from_dir(dir) do
+            (path, ws, loaded) ->
+              let st2 = { st with printed: ForgeWarn.fresh(st.world, st.printed, path, ws) }
+              match loaded do
+                Err(_) -> package_children(st2, rest, reg, groups)
+                Ok(p) ->
+                  match split(p.deps, reg, Nil) do
+                    (reg2, others) -> package_children(st2, rest, reg2, add_group(groups, dir, others))
+                  end
+              end
+          end
+        end
+    end
+  end
+
+  pfn split(deps : List((String, ForgeProject.FpDep)), reg : List((String, String)), others : List((String, ForgeProject.FpDep)))
+      : (List((String, String)), List((String, ForgeProject.FpDep))) do
+    match deps do
+      Nil -> (reg, List.reverse(others))
+      Cons((name, dep), rest) ->
+        match dep do
+          ForgeProject.FpRegistry(version) -> split(rest, Cons((name, version), reg), others)
+          _ -> split(rest, reg, Cons((name, dep), others))
+        end
+    end
+  end
+
+  pfn turns(run : FdsRun, pinned : List(String), pending : List((String, String))) : FdsRun do
+    match unasked(List.reverse(pending), pinned, run.asked, Nil) do
+      (Nil, _) -> run
+      (reg, asked) ->
+        let n = List.length(reg)
+        out("resolving " ++ int_to_string(n) ++ " registry dependenc" ++ plural(n, "y", "ies") ++ " from " ++ run.st.world.registry ++ "...")
+        let world = ForgeDepsCheck.with_client(run.st.world)
+        match install_registry(world, reg, pinned) do
+          Err(e) -> { run with error: Some(e) }
+          Ok(es) ->
+            match package_children({ run.st with world: world }, es, Nil, Nil) do
+              (st2, more, groups) ->
+                match install_groups(st2, groups, run.results) do
+                  (st3, results) ->
+                    let next = { run with st: { st3 with wanted: Nil }, results: results, packages: List.append(run.packages, es), asked: asked }
+                    turns(next, pinned, List.append(more, st3.wanted))
+                end
+            end
+        end
+    end
+  end
+
+  -- ── The command ───────────────────────────────────────────────────────
+
+  pfn patched(proj : ForgeProject.FpProject, deps : List((String, ForgeProject.FpDep))) : List((String, ForgeProject.FpDep)) do
+    match deps do
+      Nil -> Nil
+      Cons((name, dep), rest) ->
+        let here = match List.find(proj.patches, fn p -> Tuple.first(p) == name) do
+          Some((_, source)) ->
+            out("  [patch] " ++ name ++ " → overriding with patched source")
+            (name, source)
+          None -> (name, dep)
+        end
+        Cons(here, patched(proj, rest))
+    end
+  end
+
+  -- Everything the project declares, with its patches; a patch can name a
+  -- package that only a dependency asks for.
+  pfn declared(proj : ForgeProject.FpProject) : List((String, ForgeProject.FpDep)) do
+    let own = patched(proj, proj.deps)
+    let extra = List.filter(proj.patches, fn p -> !List.any(own, fn d -> Tuple.first(d) == Tuple.first(p)))
+    List.append(own, List.append(extra, List.append(proj.dev_deps, List.append(proj.dev_only_deps, proj.test_deps))))
+  end
+
+  pfn is_registry(dep : ForgeProject.FpDep) : Bool do
+    match dep do
+      ForgeProject.FpRegistry(_) -> true
+      _ -> false
+    end
+  end
+
+  pfn errors_in(results : List(FdsResult)) : List(String) do
+    match results do
+      Nil -> Nil
+      Cons(FdsResult(_, _, Err(e)), rest) -> Cons(e, errors_in(rest))
+      Cons(_, rest) -> errors_in(rest)
+    end
+  end
+
+  pfn entries_in(results : List(FdsResult)) : List(ForgeLockfile.FkEntry) do
+    match results do
+      Nil -> Nil
+      Cons(FdsResult(_, _, Ok(e)), rest) -> Cons(e, entries_in(rest))
+      Cons(_, rest) -> entries_in(rest)
+    end
+  end
+
+  -- Written beside its place and then renamed: a full disk leaves the old one.
+  pfn write_lock(lock : String, entries : List(ForgeLockfile.FkEntry), toml : String, toolchain : Option(String)) : Result((), String) do
+    let tmp = lock ++ ".tmp"
+    let written = match File.write(tmp, ForgeLockfile.to_text(entries, ForgeLockfile.compute_manifest_hash(toml), toolchain)) do
+      Ok(Ok(_)) -> renamed(tmp, lock)
+      _ -> false
+    end
+    if written do Ok(()) else Err("cannot write " ++ lock) end
+  end
+
+  -- Warn about each requirement that the installed versions do not meet: the
+  -- nearest one wins, and the others are dropped otherwise without a word.  It
+  -- never fails the install.
+  pfn say_clashes(world : ForgeProject.FpWorld, root : String) : Unit do
+    let entries = Tuple.first(ForgeLockfile.of_text(read(join(root, "forge.lock"))))
+    if List.length(entries) > 1 && List.any(entries, fn e -> Option.is_some(e.version)) do
+      let _ = ForgeOutdated.warn_clashes(world, root)
+      ()
+    else () end
+  end
+
+  pfn online(world : ForgeProject.FpWorld, printed : List(String), proj : ForgeProject.FpProject, all : List((String, ForgeProject.FpDep)),
+             lock : String, toml : String, toolchain : Option(String)) : (List(String), Result((), String)) do
+    match all do
+      Nil ->
+        out("no dependencies declared")
+        (printed, write_lock(lock, Nil, toml, toolchain))
+      _ ->
+        out("resolving " ++ int_to_string(List.length(all)) ++ " dependencies...")
+        match install_wave({ world: world, printed: printed, visited: Nil, wanted: Nil }, proj.root, all) do
+          (st, results) ->
+            let pinned = List.map(List.filter(all, fn d -> !is_registry(Tuple.second(d))), fn d -> Tuple.first(d))
+            let start = { st: { st with wanted: Nil }, results: results, packages: Nil, asked: Nil, error: None }
+            let run = turns(start, pinned, st.wanted)
+            let failed = List.append(errors_in(run.results), match run.error do
+              Some(e) -> [e]
+              None -> Nil
+            end)
+            let done = match failed do
+              -- Only a whole answer: a lock with a package missing would
+              -- lose the versions a later run needs.
+              Nil -> write_lock(lock, List.append(entries_in(run.results), run.packages), toml, toolchain)
+              _ -> Err(string_join(failed, "\n") ++ "\nforge.lock was left as it was.")
+            end
+            if Result.is_ok(done) do say_clashes(world, proj.root) else () end
+            (run.st.printed, done)
+        end
+    end
+  end
+
+  -- ── `forge deps --offline`: is everything here? ───────────────────────
+
+  pfn say_restored(done : List(ForgeDepsCheck.FdRestored)) : List(String) do
+    match done do
+      Nil -> Nil
+      Cons(ForgeDepsCheck.FdRestored(name, version, Ok(dir)), rest) ->
+        out("  " ++ name ++ " " ++ version ++ ": restored from the tarball cache into " ++ dir)
+        say_restored(rest)
+      Cons(ForgeDepsCheck.FdRestored(_, _, Err(e)), rest) -> Cons(e, say_restored(rest))
+    end
+  end
+
+  -- What the report found so far, the last one first.
+  type FdsReport = { ok : Int, missing : List(String), corrupt : List(String) }
+
+  pfn report_one(world : ForgeProject.FpWorld, r : FdsReport, name : String, status : ForgeDepsCheck.FdStatus) : FdsReport do
+    let lost = { r with missing: Cons(name, r.missing) }
+    let good = { r with ok: r.ok + 1 }
+    match status do
+      ForgeDepsCheck.FdPathDep(dir, true) ->
+        out("  " ++ name ++ ": path dependency at " ++ dir)
+        good
+      ForgeDepsCheck.FdPathDep(dir, false) ->
+        out("  " ++ name ++ ": MISSING — path dependency not found at " ++ dir)
+        lost
+      ForgeDepsCheck.FdNotLocked(cached) ->
+        out("  " ++ name ++ ": MISSING — no entry in forge.lock" ++ (if List.is_empty(cached) do ""
+          else " (cached versions " ++ string_join(cached, ", ") ++ " not used: choosing one is version solving)" end))
+        lost
+      ForgeDepsCheck.FdMissing(coord, label) ->
+        out("  " ++ name ++ ": MISSING — " ++ label ++ " is not in the local cache (" ++ join(join(deps_root(world), name), coord) ++ ")")
+        lost
+      ForgeDepsCheck.FdPresent(_, dir, label, verdict) ->
+        match verdict do
+          ForgeDepsCheck.FdVerified ->
+            out("  " ++ name ++ ": cached (" ++ label ++ "), verified")
+            good
+          ForgeDepsCheck.FdUnverifiable(why) ->
+            out("  " ++ name ++ ": cached (" ++ label ++ "), not integrity-checked: " ++ why)
+            good
+          ForgeDepsCheck.FdMismatch(expected, actual) ->
+            let e = ForgeDepsCheck.mismatch_error(name, label, dir, expected, actual)
+            out("  " ++ name ++ ": CORRUPT — cached tree does not match forge.lock")
+            { r with corrupt: Cons(e, r.corrupt) }
+        end
+    end
+  end
+
+  pfn report_all(world : ForgeProject.FpWorld, r : FdsReport, statuses : List((String, ForgeDepsCheck.FdStatus))) : FdsReport do
+    match statuses do
+      Nil -> r
+      Cons((name, status), rest) -> report_all(world, report_one(world, r, name, status), rest)
+    end
+  end
+
+  pfn offline(world : ForgeProject.FpWorld, printed : List(String), proj : ForgeProject.FpProject, all : List((String, ForgeProject.FpDep))) : (List(String), Result((), String)) do
+    let lock = ForgeDepsCheck.read_lock(proj.root)
+    let needs_lock = List.any(all, fn d -> !ForgeDepsCheck.is_path(Tuple.second(d)))
+    match (needs_lock, ForgeDepsCheck.lock_error(proj.root, lock)) do
+      (true, Some(e)) -> (printed, Err(e))
+      _ ->
+        let known = match lock do
+          ForgeDepsCheck.FdLock(entries, drifted, format) ->
+            if drifted do warn(ForgeDepsCheck.drift_warning()) else () end
+            (entries, format)
+          _ -> (Nil, 2)
+        end
+        match known do
+          (entries, format) ->
+            let failed = say_restored(ForgeDepsCheck.restore_all(world, format, entries))
+            match ForgeDepsCheck.assess(world, printed, proj.root, all, entries, format) do
+              (statuses, printed2) ->
+                let n = List.length(statuses)
+                out("offline: checking " ++ int_to_string(n) ++ " dependenc" ++ plural(n, "y", "ies") ++ " against the local cache")
+                let r = report_all(world, { ok: 0, missing: Nil, corrupt: Nil }, statuses)
+                let m = List.length(r.missing)
+                let lost = if m == 0 do Nil
+                  else
+                    ["offline: " ++ int_to_string(m) ++ " dependenc" ++ plural(m, "y is", "ies are") ++ " not available locally: "
+                     ++ string_join(List.reverse(r.missing), ", ") ++ "\n  Run `forge deps` with network access to populate the cache."]
+                  end
+                match List.append(failed, List.append(lost, List.reverse(r.corrupt))) do
+                  Nil ->
+                    out("offline: all " ++ int_to_string(r.ok) ++ " dependencies available")
+                    say_clashes(world, proj.root)
+                    (printed2, Ok(()))
+                  problems -> (printed2, Err(string_join(problems, "\n")))
+                end
+            end
+        end
+    end
+  end
+
+  doc "`forge deps`: install every dependency and write forge.lock.  Gives the warnings printed too."
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String) : (List(String), Result((), String)) do
+    run_after(world, march_home, cwd, Nil)
+  end
+
+  doc "`run`, when the warnings `before` have been printed."
+  fn run_after(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, before : List(String)) : (List(String), Result((), String)) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, before, path, ws)
+        match loaded do
+          Err(e) -> (printed, Err(e))
+          Ok(proj) -> run_in(world, printed, proj, march_home, cwd)
+        end
+    end
+  end
+
+  pfn run_in(world : ForgeProject.FpWorld, printed : List(String), proj : ForgeProject.FpProject, march_home : Option(String), cwd : String)
+      : (List(String), Result((), String)) do
+    let lock = join(proj.root, "forge.lock")
+    let toml = read(join(proj.root, "forge.toml"))
+    if !world.offline && exists(lock) && ForgeLockfile.has_drifted(Some(read(lock)), toml) do
+      out("note: forge.toml has changed since last `forge deps` — updating lockfile")
+    else () end
+    let all = declared(proj)
+    if world.offline do offline(world, printed, proj, all)
+    else
+      let toolchain = match march_home do
+        Some(home) -> ForgeToolchain.resolve_version(home, cwd)
+        None -> None
+      end
+      online(world, printed, proj, all, lock, toml, toolchain)
+    end
+  end
+
+  doc """
+  `run`, then ForgeGate over what it changed in forge.lock.  An error is the
+  install's; the packages looked at come with the verdict, or with why there is
+  none.
+  """
+  fn run_gated(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, accept : Bool)
+      : (List(String), Result((List(String), Result(ForgeGate.GtVerdict, String)), String)) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> (printed, Err(e))
+          Ok(proj) ->
+            let before = ForgeGate.lock_entries(proj.root)
+            match run_after(world, env.march_home, cwd, printed) do
+              (printed2, Err(e)) -> (printed2, Err(e))
+              (printed2, Ok(_)) ->
+                let names = ForgeGate.touched(before, ForgeGate.lock_entries(proj.root))
+                match ForgeGate.check(world, env, cwd, proj, printed2, { for_deps: true, accept: accept }, names) do
+                  (printed3, r) -> (printed3, Ok((names, r)))
+                end
+            end
+        end
+    end
+  end
+
+  -- ── `forge deps update` ───────────────────────────────────────────────
+
+  pfn update(world : ForgeProject.FpWorld, root : String, name : String, dep : ForgeProject.FpDep) : Option(String) do
+    match dep do
+      -- Its new commit is another directory, so this is a new install.
+      ForgeProject.FpGitBranch(_, _) ->
+        match install(world, root, name, dep) do
+          Ok(_) -> None
+          Err(e) -> Some(e)
+        end
+      ForgeProject.FpGitRev(_, _) ->
+        out("  " ++ name ++ ": pinned to exact rev — nothing to update")
+        out("     (change the rev in forge.toml to update)")
+        None
+      ForgeProject.FpGitTag(_, _) ->
+        out("  " ++ name ++ ": pinned to tag — nothing to update")
+        out("     (change the tag in forge.toml to update)")
+        None
+      ForgeProject.FpRegistry(_) ->
+        out("  " ++ name ++ ": registry update not yet implemented")
+        None
+      ForgeProject.FpPath(_) ->
+        out("  " ++ name ++ ": path dep — nothing to update")
+        None
+    end
+  end
+
+  pfn update_each(world : ForgeProject.FpWorld, root : String, deps : List((String, ForgeProject.FpDep))) : List(String) do
+    match deps do
+      Nil -> Nil
+      Cons((name, dep), rest) ->
+        let r = update(world, root, name, dep)
+        let others = update_each(world, root, rest)
+        match r do
+          Some(e) -> Cons(e, others)
+          None -> others
+        end
+    end
+  end
+
+  doc "`forge deps update [NAME]`: fetch the newest commit of a branch."
+  fn run_update(world : ForgeProject.FpWorld, cwd : String, name : Option(String)) : (List(String), Result((), String)) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> (printed, Err(e))
+          Ok(proj) -> (printed, update_in(world, proj, name))
+        end
+    end
+  end
+
+  pfn update_in(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, name : Option(String)) : Result((), String) do
+    let chosen = match name do
+      None -> proj.deps
+      Some(n) ->
+        match List.find(proj.deps, fn d -> Tuple.first(d) == n) do
+          Some(d) -> [d]
+          None -> Nil
+        end
+    end
+    match (chosen, name) do
+      (Nil, Some(n)) ->
+        out("dependency '" ++ n ++ "' not found")
+        Ok(())
+      (Nil, None) ->
+        out("no dependencies to update")
+        Ok(())
+      _ ->
+        match update_each(world, proj.root, chosen) do
+          Nil -> Ok(())
+          errors -> Err(string_join(errors, "\n"))
+        end
+    end
+  end
+end

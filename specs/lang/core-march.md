@@ -605,9 +605,9 @@ produced by a fully polymorphic stdlib builtin such as `record_from_list`
 (`("record_from_list", poly2 (fun a b -> TArrow (t_list (TTuple [t_string;
 a]), b)))`, `typecheck.ml:1297`; the return type `b` is a fresh, unrelated
 type variable) or `record_put`. In that `TVar` branch, the typechecker
-cannot check the update's field names against anything, so it instead
-BUILDS a partial `TRecord` constraint out of the update's OWN field names
-(`typecheck.ml:3881`–`3885`) and lets the program through, deferring the
+cannot check the update's field names against anything, so it raises a
+`CField` constraint for each of them, leaves the base's type open
+(core-march-types.md, T-Update), and lets the program through, deferring the
 "does this field actually exist on the base" question to runtime, where the
 two backends used to disagree:
 
