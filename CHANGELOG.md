@@ -403,6 +403,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge run` in a library with a topology.toml says that there is no program to run.** It built the
+  library first and then failed with `No such file or directory`.
+- **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
+  listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
   capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
   derived capabilities are unavailable, as they do for a program that does not typecheck.
@@ -432,6 +436,9 @@ git log is authoritative for exact commits.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **`forge lint` is fast again on a project of many modules.** For each name it could not resolve it read the
+  whole standard library again to look for a similar one. Linting an 80-file library took minutes; it takes
+  6 seconds.
 - **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
   the machine could have changed the code before it was installed.
 - **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
@@ -1065,10 +1072,9 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
-- **Typechecking is faster.** The capability check at the end of every typecheck now goes over the program once
-  instead of repeatedly. On a large application (forgepm) the typecheck takes 3.3 seconds instead of 3.7; on a
-  one-line program, 0.08 seconds instead of 0.15.
-- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`. They print and write the same as before.
+
+- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
+  `forge build` and `forge run FILE` start with. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).
@@ -1089,6 +1095,9 @@ git log is authoritative for exact commits.
 - **`forge deps` writes `forge.lock` in a fixed order**: packages as they are found, then registry
   packages by name. The order used to be that of an internal table. The first run may move entries; what
   they say does not change.
+- **Typechecking is faster.** The capability check at the end of every typecheck now goes over the program once
+  instead of repeatedly. On a large application (forgepm) the typecheck takes 3.3 seconds instead of 3.7; on a
+  one-line program, 0.08 seconds instead of 0.15.
 - **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
