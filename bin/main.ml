@@ -8285,8 +8285,15 @@ let () =
     ("--proof-trust-probe", Arg.String (fun ids ->
         proof_trust_probe := true;
         do_check := true;
+        (* `@FILE`: the list is in FILE.  A long list does not fit in one
+           command-line argument (bin/proof_diagnostics.ml, run_trust_probe). *)
+        let ids =
+          if String.length ids > 0 && ids.[0] = '@' then
+            (try String.trim (In_channel.with_open_bin (String.sub ids 1 (String.length ids - 1)) In_channel.input_all)
+             with Sys_error msg -> prerr_endline ("march: --proof-trust-probe: " ^ msg); exit 2)
+          else ids in
         March_refinecheck.Proof_trust.set_allowlist (String.split_on_char ',' ids)),
-     "IDS (internal) Recheck with only the selected trusted proof declarations available");
+     "IDS|@FILE (internal) Recheck with only the selected trusted proof declarations available");
     ("--emit-lemma-manifest",
      Arg.Unit (fun () -> emit_lemma_manifest := true; March_refinecheck.Refine_check.manifest_off := true),
      " Prove every stdlib lemma (ignoring stdlib/lemmas.verified) and print the manifest of those that proved (scripts/gen-lemma-manifest.sh)");

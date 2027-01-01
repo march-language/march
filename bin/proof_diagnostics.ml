@@ -53,12 +53,30 @@ let print_trust_probe ~input ~is_user_span =
     if verdict = O.Proved && Hashtbl.find_all index site = [O.Proved] then `String site :: rows else rows) index [] in
   print_endline (Yojson.Safe.to_string (`Assoc ["input", `String input; "proved", `List rows]))
 
+(* The ids a probe may trust go in a file once they are long.  One
+   command-line argument holds at most 128 KiB on Linux (MAX_ARG_STRLEN), an
+   id is 33 bytes with its comma, and the standard library alone has about
+   four thousand lemmas: at 3972 ids the `execve` failed with E2BIG, every
+   probe was lost and each row's `trusted_dependencies` was `null`
+   (2027-01-01, when `Map` gained its 3967th to 4017th).  `--proof-trust-probe
+   @FILE` reads the same comma-separated list from FILE. *)
+let probe_ids_inline_limit = 32768
+
 let run_trust_probe ~filename ~options ~input ids =
   let output = Filename.temp_file "march-trust-probe" ".json" in
-  Fun.protect ~finally:(fun () -> Sys.remove output) (fun () ->
+  let joined = String.concat "," ids in
+  let ids_file =
+    if String.length joined <= probe_ids_inline_limit then None
+    else begin
+      let path = Filename.temp_file "march-trust-probe" ".ids" in
+      Out_channel.with_open_bin path (fun oc -> output_string oc joined);
+      Some path
+    end in
+  Fun.protect ~finally:(fun () -> Sys.remove output; Option.iter Sys.remove ids_file) (fun () ->
     let filename = if String.starts_with ~prefix:"-" filename then "./" ^ filename else filename in
     let prog = Sys.executable_name in
-    let argv = Array.of_list ([prog; "--proof-trust-probe"; String.concat "," ids] @ options @ [filename]) in
+    let ids_arg = match ids_file with Some path -> "@" ^ path | None -> joined in
+    let argv = Array.of_list ([prog; "--proof-trust-probe"; ids_arg] @ options @ [filename]) in
     let status =
       let null = Unix.openfile "/dev/null" [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
       Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
