@@ -1,0 +1,295 @@
+-- ForgeCapBinary: `forge cap inspect`, what a compiled program can do, and
+-- `forge cap run`, which runs it in a sandbox.
+--
+-- A port of the second half of forge/lib/cmd_cap.ml (see
+-- forge/march/README.md).  The compiler reads the binary (`march cap-binary
+-- FILE`, `Cmd_cap.binary_text`).  forge/test/test_forge_march.ml holds the two
+-- equal.  These are security checks: what is not known counts against the
+-- program.
+mod ForgeCapBinary do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- `caps`: each capability, and the runtime's functions that show it.
+  -- `uses`, `declares`: a capability, and a module.  `ceiling`: where a module
+  -- uses what it does not declare.  `full` and `partial` are about `coverage`.
+  type CbFacts = { build : String, full : Bool, partial : Bool, coverage : String, caps : List((String, List(String))),
+                   uses : List((String, String)), declares : Bool, ceiling : List(String),
+                   scope_error : Option(String), scopes : ForgeCapSandbox.CsFacts, json : String, whole : Bool }
+
+  type CbAnswer = CbOld | CbError(String) | CbFound(CbFacts)
+
+  type CbGate = { json : Bool, deny : List(String), allow_only : Option(List(String)), allow_foreign : Bool, strict : Bool }
+
+  pfn say(line : String) : Unit do
+    Authority.ignore(IO.warn(line))
+    ()
+  end
+
+  pfn has(xs : List(String), x : String) : Bool do List.any(xs, fn y -> y == x) end
+  pfn foreign(cap : String) : Bool do cap == "IO.Foreign" || cap == "IO.Foreign.Blocking" end
+
+  -- ── What the compiler prints ──────────────────────────────────────────
+
+  pfn with_line(f : CbFacts, fields : List(String)) : CbFacts do
+    let s = f.scopes
+    match fields do
+      ["build", kind] -> { f with build: kind }
+      ["coverage", kind, text] -> { f with full: kind == "full", partial: kind == "partial", coverage: text }
+      Cons("cap", Cons(c, shown)) -> { f with caps: Cons((c, shown), f.caps) }
+      ["uses", c, owner] -> { f with uses: Cons((c, owner), f.uses) }
+      ["declares", _, _] -> { f with declares: true }
+      ["ceiling", text] -> { f with ceiling: Cons(text, f.ceiling) }
+      ["scope-error", text] -> { f with scope_error: Some(text) }
+      Cons("scoped", Cons("IO.FileRead", dirs)) -> { f with scopes: { s with reads: Some(dirs) } }
+      Cons("scoped", Cons("IO.FileWrite", dirs)) -> { f with scopes: { s with writes: Some(dirs) } }
+      ["json", text] -> { f with json: text }
+      ["parent", c, p] -> { f with scopes: { s with parents: Cons((c, p), s.parents) } }
+      ["end"] -> { f with whole: true }
+      _ -> f
+    end
+  end
+
+  doc "Read the output of `march cap-binary`."
+  fn of_text(text : String) : CbAnswer do
+    match ForgeText.split_on(text, 10) do
+      Cons("march-cap-binary 1", lines) ->
+        let fields = List.map(List.filter(lines, fn l -> l != ""), fn l -> List.map(ForgeText.split_on(l, 9), fn f -> ForgeFacts.unescape(f)))
+        match fields do
+          Cons(["error", msg], _) -> CbError(msg)
+          _ ->
+            let none = { build: "", full: false, partial: false, coverage: "", caps: Nil, uses: Nil, declares: false, ceiling: Nil,
+                         scope_error: None, scopes: { parents: Nil, reads: None, writes: None }, json: "", whole: false }
+            let f = List.fold_left(fields, none, fn (acc, l) -> with_line(acc, l))
+            -- Cut short, it would say that the program can do less than it can.
+            if !f.whole do CbError("the compiler did not say what the binary holds")
+            else CbFound({ f with caps: List.reverse(f.caps), uses: List.reverse(f.uses), ceiling: List.reverse(f.ceiling) }) end
+        end
+      _ -> CbOld
+    end
+  end
+
+  -- The compiler beside forge, which knows what forge knows; else the one of
+  -- the directory.
+  pfn march_of(forge_exe : Option(String), march_home : Option(String), cwd : String) : String do
+    let beside = match forge_exe do
+      Some(exe) -> ForgeProject.concat(ForgeProject.dirname(exe), "march")
+      None -> ""
+    end
+    match (beside, File.exists(beside)) do
+      ("", _) -> ForgeBuildPaths.toolchain_prefix(march_home, cwd) ++ "march"
+      (path, Ok(true)) -> ForgeText.shell_quoted(path)
+      _ -> ForgeBuildPaths.toolchain_prefix(march_home, cwd) ++ "march"
+    end
+  end
+
+  pfn ask(forge_exe : Option(String), march_home : Option(String), cwd : String, bin : String) : CbAnswer do
+    match Process.run("sh", ["-c", march_of(forge_exe, march_home, cwd) ++ " cap-binary " ++ ForgeText.shell_quoted(bin) ++ " 2>/dev/null"]) do
+      Ok(Ok(r)) -> of_text(Process.stdout(r))
+      _ -> CbOld
+    end
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────
+
+  pfn spaces(n : Int) : String do if n <= 0 do "" else " " ++ spaces(n - 1) end end
+  pfn padded(s : String) : String do s ++ spaces(22 - string_byte_length(s)) end
+
+  pfn cap_line(c : (String, List(String))) : String do
+    let shown = Tuple.second(c)
+    "  " ++ padded(Tuple.first(c)) ++ (if List.is_empty(shown) do "" else "  [" ++ string_join(shown, ", ") ++ "]" end) ++ "\n"
+  end
+
+  pfn own(f : CbFacts) : List((String, List(String))) do List.filter(f.caps, fn c -> !foreign(Tuple.first(c))) end
+
+  pfn owners(f : CbFacts, cap : String) : List(String) do
+    ForgeTopologyCheck.sorted(List.filter_map(f.uses, fn u -> if Tuple.first(u) == cap do Some(Tuple.second(u)) else None end))
+  end
+
+  pfn listed(f : CbFacts) : String do
+    match f.build do
+      "UNSTRIPPED" -> "  (not listed: this binary was linked without dead-strip, so every\n   runtime capability symbol is present regardless of use.  Rebuild\n   with a current compiler for a meaningful capability list.)\n"
+      "symbols-removed" -> "  (not listed: symbol names were stripped from this binary; the\n   marker and symbol channels are unavailable.)\n"
+      _ ->
+        match own(f) do
+          Nil -> "  (none — no capability-bearing runtime entries present)\n"
+          cs -> string_join(List.map(cs, fn c -> cap_line(c)), "")
+        end
+    end
+  end
+
+  pfn foreign_part(f : CbFacts) : String do
+    if !List.any(f.caps, fn c -> foreign(Tuple.first(c))) do ""
+    else
+      let blocking = List.any(f.caps, fn c -> Tuple.first(c) == "IO.Foreign.Blocking")
+      "\nForeign code (IO.Foreign" ++ (if blocking do ", includes blocking externs" else "" end) ++ ") — extern C declarations present\n"
+      ++ "  Capability analysis stops at the FFI boundary. The caps above\n  describe March code only; what the linked C code does is outside\n"
+      ++ "  the compiler's knowledge and is not covered by this report.\n"
+    end
+  end
+
+  pfn attributed(f : CbFacts) : String do
+    if f.build != "dead-stripped" || List.is_empty(f.uses) do ""
+    else
+      let caps = List.map(own(f), fn c -> Tuple.first(c))
+      let lines = List.filter_map(caps, fn c ->
+        match owners(f, c) do
+          Nil -> None
+          os -> Some("  " ++ padded(c) ++ string_join(os, ", ") ++ "\n")
+        end)
+      -- Without an owner is not unused: nobody can say who calls it.
+      let rest = match List.filter(caps, fn c -> List.is_empty(owners(f, c))) do
+        Nil -> ""
+        cs -> "  (unattributed: " ++ string_join(cs, ", ") ++ " — reached only through indirect calls, whose\n   callee is not statically known)\n"
+      end
+      "\nAttributed to\n" ++ string_join(lines, "") ++ rest
+    end
+  end
+
+  pfn report(bin : String, f : CbFacts) : String do
+    "Capabilities — " ++ bin ++ "\n" ++ listed(f) ++ foreign_part(f) ++ attributed(f)
+    ++ "\nbuild: " ++ f.build ++ "    coverage: " ++ f.coverage ++ "\n"
+    ++ "\nnote: read from the built artifact, so this covers capabilities reached\n      through stdlib and dependency code as well as your own. Attribution\n"
+    ++ "      names the module that directly calls the capability — code reaching\n      it through a stdlib wrapper is attributed to the wrapper.\n"
+  end
+
+  -- ── The gate ──────────────────────────────────────────────────────────
+
+  doc "What is wrong for a gate.  A program that cannot be read in full does not pass."
+  fn violations(f : CbFacts, g : CbGate) : List(String) do
+    let parents = f.scopes.parents
+    let caps = List.map(own(f), fn c -> Tuple.first(c))
+    let coverage = if f.full || (f.partial && g.allow_foreign) do Nil
+      else ["coverage is " ++ f.coverage ++ " — gate requires full coverage" ++ (if f.partial do " (pass --allow-foreign to accept FFI)" else "" end)] end
+    let denied = List.flat_map(g.deny, fn d ->
+      List.filter_map(caps, fn c ->
+        if ForgeCapSandbox.subsumes(parents, d, c) do Some("denied capability: " ++ c ++ " (via --deny " ++ d ++ ")") else None end))
+    let outside = match g.allow_only do
+      None -> Nil
+      Some(allowed) ->
+        List.filter_map(caps, fn c ->
+          if List.any(allowed, fn a -> ForgeCapSandbox.subsumes(parents, a, c)) do None else Some("capability not in --allow-only set: " ++ c) end)
+    end
+    List.append(coverage, List.append(denied, outside))
+  end
+
+  pfn strict_violations(f : CbFacts) : List(String) do
+    if List.is_empty(f.uses) && !f.declares do
+      ["--strict: this binary carries no capability attribution — it was built by a compiler that predates it, or is not a March binary. "
+       ++ "Refusing to report a clean ceiling for a binary whose ceiling cannot be read."]
+    else f.ceiling end
+  end
+
+  doc "`forge cap inspect BINARY`.  Ok(false): the toolchain cannot read a binary, and nothing was printed."
+  fn inspect(forge_exe : Option(String), march_home : Option(String), cwd : String, bin : String, g : CbGate) : Result(Bool, String) do
+    match ask(forge_exe, march_home, cwd, bin) do
+      CbOld -> Ok(false)
+      CbError(e) -> Err(e)
+      CbFound(f) ->
+        -- Two writes, not one of an `if`: compiled, a field that is the value
+        -- of a branch is released twice
+        -- (specs/todos/2027-01-01-branch-value-field-released-twice.md).
+        if g.json do Authority.ignore(IO.write(f.json)) else Authority.ignore(IO.write(report(bin, f))) end
+        let strict = if g.strict do strict_violations(f) else Nil end
+        let gate = violations(f, g)
+        let all = List.append(strict, gate)
+        List.each(all, fn v -> say("forge cap inspect: " ++ v))
+        if List.is_empty(all) do Ok(true) else Err(int_to_string(List.length(all)) ++ " gate violation(s)") end
+    end
+  end
+
+  -- ── Running in a sandbox ──────────────────────────────────────────────
+
+  pfn is_there(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn backend() : ForgeCapSandbox.CsBackend do
+    if is_there("/usr/bin/sandbox-exec") do ForgeCapSandbox.CsSbpl
+    else if is_there("/usr/bin/bwrap") || is_there("/bin/bwrap") do ForgeCapSandbox.CsBwrap
+    else ForgeCapSandbox.CsNone end end
+  end
+
+  pfn words(args : List(String)) : String do string_join(List.map(args, fn a -> ForgeText.shell_quoted(a)), " ") end
+
+  doc "The shell command that runs the program; `profile` is the file with the macOS profile."
+  fn command(b : ForgeCapSandbox.CsBackend, f : ForgeCapSandbox.CsFacts, caps : List(String), bin : String, args : List(String), profile : String) : Option(String) do
+    match b do
+      ForgeCapSandbox.CsNone -> None
+      ForgeCapSandbox.CsSbpl -> Some("/usr/bin/sandbox-exec -f " ++ ForgeText.shell_quoted(profile) ++ " " ++ ForgeText.shell_quoted(bin) ++ " " ++ words(args))
+      ForgeCapSandbox.CsBwrap -> Some("bwrap " ++ string_join(ForgeCapSandbox.bwrap_flags(f, caps, bin), " ") ++ " " ++ ForgeText.shell_quoted(bin) ++ " " ++ words(args))
+    end
+  end
+
+  pfn why_empty(f : CbFacts, given : Bool) : String do
+    if given do "--allow-only was given an empty capability list"
+    else
+      match f.build do
+        "symbols-removed" -> "the binary's symbols were stripped, so its capabilities could not be read"
+        "UNSTRIPPED" -> "the binary was linked without dead-strip, so its capability list was withheld as unreliable"
+        _ -> "the binary genuinely declares no capabilities"
+      end
+    end
+  end
+
+  -- What is not enforced is said before the program runs, so that a run that
+  -- ends well is not taken for one that was held to everything.
+  pfn explain(b : ForgeCapSandbox.CsBackend, f : CbFacts, caps : List(String), given : Bool) : Unit do
+    if given do () else say("forge cap run: policy taken from the binary's own claim; pass --allow-only for untrusted code") end
+    if List.is_empty(caps) do
+      say("forge cap run: running with NO capabilities granted — " ++ why_empty(f, given) ++ ".")
+      say("forge cap run: if the program misbehaves, this is why; pass --allow-only to grant explicitly.")
+    else () end
+    List.each(caps, fn c ->
+      match ForgeCapSandbox.advisory(b, c) do
+        Some(why) -> say("forge cap run: " ++ c ++ " is ADVISORY — " ++ why)
+        None -> ()
+      end)
+    List.each(ForgeCapSandbox.scope_notes(b, f.scopes, caps), fn n -> say("forge cap run: " ++ n))
+  end
+
+  pfn temp_profile(tmp : String, text : String) : Result(String, String) do
+    let path = ForgeProject.concat(tmp, "march_cap" ++ int_to_string(Authority.must(Process.pid())) ++ ".sb")
+    match File.write(path, text) do
+      Ok(Ok(_)) -> Ok(path)
+      _ -> Err("cannot write " ++ path)
+    end
+  end
+
+  doc """
+  `forge cap run BINARY ARGS`: run it with `allow_only`, or with what it says
+  it needs, and nothing else.  `grant` is the MARCH_GRANT assignment for it.
+  Ok(false): the toolchain cannot read a binary, and nothing was run.
+  """
+  fn run(forge_exe : Option(String), march_home : Option(String), cwd : String, tmp : String, grant : String, bin : String, args : List(String),
+         allow_only : Option(List(String))) : Result(Bool, String) do
+    match ask(forge_exe, march_home, cwd, bin) do
+      CbOld -> Ok(false)
+      CbError(e) -> Err(e)
+      CbFound(f) ->
+        match f.scope_error do
+          Some(e) -> Err(bin ++ ": " ++ e)
+          None ->
+            let b = backend()
+            let caps = Option.unwrap_or(allow_only, List.map(f.caps, fn c -> Tuple.first(c)))
+            explain(b, f, caps, Option.is_some(allow_only))
+            let? profile = match b do
+              ForgeCapSandbox.CsSbpl -> temp_profile(tmp, ForgeCapSandbox.profile(f.scopes, caps, bin))
+              _ -> Ok("")
+            end
+            match command(b, f.scopes, caps, bin, args, profile) do
+              None -> Err("capability enforcement is not available on this platform (no sandbox-exec or bwrap); refusing to run unsandboxed")
+              Some(cmd) ->
+                let rc = ForgeRun.status("sh", ["-c", grant ++ cmd])
+                if profile == "" do () else Authority.ignore(File.delete(profile)) end
+                if rc == 0 do Ok(true) else Err("process exited " ++ int_to_string(rc)) end
+            end
+        end
+    end
+  end
+end

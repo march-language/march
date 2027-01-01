@@ -30,6 +30,8 @@
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
 --   forge-march phases --port PORT --page FILE
+--   forge-march cap-inspect [--json] [--deny CAP]... [--allow-only] [--allow CAP]... [--allow-foreign] [--strict] -- BINARY
+--   forge-march cap-run [--allow-only] [--allow CAP]... -- BINARY ARGS...
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 --   forge-march test [OPTIONS] [--file FILE]... --error-file FILE
 --   forge-march interactive --error-file FILE
@@ -113,6 +115,7 @@ mod ForgeMain do
                  -- FmPlan(what to run, the file for the plan, for an error)
                  | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmPhases(Int, String)
+                 | FmInspect(ForgeCapBinary.CbGate, String) | FmSandboxed(Option(List(String)), String, List(String))
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -168,6 +171,31 @@ mod ForgeMain do
   pfn plain_test() : ForgeCmdTest.FtOptions do
     { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
       flags: "", files: Nil, interpreter: false, grant: "", affected: None }
+  end
+
+  -- cap-inspect [--json] [--deny CAP]... [--allow-only] [--allow CAP]... [--allow-foreign] [--strict] -- BINARY
+  -- `--allow-only` comes before the capabilities it allows: there can be none.
+  pfn inspect_args(args : List(String), g : ForgeCapBinary.CbGate) : FmCommand do
+    match args do
+      Cons("--json", rest) -> inspect_args(rest, { g with json: true })
+      Cons("--deny", Cons(c, rest)) -> inspect_args(rest, { g with deny: List.append(g.deny, [c]) })
+      Cons("--allow-only", rest) -> inspect_args(rest, { g with allow_only: Some(Nil) })
+      Cons("--allow", Cons(c, rest)) -> inspect_args(rest, { g with allow_only: Some(List.append(Option.unwrap_or(g.allow_only, Nil), [c])) })
+      Cons("--allow-foreign", rest) -> inspect_args(rest, { g with allow_foreign: true })
+      Cons("--strict", rest) -> inspect_args(rest, { g with strict: true })
+      ["--", bin] -> FmInspect(g, bin)
+      _ -> FmUsage
+    end
+  end
+
+  -- cap-run [--allow-only] [--allow CAP]... -- BINARY ARGS...
+  pfn sandbox_args(args : List(String), allowed : Option(List(String))) : FmCommand do
+    match args do
+      Cons("--allow-only", rest) -> sandbox_args(rest, Some(Nil))
+      Cons("--allow", Cons(c, rest)) -> sandbox_args(rest, Some(List.append(Option.unwrap_or(allowed, Nil), [c])))
+      Cons("--", Cons(bin, rest)) -> FmSandboxed(allowed, bin, rest)
+      _ -> FmUsage
+    end
   end
 
   -- release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
@@ -571,6 +599,8 @@ mod ForgeMain do
       Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("deps-clashes", Nil) -> FmClashes
+      Cons("cap-inspect", rest) -> inspect_args(rest, { json: false, deny: Nil, allow_only: None, allow_foreign: false, strict: false })
+      Cons("cap-run", rest) -> sandbox_args(rest, None)
       ["phases", "--port", n, "--page", page] ->
         match ForgeText.int_of_string(n) do
           Some(port) -> FmPhases(port, page)
@@ -912,6 +942,13 @@ mod ForgeMain do
         end
       FmPlan(ask, file, error_file) ->
         finish_to(error_file, ForgeTopologyRun.run(world, outside(), cwd, { ask with build: build_env(ask.build) }, file))
+      FmInspect(g, bin) ->
+        let env = outside()
+        finish_or_old(ForgeCapBinary.inspect(Authority.must(Process.env("FORGE_MARCH_FORGE")), env.march_home, cwd, bin, g))
+      FmSandboxed(allowed, bin, rest) ->
+        let env = outside()
+        let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
+        finish_or_old(ForgeCapBinary.run(Authority.must(Process.env("FORGE_MARCH_FORGE")), env.march_home, cwd, env.tmp, grant, bin, rest, allowed))
       FmPhases(port, page) -> finish(ForgeCmdPhases.run(port, page))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
@@ -971,6 +1008,8 @@ mod ForgeMain do
         IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
         IO.warn("       forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE")
         IO.warn("       forge-march phases --port PORT --page FILE")
+        IO.warn("       forge-march cap-inspect [--json] [--deny CAP]... [--allow-only] [--allow CAP]... [--allow-foreign] [--strict] -- BINARY")
+        IO.warn("       forge-march cap-run [--allow-only] [--allow CAP]... -- BINARY ARGS...")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

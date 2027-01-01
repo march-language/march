@@ -36,6 +36,8 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_refine.march` | `forge/lib/cmd_refine.ml` | `ForgeCmdRefine`: `forge refine`: ask the compiler for refinement types, report, have it write them (`march refine-edit`, `lib/refactor/refine_apply.ml`), and `--infer` over the whole project |
 | `cmd_ffi.march` | `add_rust` in `forge/lib/cmd_ffi.ml` | `ForgeCmdFfi`: `forge ffi add-rust`: write a Rust crate to start a binding from. `forge ffi gen-c` works on the syntax tree and is OCaml |
 | `cmd_cap.march` | the first half of `forge/lib/cmd_cap.ml` | `ForgeCmdCap`: `forge cap query` and `forge cap coverage`: have the compiler read the files (`march cap-scan`, `lib/caps/cap_scan.ml`), print the declarations, or work out which capabilities a test reaches |
+| `cap_binary.march` | the second half of `forge/lib/cmd_cap.ml` | `ForgeCapBinary`: `forge cap inspect` and `forge cap run` |
+| `cap_sandbox.march` | `forge/lib/cap_sandbox.ml` | `ForgeCapSandbox`: the profile (macOS) or the flags (Linux) of the sandbox a program runs in |
 | `cmd_search.march` | `forge/lib/cmd_search.ml` | `ForgeCmdSearch`: `forge search`: find the directories of the dependencies, have the compiler search them (`march search`, `lib/search/search_cli.ml`) |
 | `cmd_refactor.march` | `forge/lib/cmd_refactor.ml` | `ForgeCmdRefactor`: `forge refactor`: have the compiler change the files (`march refactor`, `lib/refactor/refactor_cli.ml`), report |
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
@@ -747,6 +749,20 @@ forge-march --check-deps release-build --profile P [--target T] [--tar] --launch
 The launcher is a shell script of 400 lines that both versions write. It is kept once, in
 `forge/lib/release_launcher.ml`: forge writes its text to the `--launcher` file, with `@APP@` where the app's name goes.
 The program writes the paths of what it made to the result file, and forge prints them.
+
+`forge cap inspect` and `forge cap run` are
+
+```
+forge-march cap-inspect [--json] [--deny CAP]... [--allow-only] [--allow CAP]... [--allow-foreign] [--strict] -- BINARY
+forge-march cap-run [--allow-only] [--allow CAP]... -- BINARY ARGS...
+```
+
+Both ask `march cap-binary BINARY` (`Cmd_cap.binary_text`), which prints `march-cap-binary 1` and then what the binary
+holds: capabilities and the symbols that show them, who uses and declares them, the directories it declares (resolved on
+this machine), the text for `--json`, and the capability lattice. The last line is `end`. Without it the answer was cut
+short, and the program refuses it: a missing line would make the binary look as if it can do less. The program asks the
+`march` beside forge first, which has the tables forge has, and only then the one of the directory. These two commands are
+security checks, so `cap_sandbox.march` and `cap_sandbox.ml` are compared over every set of the capabilities with a rule.
 
 `forge phases` is `forge-march phases --port PORT --page FILE`. FILE is the viewer's page (`tools/phase-viewer.html`, which
 is built into forge); the program removes it once it is read, because Ctrl-C ends both programs. `Socket.listen` takes

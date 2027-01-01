@@ -5811,7 +5811,7 @@ let test_release_build_agrees () =
    connection of its own, whose whole answer is read), press Ctrl-C, and give
    the answers, how it ended and what it printed. *)
 let phases_outcome ?(silent = false) ~dir ~bin ~port requests =
-  let out = Filename.concat dir "out.txt" in
+  let out = Filename.concat dir "out.txt" and forge = resolve "MARCH_TEST_FORGE_BIN" in
   let env = Array.append [| "FORGE_MARCH_BIN=" ^ bin; "TMPDIR=" ^ Filename.concat dir "tmp"; "PATH=" ^ Filename.concat dir "bin" ^ ":" ^ Sys.getenv "PATH" |]
       (Array.of_list (List.filter (fun kv -> not (List.exists (fun p -> String.starts_with ~prefix:p kv) [ "FORGE_MARCH_BIN="; "TMPDIR="; "PATH=" ])) (Array.to_list (Unix.environment ())))) in
   let pid = match Unix.fork () with
@@ -5820,7 +5820,7 @@ let phases_outcome ?(silent = false) ~dir ~bin ~port requests =
          ignore (Unix.setsid ()); Unix.chdir (Filename.concat dir "p");
          let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
          Unix.dup2 fd Unix.stdout; Unix.dup2 fd Unix.stderr;
-         Unix.execve (resolve "MARCH_TEST_FORGE_BIN") [| "forge"; "phases"; "--port"; string_of_int port |] env
+         Unix.execve forge [| "forge"; "phases"; "--port"; string_of_int port |] env
        with _ -> Unix._exit 127)
     | pid -> pid in
   let connect host =
@@ -5896,6 +5896,227 @@ let test_phases_agrees () =
   Unix.close s;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q dir)))
 
+(* ── The sandbox of `forge cap run` ───────────────────────────────────── *)
+
+let sandbox_probe = {|mod SandboxProbe do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  type Case = { caps : List(String), binary : String, args : List(String), facts : ForgeCapSandbox.CsFacts }
+
+  pfn out(kind : String, text : String) : Unit do
+    Authority.ignore(println(kind ++ " " ++ ForgeText.quoted(text)))
+    ()
+  end
+
+  pfn shown(v : Option(String)) : String do Option.unwrap_or(v, "none") end
+
+  pfn run(c : Case) : Unit do
+    let f = c.facts
+    out("case", string_join(c.caps, ","))
+    out("profile", ForgeCapSandbox.profile(f, c.caps, c.binary))
+    out("flags", string_join(ForgeCapSandbox.bwrap_flags(f, c.caps, c.binary), " "))
+    List.each([ForgeCapSandbox.CsSbpl, ForgeCapSandbox.CsBwrap, ForgeCapSandbox.CsNone], fn b ->
+      out("notes", string_join(ForgeCapSandbox.scope_notes(b, f, c.caps), "|"))
+      out("command", shown(ForgeCapBinary.command(b, f, c.caps, c.binary, c.args, "/tmp/a b.sb"))))
+  end
+
+  pfn go(lines : List(String), c : Case) : Unit do
+    let f = c.facts
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        match List.map(ForgeText.split_on(l, 9), fn x -> ForgeFacts.unescape(x)) do
+          ["parent", k, p] -> go(rest, { c with facts: { f with parents: Cons((k, p), f.parents) } })
+          Cons("reads", ds) -> go(rest, { c with facts: { f with reads: Some(ds) } })
+          Cons("writes", ds) -> go(rest, { c with facts: { f with writes: Some(ds) } })
+          ["narrow-nothing"] -> go(rest, { c with facts: { f with reads: None, writes: None } })
+          Cons("program", Cons(b, args)) -> go(rest, { c with binary: b, args: args })
+          ["advisory", cap] ->
+            List.each([ForgeCapSandbox.CsSbpl, ForgeCapSandbox.CsBwrap, ForgeCapSandbox.CsNone], fn b -> out("advisory", shown(ForgeCapSandbox.advisory(b, cap))))
+            go(rest, c)
+          Cons("run", caps) ->
+            run({ c with caps: caps })
+            go(rest, c)
+          _ -> go(rest, c)
+        end
+    end
+  end
+
+  fn main() do
+    match Authority.must(Process.argv()) do
+      Cons(_, Cons(path, _)) ->
+        match File.read(path) do
+          Ok(Ok(text)) -> go(ForgeText.split_on(text, 10), { caps: Nil, binary: "", args: Nil, facts: { parents: Nil, reads: None, writes: None } })
+          _ -> Authority.ignore(IO.warn("no cases"))
+        end
+      _ -> Authority.ignore(IO.warn("no file"))
+    end
+  end
+end
+|}
+
+(* Every set of the capabilities with a rule of their own, with each kind of
+   declared directory: a sandbox that is wider in one of them is a hole. *)
+let test_sandbox_agrees () =
+  let input = Buffer.create 1_000_000 and want = Buffer.create 10_000_000 in
+  let line fields = Buffer.add_string input (String.concat "\t" (List.map field fields) ^ "\n") in
+  let say kind text = Buffer.add_string want (Printf.sprintf "%s %S\n" kind text) in
+  let module S = Cap_sandbox in
+  let backends = [ S.Sbpl; S.Bwrap; S.Unavailable ] in
+  List.iter (fun (k, _) -> List.iter (fun p -> if p <> k then line [ "parent"; k; p ]) (March_caps.Cap_lattice.cap_ancestors k)) March_caps.Cap_lattice.hierarchy;
+  List.iter (fun cap ->
+      line [ "advisory"; cap ];
+      List.iter (fun b -> say "advisory" (match S.enforceability_on b cap with S.Enforced -> "none" | S.Advisory why -> why)) backends)
+    (List.sort_uniq compare (List.map fst March_caps.Cap_lattice.hierarchy @ March_caps.Cap_symbols.all_caps @ [ "IO.Foreign"; "IO.Foreign.Blocking"; "IO.Database"; "LibC"; "gone"; "" ]));
+  let caps = [ "IO"; "IO.Console"; "IO.FileRead"; "IO.FileWrite"; "IO.FileSystem"; "IO.Network"; "IO.NetConnect.TLS"; "IO.NetListen"; "IO.Process"; "IO.Gpu.Dispatch" ] in
+  let sets = List.fold_left (fun acc c -> acc @ List.map (fun s -> s @ [ c ]) acc) [ [] ] caps in
+  let r d = ("IO.FileRead", Some d) and w d = ("IO.FileWrite", Some d) in
+  let declared =
+    [ []; [ r "/srv/a" ]; [ w "/srv/b c" ]; [ r "/srv/a"; w "/srv/a/b"; w "/srv/'q\"\\" ]; [ ("IO.FileSystem", Some "/data") ]; [ r "/dev/shm/app"; w "/dev/dri/x" ];
+      [ r "/"; ("IO.FileWrite", None) ]; [ r "/dev"; w "/dev/driver" ] ] in
+  List.iteri (fun i scopes ->
+      let binary = List.nth [ "/opt/app"; "./my app"; "/tmp/it's"; "" ] (i mod 4) and args = List.nth [ []; [ "a"; "b c"; "--x"; "" ] ] (i mod 2) in
+      line [ "narrow-nothing" ]; line ("program" :: binary :: args);
+      List.iter (fun (name, klass) -> Option.iter (fun ds -> line (name :: ds)) (S.class_scopes ~scopes klass)) [ ("reads", "IO.FileRead"); ("writes", "IO.FileWrite") ];
+      List.iter (fun caps ->
+          (* `run` and nothing is a set too: the empty one. *)
+          line ("run" :: caps);
+          say "case" (String.concat "," caps);
+          say "profile" (S.profile_for ~scopes ~caps ~binary ());
+          say "flags" (String.concat " " (S.bwrap_args ~binary ~scopes ~caps ()));
+          List.iter (fun b ->
+              say "notes" (String.concat "|" (S.scope_notes ~backend:b ~caps ~scopes ()));
+              say "command" (Option.value ~default:"none" (S.command b ~scopes ~caps ~binary ~args ~profile:"/tmp/a b.sb" ())))
+            backends)
+        sets)
+    declared;
+  let dir = Lazy.force work in
+  let file name = Filename.concat dir name in
+  write (file "sandbox_probe.march") sandbox_probe;
+  write (file "sandbox_cases.txt") (Buffer.contents input);
+  let bin = compile ~name:"sandbox_probe_bin" (file "sandbox_probe.march") in
+  let status = sh dir "%s sandbox_cases.txt > sandbox_out.txt 2> sandbox_err.txt" (Filename.quote bin) in
+  if status <> 0 then Alcotest.failf "the probe exited with %d:\n%s" status (read (file "sandbox_err.txt"));
+  let ours = String.split_on_char '\n' (Buffer.contents want) and theirs = String.split_on_char '\n' (read (file "sandbox_out.txt")) in
+  if List.length ours < 8 * 1024 * 9 then Alcotest.failf "only %d lines" (List.length ours);
+  let rec go case = function
+    | a :: xs, b :: ys ->
+      if a <> b then Alcotest.failf "with %s:\nOCaml %s\nMarch %s" case a b;
+      go (if String.starts_with ~prefix:"case " a then a else case) (xs, ys)
+    | [], [] -> ()
+    | xs, ys -> Alcotest.failf "OCaml has %d more lines, March %d" (List.length xs) (List.length ys) in
+  go "no capabilities" (ours, theirs)
+
+(* ── `forge cap inspect` and `forge cap run` ──────────────────────────── *)
+
+(* Programs for both commands.  They are shell scripts, and the symbols that
+   `nm` finds in one are in the file beside it (each with the `_` that macOS
+   puts in front), so that they can say anything and still run. *)
+let cap_programs =
+  let blob json =
+    let n = String.length json in
+    "MARCHCAP\x01" ^ String.init 4 (fun i -> Char.chr ((n lsr (8 * i)) land 255)) ^ json in
+  let script = "#!/bin/sh\necho \"args: $*\"; echo \"grant: ${MARCH_GRANT-none}\"\nread -r l < /etc/passwd && echo can read || echo cannot read\n(echo x > \"$(dirname \"$0\")/written\") 2>/dev/null && echo can write || echo cannot write\n(echo x > \"$(dirname \"$0\")/own/written\") 2>/dev/null && echo can write own || echo cannot write own\n[ \"$1\" != fail ] || exit 7\n[ \"$1\" != die ] || kill -9 $$\nexit 0\n" in
+  let marks = List.map (fun c -> "___march_cap_" ^ String.map (fun ch -> if ch = '.' then '_' else ch) c) in
+  let by kind = List.map (fun (c, o) -> Printf.sprintf "___march_%s_%s__%s" kind (String.map (fun ch -> if ch = '.' then '_' else ch) c) o) in
+  let shows cap = List.filteri (fun i _ -> i < 2) (List.filter_map (fun (s, c) -> if c = cap then Some ("_" ^ s) else None) March_caps.Cap_symbols.table) in
+  let every = List.map (fun (s, _) -> "_" ^ s) March_caps.Cap_symbols.table in
+  let uses = [ ("IO.Console", "App"); ("IO.FileRead", "App"); ("IO.FileRead", "My__Lib.Deep"); ("IO.FileRead", "App") ] in
+  let plain = marks [ "IO.Console"; "IO.FileRead" ] @ shows "IO.FileRead" in
+  [ ("plain", script, plain @ by "capfrom" uses @ by "capdecl" [ ("IO.Console", "App"); ("IO.FileRead", "App"); ("IO", "My__Lib.Deep") ]);
+    ("undeclared", script, plain @ by "capfrom" uses @ by "capdecl" [ ("IO.Console", "App") ]);
+    ("unattributed", script, marks [ "IO.Console"; "IO.NetConnect.TLS"; "IO.Clock" ] @ by "capfrom" [ ("IO.Console", "App") ] @ by "capdecl" [ ("IO.Console", "App") ]);
+    ("unknown", script, marks [ "IO.Console" ] @ [ "___march_cap_IO_Teleport" ]); ("foreign", script, marks [ "IO.Console"; "IO.Foreign"; "IO.Foreign.Blocking" ]); ("foreign only", script, marks [ "IO.Foreign" ]);
+    ("unstripped", script, marks [ "IO.Console" ] @ every); ("unmarked", script, every); ("stripped", script, []); ("no markers", script, shows "IO.FileWrite");
+    ("writer", script, marks [ "IO.Console"; "IO.FileWrite" ]);
+    ("scoped", script ^ blob "{\"v\":1,\"big\":123456789012345678901234567890,\"x\":1.50,\"scopes\":[{\"cap\":\"IO.FileWrite\",\"scope\":\"@DIR@/own\"}]}", marks [ "IO.Console"; "IO.FileWrite" ]);
+    ("reads only", script ^ blob "{\"scopes\":[{\"cap\":\"IO.FileRead\",\"scope\":\"/srv/../etc\"},{\"cap\":\"IO.FileRead\",\"scope\":\"@DIR@\"}]}", marks [ "IO.FileRead" ]);
+    ("unscoped", script ^ blob "{\"scopes\":[{\"cap\":\"IO.FileWrite\",\"scope\":null},{\"cap\":\"IO.FileRead\",\"scope\":\"/etc\"}]}", marks [ "IO.FileRead"; "IO.FileWrite" ]);
+    ("bad scope", script ^ blob "{\"scopes\":[{\"cap\":\"IO.FileWrite\",\"scope\":\"own\"}]}", marks [ "IO.FileWrite" ]); ("bad json", script ^ blob "{\"scopes\"", marks [ "IO.Console" ]); ("a list", script ^ blob "[1, {\"a\": []}]", marks [ "IO.Console" ]);
+    ("two blobs", script ^ blob "{}" ^ blob "{\"scopes\":[]}", plain); ("cut short", script ^ "MARCHCAP\x01\xff\xff\xff\x7f{", plain); ("name's \"q\"", script, plain) ]
+
+let cap_forms =
+  [ "inspect"; "inspect --json"; "inspect --strict"; "inspect --deny IO"; "inspect --deny IO.Network --deny IO.FileRead --deny IO.Console"; "inspect --allow-only IO.Console"; "inspect --allow-only IO.Console,IO.FileSystem"; "inspect --allow-only ''"; "inspect --allow-only IO --deny IO.Teleport";
+    "inspect --allow-foreign --deny IO.Network"; "inspect --json --strict --allow-foreign --allow-only IO.Console"; "run @ a 'b  c'"; "run @ -- --x fail"; "run @ fail"; "run @ die"; "run --allow-only IO.Console"; "run --allow-only ''"; "run --allow-only IO.Console,IO.FileRead,IO.FileWrite"; "run --allow-only IO.FileSystem"; "run --allow-only IO"; "run --allow-only IO.Clock,IO.Gpu,gone" ]
+
+let test_cap_binary_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Unix.realpath (Filename.temp_dir "forge_march_capbin" "") in
+  let q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let programs = Filename.concat t "programs" in
+  ignore (Sys.command (Printf.sprintf "mkdir -p %s/own %s/tmp %s/bin %s/home" (q programs) (q t) (q t) (q t)));
+  let exe path text = Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o755 path (fun oc -> output_string oc text) in
+  List.iter (fun (name, text, symbols) ->
+      (* The directory's name changes the length of the blob that names it. *)
+      let text =
+        match Str.search_forward (Str.regexp_string "MARCHCAP\x01") text 0 with
+        | at when has "@DIR@" text ->
+          let json = Str.global_replace (Str.regexp_string "@DIR@") programs (String.sub text (at + 13) (String.length text - at - 13)) in
+          let n = String.length json in
+          String.sub text 0 (at + 9) ^ String.init 4 (fun i -> Char.chr ((n lsr (8 * i)) land 255)) ^ json
+        | _ -> text
+        | exception Not_found -> text in
+      exe (Filename.concat programs name) text;
+      write (Filename.concat programs (name ^ ".syms")) (String.concat "" (List.map (fun s -> "0000000000001000 T " ^ s ^ "\n") symbols)))
+    cap_programs;
+  exe (Filename.concat t "bin/nm") "#!/bin/sh\n[ -f \"$1.syms\" ] && exec cat \"$1.syms\"\nexit 1\n";
+  exe (Filename.concat t "bin/march") (Printf.sprintf "#!/bin/sh\n[ ! -f %s/old ] || { echo \"march: $1: no such file\" >&2; exit 1; }\nif [ -f %s/short ]; then %s \"$@\" | grep -v '^end'; else exec %s \"$@\"; fi\n" (q t) (q t) (q (resolve "MARCH_TEST_BIN")) (q (resolve "MARCH_TEST_BIN")));
+  let outcome form bin =
+    ignore (sh programs "rm -f written own/written");
+    let env = Printf.sprintf "HOME=%s/home TMPDIR=%s/tmp MARCH_GRANT='IO.Console, IO.Clock' FORGE_MARCH_BIN=%s PATH=%s/bin:\"$PATH\"" (q t) (q t) bin (q t) in
+    let status, out, err = run_in t ("programs", env, forge ^ " cap " ^ form) in
+    ignore (sh programs "{ ls ../tmp; ls written own; } > ../left.txt 2>&1");
+    (status, out, err, read (Filename.concat t "left.txt")) in
+  let seen =
+    List.map (fun w -> (w, ref 0))
+      ([ "denied capability: IO.FileRead (via --deny IO)"; "not in --allow-only set"; "gate requires full coverage"; "pass --allow-foreign"; "no capability attribution"; "unattributed: IO.Clock"; "(none —"; "not listed: symbol"; "not listed: this binary"; "includes blocking"; "My__Lib.Deep"; "\"manifest\": null";
+         "123456789012345678901234567890"; "manifest blobs found"; "malformed scope entry"; "invalid JSON"; "no such file"; "running with NO capabilities"; "is ADVISORY"; "IO_Teleport" ]
+       @ if Cap_sandbox.backend = Cap_sandbox.Unavailable then [ "refusing to run unsandboxed" ] else [ "can write own"; "cannot write own"; "args: a b  c"; "process exited 7"; "grant: IO.Console, IO.Clock"; "scoped to" ]) in
+  let compare_on form =
+    let (_, out, err, _) as ocaml = outcome form "off" in
+    check_same_outcome ("forge cap " ^ form) ocaml (outcome form march_forge);
+    List.iter (fun (w, n) -> if has w out || has w err then incr n) seen in
+  let form_on name form =
+    let p = q ("./" ^ name) in
+    match String.index_opt form '@' with
+    | Some i -> String.sub form 0 i ^ p ^ String.sub form (i + 1) (String.length form - i - 1)
+    | None -> form ^ " " ^ p in
+  List.iter (fun (name, _, _) -> List.iter (fun form -> compare_on (form_on name form)) cap_forms) cap_programs;
+  List.iter compare_on [ "inspect gone"; "run gone"; "inspect ."; "inspect" ];
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  (* A compiler without `cap-binary`: the OCaml code does it, once. *)
+  write (Filename.concat t "old") "";
+  List.iter compare_on [ "inspect --deny IO ./plain"; "run ./plain fail" ];
+  Sys.remove (Filename.concat t "old");
+  (* An answer that was cut short is no answer. *)
+  write (Filename.concat t "short") "";
+  List.iter (fun form ->
+      let status, out, err, _ = outcome form march_forge in
+      if status <> 1 || out <> "" || not (has "did not say what the binary holds" err) then Alcotest.failf "forge cap %s with a cut answer: exit %d\n%s%s" form status out err)
+    [ "inspect ./plain"; "run ./plain" ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
+(* ── The program itself ───────────────────────────────────────────────── *)
+
+(* The compiler's check of its own reference counts, over the whole program.
+   What it finds is a value released twice: the program may print the right
+   thing and abort at the end, or not, so no comparison finds it for sure. *)
+let test_program_counts_balance () =
+  let sources = resolve "MARCH_TEST_FORGE_MARCH_DIR" in
+  let selfhost = resolve "MARCH_TEST_SELFHOST_DIR" in
+  let t = Filename.temp_dir "forge_march_verify" "" in
+  let q = Filename.quote in
+  let status, _, err =
+    run_in t (".", Printf.sprintf "HOME=%s MARCH_STDLIB=%s MARCH_RUNTIME_DIR=%s MARCH_LIB_PATH=%s:%s" (q t) (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (resolve "MARCH_TEST_RUNTIME_DIR")) (q sources) (q selfhost),
+              Printf.sprintf "sh -c %s" (q (Printf.sprintf "mkdir w && cp %s w/ && cd w && %s --verify-tir --opt 2 --emit-llvm forge.march" (q (Filename.concat sources "forge.march")) (q (resolve "MARCH_TEST_BIN"))))) in
+  if status <> 0 then
+    Alcotest.failf "march --verify-tir ended with %d:\n%s" status
+      (String.concat "\n" (List.filter (fun l -> Str.string_match (Str.regexp ".*rc-balance\\|.*error") l 0) (String.split_on_char '\n' err)));
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -5953,5 +6174,8 @@ let () =
           Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree;
           Alcotest.test_case "forge run builds, starts and reports a topology app the same from both" `Slow test_topology_run_agrees;
           Alcotest.test_case "forge release build lays out the same directory from both" `Slow test_release_build_agrees;
-          Alcotest.test_case "forge phases serves the same from both, to this machine only" `Slow test_phases_agrees ] in
+          Alcotest.test_case "forge phases serves the same from both, to this machine only" `Slow test_phases_agrees;
+          Alcotest.test_case "the sandbox of forge cap run is the same from both" `Slow test_sandbox_agrees;
+          Alcotest.test_case "forge cap inspect and run judge and confine the same from both" `Slow test_cap_binary_agrees;
+          Alcotest.test_case "no value of the program is released twice" `Slow test_program_counts_balance ] in
   Alcotest.run name [ ("port", cases) ]
