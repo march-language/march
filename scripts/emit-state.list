@@ -7,7 +7,8 @@
 calls borrow.ml empty is_borrowed
 calls builtin_name.ml is of_string t
 calls builtin_table.ml is_builtin ret_ty
-calls case_handoff.ml body_reuses_scrut strip_scrut_decrc
+calls case_handoff.ml body_reuses_scrut leading_releases reuse_is_last_mention strip_scrut_decrc
+calls perceus_liveness.ml name_free_in
 calls clo_flags.ml borrowed_params
 calls collision_set.ml compute is_colliding keeps_declared_tags
 calls dispatch_registry.ml is_sentinel lookup

@@ -39,6 +39,39 @@ let reuse_orphans ctx (reuse_atom : Tir.atom) : string list =
       (Hashtbl.find_opt ctx.reuse_orphan_boxes (alias_root ctx v.Tir.v_name))
   | _ -> []
 
+(* Whether [reuse_atom]'s case arm settled at its head who gets the cell
+   ([Llvm_ctx.settled_tokens]): the token is then a unique cell or null. *)
+let token_settled ctx (reuse_atom : Tir.atom) : bool =
+  match reuse_atom with
+  | Tir.AVar v -> Hashtbl.mem ctx.settled_tokens v.Tir.v_name
+  | _ -> false
+
+(* An i1: may the cell [rv] be written in place?  ACQUIRE, not relaxed:
+   another thread that dropped its reference did so with march_decrc's acq_rel
+   RMW, which releases that thread's last reads of the cell; only an acquire
+   here orders them before the in-place write, otherwise the pair is a C11
+   data race.  Free on x86-64, one ldar on arm64 (march_rc_is_unique in
+   march_runtime.h is the C twin; keep them in step).  A settled token was
+   read that way at its arm's head. *)
+let emit_may_take_over ctx (reuse_atom : Tir.atom) (rv : string) : string =
+  if token_settled ctx reuse_atom then begin
+    let r = fresh ctx "tok_live" in
+    emit ctx (Printf.sprintf "%s = icmp ne ptr %s, null" r rv);
+    r
+  end else begin
+    let rc = fresh ctx "rc" in
+    emit ctx (Printf.sprintf "%s = load atomic i64, ptr %s acquire, align 8" rc rv);
+    let r = fresh ctx "uniq" in
+    emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 1" r rc);
+    r
+  end
+
+(* The release of a cell that is not taken over; a settled token's arm has
+   done it. *)
+let emit_release_token ctx (reuse_atom : Tir.atom) (rv : string) =
+  if not (token_settled ctx reuse_atom) then
+    emit ctx (Printf.sprintf "call void @march_decrc(ptr %s)" rv)
+
 let release_orphans ctx (boxes : string list) =
   List.iter (fun b -> emit ctx (Printf.sprintf "call void @march_decrc(ptr %s)" b)) boxes
 
@@ -56,13 +89,22 @@ let reuse_atom_is_boxed_cell ctx (reuse_atom : Tir.atom) : bool =
   | _ -> false
 
 (* [march_decrc rv], releasing the orphaned boxes when that freed the cell. *)
-let decrc_releasing_orphans ctx (rv : string) (boxes : string list) =
+let decrc_releasing_orphans ctx (reuse_atom : Tir.atom) (rv : string) (boxes : string list) =
   if boxes = [] then emit ctx (Printf.sprintf "call void @march_decrc(ptr %s)" rv)
   else begin
-    let freed = fresh ctx "ro_freed" in
-    emit ctx (Printf.sprintf "%s = call i64 @march_decrc_freed(ptr %s)" freed rv);
-    let fb = fresh ctx "ro_freed_b" in
-    emit ctx (Printf.sprintf "%s = icmp ne i64 %s, 0" fb freed);
+    let fb =
+      if token_settled ctx reuse_atom then begin
+        (* Null: the arm released the cell and answered for the boxes. *)
+        let live = emit_may_take_over ctx reuse_atom rv in
+        emit ctx (Printf.sprintf "call void @march_decrc(ptr %s)" rv);
+        live
+      end else begin
+        let freed = fresh ctx "ro_freed" in
+        emit ctx (Printf.sprintf "%s = call i64 @march_decrc_freed(ptr %s)" freed rv);
+        let fb = fresh ctx "ro_freed_b" in
+        emit ctx (Printf.sprintf "%s = icmp ne i64 %s, 0" fb freed);
+        fb
+      end in
     let rel = fresh_block ctx "ro_release" in
     let cont = fresh_block ctx "ro_cont" in
     emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s" fb rel cont);
@@ -637,11 +679,7 @@ let emit_alloc_hole ~emit_atom ctx (tok : Tir.atom option)
        (* Same discipline as EReuse: take the cell over when it is unique at
           runtime, otherwise release it and allocate fresh. *)
        let (_, rv) = emit_atom ctx reuse_atom in
-       let rc = fresh ctx "rhrc" in
-       emit ctx (Printf.sprintf
-                   "%s = load atomic i64, ptr %s acquire, align 8" rc rv);
-       let uniq = fresh ctx "rhuniq" in
-       emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 1" uniq rc);
+       let uniq = emit_may_take_over ctx reuse_atom rv in
        let reuse_lbl = fresh_block ctx "rhole_reuse" in
        let fresh_lbl = fresh_block ctx "rhole_fresh" in
        let merge_lbl = fresh_block ctx "rhole_merge" in
@@ -654,7 +692,7 @@ let emit_alloc_hole ~emit_atom ctx (tok : Tir.atom option)
        clear_hole rv;
        emit_term ctx (Printf.sprintf "br label %%%s" merge_lbl);
        emit_label ctx fresh_lbl;
-       emit ctx (Printf.sprintf "call void @march_decrc(ptr %s)" rv);
+       emit_release_token ctx reuse_atom rv;
        let hp = emit_heap_alloc ctx entry.ce_tag arity entry.ce_type_id in
        store_slots hp;
        clear_hole hp;
@@ -745,7 +783,7 @@ let emit_reuse_ctor ~emit_atom ctx (reuse_atom : Tir.atom) (ctor : string)
     (match Kind.repr_of ctx.k_table (Tir.TCon (reuse_type_name, [])) with
      | Kind.Newtype payload ->
        let (_, rv) = emit_atom ctx reuse_atom in
-       decrc_releasing_orphans ctx rv (reuse_orphans ctx reuse_atom);
+       decrc_releasing_orphans ctx reuse_atom rv (reuse_orphans ctx reuse_atom);
        let (v_ty, v_val) = emit_atom ctx (List.hd args) in
        if Kind.payload_needs_tag ctx.k_table payload then begin
          let i64v = coerce ctx v_ty v_val "i64" in
@@ -757,7 +795,7 @@ let emit_reuse_ctor ~emit_atom ctx (reuse_atom : Tir.atom) (ctor : string)
        (* Niche reuse: old value is itself a niche value (0, tagged-int, or ptr).
           march_decrc's IS_HEAP_PTR guard makes it a no-op on 0 and tagged ints. *)
        let (_, old_v) = emit_atom ctx reuse_atom in
-       decrc_releasing_orphans ctx old_v (reuse_orphans ctx reuse_atom);
+       decrc_releasing_orphans ctx reuse_atom old_v (reuse_orphans ctx reuse_atom);
        let emit_niche_payload arg =
          let arg_tir_ty = match arg with
            | Tir.AVar v -> v.Tir.v_ty
@@ -960,17 +998,7 @@ let emit_reuse_ctor ~emit_atom ctx (reuse_atom : Tir.atom) (ctor : string)
       let v_coerced = coerce ctx v_ty v_val field_ty in
       (field_ty, v_coerced)
     ) args in
-    (* Load RC and check if uniquely owned.  An ACQUIRE atomic load, not a
-       relaxed one: another thread that dropped its reference did so with
-       march_decrc's acq_rel RMW, which releases that thread's last reads of
-       the cell; only an acquire here orders them before the in-place write
-       on the reuse path, otherwise the pair is a C11 data race.  Free on
-       x86-64, one ldar on arm64 (march_rc_is_unique in march_runtime.h is
-       the C twin; keep them in step). *)
-    let rc = fresh ctx "rc" in
-    emit ctx (Printf.sprintf "%s = load atomic i64, ptr %s acquire, align 8" rc rv);
-    let is_unique = fresh ctx "uniq" in
-    emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 1" is_unique rc);
+    let is_unique = emit_may_take_over ctx reuse_atom rv in
     let reuse_lbl = fresh_block ctx "fbip_reuse" in
     let fresh_lbl = fresh_block ctx "fbip_fresh" in
     let merge_lbl = fresh_block ctx "fbip_merge" in
@@ -992,7 +1020,7 @@ let emit_reuse_ctor ~emit_atom ctx (reuse_atom : Tir.atom) (ctor : string)
     emit_term ctx (Printf.sprintf "br label %%%s" merge_lbl);
     (* Fresh branch: DecRC original, alloc fresh, write tag/fields *)
     emit_label ctx fresh_lbl;
-    emit ctx (Printf.sprintf "call void @march_decrc(ptr %s)" rv);
+    emit_release_token ctx reuse_atom rv;
     let hp = emit_heap_alloc ctx entry.ce_tag (List.length args) entry.ce_type_id in
     List.iteri (fun i (field_ty, v_coerced) ->
       emit_store_field ctx hp i field_ty v_coerced

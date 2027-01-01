@@ -1613,8 +1613,13 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
       (Option.value ~default:"" target))
   | Ok proj ->
     (* A project with a topology.toml: check it first (section 4 of the
-       distributed-deploys plan). Its errors point into the TOML. *)
-    match Topology.gate ?env:topology_env ~proj () with
+       distributed-deploys plan). Its errors point into the TOML. The March
+       program does it when it can. *)
+    let topology_checked = Topology.program_option ~root:proj.Project.root in
+    match
+      if topology_checked = [] && March_program.locate () <> None then Ok ()
+      else Topology.gate ?env:topology_env ~proj ()
+    with
     | Error m -> Error m
     | Ok () ->
     let topology_flags =
@@ -1631,10 +1636,12 @@ let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?t
     let value name v = if v = "" then [] else [ name; v ] in
     match
       March_program.run_result ~deps:(March_program.Unchecked { quiet = false })
-        ([ "build" ] @ flag release "--release" @ flag hot_reload "--hot-reload"
+        (topology_checked @ [ "build" ] @ flag release "--release" @ flag hot_reload "--hot-reload"
          @ flag dump_phases "--dump-phases" @ flag frozen "--frozen"
          @ (match target with Some t -> [ "--target"; t ] | None -> [])
-         @ value "--suffix" output_suffix @ value "--flags" topology_flags
+         @ value "--suffix" output_suffix
+         @ (match topology_env with Some e -> [ "--topology-env"; e ] | None -> [])
+         @ (match topology_pools with Some ps -> [ "--topology-pools"; String.concat "," ps ] | None -> [])
          @ (match protocol_flags_override with Some f -> [ "--protocol-flags"; f ] | None -> [])
          @ value "--after-flags" extra_flags
          @ [ "--started"; Printf.sprintf "%.0f" (t0 *. 1000.) ])

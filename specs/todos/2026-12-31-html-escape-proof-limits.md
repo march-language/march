@@ -2,24 +2,27 @@
 
 **Filed:** 2026-12-31, with `specs/progress/2026-12-31-html-escape-proved.md`.
 
-1. **Five of the ten `~H` contexts have no specification.** `stdlib/html.march` specifies the
-   element-content, attribute-value, URL-component, whole-URL and URL-path escapers (ids 0, 1,
-   2, 3, 10). The others are tested (`test/test_ctxesc.ml`, `test/test_ctx_escape.c`) and not
-   specified:
-   - CSS `url()` (id 8): the scheme test, which is specified (`scheme_ok`), then a second
-     percent-encoder with a wider set of bytes kept. The smallest of the five.
-   - JS string and JS expression (ids 5, 9): one byte at a time except U+2028 and U+2029, which
-     are three bytes each, so the grammar has to follow a raw `E2 80` across two bytes.
-   - CSS value and declaration (ids 4, 7): the safe-shape test with its function allowlist.
-     The largest: 33 names, and nested parentheses.
+1. **The specifications of the `~H` escapers rest on models and one definition.** Ten of the
+   eleven escapers are specified in `stdlib/html.march` (the last five in
+   `specs/progress/2026-12-31-js-css-escape-specified.md`). Not checked:
+   - `browser_scheme`, the model of how a browser reads a scheme, against a real browser or the
+     URL standard's test suite;
+   - the decoders `js_decode`, `css_decode` and `url_decode`, against a browser;
+   - `css_fn_listed`, the 33 function names a CSS value may call. It is the allowlist written
+     out, and no law says it holds the right names. The test compares it with the C and OCaml
+     lists on each name in nine forms.
 
-   Also not checked: `browser_scheme`, the model of how a browser reads a scheme, against a
-   real browser or the URL standard's test suite.
+   The escaper for a CSS `url(...)` in a `style` attribute (`MARCH_ESC_CSS_URL_ATTR`, id 11) came
+   later and has no specification. It is the one of id 8 with `&` out of the kept bytes, and it
+   should also say that no output byte starts a character reference other than `&amp;`.
+
+   One fault of the escapers themselves, found while specifying them, is open:
+   `2026-12-31-css-escape-garbles-non-ascii.md`.
 
 2. **No proof reaches the C or the OCaml escaper.** A `~H` hole runs
    `runtime/march_ctx_escape.c` or `lib/ctxesc/escape.ml`, and
-   `test/native/h_escape_proved_spec.march` holds ids 0, 1, 2, 3 and 10 to the specification on
-   about 6,400 strings. A proof would need the hole to run March code, or the result of each hole to
+   `test/native/h_escape_proved_spec.march` holds all ten to the specification on
+   about 11,400 strings. A proof would need the hole to run March code, or the result of each hole to
    be checked as `Html.escape` checks its own. The check costs about 9 ns for each input byte
    that sits in a string with something to escape, which a template would pay on every hole.
 

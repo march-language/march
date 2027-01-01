@@ -163,6 +163,17 @@ type import_index = {
 let make_import_index () =
   { ie_exact_index = Hashtbl.create 64; ie_prefix_index = Hashtbl.create 16 }
 
+(** An index of its own for a nested module: it starts with the enclosing
+    modules' imports, which are in scope there (the entries are the same, so a
+    use inside marks them), and what the module imports itself stays out of
+    the enclosing index.  With one index for the whole check, a name used in
+    one module marked every other module's import of that name as used, and
+    the unused-import warning was lost
+    (specs/progress/2026-12-29-unused-import-warning-lost-to-another-module.md). *)
+let copy_import_index idx =
+  { ie_exact_index = Hashtbl.copy idx.ie_exact_index;
+    ie_prefix_index = Hashtbl.copy idx.ie_prefix_index }
+
 let import_index_add_exact idx key entry =
   let prev = try Hashtbl.find idx.ie_exact_index key with Not_found -> [] in
   Hashtbl.replace idx.ie_exact_index key (entry :: prev)
@@ -423,8 +434,8 @@ type env = {
   import_idx : import_index;
   (** O(1)-average-lookup index mirroring [import_tracker] -- see
       [import_index] for why [record_use] must not scan [import_tracker]
-      directly.  Shared (mutable) across all env copies derived from the
-      same root, same as [import_tracker]. *)
+      directly.  Unlike [import_tracker], each module has its own
+      ([copy_import_index], in [check_decl]'s [DMod] arm). *)
   deferred_check4 : (string * string list * string * Ast.span) list ref;
   (** Check-4 imports whose target sibling had not been analysed when the
       importer was checked (mutually importing modules: one is always first).
@@ -1830,41 +1841,22 @@ let forget_module (m : string) (env : env) : env =
     qual_fn_arities = StrMap.filter other env.qual_fn_arities;
     qual_fn_names = StrMap.filter other env.qual_fn_names }
 
-(** Suggest a module name similar to [name] from stdlib files on disk. *)
+(** Suggest a module name similar to [name] from stdlib files on disk.  Called
+    for every name that does not resolve, and `forge lint` checks each file
+    without the project's other modules, so the names come from a cached list. *)
 let suggest_module_name (name : string) : string option =
-  match March_modules.Module_registry.find_stdlib_dir () with
-  | None -> None
-  | Some dir ->
-    let best = ref None in
-    let best_dist = ref max_int in
-    (try
-       let entries = Sys.readdir dir in
-       (* Sort so equal-distance ties break deterministically. *)
-       Array.sort compare entries;
-       Array.iter (fun entry ->
-         if Filename.check_suffix entry ".march" then begin
-           let base = Filename.chop_suffix entry ".march" in
-           (* Suggest the name the file DECLARES (`BigInt` for bigint.march),
-              falling back to the CamelCase of its filename. *)
-           let mod_name =
-             match March_modules.Module_registry.declared_module_of_file
-                     (Filename.concat dir entry) with
-             | Some m -> m
-             | None ->
-               let parts = String.split_on_char '_' base in
-               String.concat "" (List.map String.capitalize_ascii parts)
-           in
-           let d = edit_distance (String.lowercase_ascii name) (String.lowercase_ascii mod_name) in
-           (* d = 0 is a case-only difference (`Bigint` vs `BigInt`): the
-              best suggestion there is, not a reason to skip. *)
-           if mod_name <> name && d < !best_dist && d <= 2 then begin
-             best := Some mod_name;
-             best_dist := d
-           end
-         end
-       ) entries
-     with _ -> ());
-    !best
+  let lower = String.lowercase_ascii name in
+  let closer best mod_name =
+    let d = edit_distance lower (String.lowercase_ascii mod_name) in
+    (* d = 0 is a case-only difference (`Bigint` vs `BigInt`): the best
+       suggestion there is, not a reason to skip. *)
+    match best with
+    | Some (_, best_dist) when d >= best_dist -> best
+    | _ -> if mod_name <> name && d <= 2 then Some (mod_name, d) else best
+  in
+  March_modules.Module_registry.stdlib_module_names ()
+  |> List.fold_left closer None
+  |> Option.map fst
 
 (** The declared scheme of a function read from the registry, built from its
     annotations; [None] when they do not give one.  Set by [Typecheck]

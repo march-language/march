@@ -106,7 +106,11 @@ echo "march test, test_helpers.march above it: $(unset MARCH_LIB_PATH; quiet "$E
 
 # Two test files with one module name, and a test file named like a stdlib module that cannot be replaced.
 says() { "$@" > "$WORK/out.txt" 2>&1; code=$?; echo "exit=$code"; grep -E '\[[a-z_]*\]$' "$WORK/out.txt" | sort -u | sed 's/^/  /'; }
-for d in duplicate named_list; do
+# An error in loading the files is the only one: no second one about a name of a test file that is there.
+mkdir -p ../missing
+printf 'mod ATest do\n  let base = 7\n  test "a" do\n    assert base == 7\n  end\nend\n' > ../missing/a_test.march
+printf 'mod BTest do\n  import Missing\n  test "b" do\n    assert ATest.base == 7\n  end\nend\n' > ../missing/b_test.march
+for d in duplicate named_list missing; do
   cd "../$d" || exit 1
   echo "$d, march test: $(says "$EXE" test a_test.march)"
   echo "$d, march --compile --test: $(says "$EXE" --compile --test -o t a_test.march)"

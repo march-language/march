@@ -43,7 +43,11 @@
 #define MARCH_ESC_CSS_URL       8
 #define MARCH_ESC_JS_EXPR       9
 #define MARCH_ESC_URL_PATH      10
-#define MARCH_ESC__COUNT        11
+/* MARCH_ESC_CSS_URL inside a style ATTRIBUTE: `&` is written `&amp;`, because
+ * the browser decodes the attribute's character references before it parses
+ * the CSS (`x&#41;;position:fixed` closed the url( until 2027-01-01). */
+#define MARCH_ESC_CSS_URL_ATTR  11
+#define MARCH_ESC__COUNT        12
 
 /* What a URL that failed the scheme allowlist is replaced with. Chosen to be
  * inert in every context: it navigates nowhere and executes nothing. */

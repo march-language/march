@@ -40,6 +40,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_refactor.march` | `forge/lib/cmd_refactor.ml` | `ForgeCmdRefactor`: `forge refactor`: have the compiler change the files (`march refactor`, `lib/refactor/refactor_cli.ml`), report |
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
 | `cmd_release.march` | `forge/lib/cmd_release.ml` | `ForgeCmdRelease`: `forge release tag`: clean tree, build, tests, new version, tag |
+| `cmd_release_build.march` | `build_here` in `forge/lib/cmd_release_build.ml` | `ForgeCmdReleaseBuild`: `forge release build`: the program, its launcher, its settings, and the tarball |
 | `tasks.march` | `find_task` and `run_task` in `forge/lib/archive_store.ml`, `forge/lib/cmd_doc.ml` | `ForgeTasks`: `forge TOOL.TASK`: find the task in the project, its deps/ or an installed tool, work out its library path, run it; `forge doc` is march_doc's task |
 | `cmd_notebook.march` | `forge/lib/cmd_notebook.ml` | `ForgeCmdNotebook`: `forge notebook`: render to HTML with `forge/tasks/notebook.march` (forge writes that program to a file), or serve with the tool Scroll |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
@@ -71,7 +72,12 @@ written largely in March. This directory holds the parts that have moved.
 | `paths.march` | nothing (the report has no OCaml version) | `ForgePaths`: `forge audit --paths`: Datalog rules over `forge facts` that compare the calls into dependencies with the ones recorded in forge.caps.lock, whose `[calls]` section it writes. `forge/test/test_audit_paths.ml` holds it to a plain graph search |
 | `impact.march` | nothing (the report has no OCaml version) | `ForgeImpact`: `forge impact`: Datalog rules over the project's facts with two versions of a dependency (`march facts --api --diagnostics`, collected by `cmd_impact.march`). `forge/test/test_impact.ml` holds it to a plain reference and to the compiler |
 | `cmd_impact.march` | nothing (`forge/lib/cmd_impact.ml` only calls it) | `ForgeCmdImpact`: gets the other version of the dependency (a directory, a clone, a release from the registry) and typechecks the project with each. `swap` in the project's world puts the other version on the library path |
-| `topology.march` | the reading half of `forge/lib/topology.ml` | `ForgeTopology`: topology.toml and the overlay of an environment as data, or what is wrong with them. No command uses it yet: checking the names in it takes the project's sources |
+| `topology.march` | the reading half of `forge/lib/topology.ml` | `ForgeTopology`: topology.toml and the overlay of an environment as data, or what is wrong with them |
+| `topology_check.march` | the checks, the digest and the export in `forge/lib/topology.ml` | `ForgeTopologyCheck`: a topology against what the sources declare (`march topology-index`), the bytes of `.forge/topology.json`, and which pools talk |
+| `topology_gen.march` | `Topology.Gen` in `forge/lib/topology.ml` | `ForgeTopologyGen`: systemd units, ufw rules, DigitalOcean firewalls and a compose file |
+| `cmd_topology.march` | `forge topology check`, `export` and `gen` in `forge/bin/main.ml` | `ForgeCmdTopology`: those commands, the compiler's derived capabilities, and plugins |
+| `topology_run.march` | `plan_here` in `forge/lib/topology_run.ml` | `ForgeTopologyRun`: what `forge run` on a topology app builds, and which processes it starts |
+| `json_text.march` | `Yojson.Safe.pretty_to_string` | `ForgeJsonText`: JSON over several lines, byte for byte as OCaml forge lays it out |
 | `outdated.march` | nothing (the report has no OCaml version) | `ForgeOutdated`: the report of `forge outdated`: Datalog rules over the releases the registry has and the installed manifests: whose requirement holds a dependency back, and what `forge deps` would change. `forge/test/test_outdated.ml` holds it to `forge deps` |
 | `edit.march` | nothing | `ForgeEdit`: a replacement at a source position, and a dependency's `grant` set in the text of forge.toml, with every other byte kept |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
@@ -622,8 +628,7 @@ the other.
 
 `forge run` with no `--compiled` runs the entry, or one named file, through
 the interpreter. forge's OCaml code keeps what comes first: it decides what
-kind of run this is (a topology app and `--compiled` stay in OCaml whole),
-checks the topology, sets `MARCH_GRANT` for `--grant`, and for a run inside
+kind of run this is (a topology app has a command of its own, below), sets `MARCH_GRANT` for `--grant`, and for a run inside
 a project installs the toolchain when it is missing
 (`Cmd_run.prepare_interpreted`). It then runs
 `forge-march --check-deps run [--dump-phases] [--file FILE] -- ARGS...`,
@@ -635,16 +640,15 @@ flags, the library path and the grants, and runs the interpreter with its own st
 
 ## `forge build`
 
-`Cmd_build.build` looks for zig (for a Linux target) and checks topology.toml,
-which needs the compiler's parser. It then runs
+`Cmd_build.build` looks for zig (for a Linux target). It then runs
 
     forge-march --check-deps build [--release] [--hot-reload] [--dump-phases] [--frozen]
-                      [--target T] [--suffix S] [--flags FLAGS] [--protocol-flags FLAGS]
-                      [--after-flags FLAGS] --started MS --error-file FILE
+                      [--target T] [--suffix S] [--topology-env NAME] [--topology-pools POOLS]
+                      [--protocol-flags FLAGS] [--after-flags FLAGS] --started MS --error-file FILE
 
-`--flags` names the topology for the compiler. A deploy also passes its own
-protocol baselines (`--protocol-flags`) and flags to go last (`--after-flags`).
-The program checks the lockfile and the toolchain, runs the preprocessors,
+A deploy passes the environment and the pools of the build, its own protocol
+baselines (`--protocol-flags`) and flags to go last (`--after-flags`).
+The program checks topology.toml (`ForgeCmdTopology.gate`), the lockfile and the toolchain, runs the preprocessors,
 checks the dependencies, does the FFI step, installs the npm packages (for
 JavaScript), works out the library path and the output's name, compiles the entry into a staging
 directory while it checks every other file, prints the summary, and builds
@@ -660,9 +664,9 @@ code's message does not say why.
 
 ## `forge watch`, `forge release tag` and `forge run --compiled`
 
-They build, test and run in one process, so nothing starts forge again. An app
-with a topology.toml still uses the OCaml code: its build begins with a check
-that has not moved.
+They build, test and run in one process, so nothing starts forge again. `forge
+watch run` on an app with a topology.toml still uses the OCaml code, as `forge
+run` does.
 
 `File.mtime` counts whole seconds. For a file written less than three seconds
 ago the watch also keeps its hash, so two edits within one second are two changes.
@@ -706,6 +710,45 @@ asks `march refine-edit --probe` before it prints or changes anything.
 `--under DIR`, for every source file in it, the tests too): `march-cap-scan 1`,
 then `file PATH` and a line for each declaration, function and test, or `error
 PATH MESSAGE`. The fields are escaped as in `march facts`.
+
+`forge topology check`, `export` and `gen` read `march topology-index ROOT`:
+`march-topology-index 1`, then a line for each function, actor, protocol and
+message, and for each function what it calls and which protocol roles it starts.
+The compiler resolves the names in the calls, so the rules for that stay in one
+place (`Topology.index_text`). `export` and `gen` also ask `march --topology
+DIGEST --topology-derived FILE` for the capabilities each pool's code needs. A
+plugin's exit status is the command's, so the program cannot use status 3 for "this
+compiler cannot say". It writes into the file `--old-file` names instead.
+
+A build and `forge run FILE` check the topology first, too. An older toolchain
+has no `march topology-index`. forge finds that out with `march topology-index
+--probe`, does the check itself, and puts `--topology-checked` in front of the
+command. It does this only for a project with a topology.toml.
+
+`forge run` on a topology app asks for a plan:
+
+```
+forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
+```
+
+The program loads the topology, builds one program for every pool (or, with `--processes`, one for the pools that share
+one and one for each isolated pool), and writes to FILE as JSON where each program is and which processes to start.
+forge reads that, picks the ports, and starts, watches and stops the processes (`Topology_run`, `Procs`). That part stays
+in OCaml: March cannot start a process in a session of its own or signal a group. forge also works out the flags of
+`--hot-reload` (`--after-flags`), which can take the parser. `forge test --upgrade-from` starts the old version the same way.
+
+`forge release build` is
+
+```
+forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
+```
+
+The launcher is a shell script of 400 lines that both versions write. It is kept once, in
+`forge/lib/release_launcher.ml`: forge writes its text to the `--launcher` file, with `@APP@` where the app's name goes.
+The program writes the paths of what it made to the result file, and forge prints them.
+
+Nodes hash `.forge/topology.json`, so its bytes must not change. `json_text.march`
+follows OCaml's `Format`: a margin of 78, counted in characters.
 
 ## What forge does around the program
 

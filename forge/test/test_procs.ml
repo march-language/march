@@ -220,6 +220,16 @@ let test_free_ports_distinct () =
   Alcotest.(check int) "all distinct" 64 (List.length (List.sort_uniq compare ports));
   List.iter (fun p -> Alcotest.(check bool) "a real port" true (p > 0 && p < 65536)) ports
 
+(* A process of a cluster with a control plane listens on a second port, a
+   fixed distance above its own. None of those may be another one's port. *)
+let test_free_ports_with_a_second () =
+  for _ = 1 to 60 do
+    let ports = Procs.free_ports ~also:1000 60 in
+    let all = List.sort_uniq compare (ports @ List.map (( + ) 1000) ports) in
+    Alcotest.(check int) "120 different ports" 120 (List.length all);
+    List.iter (fun p -> if p > 65535 then Alcotest.failf "%d is not a port" p) all
+  done
+
 let () =
   Alcotest.run "procs"
     [ ("procs",
@@ -234,4 +244,5 @@ let () =
            test_follow_prefixes_and_logs;
          Alcotest.test_case "an unrunnable program exits 127" `Quick test_unrunnable_exits_127;
          Alcotest.test_case "free_port" `Quick test_free_port;
-         Alcotest.test_case "free_ports: no duplicates" `Quick test_free_ports_distinct ]) ]
+         Alcotest.test_case "free_ports: no duplicates" `Quick test_free_ports_distinct;
+         Alcotest.test_case "a second port for each is free too" `Quick test_free_ports_with_a_second ]) ]
