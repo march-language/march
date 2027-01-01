@@ -1294,6 +1294,100 @@ let string_order_tests =
    a slip that would widen what a grant admits (a parent directory admitted, a
    `..` kept at the root, a method list read with `||`, a mock layer left in
    place) or lose a frame, and must break the named lemma. *)
+(* 2026-12-31: `string_starts_with` in the logic (Reflect_state.prefix_sym).
+   It is an uninterpreted relation with four facts: reflexive, every string
+   starts with "", transitive, and a prefix is no longer than the string.
+   The false statements are ones a wrong fact would let through. *)
+let string_prefix_src = {|mod Pre do
+  ghost pfn pre(a : String, b : String) : Bool do string_starts_with(a, b) end
+
+  pfn any_pre(n : String, ps : List(String)) : Bool do
+    match ps do
+    Nil -> false
+    Cons(p, rest) -> string_starts_with(n, p) || any_pre(n, rest)
+    end
+  end
+
+  pfn parent(k : String) : String do
+    match k do
+    "a.b.c" -> "a.b"
+    "a.b" -> "a"
+    _ -> ""
+    end
+  end
+
+  @[lemma] pfn reflexive(a : String) : {Unit | pre(a, a)} do () end
+  @[lemma] pfn starts_with_empty(a : String) : {Unit | pre(a, "")} do () end
+  @[lemma] pfn transitive(a : String, b : String, c : String)
+    : {Unit | !pre(a, b) || !pre(b, c) || pre(a, c)} do () end
+  @[lemma] pfn not_longer(a : String, b : String) : {Unit | !pre(a, b) || len(b) <= len(a)} do () end
+  @[lemma] pfn four_steps(a : String, b : String, c : String, d : String, e : String)
+    : {Unit | !pre(a, b) || !pre(b, c) || !pre(c, d) || !pre(d, e) || pre(a, e)} do
+    transitive(a, b, c)
+    transitive(a, c, d)
+    transitive(a, d, e)
+  end
+  @[lemma] pfn through_equality(a : String, b : String) : {Unit | a != b || pre(a, b)} do () end
+  @[lemma] pfn mutual_same_length(a : String, b : String)
+    : {Unit | !pre(a, b) || !pre(b, a) || len(a) == len(b)} do () end
+  @[lemma] pfn through_a_list(n : String, p : String, ps : List(String))
+    : {Unit | !pre(n, p) || !any_pre(p, ps) || any_pre(n, ps)} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> through_a_list(n, p, rest)
+    end
+  end
+  @[lemma] pfn literal_match(k : String)
+    : {Unit | parent(parent(parent(k))) == ""} do () end
+  @[lemma] pfn literal_match_arm(k : String)
+    : {Unit | k != "a.b" || parent(k) == "a"} do () end
+
+  @[lemma] pfn false_symmetric(a : String, b : String) : {Unit | !pre(a, b) || pre(b, a)} do () end
+  @[lemma] pfn false_prefix_is_equal(a : String, b : String) : {Unit | !pre(a, b) || a == b} do () end
+  @[lemma] pfn false_any_two_related(a : String, b : String) : {Unit | pre(a, b) || pre(b, a)} do () end
+  @[lemma] pfn false_never(a : String, b : String) : {Unit | !pre(a, b)} do () end
+  @[lemma] pfn false_always(a : String, b : String) : {Unit | pre(a, b)} do () end
+  @[lemma] pfn false_strictly_shorter(a : String, b : String)
+    : {Unit | !pre(a, b) || len(b) < len(a)} do () end
+  @[lemma] pfn false_shorter_is_prefix(a : String, b : String)
+    : {Unit | len(b) > len(a) || pre(a, b)} do () end
+  @[lemma] pfn false_starts_with_slash(a : String) : {Unit | pre(a, "/")} do () end
+  @[lemma] pfn false_common_start(a : String, b : String, c : String)
+    : {Unit | !pre(a, b) || !pre(a, c) || pre(b, c)} do () end
+  @[lemma] pfn false_backwards(a : String, b : String, c : String)
+    : {Unit | !pre(a, b) || !pre(b, c) || pre(c, a)} do () end
+  @[lemma] pfn false_literal_match(k : String) : {Unit | parent(parent(k)) == ""} do () end
+  @[lemma] pfn false_literal_arm(k : String) : {Unit | parent(k) != "a"} do () end
+
+  fn main() do () end
+end
+|}
+
+let string_prefix_tests =
+  [ gated "string_starts_with: the four facts prove, false statements do not" (fun () ->
+        let out = run string_prefix_src in
+        let rows name =
+          List.filter_map
+            (fun l ->
+              match String.split_on_char '\t' l with
+              | v :: "user" :: _ :: "postcondition" :: c :: _ when c = name -> Some v
+              | v :: "user" :: _ :: _ :: "postcondition" :: c :: _ when c = name -> Some v
+              | _ -> None)
+            (lines out)
+        in
+        let proved name = let r = rows name in r <> [] && List.for_all (String.equal "proved") r in
+        List.iter
+          (fun n -> if not (proved n) then Alcotest.failf "%s should prove:\n%s" n out)
+          [ "reflexive"; "starts_with_empty"; "transitive"; "not_longer"; "four_steps"; "through_equality";
+            "mutual_same_length"; "through_a_list"; "literal_match"; "literal_match_arm" ];
+        List.iter
+          (fun n ->
+            if rows n = [] then Alcotest.failf "no row for %s:\n%s" n out;
+            if proved n then Alcotest.failf "%s is false and must not prove:\n%s" n out)
+          [ "false_symmetric"; "false_prefix_is_equal"; "false_any_two_related"; "false_never"; "false_always";
+            "false_strictly_shorter"; "false_shorter_is_prefix"; "false_starts_with_slash";
+            "false_common_start"; "false_backwards"; "false_literal_match"; "false_literal_arm" ]) ]
+
 let authority_mutation_tests =
   let m name ~lemma ~target ~replacement =
     order_mutation ("Authority: " ^ name) ~module_file:"authority.march" ~lemma ~target ~replacement
@@ -1357,7 +1451,124 @@ let authority_mutation_tests =
     m "a real layer dropped with the mocks breaks drop_mocks_keeps_limits"
       ~lemma:"drop_mocks_keeps_limits"
       ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
-      ~replacement:"    Cons(l, rest) -> drop_mocks(rest)" ]
+      ~replacement:"    Cons(l, rest) -> drop_mocks(rest)";
+    (* 2026-12-31: name scopes, the decision of the layered check, the lattice. *)
+    m "a prefix test with its arguments swapped breaks starts_with_any_step"
+      ~lemma:"starts_with_any_step"
+      ~target:"    Cons(p, rest) -> string_starts_with(n, p) || starts_with_any(n, rest)"
+      ~replacement:"    Cons(p, rest) -> string_starts_with(p, n) || starts_with_any(n, rest)";
+    m "prefixes that pass when any one is covered break prefixes_under_admit"
+      ~lemma:"prefixes_under_admit"
+      ~target:"    Cons(p, rest) -> starts_with_any(p, o_pre) && all_prefixes_under(rest, o_pre)"
+      ~replacement:"    Cons(p, rest) -> starts_with_any(p, o_pre) || all_prefixes_under(rest, o_pre)";
+    m "names that pass when any one is admitted break names_admitted_has"
+      ~lemma:"names_admitted_has"
+      ~target:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) && all_names_admitted(rest, o_names, o_pre)"
+      ~replacement:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) || all_names_admitted(rest, o_names, o_pre)";
+    m "names that pass when any one is admitted break name_scope_monotone"
+      ~lemma:"name_scope_monotone"
+      ~target:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) && all_names_admitted(rest, o_names, o_pre)"
+      ~replacement:"    Cons(n, rest) -> name_admits(o_names, o_pre, n) || all_names_admitted(rest, o_names, o_pre)";
+    m "a name that must be listed and also under a prefix breaks names_admitted_reflexive"
+      ~lemma:"names_admitted_reflexive"
+      ~target:"    has_text(ns, n) || starts_with_any(n, pre)"
+      ~replacement:"    has_text(ns, n) && starts_with_any(n, pre)";
+    m "a mock that refuses what it does not cover breaks mock_layer_never_refuses"
+      ~lemma:"mock_layer_never_refuses"
+      ~target:"        if first_verdict(passes) do None else refusing_layer(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do None else Some(l) end";
+    m "a mock that refuses what it does not cover breaks refusal_is_no_mock"
+      ~lemma:"refusal_is_no_mock"
+      ~target:"        if first_verdict(passes) do None else refusing_layer(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do None else Some(l) end";
+    m "a layer verdict read the wrong way round breaks failing_layer_refuses"
+      ~lemma:"failing_layer_refuses"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do Some(l) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a layer verdict read the wrong way round breaks all_pass_unrefused"
+      ~lemma:"all_pass_unrefused"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do Some(l) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a failing layer that leaves the answer to the layers outside breaks refusal_ignores_outside"
+      ~lemma:"refusal_ignores_outside"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a failing layer that is passed over breaks unrefused_all_pass"
+      ~lemma:"unrefused_all_pass"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else None end";
+    m "a layer with no verdict that passes breaks no_verdict_refuses"
+      ~lemma:"no_verdict_refuses"
+      ~target:"    Nil -> false  -- no verdict: not passing"
+      ~replacement:"    Nil -> true";
+    m "a mock with no verdict that covers breaks no_verdict_no_mock"
+      ~lemma:"no_verdict_no_mock"
+      ~target:"    Nil -> false  -- no verdict: not passing"
+      ~replacement:"    Nil -> true";
+    m "the same verdict read for every layer breaks passing_layer_steps"
+      ~lemma:"passing_layer_steps"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do refusing_layer(rest, passes) else Some(l) end";
+    m "real layers dropped in place of the mocks break unmocked_keeps_refusal"
+      ~lemma:"unmocked_keeps_refusal"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> if is_mock_layer(l) do Cons(l, drop_mocks(rest)) else drop_mocks(rest) end";
+    m "a mock kept by drop_mocks breaks drop_mocks_no_mock"
+      ~lemma:"drop_mocks_no_mock"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> Cons(l, drop_mocks(rest))";
+    m "a mock found under a layer that refuses breaks mocked_is_admitted"
+      ~lemma:"mocked_is_admitted"
+      ~target:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else None end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else covering_mock(rest, later_verdicts(passes)) end";
+    m "a mock id made up for a layer that is not a mock breaks no_mock_none_found"
+      ~lemma:"no_mock_none_found"
+      ~target:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else None end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else Some(0) end";
+    m "a mock that does not cover reported as found breaks mock_found_steps"
+      ~lemma:"mock_found_steps"
+      ~target:"        if first_verdict(passes) do layer_mock_id(l) else covering_mock(rest, later_verdicts(passes)) end"
+      ~replacement:"        if first_verdict(passes) do covering_mock(rest, later_verdicts(passes)) else layer_mock_id(l) end";
+    m "a walk that stops at a layer that admits breaks cut_keeps_refusal"
+      ~lemma:"cut_keeps_refusal"
+      ~target:"    if is_mock_layer(l) do p else not(p) end"
+      ~replacement:"    if is_mock_layer(l) do p else p end";
+    m "a walk that stops at a mock that does not cover breaks cut_keeps_mock"
+      ~lemma:"cut_keeps_mock"
+      ~target:"    if is_mock_layer(l) do p else not(p) end"
+      ~replacement:"    if is_mock_layer(l) do not(p) else not(p) end";
+    m "a cycle in the lattice table breaks lattice_depth"
+      ~lemma:"lattice_depth"
+      ~target:"    \"IO.Network\" -> \"IO\""
+      ~replacement:"    \"IO.Network\" -> \"IO.NetConnect\"";
+    m "a lattice path of five steps breaks lattice_depth"
+      ~lemma:"lattice_depth"
+      ~target:"    \"IO.Gpu\" -> \"IO\""
+      ~replacement:"    \"IO.Gpu\" -> \"IO.Database\"";
+    m "a capability that is its own parent breaks lattice_parent_differs"
+      ~lemma:"lattice_parent_differs"
+      ~target:"    \"IO.Console\" -> \"IO\""
+      ~replacement:"    \"IO.Console\" -> \"IO.Console\"";
+    m "a subsumption that denies a capability itself breaks kind_subsumes_reflexive"
+      ~lemma:"kind_subsumes_reflexive"
+      ~target:"    if parent == child do true"
+      ~replacement:"    if parent == child do false";
+    m "a climb that stops before the third ancestor breaks kind_subsumes_transitive"
+      ~lemma:"kind_subsumes_transitive"
+      ~target:"          if p3 == \"\" do false else parent == p3 end"
+      ~replacement:"          if p3 == \"\" do false else false end";
+    m "a root that everything subsumes breaks kind_subsumes_antisymmetric"
+      ~lemma:"kind_subsumes_antisymmetric"
+      ~target:"      if p1 == \"\" do false"
+      ~replacement:"      if p1 == \"\" do true";
+    m "a chain that forgets the parent breaks kind_chain_is_subsumes"
+      ~lemma:"kind_chain_is_subsumes"
+      ~target:"      if p2 == \"\" do Cons(kind, Cons(p1, Nil))"
+      ~replacement:"      if p2 == \"\" do Cons(kind, Nil)";
+    m "a climb that stops before the third ancestor breaks kind_chain_monotone"
+      ~lemma:"kind_chain_monotone"
+      ~target:"          if p3 == \"\" do false else parent == p3 end"
+      ~replacement:"          if p3 == \"\" do false else false end" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1952,7 +2163,18 @@ end
             "fold_segments_of_clean"; "clean_segments_idempotent"; "drop_last_empty_drops_one";
             "all_member_weaken"; "all_member_reflexive"; "all_member_has"; "all_member_transitive";
             "bad_method_sound"; "bad_method_complete"; "scope_sorts_disjoint"; "has_layer_is_layer_in";
-            "top_frame_in_force"; "same_frame_same_sort"; "drop_mocks_keeps_limits"; "drop_mocks_idempotent" ];
+            "top_frame_in_force"; "same_frame_same_sort"; "drop_mocks_keeps_limits"; "drop_mocks_idempotent";
+            (* 2026-12-31 *)
+            "starts_with_any_step"; "starts_with_any_weaken"; "prefixes_under_weaken"; "prefixes_under_reflexive";
+            "prefixes_under_admit"; "prefixes_under_transitive"; "names_admitted_has"; "name_scope_monotone";
+            "name_admits_weaken"; "names_admitted_weaken"; "names_admitted_reflexive"; "names_admitted_transitive";
+            "cut_keeps_refusal"; "cut_keeps_mock"; "no_verdict_refuses"; "no_verdict_no_mock"; "mock_layer_steps"; "mock_found_steps";
+            "real_layer_mock_steps"; "passing_layer_steps"; "failing_layer_refuses";
+            "mock_layer_never_refuses"; "refusal_is_no_mock"; "all_pass_unrefused"; "refusal_ignores_outside";
+            "unrefused_all_pass"; "unmocked_keeps_refusal"; "drop_mocks_no_mock"; "mocked_is_admitted";
+            "no_mock_none_found"; "lattice_depth"; "lattice_parent_differs"; "kind_subsumes_reflexive";
+            "kind_subsumes_transitive"; "kind_subsumes_antisymmetric"; "has_text_cons"; "kind_chain_is_subsumes";
+            "kind_chain_monotone" ];
         check_file "swim.march"
           [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
             "ack_never_makes_overdue"; "overdue_is_stable" ];
@@ -2091,7 +2313,7 @@ end
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
   @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests @ html_escape_tests
-  @ authority_mutation_tests
+  @ string_prefix_tests @ authority_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified

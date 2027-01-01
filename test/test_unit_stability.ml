@@ -308,8 +308,19 @@ let check_pins ?(units = "module") ~label ~flags pins () =
 
    Lowered the same day, when `Map`, `Set` and `HashMap` began to call
    `Hamt`'s bitmap and list helpers instead of private copies: fewer
-   functions in the program's unit. *)
-let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
+   functions in the program's unit.
+
+   Raised by three on 2026-12-31 (89 to 92, 84 to 87) when `Authority`'s
+   layered check was split into testing each layer (`layer_verdicts`) and
+   deciding from the verdicts (specs/progress/2026-12-31-authority-grant-laws.md).
+   The new top-level functions get ownership specializations
+   (`covering_mock$own0`, `is_mock$own0`, `is_mock_layer$own0`,
+   `layer_verdicts$own1_2_4` and its `$dps` twin; `mock_in$own0_1_3` is
+   gone), emitted in the program's unit as every `$own` copy is, where their
+   string constants renumber with the edit.  The stdlib's unit is still byte
+   for byte the base build's.  Same cause as the first raise above:
+   specs/todos/2026-12-24-own-specializations-in-program-unit.md. *)
+let provenance_dev_pins = [ "body", 1, 92; "string", 1, 87; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 26; "string", 1, 63; "fn", 1, 65 ]
 
 let tests =
