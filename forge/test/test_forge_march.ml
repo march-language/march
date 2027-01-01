@@ -5805,6 +5805,97 @@ let test_release_build_agrees () =
   List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
+(* ── `forge phases` ───────────────────────────────────────────────────── *)
+
+(* Start the server in [dir], ask it [requests] one after another (each on a
+   connection of its own, whose whole answer is read), press Ctrl-C, and give
+   the answers, how it ended and what it printed. *)
+let phases_outcome ?(silent = false) ~dir ~bin ~port requests =
+  let out = Filename.concat dir "out.txt" in
+  let env = Array.append [| "FORGE_MARCH_BIN=" ^ bin; "TMPDIR=" ^ Filename.concat dir "tmp"; "PATH=" ^ Filename.concat dir "bin" ^ ":" ^ Sys.getenv "PATH" |]
+      (Array.of_list (List.filter (fun kv -> not (List.exists (fun p -> String.starts_with ~prefix:p kv) [ "FORGE_MARCH_BIN="; "TMPDIR="; "PATH=" ])) (Array.to_list (Unix.environment ())))) in
+  let pid = match Unix.fork () with
+    | 0 ->
+      (try
+         ignore (Unix.setsid ()); Unix.chdir (Filename.concat dir "p");
+         let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
+         Unix.dup2 fd Unix.stdout; Unix.dup2 fd Unix.stderr;
+         Unix.execve (resolve "MARCH_TEST_FORGE_BIN") [| "forge"; "phases"; "--port"; string_of_int port |] env
+       with _ -> Unix._exit 127)
+    | pid -> pid in
+  let connect host =
+    let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    match Unix.connect s (Unix.ADDR_INET (Unix.inet_addr_of_string host, port)) with
+    | () -> Unix.setsockopt_float s Unix.SO_RCVTIMEO 20.; Some s | exception Unix.Unix_error _ -> Unix.close s; None in
+  let rec first tries = match connect "127.0.0.1" with
+    | Some s -> s
+    | None when tries = 0 -> Unix.kill (-pid) Sys.sigkill; Alcotest.failf "the server never answered:\n%s" (read out)
+    | None -> Unix.sleepf 0.1; first (tries - 1) in
+  let talk s request =
+    ignore (Unix.write_substring s request 0 (String.length request));
+    let ic = Unix.in_channel_of_descr s in
+    let answer = try In_channel.input_all ic with Sys_error e -> e | Sys_blocked_io -> "no answer" in
+    close_in_noerr ic; answer in
+  (* A connection that never asks for anything, as browsers open them. *)
+  let waiting = if silent then Some (first 100) else None in
+  let answers = List.map (fun r -> talk (first 100) r) requests in
+  Option.iter Unix.close waiting;
+  (* Another address of this machine, where a server for the network answers too. *)
+  let outside = match connect "127.0.0.2" with Some s -> Unix.close s; true | None -> false in
+  Unix.kill (-pid) Sys.sigint;
+  let rec ended tries = match Unix.waitpid [ Unix.WNOHANG ] pid with
+    | 0, _ when tries = 0 -> Unix.kill (-pid) Sys.sigkill; ignore (Unix.waitpid [] pid); "still running after Ctrl-C"
+    | 0, _ -> Unix.sleepf 0.1; ended (tries - 1)
+    | _, Unix.WSIGNALED n when n = Sys.sigint -> "interrupted"
+    | _, Unix.WSIGNALED n -> Printf.sprintf "signal %d" n
+    | _, (Unix.WEXITED n | Unix.WSTOPPED n) -> Printf.sprintf "exit %d" n in
+  let status = ended 100 in
+  (answers, outside, status, read out, Array.to_list (Sys.readdir (Filename.concat dir "tmp")))
+
+let test_phases_agrees () =
+  let march_forge = forge_march_program () in
+  let dir = Filename.temp_dir "forge_march_phases" "" in
+  let q = Filename.quote in
+  let free () =
+    let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+    let p = match Unix.getsockname s with Unix.ADDR_INET (_, p) -> p | _ -> assert false in
+    Unix.close s; p in
+  if Sys.command (Printf.sprintf "cd %s && mkdir -p bin tmp p/march-phases && printf '#!/bin/sh\\necho \"opened $1\"\\n' | tee bin/open > bin/xdg-open && chmod +x bin/*" (q dir)) <> 0 then Alcotest.fail "setup";
+  let get p = Printf.sprintf "GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n" p in
+  let requests = [ get "/"; get "/index.html?x=1&y"; get "/phases.json"; get "/phases.json?v=2"; get "/../forge.toml"; get "//"; "nonsense\r\n\r\n"; "GET /\n\n"; "\n"; "POST /phases.json HTTP/1.1\r\n\r\n" ] in
+  let json = Filename.concat dir "p/march-phases/phases.json" in
+  let compare_on what =
+    let port = free () in
+    let run bin = phases_outcome ~dir ~bin ~port requests in
+    let a1, o1, s1, t1, l1 = run "off" in
+    let a2, o2, s2, t2, l2 = run march_forge in
+    List.iteri (fun i (x, y) -> if x <> y then Alcotest.failf "%s, request %d: %d bytes from OCaml, %d from March" what i (String.length x) (String.length y)) (List.combine a1 a2);
+    Alcotest.(check string) (what ^ ": what it prints") t1 t2; Alcotest.(check string) (what ^ ": how it ends") s1 s2;
+    Alcotest.(check string) (what ^ ": Ctrl-C") "interrupted" s1;
+    Alcotest.(check (pair bool bool)) (what ^ ": only this machine can connect") (false, false) (o1, o2);
+    Alcotest.(check (pair (list string) (list string))) (what ^ ": temporary files") ([], []) (l1, l2);
+    a1 in
+  let answers = compare_on "no phases.json" in
+  if not (String.starts_with ~prefix:"HTTP/1.1 404" (List.nth answers 2)) then Alcotest.fail "no 404 without phases.json";
+  write json ("{\"é\": \"" ^ String.make 9_000_000 'x' ^ "\"}");
+  let answers = compare_on "a large phases.json" in
+  if String.length (List.nth answers 2) < 9_000_000 then Alcotest.fail "the whole phases.json did not arrive";
+  (* The OCaml server waits for a silent client for good; this one does not. *)
+  let started = Unix.gettimeofday () in
+  let a, _, _, _, _ = phases_outcome ~silent:true ~dir ~bin:march_forge ~port:(free ()) [ get "/nothing" ] in
+  if not (String.ends_with ~suffix:"Not found" (List.hd a)) || Unix.gettimeofday () -. started > 30. then Alcotest.failf "a silent client holds up the next one: %S" (List.hd a);
+  (* A port that is taken. *)
+  let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0)); Unix.listen s 1;
+  let port = match Unix.getsockname s with Unix.ADDR_INET (_, p) -> p | _ -> assert false in
+  let taken bin = run_in dir ("p", Printf.sprintf "HOME=%s TMPDIR=%s FORGE_MARCH_BIN=%s" (q dir) (q (Filename.concat dir "tmp")) (q bin), Printf.sprintf "%s phases --port %d" (q (resolve "MARCH_TEST_FORGE_BIN")) port) in
+  let (status, _, err) as ocaml = taken "off" in
+  Alcotest.(check (triple int string string)) "a taken port" ocaml (taken march_forge);
+  Alcotest.(check (pair int string)) "a taken port" (1, Printf.sprintf "error: cannot listen on port %d: is it in use?\n" port) (status, err);
+  Unix.close s;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q dir)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -5861,5 +5952,6 @@ let () =
           Alcotest.test_case "a topology is checked, digested, exported and generated the same by both" `Slow test_topology_logic_agrees;
           Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree;
           Alcotest.test_case "forge run builds, starts and reports a topology app the same from both" `Slow test_topology_run_agrees;
-          Alcotest.test_case "forge release build lays out the same directory from both" `Slow test_release_build_agrees ] in
+          Alcotest.test_case "forge release build lays out the same directory from both" `Slow test_release_build_agrees;
+          Alcotest.test_case "forge phases serves the same from both, to this machine only" `Slow test_phases_agrees ] in
   Alcotest.run name [ ("port", cases) ]

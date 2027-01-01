@@ -29,6 +29,7 @@
 --   forge-march format [--check | --stdin-file FILE]
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
+--   forge-march phases --port PORT --page FILE
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 --   forge-march test [OPTIONS] [--file FILE]... --error-file FILE
 --   forge-march interactive --error-file FILE
@@ -61,6 +62,7 @@ mod ForgeMain do
   needs IO.Clock
   needs IO.FileRead
   needs IO.FileWrite
+  needs IO.NetListen
   needs IO.Process
 
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
@@ -110,6 +112,7 @@ mod ForgeMain do
                  | FmReleaseBuild(ForgeCmdReleaseBuild.RbAsk, String, String)
                  -- FmPlan(what to run, the file for the plan, for an error)
                  | FmPlan(ForgeTopologyRun.TrAsk, String, String)
+                 | FmPhases(Int, String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -568,6 +571,11 @@ mod ForgeMain do
       Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("deps-clashes", Nil) -> FmClashes
+      ["phases", "--port", n, "--page", page] ->
+        match ForgeText.int_of_string(n) do
+          Some(port) -> FmPhases(port, page)
+          None -> FmUsage
+        end
       Cons("release-build", rest) -> bundle_args(rest, { target: None, profile: "release", tar: false, launcher: "", build: plain_build() }, "")
       Cons("topology-plan", rest) -> plan_args(rest, { overlay: None, processes: false, build: plain_build() }, "")
       Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
@@ -904,6 +912,7 @@ mod ForgeMain do
         end
       FmPlan(ask, file, error_file) ->
         finish_to(error_file, ForgeTopologyRun.run(world, outside(), cwd, { ask with build: build_env(ask.build) }, file))
+      FmPhases(port, page) -> finish(ForgeCmdPhases.run(port, page))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -961,6 +970,7 @@ mod ForgeMain do
         IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
         IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
         IO.warn("       forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE")
+        IO.warn("       forge-march phases --port PORT --page FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

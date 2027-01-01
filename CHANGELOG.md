@@ -403,6 +403,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge phases` answers while a browser holds a silent connection open.** Browsers open some in
+  advance, and the server waited for the first of them for good.
 - **`forge release build` writes what each pool may do into `etc/topology.json` the first time too.** The
   capabilities were missing (`"caps": null`) until the project's topology had been checked or built once.
 - **`forge release build` with a `[hot-reload] target` for another platform.** A bundle for this machine got the

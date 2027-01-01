@@ -92,7 +92,7 @@ A "round" is one pull request. Sizes are OCaml lines to port, without tests.
 
 | Round | Commands | Notes |
 |---|---|---|
-| 1a | `watch`, `phases`, `doc`, `release tag` | **Done** but for `phases` (`specs/progress/2026-12-30-forge-watch-release-tag-and-compiled-runs-in-march.md`). `phases` is a local web server. It must listen on 127.0.0.1 only: `HttpServer.bind_to` does that, `Socket.listen` alone does not. |
+| 1a | `watch`, `phases`, `doc`, `release tag` | **Done** (`specs/progress/2026-12-30-forge-watch-release-tag-and-compiled-runs-in-march.md`, `specs/progress/2027-01-01-forge-phases-in-march.md`) |
 | 1b | `fix`, `query` (**done**, `specs/progress/2026-12-30-forge-fix-and-query-in-march.md`) | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
 
 **Done when** each has a comparison case. For `phases`, compare the HTTP
