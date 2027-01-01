@@ -1,6 +1,8 @@
--- types (15) --
+-- types (17) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
+type Authority.HostPat = HostPat(String, Bool, Int, Option(List(String)))
+type Authority.HostDecl = HostDecl(String, Bool, Bool, List(String))
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 closure $Clo_$jp1_parse$0_Authority_parse(Ptr(Unit), '_)
 closure $Clo_$jp2_parse$1_Authority_parse(Ptr(Unit), () -> '_)
@@ -31,9 +33,9 @@ fn $authlam0_main$apply$5_main($clo : Ptr(Unit), $auth_p11 : String) : () =
   let $auth_cap1 : CapAuthRef = $clo.$fv1 in
 dec_rc $clo;
 let $auth_saved12 : CapAuthRef = cap_enter($auth_cap1) in
-let $auth_result13 : () = let $rc_177 : () = say($auth_p11) in
+let $auth_result13 : () = let $rc_188 : () = say($auth_p11) in
 dec_rc $auth_p11;
-$rc_177 in
+$rc_188 in
 let $auth_unit14 : Unit = cap_restore($auth_saved12) in
 $auth_result13
 
@@ -113,12 +115,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_174 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_185 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_174 in
-let $rc_173 : '_ = ++("methods=", $t14) in
+$rc_185 in
+let $rc_184 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_173 in
+$rc_184 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -132,18 +134,18 @@ alloc Err($t23)
 
 ## $lam0__top$apply$0_main
 fn $lam0__top$apply$0_main($clo : Ptr(Unit), s : String) : () =
-  let $rc_175 : () = println(s) in
+  let $rc_186 : () = println(s) in
 dec_rc s;
-$rc_175
+$rc_186
 
 ## $lam0_main$apply$1_main
 fn $lam0_main$apply$1_main($clo : Ptr(Unit), s : String) : () =
   let $auth_cap1 : CapAuthRef = $clo.$fv1 in
 dec_rc $clo;
 let $auth_saved2 : CapAuthRef = cap_enter($auth_cap1) in
-let $auth_result3 : () = let $rc_176 : () = println(s) in
+let $auth_result3 : () = let $rc_187 : () = println(s) in
 dec_rc s;
-$rc_176 in
+$rc_187 in
 let $auth_unit4 : Unit = cap_restore($auth_saved2) in
 $auth_result3
 

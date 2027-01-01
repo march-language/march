@@ -1,6 +1,8 @@
--- types (9) --
+-- types (11) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
+type Authority.HostPat = HostPat(String, Bool, Int, Option(List(String)))
+type Authority.HostDecl = HostDecl(String, Bool, Bool, List(String))
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 closure $Clo_$jp1_parse$0_Authority_parse(Ptr(Unit), '_)
 closure $Clo_$jp2_parse$1_Authority_parse(Ptr(Unit), () -> '_)
@@ -85,12 +87,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_174 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_185 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_174 in
-let $rc_173 : '_ = ++("methods=", $t14) in
+$rc_185 in
+let $rc_184 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_173 in
+$rc_184 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;

@@ -176,7 +176,7 @@ let hash_ops = if Sys.getenv_opt "MARCH_REFLECT_HASH" = Some "0" then [] else [ 
 let table_ops =
   [ "+"; "-"; "*"; "negate"; "not"; "&&"; "||"; "+."; "-."; "*."; "/."; "<."; "<=."; ">."; ">=.";
     "string_byte_length"; "string_byte_at"; "string_is_empty"; "string_starts_with"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
-    "float_is_nan"; "float_is_infinite"; Fn_value.apply_name ] @ hash_ops @ List.map fst float_builtins @ bit_ops
+    "float_is_nan"; "float_is_infinite"; Fn_value.apply_name ] @ List.map fst Reflect_state.str_fn_ops @ hash_ops @ List.map fst float_builtins @ bit_ops
 
 let comparison_ops = [ "<"; "<="; ">"; ">=" ]
 let eq_ops = [ "=="; "!=" ]
@@ -2870,6 +2870,11 @@ and builtin c env nm args =
   | "string_starts_with", [ a; b ] -> Smt.App (RS.prefix_sym, [ v a; v b ])
   | name, [ a ] when List.mem name hash_ops -> Smt.App (RS.hash_sym, [ v a ])
   | "string_byte_at", [ a; i ] -> Smt.App (RS.byte_sym, [ v a; v i ])
+  (* A pure string builtin: an unknown function of its arguments
+     ([RS.str_fn_ops]); congruence and nothing else. *)
+  | name, args when List.mem_assoc name RS.str_fn_ops
+                    && List.length args = List.length (fst (List.assoc name RS.str_fn_ops)) ->
+    Smt.App (RS.str_fn_sym name, List.map v args)
   (* IEEE class tests: `fp.isNaN` / `fp.isInfinite` of the operand. *)
   | "float_is_nan", [ a ] -> Smt.FpNaN (v a)
   | "float_is_infinite", [ a ] -> Smt.FpInf (v a)

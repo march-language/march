@@ -1482,6 +1482,8 @@ Functions with several parameters, and functions that return a list or a
   Two things more are known: the order of two strings
   ([String order](#string-order-inside-a-reflected-function)) and four facts about
   `string_starts_with` ([below](#string_starts_with-inside-a-reflected-function)).
+  Ten other string builtins are read as
+  [unknown functions of their arguments](#other-string-builtins-unknown-functions-of-their-arguments).
 - **A record** is its declared type: `p.x`, `{ x: n, y: m }`, `{ p with x: n }`
   and a `{ x, y }` pattern in a `match` or a `let` all translate. Records are
   matched to their declared type by their field names, so a function over a
@@ -2819,15 +2821,70 @@ check, so a walk that stops at the first -1 must still compare its index with th
 `string_byte_at` is not read yet (the obligation is skipped); call it through a small
 function, as `byte` above. `stdlib/html.march` proves `Html.escape` this way.
 
+### Other string builtins: unknown functions of their arguments
+
+Ten more string builtins may be called in a reflected function body:
+
+`string_split`, `string_join`, `string_slice`, `string_index_of`, `string_last_index_of`,
+`string_contains`, `string_ends_with`, `string_to_lowercase`, `string_reverse`, `string_to_int`.
+
+The checker knows **one thing** about each: it is a function of its arguments. Two calls with
+equal arguments give equal results. It is told nothing else: not a length, not that a split
+joins back, not that a slice lies inside its string, not that `string_contains(s, s)` holds.
+
+```march
+fn segments(p : String) : List(String) do string_split(p, "/") end
+fn lower(s : String) : String do string_to_lowercase(s) end
+
+@[lemma]
+fn same_path_same_segments(a : String, b : String) : {Unit | a != b || segments(a) == segments(b)} do () end
+```
+
+`same_path_same_segments` is proved. `string_join(segments(p), "/") == p` is not, and neither is
+`lower(lower(s)) == lower(s)`, although both are true: nothing the checker is told gives them.
+
+That is enough for a law that does not depend on what the builtin computes. `stdlib/authority.march`
+decides whether one host scope covers another by comparing the two parsed patterns. The
+parser calls `string_split`, `string_slice` and `string_to_lowercase`. The law "a scope inside
+another admits no target the other refuses" holds for whatever the parser returns, as long as
+the same text parses to the same pattern on both sides.
+
+It is sound because each of these reads its arguments and nothing else, in every runtime (the
+native C runtime, the interpreter and the JavaScript runtime): no locale, no environment, no
+clock. `string_to_lowercase` maps the 26 ASCII letters natively and in the interpreter, and uses
+JavaScript's `toLowerCase()` (which ECMAScript defines without the locale) on the JS target. The
+three are not the same function on non-ASCII text; each is a function, and the checker never
+compares two runtimes. `lib/refinecheck/reflect_state.ml` (`str_fn_ops`) has the list and the
+reason for each entry.
+
+A builtin that is **not** a function of its arguments is never given this reading. `cap_realpath`
+reads the filesystem, so two calls with the same path need not agree, and a function that calls
+it is not reflected. `stdlib/authority.march` therefore resolves paths first and then calls a
+decision function that takes the resolved strings as plain arguments; its laws are about that
+decision, for any strings.
+
+Three limits:
+
+- Written directly in a predicate or as a lemma's argument, such a call is not read yet (the
+  obligation is skipped). Put it in a small function, as `segments` above, and call that.
+- A law that needs a fact about the result (a length, a byte) cannot be proved this way. State
+  it on bytes with `string_byte_at`, or restructure the code so that the law no longer needs the
+  fact. `Authority` compares paths as directory prefixes (`/a/b` as `/a/b/`) so that "a path
+  inside a scope" is `string_starts_with`, whose four facts are known.
+- A function that returns a tuple, or a `Result` of one, is best given a declared type
+  instead. The checker does not unfold a helper that takes a tuple when it cannot see the
+  tuple's value.
+
 ### What String refinements do *not* do
 
 The encoding models `String` as an **opaque sort** with `len` as an uninterpreted
 function, intentionally outside any SMT string theory, so queries stay decidable
 and cheap. The consequence worth spelling out clearly:
 
-- **No prefix, suffix, contains, concatenation, or regex reasoning.** Only `len`,
-  `==`/`!=` against literals, the order comparisons and `string_byte_at` described above are
-  understood. Any other string operation in a predicate makes the obligation unreflectable,
+- **No suffix, contains, concatenation, or regex reasoning.** Only `len`,
+  `==`/`!=` against literals, the order comparisons, `string_starts_with` and `string_byte_at`
+  described above are understood, and the builtins of the section before this one are unknown
+  functions. Any other string operation in a predicate makes the obligation unreflectable,
   and unreflectable means skipped. A law about what a string *contains* is stated on its
   bytes (`bytes_from` above), one `string_byte_at` at a time.
 

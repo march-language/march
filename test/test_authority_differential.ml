@@ -767,7 +767,11 @@ let test_cwd () =
    looks (it skips dot entries; a loop it can reach hangs every compile of a
    file beside it, the whole $TMPDIR included).  The cwd holds one file link, `in_rel`, for a relative target that only its
    resolution brings inside the scope.  Every runtime must give the same
-   verdicts. *)
+   verdicts.  The third line is a scope whose own path is a link loop: it
+   admits nothing.  (Until 2027-01-01 the March policy, which the
+   interpreter and JS run, admitted every absolute path under such a scope:
+   its path resolves to "", and the string test took "" as a prefix of any
+   path that starts with `/`.  The C policy refused.) *)
 let link_layout dir =
   let fs = Filename.concat dir ".fs" in
   Unix.mkdir fs 0o755;
@@ -807,8 +811,12 @@ let link_src = {|mod LinkFixture do
     let r2 = Authority.enter_fn(Authority.frame_layer("h", "IO.FileRead(\"" ++ b ++ "/link_to_scope\")"))
     let line2 = rd(b ++ "/scope/inside.txt") ++ " " ++ rd(b ++ "/outside.txt")
     cap_restore(r2)
+    let r3 = Authority.enter_fn(Authority.frame_layer("k", "IO.FileRead(\"" ++ b ++ "/scope/loop1\")"))
+    let line3 = rd(b ++ "/outside.txt") ++ " " ++ rd("/etc/hostname") ++ " " ++ rd(b ++ "/scope/inside.txt")
+    cap_restore(r3)
     println(line1)
     println(line2)
+    println(line3)
   end
 end
 |}
@@ -817,7 +825,7 @@ let test_symlinks () =
   List.iter (fun (mode, outs) ->
       List.iter (fun got ->
           Alcotest.(check string) mode
-            "ok refused refused ok refused ok refused ok ok refused\nok refused\n" got)
+            "ok refused refused ok refused ok refused ok ok refused\nok refused\nrefused refused refused\n" got)
         outs)
     (run_modes_setup ~setup:link_layout ~src:link_src ~envs:[ "" ])
 

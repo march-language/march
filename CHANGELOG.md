@@ -26,6 +26,19 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Laws for path scopes, host scopes, `Authority.admits` and `Authority.subset`.** 68 more laws of
+  `Authority` are proved on every build. A path, host or name scope inside another admits no
+  operation the other refuses. `admits` is monotone: a scope list with more entries admits no
+  less. `subset` is transitive, and reflexive on well-formed lists. What a narrower list admits, a
+  wider one admits. A layer whose scopes do not admit an operation refuses it, and a refusal names
+  such a layer. A check now resolves paths first and then calls a decision function that takes the
+  resolved strings as arguments; the laws are about that decision, so they hold whatever the
+  filesystem says.
+- **The refinement checker reads ten more string builtins as unknown functions.** A function that
+  calls `string_split`, `string_join`, `string_slice`, `string_index_of`, `string_last_index_of`,
+  `string_contains`, `string_ends_with`, `string_to_lowercase`, `string_reverse` or `string_to_int`
+  can be used in a predicate. The checker knows that equal arguments give equal results and
+  nothing else about them. See "Other string builtins" in the refinement types reference.
 - **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
@@ -433,6 +446,10 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A path scope whose own path is a loop of symbolic links no longer admits every absolute path
+  in the interpreter and on the JS target.** Such a path resolves to nothing, and the string test
+  read that as a prefix of any absolute path, so `IO.FileRead("/x/loop")` admitted `/etc/passwd`.
+  Compiled programs already refused. Every runtime now refuses.
 - **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
   The launch check compares the grant with the request as written, and a capability check compares
   the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`

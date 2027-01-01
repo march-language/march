@@ -17,9 +17,13 @@
  *   Authority.check_layers march_cap_rt_check_layers
  *   Authority.check_slow   march_cap_rt_check_slow   (Authority.check's slow path)
  *
- * Every function here is a line-for-line port of its March original and
- * must give the same answer and the same text (decision 4: launch errors are
- * byte-identical in every runtime).  test/test_authority_differential.ml runs
+ * Every function here must give the same answer and the same text as its
+ * March original (decision 4: launch errors are byte-identical in every
+ * runtime).  Most are line-for-line ports.  The matcher is not since
+ * 2027-01-01: the March `admits` resolves first (Authority.real_scopes) and
+ * then decides on the resolved strings (Authority.admits_pure), so that its
+ * laws can be proved; this file resolves and compares entry by entry, with
+ * the same answers.  test/test_authority_differential.ml runs
  * the same rows through the March policy (interpreted), this one (compiled)
  * and lib/caps, and requires all three to agree.
  *
@@ -974,7 +978,7 @@ static void *mk_scopes(pscopes *ps) {
 /* Some path of [ps] (normalized when [normal], else any spelling) holds
  * the normalized path [n]. */
 /* [n] is a canonical path (canon); each scope path is canonicalised too
- * (Authority.real_paths), so both are what the filesystem reaches. */
+ * (Authority.real_dirs), so both are what the filesystem reaches. */
 /* canon of a scope's own path, remembered per thread: a scope is the same
  * few strings on every check, and its walk is several lstat/readlink calls
  * (on macOS, about half of a scoped check's cost).  A scope therefore names
@@ -1380,7 +1384,7 @@ static void *mk_refusal(void *kind, void *target, void *limit, void *text) {
 }
 
 /* cap_realpath(path): canon, for the March policy (interpreter-free
- * builds call it from Authority.real_paths / arg_admits only when the March
+ * builds call it from Authority.real_dirs / admits_in only when the March
  * policy is linked, which a native program normally is not). */
 void *march_cap_realpath(void *path) {
     arena ar; ar_init(&ar);

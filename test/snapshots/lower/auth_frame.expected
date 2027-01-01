@@ -1,6 +1,8 @@
--- types (3) --
+-- types (5) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
+type Authority.HostPat = HostPat(String, Bool, Int, Option(List(String)))
+type Authority.HostDecl = HostDecl(String, Bool, Bool, List(String))
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 -- fns (5) --
 ## count_in

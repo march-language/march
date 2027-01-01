@@ -1,7 +1,9 @@
--- types (11) --
+-- types (13) --
 type Bytes.Bytes = Bytes(String)
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
+type Authority.HostPat = HostPat(String, Bool, Int, Option(List(String)))
+type Authority.HostDecl = HostDecl(String, Bool, Bool, List(String))
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 closure $Clo_go$0_List_range(Ptr(Unit), Int)
 closure $Clo_$jp1_parse$0_Authority_parse(Ptr(Unit), '_)
@@ -87,12 +89,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_208 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_219 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_208 in
-let $rc_207 : '_ = ++("methods=", $t14) in
+$rc_219 in
+let $rc_218 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_207 in
+$rc_218 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -1229,9 +1231,9 @@ fn String.decode_go(b : Bytes, n : Int, i : Int, acc : List(Int)) : List(Int) =
   let $t1 : '_ = >=(i, n) in
 case $t1 of
   True() -> dec_rc $t1;
-let $rc_203 : '_ = List.reverse$List_Int(acc) in
+let $rc_214 : '_ = List.reverse$List_Int(acc) in
 dec_rc acc;
-$rc_203
+$rc_214
   _ -> dec_rc $t1;
 let byte : '_ = Bytes.get(b, i) in
 let $t2 : '_ = inc_rc byte;
@@ -1427,9 +1429,9 @@ fn String.to_codepoints(s : String) : List(Int) =
   let b : '_ = Bytes.from_string(s) in
 let $t1 : '_ = Bytes.length(b) in
 let $t2 : '_ = alloc Nil() in
-let $rc_204 : '_ = String.decode_go(b, $t1, 0, $t2) in
+let $rc_215 : '_ = String.decode_go(b, $t1, 0, $t2) in
 dec_rc b;
-$rc_204
+$rc_215
 
 ## String.to_float
 fn String.to_float(s : '_) : '_ =
@@ -1565,9 +1567,9 @@ fn main() : () =
   let pair : (String, String) = ("hello", "world") in
 let $t2 : String = let $t1 : Int = process_pairs(pair, 3, 0) in
 int_to_string($t1) in
-let $rc_206 : () = println($t2) in
+let $rc_217 : () = println($t2) in
 dec_rc $t2;
-$rc_206
+$rc_217
 
 ## process_pairs
 fn process_pairs(pair : (String, String), n : Int, acc : Int) : Int =
@@ -1589,7 +1591,7 @@ let x : String = $f1 in
 x
   _ -> dec_rc pair;
 panic("non-exhaustive pattern match") in
-let $rc_205 : Int = String.byte_size(a) in
+let $rc_216 : Int = String.byte_size(a) in
 dec_rc a;
-$rc_205
+$rc_216
 
