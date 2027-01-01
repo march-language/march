@@ -432,6 +432,9 @@ git log is authoritative for exact commits.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **`forge lint` is fast again on a project of many modules.** For each name it could not resolve it read the
+  whole standard library again to look for a similar one. Linting an 80-file library took minutes; it takes
+  6 seconds.
 - **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
   the machine could have changed the code before it was installed.
 - **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
