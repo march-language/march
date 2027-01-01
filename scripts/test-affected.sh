@@ -133,6 +133,7 @@ expect dune "@selfhost/runtest" -- selfhost/gen/gen_tables.ml
 expect dune "@selfhost/runtest" -- lib/wire/gen/gen_wire.ml
 expect dune "@selfhost/runtest" -- lib/parser/selfhost_frontend.ml
 expect dune "@selfhost/runtest" -- lib/format/format.ml
+expect dune "@forge/test/runtest" -- lib/lint/lint.ml
 expect dune "@selfhost/runtest" -- lib/errors/code.ml
 expect dune "@selfhost/runtest" -- specs/lang/errors/then_keyword.md
 expect dune "@forge/test/runtest" -- selfhost/format.march

@@ -1,5 +1,9 @@
 # `forge lint` runs in March
 
+**Superseded** by `2026-12-27-forge-lint-in-march.md`: the rules run in March on
+the March parser. `march lint` and `cmd_lint.march` no longer exist. The parse
+error's place stayed.
+
 Filed 2026-12-27, done 2026-12-30. Phase 4a of
 `specs/plans/2026-12-30-forge-in-march-plan.md`.
 

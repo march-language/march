@@ -490,6 +490,27 @@
  (action  (setenv MARCH_NUM_SCHEDULERS ""
            (run ./test_scheduler_churn_runner))))
 
+; The daemon does not signal a worker that has exited; the delay makes the
+; window wide enough to hit in every run (see the test's header).
+(rule
+ (targets test_scheduler_exit_kill_runner)
+ (deps    test_scheduler_exit_kill.c
+          ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_reclaim.h
+          ../runtime/march_scheduler.h
+          ../runtime/march_deque.h)
+ (action  (run %{cc} -std=gnu11 -Wall -Wextra -I../runtime
+               -DMARCH_NUM_SCHEDULERS=4
+               -DMARCH_TEST_PREEMPT_KILL_DELAY_US=5000
+               -o %{targets}
+               test_scheduler_exit_kill.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
+               -lpthread)))
+(rule
+ (alias   runtest)
+ (deps    (file test_scheduler_exit_kill_runner))
+ ; MARCH_NUM_SCHEDULERS="" — see test_scheduler_runner above.
+ (action  (setenv MARCH_NUM_SCHEDULERS ""
+           (run ./test_scheduler_exit_kill_runner))))
+
 ; ── C scheduler: a spawn before march_sched_init gets a whole stack ──────
 ; march_hcr_drain spawns its hard-deadline proc from the reload server's
 ; thread, and test_reload_activate4 never inits the scheduler: with the page
@@ -13100,6 +13121,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/erased_float_reuse_leak_probe.expected native_erased_float_reuse_leak_probe.out)))
+
+; ── Leak guard: a matched cell the arm REUSES after releasing the parent that
+; also held it. The arm asked twice whether the cell was shared and got two
+; answers; every object below the cell leaked. The kept legs are the
+; double-free witnesses.
+(rule
+ (targets native_reuse_parent_drop_leak_probe native_reuse_parent_drop_leak_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/reuse_parent_drop_leak_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_reuse_parent_drop_leak_probe
+        native/reuse_parent_drop_leak_probe.march)
+   (with-stdout-to native_reuse_parent_drop_leak_probe.out
+        (system "./native_reuse_parent_drop_leak_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/reuse_parent_drop_leak_probe.expected native_reuse_parent_drop_leak_probe.out)))
 
 ; ── Leak guard: a Float box behind a NESTED pattern (`Some(Some(f))`): the
 ; inner case's qualified tag missed poly_ctors, so the box was bound as a plain

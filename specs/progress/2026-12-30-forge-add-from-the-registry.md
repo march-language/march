@@ -14,7 +14,8 @@ in forge.toml and ended with status 0.
 - **`NAME@REQUIREMENT`** takes a release of the user's choice. An option `--version` is not
   possible: cmdliner has one for every command.
 - **When nothing fits**, or the registry does not know the package, forge.toml is not touched and
-  the status is 1. A download that fails later still leaves the line, to retry.
+  the status is 1. An add that fails later is undone too:
+  `2026-12-30-forge-add-undoes-a-failure.md`.
 
 Not looked at: which toolchain a release asks for. The registry's answer does not say, and
 `forge deps` does not check it for a dependency either.

@@ -1,0 +1,331 @@
+-- ForgeCmdTopology: `forge topology check`, `export` and `gen`.
+--
+-- A port of those commands in forge/bin/main.ml, of `load` in
+-- forge/lib/topology.ml and of `compiler_derived` in forge/lib/topology_run.ml
+-- (see forge/march/README.md).  forge/test/test_forge_march.ml holds the two
+-- equal.
+mod ForgeCmdTopology do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.Clock
+
+  -- `path`: the PATH a plugin is looked for on.
+  type CtWorld = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, path : String }
+
+  type CtGen = { target : String, out : Option(String), release_dir : Option(String) }
+
+  type CtChecked = { proj : ForgeProject.FpProject, t : ForgeTopology.TpTopology, index : ForgeTopologyCheck.TcIndex, digest : String }
+
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn plural(n : Int) : String do if n == 1 do "" else "s" end end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- ── Loading and checking ──────────────────────────────────────────────
+
+  pfn one(file : String, msg : String) : Result(a, List(ForgeTopology.TpDiag)) do Err([{ loc: { file: file, line: 0 }, msg: msg }]) end
+
+  pfn text_of(path : String) : Result(String, List(ForgeTopology.TpDiag)) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Ok(text)
+      _ -> one(path, "cannot read " ++ path)
+    end
+  end
+
+  pfn overlay_file(root : String, name : String) : String do join(root, "topology." ++ name ++ ".toml") end
+
+  -- topology.toml, and on top of it the overlay that `overlay` names.  The base is
+  -- read before the overlay is looked for: what is wrong with it comes first.
+  pfn load(root : String, overlay : Option(String)) : Result(ForgeTopology.TpTopology, List(ForgeTopology.TpDiag)) do
+    let base = join(root, "topology.toml")
+    let? text = text_of(base)
+    match overlay do
+      None -> ForgeTopology.of_strings([(base, text)])
+      Some(name) ->
+        let? _ = ForgeTopology.parses(base, text)
+        let path = overlay_file(root, name)
+        if !exists(path) do one(path, "no overlay " ++ ForgeProject.basename(path) ++ " for environment '" ++ name ++ "'")
+        else
+          let? over = text_of(path)
+          let? t = ForgeTopology.of_strings([(base, text), (path, over)])
+          Ok({ t with env: Some(name) })
+        end
+    end
+  end
+
+  pfn failed(n : Int) : Result(a, String) do
+    Err("topology check failed (" ++ int_to_string(n) ++ " error" ++ plural(n) ++ ")")
+  end
+
+  pfn say(line : String) : Unit do
+    Authority.ignore(IO.warn(line))
+    ()
+  end
+
+  doc "Read topology.toml, and the overlay `overlay` names on top of it.  What is wrong is printed."
+  fn read(root : String, overlay : Option(String)) : Result(ForgeTopology.TpTopology, String) do
+    match load(root, overlay) do
+      Ok(t) -> Ok(t)
+      Err(ds) ->
+        List.each(ds, fn d -> say(ForgeTopology.render(d)))
+        Err("topology check failed")
+    end
+  end
+
+  pfn check(index : ForgeTopologyCheck.TcIndex, proj : ForgeProject.FpProject, overlay : Option(String)) : Result(Option(CtChecked), String) do
+    match load(proj.root, overlay) do
+      Err(ds) ->
+        List.each(ds, fn d -> say(ForgeTopology.render(d)))
+        failed(List.length(ds))
+      Ok(t) ->
+        let ds = ForgeTopologyCheck.check(index, t)
+        List.each(ds, fn d -> say(ForgeTopologyCheck.render(d)))
+        let n = List.length(List.filter(ds, fn d -> d.error))
+        if n > 0 do failed(n)
+        else
+          let? digest = ForgeTopologyCheck.write_digest(proj.root, t)
+          Ok(Some({ proj: proj, t: t, index: index, digest: digest }))
+        end
+    end
+  end
+
+  -- Load the project and check its topology.  Ok(None): the toolchain cannot
+  -- say what the sources declare, and nothing was printed or written.
+  pfn checked(w : CtWorld, overlay : Option(String)) : Result(Option(CtChecked), String) do
+    match ForgeProject.load(w.cwd) do
+      (path, ws, loaded) ->
+        match loaded do
+          Err(e) ->
+            let _ = ForgeWarn.fresh(w.world, Nil, path, ws)
+            Err(e)
+          Ok(proj) ->
+            if !exists(join(proj.root, "topology.toml")) do
+              let _ = ForgeWarn.fresh(w.world, Nil, path, ws)
+              Err("no topology.toml in the project root")
+            else
+              match ForgeTopologyCheck.index(w.env.march_home, w.cwd, proj.root) do
+                None -> Ok(None)
+                Some(index) ->
+                  let _ = ForgeWarn.fresh(w.world, Nil, path, ws)
+                  check(index, proj, overlay)
+              end
+            end
+        end
+    end
+  end
+
+  doc """
+  What a build and a run do first.  With a topology.toml in the project, check
+  it, write the digest, and give the compiler's flags for it; without one, "".
+  `overlay` counts when the project has a file for it.
+  """
+  fn gate(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, proj : ForgeProject.FpProject, overlay : Option(String)) : Result(String, String) do
+    let flags = " --topology " ++ quoted(ForgeTopologyCheck.digest_file(proj.root))
+    if !exists(join(proj.root, "topology.toml")) do Ok("")
+    else if world.topology_checked do Ok(flags)
+    else
+      let over = match overlay do
+        Some(name) -> if exists(overlay_file(proj.root, name)) do Some(name) else None end
+        None -> None
+      end
+      match ForgeTopologyCheck.index(march_home, cwd, proj.root) do
+        None -> Err("the compiler could not list what the project declares (march topology-index)")
+        Some(index) ->
+          let? _ = check(index, proj, over)
+          Ok(flags)
+      end
+    end end
+  end
+
+  -- ── What the compiler derives ─────────────────────────────────────────
+
+  -- The compiler's messages go to forge's own stderr, its answer to a file.
+  pfn ask(w : CtWorld, prefix : String, entry : String, digest : String) : Result(List(ForgeTopologyCheck.TcDerived), String) do
+    let tmp = join(w.env.tmp, "forge_topology" ++ int_to_string(Authority.must(Process.pid())) ++ ".txt")
+    let status = ForgeRun.status("sh", ["-c", prefix ++ "march --topology " ++ quoted(digest) ++ " --topology-derived " ++ quoted(entry) ++ " >" ++ quoted(tmp)])
+    let text = match File.read(tmp) do
+      Ok(Ok(t)) -> t
+      _ -> ""
+    end
+    Authority.ignore(File.delete(tmp))
+    ForgeTopologyCheck.derived_of_text(status, text)
+  end
+
+  -- With the manifest warnings printed on the way.
+  pfn derived_caps(w : CtWorld, c : CtChecked) : (List(String), Result(List(ForgeTopologyCheck.TcDerived), String)) do
+    match ForgeProject.entry(c.proj, false) do
+      Err(e) -> (Nil, Err(e))
+      Ok(entry) ->
+        match ForgeBuildPaths.lib_path_env(w.world, w.env.march_home, w.cwd, false, true, c.proj) do
+          (granted, loads) ->
+            let printed = ForgeWarn.loads(w.world, Nil, loads)
+            match granted do
+              Err(e) -> (printed, Err(e))
+              Ok(prefix) -> (printed, ask(w, prefix, entry, c.digest))
+            end
+        end
+    end
+  end
+
+  pfn refused(lines : List(String)) : Result(a, String) do Err("topology check failed:\n" ++ string_join(lines, "\n")) end
+
+  doc """
+  For a release: the project's topology and the text of its export, or None
+  without a topology.toml, after the manifest warnings printed on the way.
+  What is wrong is in the error.  The build that follows prints the warnings.
+  """
+  fn exported(w : CtWorld, proj : ForgeProject.FpProject) : Result((List(String), Option((ForgeTopology.TpTopology, String))), String) do
+    if !exists(join(proj.root, "topology.toml")) do Ok((Nil, None))
+    else
+      match load(proj.root, None) do
+        Err(ds) -> refused(List.map(ds, fn d -> ForgeTopology.render(d)))
+        Ok(t) ->
+          match ForgeTopologyCheck.index(w.env.march_home, w.cwd, proj.root) do
+            None -> Err("the compiler could not list what the project declares (march topology-index)")
+            Some(index) ->
+              let ds = ForgeTopologyCheck.check(index, t)
+              if List.any(ds, fn d -> d.error) do refused(List.map(ds, fn d -> ForgeTopologyCheck.render(d)))
+              else
+                -- The compiler reads the digest.
+                let? digest = ForgeTopologyCheck.write_digest(proj.root, t)
+                match derived_caps(w, { proj: proj, t: t, index: index, digest: digest }) do
+                  (printed, derived) ->
+                    let json = ForgeTopologyCheck.export_json(index, t, Result.unwrap_or(derived, Nil))
+                    Ok((printed, Some((t, ForgeJsonText.pretty(json)))))
+                end
+              end
+          end
+      end
+    end
+  end
+
+  -- Without the compiler's answer the export says `"caps": null`.
+  pfn export_of(w : CtWorld, c : CtChecked) : ForgeJsonText.FjValue do
+    let derived = match Tuple.second(derived_caps(w, c)) do
+      Ok(ds) -> ds
+      Err(m) ->
+        Authority.ignore(IO.warn("warning: derived caps unavailable: " ++ m))
+        Nil
+    end
+    ForgeTopologyCheck.export_json(c.index, c.t, derived)
+  end
+
+  -- ── The commands.  Ok(None): forge has to do it itself. ───────────────
+
+  doc "`forge topology check`."
+  fn run_check(w : CtWorld, overlay : Option(String)) : Result(Option(Int), String) do
+    let? found = checked(w, overlay)
+    match found do
+      None -> Ok(None)
+      Some(c) ->
+        let roles = List.length(c.t.roles)
+        let pools = List.length(c.t.pools)
+        out("topology ok: " ++ int_to_string(roles) ++ " role" ++ plural(roles) ++ ", " ++ int_to_string(pools) ++ " pool" ++ plural(pools)
+            ++ "; digest written to " ++ c.digest)
+        Ok(Some(0))
+    end
+  end
+
+  doc "`forge topology export`."
+  fn run_export(w : CtWorld, overlay : Option(String)) : Result(Option(Int), String) do
+    let? found = checked(w, overlay)
+    match found do
+      None -> Ok(None)
+      Some(c) ->
+        out(ForgeJsonText.pretty(export_of(w, c)))
+        Ok(Some(0))
+    end
+  end
+
+  pfn ends_with_newline(s : String) : Bool do
+    let n = string_byte_length(s)
+    n > 0 && string_byte_at(s, n - 1) == 10
+  end
+
+  pfn show(f : ForgeTopologyGen.TgFile) : Unit do
+    match f do
+      ForgeTopologyGen.TgFile(name, text) ->
+        Authority.ignore(IO.write("# ==> " ++ name ++ " <==\n" ++ text ++ (if ends_with_newline(text) do "" else "\n" end)))
+        ()
+    end
+  end
+
+  pfn write_all(dir : String, files : List(ForgeTopologyGen.TgFile)) : Result(Option(Int), String) do
+    match files do
+      Nil -> Ok(Some(0))
+      Cons(ForgeTopologyGen.TgFile(name, text), rest) ->
+        let path = join(dir, name)
+        match File.write(path, text) do
+          Ok(Ok(_)) ->
+            out("wrote " ++ path)
+            write_all(dir, rest)
+          _ -> Err("cannot write " ++ path)
+        end
+    end
+  end
+
+  pfn emit(dir : Option(String), files : List(ForgeTopologyGen.TgFile)) : Result(Option(Int), String) do
+    match dir do
+      None ->
+        List.each(files, fn f -> show(f))
+        Ok(Some(0))
+      Some(d) ->
+        if exists(d) do () else Authority.ignore(Dir.mkdir(d)) end
+        write_all(d, files)
+    end
+  end
+
+  pfn is_file(path : String) : Bool do
+    exists(path) && !Authority.must(Dir.exists(path))
+  end
+
+  pfn plugin(w : CtWorld, target : String) : Option(String) do
+    let name = "forge-topology-" ++ target
+    List.find(List.map(List.filter(ForgeText.split_on(w.path, 58), fn d -> d != ""), fn d -> join(d, name)), fn p -> is_file(p))
+  end
+
+  -- The plugin reads the export on stdin; its output and status are ours.
+  pfn run_plugin(w : CtWorld, exe : String, json : ForgeJsonText.FjValue) : Result(Option(Int), String) do
+    let tmp = join(w.env.tmp, "forge-topology-" ++ int_to_string(Authority.must(Process.pid())) ++ ".json")
+    match File.write(tmp, ForgeJsonText.pretty(json) ++ "\n") do
+      Ok(Ok(_)) ->
+        let status = ForgeRun.status("sh", ["-c", quoted(exe) ++ " < " ++ quoted(tmp)])
+        Authority.ignore(File.delete(tmp))
+        Ok(Some(status))
+      _ -> Err("cannot write " ++ tmp)
+    end
+  end
+
+  doc "`forge topology gen TARGET`."
+  fn run_gen(w : CtWorld, overlay : Option(String), g : CtGen) : Result(Option(Int), String) do
+    let? found = checked(w, overlay)
+    match found do
+      None -> Ok(None)
+      Some(c) ->
+        let json = export_of(w, c)
+        match ForgeTopologyGen.builtin(g.target, g.release_dir, c.proj.name, c.t) do
+          Some(files) -> emit(g.out, files)
+          None ->
+            match plugin(w, g.target) do
+              Some(exe) -> run_plugin(w, exe, json)
+              None ->
+                Err("no generator '" ++ g.target ++ "': not a built-in (" ++ string_join(ForgeTopologyGen.builtins(), ", ")
+                    ++ ") and no forge-topology-" ++ g.target ++ " on PATH")
+            end
+        end
+    end
+  end
+end

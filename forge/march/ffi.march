@@ -270,6 +270,15 @@ mod ForgeFfi do
     end
   end
 
+  doc "The same for a hot-reload patch: the C code and the libraries.  The Rust crates are in the program it patches."
+  fn patch_flags(world : ForgeProject.FpWorld, cwd : String, printed : List(String), target : Option(String), scope : List((String, ForgeProject.FpDep)),
+                 proj : ForgeProject.FpProject) : (List(String), Result(String, String)) do
+    match owners(world, cwd, printed, target, scope, proj) do
+      (printed2, Err(e)) -> (printed2, Err(e))
+      (printed2, Ok(all)) -> (printed2, Ok(c_flags(target, "", all)))
+    end
+  end
+
   doc "The same for a question to the compiler (`forge query`): nothing is built, and a crate that was not is left out."
   fn query_flags(world : ForgeProject.FpWorld, cwd : String, printed : List(String), target : Option(String), scope : List((String, ForgeProject.FpDep)),
                  proj : ForgeProject.FpProject) : (List(String), Result(String, String)) do

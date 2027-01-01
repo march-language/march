@@ -461,6 +461,12 @@ mod ForgeTopology do
     end
   end
 
+  doc "Whether the text is TOML at all, else where it is not."
+  fn parses(file : String, text : String) : Result((), List(TpDiag)) do
+    let? _ = document(file, text)
+    Ok(())
+  end
+
   doc "Read a topology from texts: each file's name and content, the base first."
   fn of_strings(files : List((String, String))) : Result(TpTopology, List(TpDiag)) do
     let? m = merged_texts(files, None)

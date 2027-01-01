@@ -793,9 +793,11 @@ root. The [coding standards](coding-standards.md) name every rule:
 ```toml
 [rules]
 "naming/snake-case-functions"  = "error"
-"dead-code/unused-private-fn"  = "off"
-"style/doc-comment-public-fn"  = "warning"
+"dead-code/unused-private-fn"  = "warning"
+"style/doc-comment-public-fn"  = "off"
 ```
+
+The [coding standards](coding-standards.md#configuration) list every rule and its default.
 
 ### Watch Mode
 
@@ -1385,6 +1387,9 @@ forge add fs_helpers --path ../fs_helpers --accept-caps
 `forge.toml` and the packages you have installed ask of the same package, takes the newest stable
 release that suits all of them, and says so when that is not the newest one. When none does, it
 changes nothing.
+
+When the dependency cannot be installed, from any source, `forge add` puts `forge.toml` and
+`forge.lock` back as they were and exits 1.
 
 With a capability baseline (`forge.caps.lock`, see
 [Capability Audit](capability-audit.md)), `forge add` refuses a dependency
