@@ -109,7 +109,10 @@ mod ForgeCmdClean do
                 remove(ForgeProject.concat(march_dir, "cas"))
                 println("cleaned build/ and cas/")
                 clean_shared(world)
-              else println("cleaned build/") end
+              else
+                println("cleaned build/")
+                ()
+              end
             end
             Ok(())
         end
