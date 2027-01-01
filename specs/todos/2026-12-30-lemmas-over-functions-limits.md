@@ -18,8 +18,6 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
      `Ord`, so they are not of the curried shape. They need
      `fn str_cmp(a : String) : String -> Bool do fn b -> str_lt(a, b) end` over a first-order
      `str_lt`.
-   - **Item 9 below** (a polymorphic function at `String`): every `Map` law is polymorphic
-     in the key and both modules use `String` keys.
    - Then, per comparator, inductions over the trie that prove the conditions of the `Map`
      laws (`one_match`, `unbridged`, `merge_steps`): a transitive equality cannot be a
      hypothesis of a lemma for every comparator.
@@ -41,18 +39,13 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
 8. ~~**`Hash(k)`** has no meaning in the logic~~ Done 2026-12-31: `hash(x)` is an unknown
    function of `x`, and a `when Hash(k)` clause no longer keeps a function out
    (`specs/progress/2026-12-31-map-lookup-laws.md`).
-9. **A polymorphic function at `String`.** `fn zero(x : a) : Int do 0 end` with
-   `zero(s) == 0` for `s : String` is `unreflectable-predicate` (found 2026-12-31). A
-   function written at `String` works. Measured 2027-01-01: the refusal is the sort gate
-   (`wellsorted` in `lib/refinecheck/refine_encode.ml`), which wants an `Int`-like term
-   wherever a parameter's sort is not `String`. It also drops, silently, the fact of a lemma
-   called with a `String` at a parameter of type `k`. Inside a reflected function's body the
-   call works (the instance `zero@Str` is made). With the gate bypassed in an experiment,
-   `pick(a, b) == a`, a curried comparator at `String`, and an inductive polymorphic lemma
-   applied at a `String` all proved, and the control without the lemma call stayed unproved.
-   The fix is to let a `String` term stand at a type-variable parameter when every parameter
-   of that variable agrees, and to treat the result as `String` when the result is that
-   variable. Not done: it changes what the checker accepts and needs its own controls.
+9. ~~**A polymorphic function at `String`.**~~ Done 2027-01-01
+   (`specs/progress/2027-01-01-string-at-type-variable.md`): the sort guard reads a type
+   variable that the arguments put at `String` as a `String` position, and a constructor
+   term that holds a `String` as a datatype value. Still not read as a `String`: the
+   result of a polymorphic projection (`fn key(p : (k, v)) : k` on a pair with a `String`
+   key), because the guard sees no sort for the pair. A fact that compares it with a
+   `String` is dropped; write the projection at `String`.
 10. **A tuple bound by `let` or by a nested pattern in a lemma body** gives the proof no
     equation between the tuple and its parts (`let (k, v) = pair`, `Cons((k, v), rest) ->`),
     and a `match` on a call gives none between the call and the pattern. Workaround: take the

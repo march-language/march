@@ -295,8 +295,151 @@ end
 
 let named_out = lazy (run named)
 
+(* 2027-01-01: a String at a type-variable parameter. *)
+let at_string =
+  {|mod G do
+  fn slt(a : String, b : String) : Bool do a < b end
+  fn scmp(a : String) : String -> Bool do fn b -> slt(a, b) end
+  fn pick(x : k, y : k) : k do x end
+  fn pick_s(x : String, y : String) : String do pick(x, y) end
+  fn second(x : a, y : b) : b do y end
+  fn appk(f : k -> k -> Bool, a : k, b : k) : Bool do
+    let l = f(a)
+    l(b)
+  end
+  fn count(x : k, n : Int) : Int do
+    if n <= 0 do 0 else 1 + count(x, n - 1) end
+  end
+  fn count_s(s : String, n : Int) : Int do count(s, n) end
+  @[lemma]
+  fn count_is(x : k, n : Int) : {Unit | n < 0 || count(x, n) == n} do
+    if n <= 0 do () else count_is(x, n - 1) end
+  end
+  @[lemma]
+  fn gen(a : String, b : String) : {Unit | pick(a, b) == a} do () end
+  @[lemma]
+  fn same_as_body(a : String, b : String) : {Unit | pick(a, b) == pick_s(a, b)} do () end
+  @[lemma]
+  fn mixed(a : String, n : Int) : {Unit | second(a, n) == n && second(n, a) == a} do () end
+  @[lemma]
+  fn onek(a : String, b : String) : {Unit | appk(scmp, a, b) == slt(a, b)} do () end
+  @[lemma]
+  fn irr(a : String) : {Unit | !appk(scmp, a, a)} do () end
+  @[lemma]
+  fn with_call(s : String, n : Int) : {Unit | n < 0 || count_s(s, n) == n} do count_is(s, n) end
+  @[lemma]
+  fn direct(s : String, n : Int) : {Unit | n < 0 || count(s, n) == n} do count_is(s, n) end
+  -- a String inside a constructor: an Option, and a list of pairs
+  fn first_key(ps : List((k, v))) : Option(k) do
+    match ps do
+    Nil -> None
+    Cons(pair, _) -> do
+      let (a, _) = pair
+      Some(a)
+    end
+    end
+  end
+  ghost fn key_of(pair : (String, v)) : String do
+    let (a, _) = pair
+    a
+  end
+  @[lemma]
+  fn in_option(s : String, n : Int, rest : List((String, Int))) : {Unit | first_key(Cons((s, n), rest)) == Some(s)} do () end
+  @[lemma]
+  fn projected(pair : (String, Int), rest : List((String, Int)))
+    : {Unit | first_key(Cons(pair, rest)) == Some(key_of(pair))} do () end
+  @[lemma]
+  fn wrong_option(s : String, n : Int, rest : List((String, Int))) : {Unit | first_key(Cons((s, n), rest)) == None} do () end
+  @[lemma]
+  fn wrong_key(s : String, t : String, n : Int) : {Unit | first_key(Cons((s, n), Nil)) == Some(t)} do () end
+  -- the same theorem without the lemma: an induction the checker does not do
+  @[lemma]
+  fn without_call(s : String, n : Int) : {Unit | n < 0 || count_s(s, n) == n} do () end
+  -- false
+  @[lemma]
+  fn wrong_pick(a : String, b : String) : {Unit | pick(a, b) == b} do () end
+  @[lemma]
+  fn wrong_second(a : String, b : String) : {Unit | second(a, b) == a} do () end
+  @[lemma]
+  fn refl(a : String) : {Unit | appk(scmp, a, a)} do () end
+end
+|}
+
+(* The sort guard itself, on terms a program cannot write (the typechecker
+   refuses them first): the guard is the last thing between such a term and
+   z3, so it is tested on its own. *)
+let gate_tests =
+  let module S = March_refine.Smt in
+  let module RS = March_refinecheck.Reflect_state in
+  let module RE = March_refinecheck.Refine_encode in
+  let with_sigs f =
+    let sigs =
+      [ ("|t:pick|", [ S.SParam 0; S.SParam 0 ], S.SParam 0, 1);
+        ("|t:two|", [ S.SParam 0; S.SParam 1 ], S.SParam 0, 2);
+        ("|t:add|", [ S.SInt; S.SInt ], S.SInt, 0);
+        ("|t:of_t|", [ S.sdata "T" ], S.SInt, 0);
+        ("|t:len|", [ S.SParam 0 ], S.SInt, 1);
+        ("|t:opt|", [ S.SParam 0 ], S.SData ("Option", [ S.SParam 0 ]), 1) ]
+    in
+    List.iter
+      (fun (n, ps, r, k) -> RS.register { RS.fs_sym = n; fs_name = n; fs_params = ps; fs_ret = r; fs_nvars = k })
+      sigs;
+    Fun.protect ~finally:(fun () -> List.iter (fun (n, _, _, _) -> Hashtbl.remove RS.syms n) sigs) f
+  in
+  let is_str x = x = "s" || x = "t" in
+  let s = S.Const "s" and t = S.Const "t" and n = S.Const "n" and m = S.Const "m" in
+  let app f args = S.App (f, args) in
+  let check name want term =
+    Alcotest.(check bool) name want (RE.wellsorted is_str term)
+  in
+  [ Alcotest.test_case "the sort guard: a String at a type variable, when every use of the variable agrees" `Quick (fun () ->
+        with_sigs (fun () ->
+            check "pick(s, t) == s" true (S.Eq (app "|t:pick|" [ s; t ], s));
+            check "pick(pick(s, t), t) == s" true (S.Eq (app "|t:pick|" [ app "|t:pick|" [ s; t ]; t ], s));
+            check "pick(n, m) == n" true (S.Eq (app "|t:pick|" [ n; m ], n));
+            check "two(s, n) == s" true (S.Eq (app "|t:two|" [ s; n ], s));
+            check "two(n, s) == n" true (S.Eq (app "|t:two|" [ n; s ], n));
+            check "len(s) == n" true (S.Eq (app "|t:len|" [ s ], n));
+            (* a constructor term holding a String is a datatype value *)
+            let some x = S.Ctor ("Some", S.SData ("Option", [ S.SParam 0 ]), [ x ]) in
+            check "opt(s) == Some(s)" true (S.Eq (app "|t:opt|" [ s ], some s));
+            check "opt(s) == Some(pick(s, t))" true (S.Eq (app "|t:opt|" [ s ], some (app "|t:pick|" [ s; t ])));
+            check "len(Some(s)) == n" true (S.Eq (app "|t:len|" [ some s ], n))));
+    Alcotest.test_case "the sort guard refuses: Int and String at one variable, String at a concrete sort, variables swapped" `Quick
+      (fun () ->
+        with_sigs (fun () ->
+            (* one variable, two sorts *)
+            check "pick(s, n) == s" false (S.Eq (app "|t:pick|" [ s; n ], s));
+            check "pick(n, s) == n" false (S.Eq (app "|t:pick|" [ n; s ], n));
+            check "len(pick(s, n)) == n" false (S.Eq (app "|t:len|" [ app "|t:pick|" [ s; n ] ], n));
+            (* a concrete parameter sort *)
+            check "add(s, n) == n" false (S.Eq (app "|t:add|" [ s; n ], n));
+            check "of_t(s) == n" false (S.Eq (app "|t:of_t|" [ s ], n));
+            (* the result is the FIRST variable's sort *)
+            check "two(s, n) == n" false (S.Eq (app "|t:two|" [ s; n ], n));
+            check "two(n, s) == s" false (S.Eq (app "|t:two|" [ n; s ], s));
+            (* a String result is not an Int *)
+            check "pick(s, t) == n" false (S.Eq (app "|t:pick|" [ s; t ], n));
+            check "pick(s, t) + 1 == n" false (S.Eq (S.Add (app "|t:pick|" [ s; t ], S.IntLit 1), n));
+            check "add(pick(s, t), n) == n" false (S.Eq (app "|t:add|" [ app "|t:pick|" [ s; t ]; n ], n));
+            (* a constructor term is not an Int, not a String, and its fields are still checked *)
+            let some x = S.Ctor ("Some", S.SData ("Option", [ S.SParam 0 ]), [ x ]) in
+            check "add(Some(s), n) == n" false (S.Eq (app "|t:add|" [ some s; n ], n));
+            check "Some(s) == t" false (S.Eq (some s, t));
+            check "opt(s) == Some(pick(s, n))" false (S.Eq (app "|t:opt|" [ s ], some (app "|t:pick|" [ s; n ])))))
+  ]
+
 let tests =
-  [ gated "a comparator called in two steps: lengths, order and the assumption that it is total" (fun () ->
+  gate_tests
+  @ [ gated "a polymorphic function at String, in a theorem and in a lemma's call" (fun () ->
+        let out = run at_string in
+        List.iter (lemma_ok out)
+          [ "count_is"; "gen"; "same_as_body"; "mixed"; "onek"; "irr"; "with_call"; "direct"; "in_option"; "projected" ];
+        (* The fact of a lemma called with a String used to be dropped without
+           a word; the theorem it proves still needs that call. *)
+        lemma_refused out "without_call";
+        List.iter (lemma_not_admitted out) [ "wrong_pick"; "wrong_second"; "refl"; "wrong_option"; "wrong_key" ]);
+    gated "a comparator called in two steps: lengths, order and the assumption that it is total" (fun () ->
         let out = run sorting in
         List.iter (lemma_ok out) [ "insert_len"; "insert_sorted"; "total_insert"; "total_sort"; "sort_sorts" ];
         List.iter (lemma_refused out) [ "no_assumption"; "wrong_len" ]);

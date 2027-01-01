@@ -955,11 +955,6 @@ Anything else is refused, and the lemma is reported `not proved` with the reason
 - a name in a reflected function's own body (`fn merge(a, b) do Map.merge_with(a, b, f, Map.str_cmp) end`
   is still not reflected).
 
-One more limit: a law for a polymorphic function cannot yet be used at a `String` value
-(`fn pick(x : k, y : k) : k`, `pick(s, t) == s` with `s : String` is skipped, and a lemma called
-with a `String` where its parameter has type `k` gives no fact). Inside a function's body the same
-call works.
-
 ---
 
 ## `cap verified`: proofs required

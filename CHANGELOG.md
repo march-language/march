@@ -431,6 +431,10 @@ git log is authoritative for exact commits.
   or one that only curries such a function (`fn by_lt(a) do fn b -> lt(a, b) end`). A function
   with an effect, without a termination proof, `@[opaque]` or with an `@[assume]` contract is
   refused with the reason, and so is a lambda. See "Lemmas over functions" in the lemmas guide.
+- **A law for a polymorphic function can be used at a `String`.** `pick(s, t) == s` for
+  `fn pick(x : k, y : k) : k` and strings `s`, `t` was skipped as a sort conflict, and a lemma
+  with a parameter of type `k` gave its caller no fact when called with a `String`, without a
+  warning. Both are checked now.
 
 ### Fixed
 
