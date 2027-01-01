@@ -34,7 +34,7 @@ conditional implementations, constraints on functions, the four standard interfa
 - [Defining an Interface](#defining-an-interface): [default implementations](#default-implementations), [superinterfaces](#superinterfaces)
 - [Implementing an Interface](#implementing-an-interface)
 - [Conditional Implementations](#conditional-implementations)
-- [Using Interfaces in Function Signatures](#using-interfaces-in-function-signatures)
+- [Using Interfaces in Function Signatures](#using-interfaces-in-function-signatures), [inferred bounds](#inferred-bounds)
 - [Capability bounds on methods](#capability-bounds-on-methods)
 - [Laws](#laws)
 
@@ -247,6 +247,34 @@ fn sort_and_show(x : a) : String when OrdShow(a) do
   if lt(x, x) do show(x) ++ " lt self??" else show(x) end
 end
 ```
+
+### Inferred bounds
+
+A `when` clause states a bound, and the compiler infers the ones you leave out. What a body asks
+of a type variable, the function asks of its callers:
+
+```march
+fn print_twice(x : a) : () when Show(a) do
+  println(show(x) ++ show(x))
+end
+
+fn announce(x) do print_twice(x) end    -- has the bound Show(a) too
+```
+
+`announce(v)` at a type with no `Show` is refused at that call, and the error names `announce`. The
+same goes for the operators: `fn same(x, y) do x == y end` needs `Eq`, `<` needs `Ord`, and
+`fn double(x) do x + x end` takes an `Int` or a `Float` and refuses a `String`. A bound passes
+through any number of functions, in any order of declaration, and through functions that call each
+other. An annotated signature gets it as well: a `when` clause adds to what the body needs, and
+does not replace it.
+
+The rule holds for the standard library too. `List.member(xs, x)` compares with `==`, so it needs
+`Eq`; a `HashMap` key needs `Hash` and `Eq`. A type that `==` refuses, such as an actor's `Pid`, is
+refused there as well; compare `pid_to_int` of the two.
+
+One case is not inferred: a bound on a type built from the variable. In
+`fn wrap(x) do show([x]) end` the body needs `Show(List(a))`, and that is checked only where the
+type is concrete. State `when Show(a)` on such a function.
 
 ---
 
@@ -475,9 +503,8 @@ A function that hashes a generic parameter without saying `when Hash(k)` gets th
 constraint inferred: `fn add(m, k) do HashMap.put(m, k, 1) end` has the scheme of
 `fn add(m, k) when Hash(k)`, so `add(m, Point(1, 2))` is rejected at the call when `Point`
 has no `Hash`. This holds for a top-level or local `fn` and a lambda bound with `let`, and
-so for every `Set` function that hashes an element. It is inferred for `Hash` only: a
-missing `Eq`, `Ord`, `Show` or user interface on an unannotated generic parameter is still
-checked only where the type is concrete, so state `when C(a)` on a wrapper for those.
+so for every `Set` function that hashes an element. Every interface works this way: see
+[Inferred bounds](#inferred-bounds).
 
 Built in: `Int`, `Float`, `String`, `Bool`, `Unit` and `Atom`, and tuples (2 to 5
 elements), `List(a)`, `Option(a)` and `Result(a, e)` whenever their parts have `Hash`.

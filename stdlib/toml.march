@@ -51,8 +51,10 @@ mod Toml do
     | TDatetime(String)
     | TArray(List(TomlValue))
     | TTable(List((String, TomlValue)))
+  derive Eq for TomlValue
 
   type TomlError = TomlError(String, Int, Int)
+  derive Eq for TomlError
 
   -- ── Scanning discipline ───────────────────────────────────────────────────
   --

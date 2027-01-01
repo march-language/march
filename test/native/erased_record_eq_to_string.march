@@ -61,7 +61,7 @@ mod ErasedRecordEqToString do
 
     let p = spawn(Counter)
     let q = spawn(Counter)
-    say("two actors", same(p, q))
-    say("one actor", same(p, p))
+    say("two actors", record_from_list([("p", p)]) == record_from_list([("p", q)]))
+    say("one actor", record_from_list([("p", p)]) == record_from_list([("p", p)]))
   end
 end

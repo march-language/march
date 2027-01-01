@@ -54,8 +54,10 @@ mod Yaml do
     | YNull
     | YSeq(List(YamlValue))
     | YMap(List((String, YamlValue)))
+  derive Eq for YamlValue
 
   type YamlError = YamlError(String, Int, Int)
+  derive Eq for YamlError
 
   -- ── Scanning discipline ───────────────────────────────────────────────────
   --

@@ -926,12 +926,12 @@ mod Prelude do
   -- ---- Polymorphic println and string conversion ----
 
   doc """
-  Prints any Show value followed by a newline. A capability operation
+  Prints any value followed by a newline. A capability operation
   (IO.Console on stdout): returns `Ok(())`, or `Err(CapError(...))` when the
   current authority refuses it. Used as a statement, the result is simply
   discarded.
-  Works for Int, Float, String, Bool, List, Option, Result, tuples,
-  and any type with an explicit impl Show. A String prints without quotes;
+  A type with an `impl Show` prints through it; any other value prints as
+  its constructors or fields. A String prints without quotes;
   a String inside a list, option, result or tuple prints quoted.
 
       println([1, 2])     -- prints [1, 2]
@@ -941,7 +941,7 @@ mod Prelude do
   fn println(x) : Result((), CapError) do
     match Authority.check("IO.Console", "stdout") do
     Ok(_) ->
-      print_line(show(x))
+      print_line(to_string(x))
       Ok(())
     Err(e) -> Err(e)
     end

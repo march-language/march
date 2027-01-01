@@ -6310,6 +6310,73 @@ let test_inferred_hash_constraint_satisfied_accepts () =
   end|} in
   Alcotest.(check bool) "derived Hash accepted" false (has_errors ctx)
 
+(* Every class bound a body needs of a type variable is the function's own
+   (2027-01-01), not only [Hash]: a wrapper used to lose it, so a call at a
+   type without the impl typechecked and failed at run time. *)
+let inferred_bound_errors src =
+  List.map (fun (d : March_errors.Errors.diagnostic) ->
+      (d.March_errors.Errors.span.March_ast.Ast.start_line,
+       List.hd (String.split_on_char '\n' d.March_errors.Errors.message)))
+    (List.filter (fun (d : March_errors.Errors.diagnostic) ->
+         d.March_errors.Errors.severity = March_errors.Errors.Error)
+       (March_errors.Errors.sorted (typecheck src)))
+
+let check_bounds = Alcotest.(check (list (pair int string)))
+
+let sp_prelude = {|mod M do
+  interface Sp(a) do fn sp : a -> String end
+  impl Sp(Int) do fn sp(_x) do "i" end end
+|}
+
+let test_inferred_user_bound () =
+  (* [g] is annotated, [early] is used before [late] is checked. *)
+  check_bounds "through wrappers" [ (9, "`String` does not implement interface `Sp`.") ]
+    (inferred_bound_errors (sp_prelude ^ {|  fn f(x : a) : String when Sp(a) do sp(x) end
+  fn g(x : a) : String do f(x) end
+  fn early(x) do late(x) end
+  fn late(x) do g(x) end
+  fn ok() do early(1) end
+  fn bad() do early("s") end
+end|}));
+  check_bounds "through mutual recursion" [ (6, "`String` does not implement interface `Sp`.") ]
+    (inferred_bound_errors (sp_prelude ^ {|  fn even(n, x) do if n == 0 do sp(x) else odd(n - 1, x) end end
+  fn odd(n, x) do if n == 0 do "" else even(n - 1, x) end end
+  fn bad() do odd(3, 1) ++ odd(3, "s") end
+end|}))
+
+let test_inferred_eq_ord_num_bounds () =
+  check_bounds "Eq, Ord and Num"
+    [ (6, "`P` does not implement interface `Eq`.");
+      (7, "`P` does not implement interface `Ord`.");
+      (8, "String does not implement Num (only Int and Float do).") ]
+    (inferred_bound_errors {|mod M do
+  type P = P(Int)
+  fn same(x, y) do x == y end
+  fn less(x, y) do x < y end
+  fn dbl(x) do x + x end
+  fn a() do same(P(1), P(1)) end
+  fn b() do less(P(1), P(2)) end
+  fn c() do dbl("s") end
+end|});
+  check_bounds "a numeric wrapper keeps both number types" []
+    (inferred_bound_errors {|mod M do
+  fn dbl(x) do x + x end
+  fn quad(y) do dbl(dbl(y)) end
+  fn a() do int_to_string(quad(2)) ++ float_to_string(quad(1.5)) end
+end|})
+
+(* Discharge defaults the body's own [Num] variable to Int; the bound lifted
+   beside it must still be asked of the caller's type. *)
+let test_inferred_bound_survives_num_default () =
+  check_bounds "Float has no Sp" [ (9, "`Float` does not implement interface `Sp`.") ]
+    (inferred_bound_errors (sp_prelude ^ {|  fn num(x) do
+    let _ = x + x
+    sp(x)
+  end
+  fn ok() do num(1) end
+  fn bad() do num(1.5) end
+end|}))
+
 (* ── Test-body constraints are discharged at the test's own boundary ──────── *)
 
 (* A [test]/[setup] body's Eq/Ord/Num/interface constraints used to stay
@@ -22373,6 +22440,9 @@ let compiler_suites =
           Alcotest.test_case "inferred Hash constraint rejects" `Quick test_inferred_hash_constraint_rejects;
           Alcotest.test_case "inferred Hash constraint satisfied" `Quick test_inferred_hash_constraint_satisfied_accepts;
           Alcotest.test_case "inferred Hash constraint let lambda" `Quick test_inferred_hash_constraint_let_lambda_rejects;
+          Alcotest.test_case "inferred user bound through wrappers" `Quick test_inferred_user_bound;
+          Alcotest.test_case "inferred Eq, Ord and Num bounds" `Quick test_inferred_eq_ord_num_bounds;
+          Alcotest.test_case "inferred bound survives Num defaulting" `Quick test_inferred_bound_survives_num_default;
           Alcotest.test_case "impl coherence: distinct modules ok (builtin)" `Quick test_impl_coherence_distinct_modules_ok;
           Alcotest.test_case "self-recursive impl Eq / Ord warned" `Quick test_self_recursive_eq_impl_warned;
           Alcotest.test_case "impl coherence: distinct modules general-iface ok" `Quick test_impl_coherence_distinct_modules_general_iface_ok;

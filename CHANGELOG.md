@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Parsed TOML, YAML and XML values have `Eq`.** `TomlValue`, `YamlValue`, `XmlNode`, `XmlDoc` and their
+  error types derive it, as `JsonValue` does, so `Toml.parse(a) == Toml.parse(b)` compiles. So do the
+  topology controller's `CtlVersion` and `CtlFailure`.
 - **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
@@ -433,6 +436,15 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A generic function has the bounds of what it calls.** With `fn g(x) do f(x) end` and `f` declared
+  `when Show(a)`, a call of `g` at a type with no `Show` typechecked, and then failed at run time or
+  in the compiled build. It is now an error at the call. The same goes for `==`, `<` and `+` on a
+  type variable: `fn double(x) do x + x end` refuses a String. A program that relied on `==` or
+  `show` falling back to the structure of a type without the `impl` needs `derive Eq` (or `Show`) now.
+  So does a `HashMap` or `Set` key: its type needs `Eq` as well as `Hash`.
+  Nothing is refused that the operator itself does not refuse on the same type: an actor's `Pid` has
+  no `Eq`, so `List.member(pids, p)` is an error, as `p == q` was. `println` and `IO.inspect` still
+  take any value.
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and

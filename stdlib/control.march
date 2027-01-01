@@ -706,10 +706,12 @@ mod Control do
 
   -- A build a node runs, by the manifest hash it has active.
   type CtlVersion = { build : String, manifest : String }
+  derive Eq for CtlVersion
 
   -- The last step a node failed: the release, the step, and why (the reload
   -- server's answer).
   type CtlFailure = { seq : Int, step : Int, why : String }
+  derive Eq for CtlFailure
 
   -- The wire records below are flat: `derive Json` encodes String, Int,
   -- Float and Bool fields and nothing else reliably (a `List` field fails

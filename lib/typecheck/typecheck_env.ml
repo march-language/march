@@ -2921,48 +2921,59 @@ let unknown_record_fields env t =
         | _ -> None) !(env.pending_fields)
     |> List.sort_uniq (fun (a, _) (b, _) -> String.compare a b)
 
-(** Interfaces whose use-site constraint on a type variable a function is
-    about to generalize is carried into that function's scheme, so the
-    function's own callers are checked.  Only [Hash]: a hashing call on a key
-    type with no [Hash] impl runs interpreted (structural fallback) but
-    cannot be compiled, so an unannotated generic wrapper such as
-    `fn add(m, k) do HashMap.put(m, k, 1) end` used to defer the error from
-    [--check] to [--compile].  Other interfaces keep the old rule: a
-    constraint on a variable the function generalizes is dropped unless its
-    `when` clause states it. *)
-let inferred_scheme_ifaces = [ "Hash" ]
+(** [lift_pending_constraints env level sch] adds to [sch] each pending class
+    constraint whose type is a variable [sch] quantifies (one above [level]):
+    what the body asks of a type the function is generic in, it asks of its
+    callers.  So `fn g(x) do f(x) end` has the bound of `f` whether or not it
+    says `when`, and a call at a type without the impl is refused there, not
+    at run time or by the compiled backend.
 
-(** [lift_pending_constraints env level sch] adds to [sch] each pending
-    constraint of an [inferred_scheme_ifaces] interface whose type is a
-    variable [sch] quantifies (one above [level]).  The constraint stays
-    pending too; [discharge_constraints] skips it while it is a variable,
-    and each instantiation of the scheme re-raises it on the caller's type.
-    The constraint keeps the body's own variable: [instantiate] substitutes
-    by id, which [generalize]'s fresh copies share. *)
+    The constraint stays pending too; [discharge_constraints] skips it while
+    it is a variable, and each instantiation of the scheme re-raises it on the
+    caller's type.  The scheme gets a variable of its own with the same id
+    ([instantiate] substitutes by id): discharge defaults a [Num] variable of
+    the body to Int, and a constraint sharing that variable would then ask its
+    question of Int instead of the caller's type.
+
+    Only a constraint on a bare variable is lifted.  One on a type built from
+    it (`Show(List(a))`) is still checked only where the type is concrete:
+    specs/todos/2027-01-01-inferred-bound-on-a-container-of-a-type-variable.md. *)
 let lift_pending_constraints env level sch =
   match sch with
   | Mono _ -> sch
   | Poly (ids, cs, t) ->
-    let rec var_id ty = match repr ty with
-      | TLin (_, inner) -> var_id inner
-      | TVar { contents = Unbound (id, l) } when l > level && List.mem id ids ->
-        Some id
+    let rec any_var_id ty = match repr ty with
+      | TLin (_, inner) -> any_var_id inner
+      | TVar { contents = Unbound (id, l) } when List.mem id ids -> Some (id, l)
       | _ -> None
     in
-    let key = function
-      | CInterface (n, ty) -> Option.map (fun id -> (n, id)) (var_id ty)
+    let var_id ty = match any_var_id ty with
+      | Some (id, l) when l > level -> Some id
       | _ -> None
     in
-    let seen = ref (List.filter_map key cs) in
+    let own id = TVar (ref (Unbound (id, 0))) in
+    (* The class asked for, its type, and how to ask it of another type. *)
+    let asks = function
+      | CInterface (n, ty) -> Some (n, ty, fun t -> CInterface (n, t))
+      | CNum ty -> Some ("$Num", ty, fun t -> CNum t)
+      | CAdd ty -> Some ("$Add", ty, fun t -> CAdd t)
+      | COrd ty -> Some ("$Ord", ty, fun t -> COrd t)
+      | CADTBound _ | CTNatBound _ | CField _ -> None
+    in
+    let seen = ref (List.filter_map (fun c ->
+        Option.bind (asks c) (fun (n, ty, _) ->
+            Option.map (fun (id, _) -> (n, id)) (any_var_id ty))) cs) in
+    let cs = List.map (fun c -> match asks c with
+        | Some (_, ty, ask) ->
+          (match any_var_id ty with Some (id, _) -> ask (own id) | None -> c)
+        | None -> c) cs in
     let lifted = List.filter_map (fun (c, _) ->
-        match c with
-        | CInterface (n, ty) when List.mem n inferred_scheme_ifaces ->
-          (match var_id ty with
-           | Some id when not (List.mem (n, id) !seen) ->
-             seen := (n, id) :: !seen;
-             Some (CInterface (n, ty))
-           | _ -> None)
-        | _ -> None) !(env.pending_constraints)
+        Option.bind (asks c) (fun (n, ty, ask) ->
+            match var_id ty with
+            | Some id when not (List.mem (n, id) !seen) ->
+              seen := (n, id) :: !seen;
+              Some (ask (own id))
+            | _ -> None)) !(env.pending_constraints)
     in
     (* The fields the body needs of a record that is one of [ids].  A field's
        type may mention a variable the function's own type does not (`{ r with
@@ -2987,7 +2998,7 @@ let lift_pending_constraints env level sch =
           Some (CField (n.need_rec, n.need_name, n.need_ty))
         | _ -> None) !(env.pending_fields)
     in
-    if lifted = [] && fields = [] then sch
+    if lifted = [] && fields = [] then Poly (ids, cs, t)
     else Poly (ids @ List.rev !extra, cs @ List.rev lifted @ fields, t)
 
 (** [t] with each variable whose id [subst] maps replaced by its image.  A

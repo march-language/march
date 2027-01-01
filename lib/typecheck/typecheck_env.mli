@@ -477,7 +477,6 @@ val generalize :
   int ->
   Typecheck_types.ty ->
   Typecheck_types.scheme
-val inferred_scheme_ifaces : string list
 val unknown_record_var :
   Typecheck_types.ty -> Typecheck_types.tvar ref option
 val unknown_record_fields :

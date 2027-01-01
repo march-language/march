@@ -150,7 +150,7 @@ mod IO do
   end
 
   doc """
-  Print `show(value)` to stdout (with newline) and return the value unchanged.
+  Print `to_string(value)` to stdout (with newline) and return the value unchanged.
   Useful for mid-pipeline debugging, like Elixir's IO.inspect/2. When the
   console is refused it prints nothing and still returns the value: a
   debugging pass-through must not change what the pipeline computes.
@@ -159,7 +159,7 @@ mod IO do
   """
   fn inspect(value : a) : a do
     match Authority.check("IO.Console", "stdout") do
-    Ok(_) -> print_line(show(value))
+    Ok(_) -> print_line(to_string(value))
     Err(_) -> ()
     end
     value

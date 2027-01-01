@@ -51,10 +51,13 @@ mod Xml do
     | CData(String)
     | Comment(String)
     | ProcessingInstruction(String, String)
+  derive Eq for XmlNode
 
   type XmlDoc = XmlDoc(Option(String), XmlNode)
+  derive Eq for XmlDoc
 
   type XmlError = XmlError(String, Int, Int)
+  derive Eq for XmlError
 
   -- Stack frame used by the iterative parser (open element being built).
   type XmlFrame = XmlFrame(String, List((String, String)), List(XmlNode))

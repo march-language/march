@@ -2,6 +2,7 @@ mod M do
   needs IO.Console
 
   type Color = Red | Green | Blue
+  derive Eq for Color
 
   fn label(x, y) do
     if x == y do "eq" else "ne" end
