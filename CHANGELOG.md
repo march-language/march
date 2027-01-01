@@ -433,6 +433,13 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
+  The launch check compares the grant with the request as written, and a capability check compares
+  the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
+  passed as narrower than a request for `IO.FileRead("/srv/a")` and then admitted files under `b`.
+  A request that carries a scope now stays in force under the grant, and an operation needs both.
+  The launch error for a grant that is not inside the request is unchanged. A path check under such
+  a grant costs one more layer (about 0.9 µs natively).
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
