@@ -1,0 +1,7 @@
+mod Cc do
+  import LibA
+
+  mod Inner do
+    fn three() : Int do helper(2) end
+  end
+end

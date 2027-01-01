@@ -10,6 +10,9 @@ js=\u003c/script\u003e
 none=<b>
 urlp_dot=zSoyz
 urlp_ok=0.2.3%20a%2Fb
+cssurl_body=/a?v=2&x=1%20x&#41;;top:0
+cssurl_attr=/a?v=2&amp;x=1%20x&amp;#41;;top:0
+cssurl_attr_bad=about:invalid#zSoyz
 int=42
 iolist_html=<i>x</i>
 iolist_attr=&lt;i&gt;x&lt;/i&gt;

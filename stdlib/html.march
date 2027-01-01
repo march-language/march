@@ -1738,4 +1738,1348 @@ mod Html do
     url_whole_accepts(s, o)
   end
 
+
+  -- ── JS contexts ─────────────────────────────────────────────────────────
+  --
+  -- The `~H` escapers for a hole inside a JS string literal and for a hole at
+  -- a JS expression position (MARCH_ESC_JS_STRING and MARCH_ESC_JS_EXPR in
+  -- runtime/march_ctx_escape.h), specified as the URL escapers are above.
+  -- Nothing in this module runs them: test/native/h_escape_proved_spec.march
+  -- holds the runtime's escapers to `js_spec_accepts`.
+  --
+  -- The string escaper works on one byte at a time, with one exception: the
+  -- three bytes `E2 80 A8` and `E2 80 A9` are U+2028 and U+2029, which end a
+  -- line in JS, and become `\u2028` and `\u2029`.
+
+  -- A byte written as `\u00HH` with upper-case hex digits: a control byte,
+  -- `"`, `'` or `&`.
+  pfn js_hex_byte(b : Int) : Bool do b < 32 || b == 34 || b == 39 || b == 38 end
+
+  -- One input byte, escaped, in front of `rest`.
+  --   92 `\` -> `\\`    10 -> `\n`    13 -> `\r`    9 -> `\t`
+  --   60 `<` -> `\u003c`    62 `>` -> `\u003e`    61 `=` -> `\u003d`
+  pfn js_cons(b : Int, rest : List(Int)) : List(Int) do
+    if b == 92 do Cons(92, Cons(92, rest))
+    else if b == 10 do Cons(92, Cons(110, rest))
+    else if b == 13 do Cons(92, Cons(114, rest))
+    else if b == 9 do Cons(92, Cons(116, rest))
+    else if b == 60 do Cons(92, Cons(117, Cons(48, Cons(48, Cons(51, Cons(99, rest))))))
+    else if b == 62 do Cons(92, Cons(117, Cons(48, Cons(48, Cons(51, Cons(101, rest))))))
+    else if b == 61 do Cons(92, Cons(117, Cons(48, Cons(48, Cons(51, Cons(100, rest))))))
+    else if js_hex_byte(b) do Cons(92, Cons(117, Cons(48, Cons(48, Cons(hex_hi(b), Cons(hex_lo(b), rest))))))
+    else Cons(b, rest) end end end end end end end end
+  end
+
+  -- `\u2028` or `\u2029` in front of `rest`; `d` is the third byte, 168 or 169.
+  pfn js_ls(d : Int, rest : List(Int)) : List(Int) do
+    Cons(92, Cons(117, Cons(50, Cons(48, Cons(50, Cons(d - 112, rest))))))
+  end
+
+  -- 168 or 169 when `u` starts with that byte, and 0 otherwise.
+  ghost pfn ls_third(u : List(Int)) : Int do
+    match u do
+    Nil -> 0
+    Cons(d, _) -> if d == 168 || d == 169 do d else 0 end
+    end
+  end
+
+  -- The third byte of a line separator whose last two bytes start `t`
+  -- (`80 A8` or `80 A9`), and 0 when `t` does not start with them.
+  ghost pfn ls_tail(t : List(Int)) : Int do
+    match t do
+    Nil -> 0
+    Cons(c, u) -> if c == 128 do ls_third(u) else 0 end
+    end
+  end
+
+  ghost pfn drop2(t : List(Int)) : List(Int) do
+    match t do
+    Nil -> Nil
+    Cons(_, u) ->
+      match u do
+      Nil -> Nil
+      Cons(_, v) -> v
+      end
+    end
+  end
+
+  -- The specification of the JS string escaper. The two inner `Nil` arms are
+  -- never reached: `ls_tail(t) > 0` says `t` starts with two bytes.
+  ghost pfn js_bytes(xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(b, t) ->
+      if b == 226 && ls_tail(t) > 0 do
+        match t do
+        Nil -> Nil
+        Cons(_, u) ->
+          match u do
+          Nil -> Nil
+          Cons(d, v) -> js_ls(d, js_bytes(v))
+          end
+        end
+      else js_cons(b, js_bytes(t)) end
+    end
+  end
+
+  -- How many bytes the escape of `b` takes.
+  pfn js_width(b : Int) : Int do
+    if b == 92 || b == 10 || b == 13 || b == 9 do 2
+    else if b == 60 || b == 62 || b == 61 || js_hex_byte(b) do 6
+    else 1 end end
+  end
+
+  pfn at2(o : String, j : Int, a : Int, b : Int) : Bool do
+    string_byte_at(o, j) == a && string_byte_at(o, j + 1) == b
+  end
+
+  -- `o` holds the escape of the byte `b` at index `j`.
+  pfn js_here(b : Int, o : String, j : Int) : Bool do
+    if b == 92 do at2(o, j, 92, 92)
+    else if b == 10 do at2(o, j, 92, 110)
+    else if b == 13 do at2(o, j, 92, 114)
+    else if b == 9 do at2(o, j, 92, 116)
+    else if b == 60 do at4(o, j, 92, 117, 48, 48) && at2(o, j + 4, 51, 99)
+    else if b == 62 do at4(o, j, 92, 117, 48, 48) && at2(o, j + 4, 51, 101)
+    else if b == 61 do at4(o, j, 92, 117, 48, 48) && at2(o, j + 4, 51, 100)
+    else if js_hex_byte(b) do at4(o, j, 92, 117, 48, 48) && at2(o, j + 4, hex_hi(b), hex_lo(b))
+    else string_byte_at(o, j) == b end end end end end end end end
+  end
+
+  -- `o` holds `\u2028` (`d` 168) or `\u2029` (`d` 169) at index `j`.
+  pfn js_ls_here(d : Int, o : String, j : Int) : Bool do
+    at4(o, j, 92, 117, 50, 48) && at2(o, j + 4, 50, d - 112)
+  end
+
+  -- `s` holds a line separator at index `i`.
+  pfn ls_at(s : String, i : Int) : Bool do
+    string_byte_at(s, i) == 226 && string_byte_at(s, i + 1) == 128
+    && (string_byte_at(s, i + 2) == 168 || string_byte_at(s, i + 2) == 169)
+  end
+
+  -- The checker: `o` from `j` on is the escape of `s` from `i` on, followed
+  -- with `quoted` by one closing `'`. The test `i + 2 < string_byte_length(s)`
+  -- is the escaper's own (a line separator needs three bytes). It is an `if`
+  -- of its own so that the step of three bytes is seen to stay inside the
+  -- string without reading `ls_at`: the metric is then decided before the
+  -- encoder, as the other walks' are. Folded into `ls_at` it is decided
+  -- late, and every program's check runs a second pass
+  -- (specs/progress/2026-12-31-html-escape-proved.md, "Cost to the checker").
+  @[decreases(len(s) - i)]
+  pfn js_escapes_at(quoted : Bool, s : String, i : Int, o : String, j : Int) : Bool do
+    if i < 0 || j < 0 do false
+    else if i >= string_byte_length(s) do
+      (if quoted do string_byte_at(o, j) == 39 && j + 1 == string_byte_length(o) else j == string_byte_length(o) end)
+    else if i + 2 < string_byte_length(s) do
+      (if ls_at(s, i) do
+         (if js_ls_here(string_byte_at(s, i + 2), o, j) do js_escapes_at(quoted, s, i + 3, o, j + 6) else false end)
+       else
+         (if js_here(string_byte_at(s, i), o, j) do js_escapes_at(quoted, s, i + 1, o, j + js_width(string_byte_at(s, i))) else false end) end)
+    else
+      (if js_here(string_byte_at(s, i), o, j) do js_escapes_at(quoted, s, i + 1, o, j + js_width(string_byte_at(s, i))) else false end)
+    end end end
+  end
+
+  @[lemma]
+  pfn at2_view(o : String, j : {Int | _ >= 0}, a : {Int | _ >= 0}, b : {Int | _ >= 0})
+    : {Unit | !at2(o, j, a, b) || bytes_from(o, j) == Cons(a, Cons(b, bytes_from(o, j + 2)))} do
+    bytes_step(o, j)
+    bytes_step(o, j + 1)
+  end
+
+  @[lemma]
+  pfn js_here_view(b : {Int | _ >= 0 && _ <= 255}, o : String, j : {Int | _ >= 0})
+    : {Unit | !js_here(b, o, j) || bytes_from(o, j) == js_cons(b, bytes_from(o, j + js_width(b)))} do
+    if b == 92 do at2_view(o, j, 92, 92)
+    else if b == 10 do at2_view(o, j, 92, 110)
+    else if b == 13 do at2_view(o, j, 92, 114)
+    else if b == 9 do at2_view(o, j, 92, 116)
+    else if b == 60 do
+      at4_view(o, j, 92, 117, 48, 48)
+      at2_view(o, j + 4, 51, 99)
+    else if b == 62 do
+      at4_view(o, j, 92, 117, 48, 48)
+      at2_view(o, j + 4, 51, 101)
+    else if b == 61 do
+      at4_view(o, j, 92, 117, 48, 48)
+      at2_view(o, j + 4, 51, 100)
+    else if js_hex_byte(b) do
+      hex_of_byte(b)
+      at4_view(o, j, 92, 117, 48, 48)
+      at2_view(o, j + 4, hex_hi(b), hex_lo(b))
+    else bytes_step(o, j) end end end end end end end end
+  end
+
+  @[lemma]
+  pfn js_ls_here_view(d : {Int | _ == 168 || _ == 169}, o : String, j : {Int | _ >= 0})
+    : {Unit | !js_ls_here(d, o, j) || bytes_from(o, j) == js_ls(d, bytes_from(o, j + 6))} do
+    at4_view(o, j, 92, 117, 50, 48)
+    at2_view(o, j + 4, 50, d - 112)
+  end
+
+  @[lemma]
+  pfn bytes_end(s : String, i : {Int | _ >= 0})
+    : {Unit | byte_at(s, i) >= 0 || bytes_from(s, i) == Nil} do () end
+
+  @[lemma]
+  pfn ls_third_cons(d : Int, v : List(Int))
+    : {Unit | ls_third(Nil) == 0 && ((d == 168 || d == 169) && ls_third(Cons(d, v)) == d || d != 168 && d != 169 && ls_third(Cons(d, v)) == 0)} do () end
+
+  @[lemma]
+  pfn ls_tail_cons(c : Int, u : List(Int))
+    : {Unit | ls_tail(Nil) == 0 && (c == 128 && ls_tail(Cons(c, u)) == ls_third(u) || c != 128 && ls_tail(Cons(c, u)) == 0)} do () end
+
+  -- `ls_tail` of the bytes of a string, read by index.
+  @[lemma]
+  pfn ls_tail_at(s : String, k : {Int | _ >= 0})
+    : {Unit | (byte_at(s, k) == 128 && (byte_at(s, k + 1) == 168 || byte_at(s, k + 1) == 169) && ls_tail(bytes_from(s, k)) == byte_at(s, k + 1))
+              || (!(byte_at(s, k) == 128 && (byte_at(s, k + 1) == 168 || byte_at(s, k + 1) == 169)) && ls_tail(bytes_from(s, k)) == 0)} do
+    bytes_step(s, k)
+    bytes_end(s, k)
+    bytes_step(s, k + 1)
+    bytes_end(s, k + 1)
+    ls_tail_cons(byte_at(s, k), bytes_from(s, k + 1))
+    ls_third_cons(byte_at(s, k + 1), bytes_from(s, k + 2))
+  end
+
+  -- The specification at one index of a string: one byte, or a line separator.
+  @[lemma]
+  pfn js_bytes_one(s : String, i : {Int | _ >= 0})
+    : {Unit | i >= len(s) || ls_at(s, i)
+              || js_bytes(bytes_from(s, i)) == js_cons(byte_at(s, i), js_bytes(bytes_from(s, i + 1)))} do
+    bytes_step(s, i)
+    ls_tail_at(s, i + 1)
+  end
+
+  @[lemma]
+  pfn js_bytes_ls(s : String, i : {Int | _ >= 0})
+    : {Unit | !ls_at(s, i)
+              || js_bytes(bytes_from(s, i)) == js_ls(byte_at(s, i + 2), js_bytes(bytes_from(s, i + 3)))} do
+    bytes_step(s, i)
+    bytes_step(s, i + 1)
+    bytes_step(s, i + 2)
+    ls_tail_at(s, i + 1)
+  end
+
+  -- One step of the checker.
+  @[lemma]
+  pfn js_at_one(quoted : Bool, s : String, i : {Int | _ >= 0}, o : String, j : {Int | _ >= 0})
+    : {Unit | i >= len(s) || ls_at(s, i) || !js_escapes_at(quoted, s, i, o, j)
+              || (js_here(byte_at(s, i), o, j) && js_escapes_at(quoted, s, i + 1, o, j + js_width(byte_at(s, i))))} do () end
+
+  @[lemma]
+  pfn js_at_ls(quoted : Bool, s : String, i : {Int | _ >= 0}, o : String, j : {Int | _ >= 0})
+    : {Unit | !ls_at(s, i) || !js_escapes_at(quoted, s, i, o, j)
+              || (js_ls_here(byte_at(s, i + 2), o, j) && js_escapes_at(quoted, s, i + 3, o, j + 6))} do () end
+
+  @[lemma]
+  pfn js_cons_cat(b : Int, r : List(Int), z : List(Int))
+    : {Unit | cat_bytes(js_cons(b, r), z) == js_cons(b, cat_bytes(r, z))} do
+    if b == 92 do with fuel(cat_bytes, 8) do () end
+    else if b == 10 do with fuel(cat_bytes, 8) do () end
+    else if b == 13 do with fuel(cat_bytes, 8) do () end
+    else if b == 9 do with fuel(cat_bytes, 8) do () end
+    else if b == 60 do with fuel(cat_bytes, 8) do () end
+    else if b == 62 do with fuel(cat_bytes, 8) do () end
+    else if b == 61 do with fuel(cat_bytes, 8) do () end
+    else if js_hex_byte(b) do with fuel(cat_bytes, 8) do () end
+    else () end end end end end end end end
+  end
+
+  @[lemma]
+  pfn js_ls_cat(d : Int, r : List(Int), z : List(Int))
+    : {Unit | cat_bytes(js_ls(d, r), z) == js_ls(d, cat_bytes(r, z))} do
+    with fuel(cat_bytes, 8) do () end
+  end
+
+  -- If `o` holds the escape of `b` and then `r ++ z`, it holds the escape of `b` in front of `r`, then `z`.
+  @[lemma]
+  pfn js_sound_one(b : {Int | _ >= 0 && _ <= 255}, o : String, j : {Int | _ >= 0}, r : List(Int), z : List(Int))
+    : {Unit | !js_here(b, o, j) || bytes_from(o, j + js_width(b)) != cat_bytes(r, z)
+              || bytes_from(o, j) == cat_bytes(js_cons(b, r), z)} do
+    js_here_view(b, o, j)
+    js_cons_cat(b, r, z)
+  end
+
+  @[lemma]
+  pfn js_sound_ls(d : {Int | _ == 168 || _ == 169}, o : String, j : {Int | _ >= 0}, r : List(Int), z : List(Int))
+    : {Unit | !js_ls_here(d, o, j) || bytes_from(o, j + 6) != cat_bytes(r, z)
+              || bytes_from(o, j) == cat_bytes(js_ls(d, r), z)} do
+    js_ls_here_view(d, o, j)
+    js_ls_cat(d, r, z)
+  end
+
+  -- What follows the escape: the closing `'` of an expression hole, or nothing.
+  ghost pfn js_tail(quoted : Bool) : List(Int) do if quoted do Cons(39, Nil) else Nil end end
+
+  doc "A string the JS checker accepts holds exactly the bytes the JS string specification gives for the input (and then, for an expression hole, a closing `'`)."
+  @[lemma]
+  fn js_escapes_sound(quoted : Bool, s : String, i : {Int | _ >= 0}, o : String, j : {Int | _ >= 0})
+    : {Unit | !js_escapes_at(quoted, s, i, o, j)
+              || bytes_from(o, j) == cat_bytes(js_bytes(bytes_from(s, i)), js_tail(quoted))} do
+    if i >= string_byte_length(s) do
+      bytes_step(o, j)
+      bytes_end(o, j + 1)
+    else
+      if ls_at(s, i) do
+        js_at_ls(quoted, s, i, o, j)
+        js_bytes_ls(s, i)
+        js_escapes_sound(quoted, s, i + 3, o, j + 6)
+        js_sound_ls(byte_at(s, i + 2), o, j, js_bytes(bytes_from(s, i + 3)), js_tail(quoted))
+      else
+        js_at_one(quoted, s, i, o, j)
+        js_bytes_one(s, i)
+        js_escapes_sound(quoted, s, i + 1, o, j + js_width(byte_at(s, i)))
+        js_sound_one(byte_at(s, i), o, j, js_bytes(bytes_from(s, i + 1)), js_tail(quoted))
+      end
+    end
+  end
+
+  -- What escaped JS text looks like.
+
+  -- A byte that must not appear raw in a JS string literal that may sit in a
+  -- `<script>` element or in an `on*` attribute: a control byte (so no line
+  -- feed or carriage return), `"`, `'`, `<`, `>`, `&` or `=`.
+  @[reflect(fuel: 8)]
+  ghost pfn js_unsafe(c : Int) : Bool do
+    c < 32 || c == 34 || c == 39 || c == 60 || c == 62 || c == 38 || c == 61
+  end
+
+  -- A hex digit of either case, and its value.
+  @[reflect(fuel: 8)]
+  ghost pfn js_hex_digit(c : Int) : Bool do
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+  end
+  @[reflect(fuel: 8)]
+  ghost pfn js_hex_value(c : Int) : Int do
+    if c >= 97 do c - 87 else if c <= 57 do c - 48 else c - 55 end end
+  end
+
+  -- The grammar as an automaton. States 0, 9 and 10 are plain text: 9 is
+  -- after a raw `E2` and 10 after a raw `E2 80`, where `A8` or `A9` would
+  -- complete a raw line separator. The others are positions in an escape:
+  --   1 `\`    2 `\u`    3 `\u0`    4 `\u00`    5 `\u00H`
+  --   6 `\u2`  7 `\u20`  8 `\u202`
+  -- The result is the next state, or -1 when `c` cannot come next.
+  ghost pfn js_step(st : Int, c : Int) : Int do
+    if st == 0 || st == 9 || st == 10 do
+      (if c == 92 do 1
+       else if js_unsafe(c) do 0 - 1
+       else if st == 10 && (c == 168 || c == 169) do 0 - 1
+       else if c == 226 do 9
+       else if st == 9 && c == 128 do 10
+       else 0 end end end end end)
+    else if st == 1 do (if c == 92 || c == 110 || c == 114 || c == 116 do 0 else if c == 117 do 2 else 0 - 1 end end)
+    else if st == 2 do (if c == 48 do 3 else if c == 50 do 6 else 0 - 1 end end)
+    else if st == 3 do (if c == 48 do 4 else 0 - 1 end)
+    else if st == 4 do (if js_hex_digit(c) do 5 else 0 - 1 end)
+    else if st == 5 do (if js_hex_digit(c) do 0 else 0 - 1 end)
+    else if st == 6 do (if c == 48 do 7 else 0 - 1 end)
+    else if st == 7 do (if c == 50 do 8 else 0 - 1 end)
+    else if st == 8 do (if c == 56 || c == 57 do 0 else 0 - 1 end)
+    else 0 - 1 end end end end end end end end end
+  end
+
+  -- `ys` is text of the grammar when read from state `st`. It may end in any
+  -- plain state.
+  ghost pfn js_accepts(st : Int, ys : List(Int)) : Bool do
+    match ys do
+    Nil -> st == 0 || st == 9 || st == 10
+    Cons(c, t) -> if js_step(st, c) < 0 do false else js_accepts(js_step(st, c), t) end
+    end
+  end
+
+  -- `ys` holds a raw line separator, `E2 80 A8` or `E2 80 A9`.
+  ghost pfn has_ls(ys : List(Int)) : Bool do
+    match ys do
+    Nil -> false
+    Cons(c, t) -> (c == 226 && ls_tail(t) > 0) || has_ls(t)
+    end
+  end
+
+  -- The byte a two-byte escape stands for: `\\`, `\n`, `\r`, `\t`.
+  @[reflect(fuel: 8)]
+  ghost pfn js_simple(c : Int) : Int do
+    if c == 110 do 10 else if c == 114 do 13 else if c == 116 do 9 else c end end end
+  end
+
+  -- A decoder: what a JS parser reads from the text of a string literal.
+  -- `hi` is the value of the first hex digit while in state 5.
+  ghost pfn js_decode(st : Int, hi : Int, ys : List(Int)) : List(Int) do
+    match ys do
+    Nil -> Nil
+    Cons(c, t) ->
+      if js_step(st, c) < 0 do Nil
+      else if st == 0 do (if c == 92 do js_decode(1, 0, t) else Cons(c, js_decode(0, 0, t)) end)
+      else if st == 1 do (if c == 117 do js_decode(2, 0, t) else Cons(js_simple(c), js_decode(0, 0, t)) end)
+      else if st == 4 do js_decode(5, js_hex_value(c), t)
+      else if st == 5 do Cons(16 * hi + js_hex_value(c), js_decode(0, 0, t))
+      else if st == 8 do Cons(226, Cons(128, Cons(c + 112, js_decode(0, 0, t))))
+      else js_decode(js_step(st, c), 0, t) end end end end end end
+    end
+  end
+
+  ghost pfn bytes_tail(xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(_, t) -> t
+    end
+  end
+
+  @[lemma]
+  pfn js_accepts_step(st : Int, c : Int, t : List(Int))
+    : {Unit | js_accepts(st, Cons(c, t)) == (js_step(st, c) >= 0 && js_accepts(js_step(st, c), t))} do () end
+
+  @[lemma]
+  pfn js_hex_of_byte(b : {Int | _ >= 0 && _ <= 255})
+    : {Unit | js_hex_digit(hex_hi(b)) && js_hex_digit(hex_lo(b))
+              && 16 * js_hex_value(hex_hi(b)) + js_hex_value(hex_lo(b)) == b} do
+    hex_of_byte(b)
+  end
+
+  @[lemma]
+  pfn js_u00_accepts(x : List(Int))
+    : {Unit | js_accepts(0, Cons(92, Cons(117, Cons(48, Cons(48, x))))) == js_accepts(4, x)} do
+    with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+  end
+
+  -- An escape is text of the grammar.
+  @[lemma]
+  pfn js_esc_zero(b : {Int | _ >= 0 && _ <= 255}, rest : List(Int))
+    : {Unit | js_width(b) == 1 || !js_accepts(0, rest) || js_accepts(0, js_cons(b, rest))} do
+    if b == 92 do with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+    else if b == 10 do with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+    else if b == 13 do with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+    else if b == 9 do with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+    else if b == 60 do with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+    else if b == 62 do with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+    else if b == 61 do with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+    else if js_hex_byte(b) do
+      js_hex_of_byte(b)
+      js_u00_accepts(Cons(hex_hi(b), Cons(hex_lo(b), rest)))
+      js_accepts_step(4, hex_hi(b), Cons(hex_lo(b), rest))
+      js_accepts_step(5, hex_lo(b), rest)
+    else () end end end end end end end end
+  end
+
+  -- Every escape starts with a backslash, which is read the same way in each plain state.
+  @[lemma]
+  pfn js_esc_head(b : Int, rest : List(Int))
+    : {Unit | js_width(b) == 1 || js_cons(b, rest) == Cons(92, bytes_tail(js_cons(b, rest)))} do () end
+
+  @[lemma]
+  pfn js_esc_in_grammar(st : {Int | _ == 0 || _ == 9 || _ == 10}, b : {Int | _ >= 0 && _ <= 255}, rest : List(Int))
+    : {Unit | js_width(b) == 1 || !js_accepts(0, rest) || js_accepts(st, js_cons(b, rest))} do
+    js_esc_zero(b, rest)
+    js_esc_head(b, rest)
+    js_accepts_step(st, 92, bytes_tail(js_cons(b, rest)))
+    js_accepts_step(0, 92, bytes_tail(js_cons(b, rest)))
+  end
+
+  @[lemma]
+  pfn js_ls_zero(rest : List(Int))
+    : {Unit | !js_accepts(0, rest) || (js_accepts(0, js_ls(168, rest)) && js_accepts(0, js_ls(169, rest)))} do
+    with fuel(js_step, 8) do with fuel(js_accepts, 8) do () end end
+  end
+
+  @[lemma]
+  pfn js_ls_in_grammar(st : {Int | _ == 0 || _ == 9 || _ == 10}, d : {Int | _ == 168 || _ == 169}, rest : List(Int))
+    : {Unit | !js_accepts(0, rest) || js_accepts(st, js_ls(d, rest))} do
+    js_ls_zero(rest)
+    js_accepts_step(st, 92, bytes_tail(js_ls(d, rest)))
+    js_accepts_step(0, 92, bytes_tail(js_ls(d, rest)))
+  end
+
+  -- What the induction carries: `ys`, the escape of `xs`, is text of the
+  -- grammar from state 0, from state 9 unless `xs` starts with `80 A8` or
+  -- `80 A9`, and from state 10 unless `xs` starts with `A8` or `A9`.
+  ghost pfn js_inv(xs : List(Int), ys : List(Int)) : Bool do
+    js_accepts(0, ys) && (ls_tail(xs) > 0 || js_accepts(9, ys)) && (ls_third(xs) > 0 || js_accepts(10, ys))
+  end
+
+  @[lemma]
+  pfn js_inv_cons(b : {Int | _ >= 0 && _ <= 255}, t : List(Int), r : List(Int))
+    : {Unit | (b == 226 && ls_tail(t) > 0) || !js_inv(t, r) || js_inv(Cons(b, t), js_cons(b, r))} do
+    ls_tail_cons(b, t)
+    ls_third_cons(b, t)
+    if js_width(b) > 1 do
+      js_esc_in_grammar(0, b, r)
+      js_esc_in_grammar(9, b, r)
+      js_esc_in_grammar(10, b, r)
+    else
+      js_accepts_step(0, b, r)
+      js_accepts_step(9, b, r)
+      js_accepts_step(10, b, r)
+    end
+  end
+
+  @[lemma]
+  pfn js_inv_ls(d : {Int | _ == 168 || _ == 169}, v : List(Int), r : List(Int))
+    : {Unit | !js_inv(v, r) || js_inv(Cons(226, Cons(128, Cons(d, v))), js_ls(d, r))} do
+    js_ls_in_grammar(0, d, r)
+    js_ls_in_grammar(9, d, r)
+    js_ls_in_grammar(10, d, r)
+  end
+
+  @[lemma]
+  pfn all_bytes_cons(b : Int, t : List(Int))
+    : {Unit | all_bytes(Cons(b, t)) == (b >= 0 && b <= 255 && all_bytes(t))} do () end
+
+  @[lemma]
+  pfn js_in_grammar_inv(xs : List(Int)) : {Unit | !all_bytes(xs) || js_inv(xs, js_bytes(xs))} do
+    match xs do
+    Nil -> ()
+    Cons(b, t) ->
+      if b == 226 && ls_tail(t) > 0 do
+        match t do
+        Nil -> ()
+        Cons(c, u) ->
+          ls_tail_cons(c, u)
+          match u do
+          Nil -> ()
+          Cons(d, v) ->
+            ls_third_cons(d, v)
+            all_bytes_cons(c, u)
+            all_bytes_cons(d, v)
+            js_in_grammar_inv(v)
+            if d == 168 || d == 169 do js_inv_ls(d, v, js_bytes(v)) else () end
+          end
+        end
+      else
+        js_in_grammar_inv(t)
+        if b >= 0 && b <= 255 do js_inv_cons(b, t, js_bytes(t)) else () end
+      end
+    end
+  end
+
+  doc "Escaped JS text is plain bytes and the escapes `\\\\` `\\n` `\\r` `\\t` `\\u00HH` `\\u2028` `\\u2029`, and nothing else: every backslash in it starts one of them."
+  @[lemma]
+  fn js_in_grammar(xs : List(Int)) : {Unit | !all_bytes(xs) || js_accepts(0, js_bytes(xs))} do
+    js_in_grammar_inv(xs)
+  end
+
+  @[lemma]
+  pfn js_step_safe(st : Int, c : Int) : {Unit | js_step(st, c) < 0 || !js_unsafe(c)} do () end
+
+  doc "No text of the JS grammar holds a raw control byte, quote, apostrophe, `<`, `>`, `&` or `=`."
+  @[lemma]
+  fn js_grammar_has_no_unsafe_byte(st : Int, ys : List(Int), x : Int)
+    : {Unit | !js_accepts(st, ys) || !js_unsafe(x) || !has_byte(ys, x)} do
+    match ys do
+    Nil -> ()
+    Cons(c, t) ->
+      js_grammar_has_no_unsafe_byte(js_step(st, c), t, x)
+      js_step_safe(st, c)
+      js_accepts_step(st, c, t)
+    end
+  end
+
+  @[lemma]
+  pfn js_no_raw_ls(st : Int, d : {Int | _ == 168 || _ == 169}, v : List(Int))
+    : {Unit | !js_accepts(st, Cons(226, Cons(128, Cons(d, v))))} do
+    js_accepts_step(st, 226, Cons(128, Cons(d, v)))
+    js_accepts_step(js_step(st, 226), 128, Cons(d, v))
+    js_accepts_step(js_step(js_step(st, 226), 128), d, v)
+  end
+
+  doc "No text of the JS grammar holds a raw U+2028 or U+2029."
+  @[lemma]
+  fn js_grammar_has_no_line_separator(st : Int, ys : List(Int)) : {Unit | !js_accepts(st, ys) || !has_ls(ys)} do
+    match ys do
+    Nil -> ()
+    Cons(c, t) ->
+      js_grammar_has_no_line_separator(js_step(st, c), t)
+      js_accepts_step(st, c, t)
+      match t do
+      Nil -> ls_tail_cons(0, Nil)
+      Cons(e, u) ->
+        ls_tail_cons(e, u)
+        match u do
+        Nil -> ls_third_cons(0, Nil)
+        Cons(d, v) ->
+          ls_third_cons(d, v)
+          if c == 226 && e == 128 && (d == 168 || d == 169) do js_no_raw_ls(st, d, v) else () end
+        end
+      end
+    end
+  end
+
+  doc "An escaped JS string holds no raw quote, apostrophe, line feed, carriage return or other control byte, `<`, `>`, `&` or `=`, and no raw U+2028 or U+2029: it cannot end the string literal, the `<script>` element or a quoted `on*` attribute around it."
+  @[lemma]
+  fn js_has_no_unsafe_byte(xs : List(Int), x : Int)
+    : {Unit | !all_bytes(xs) || (!has_ls(js_bytes(xs)) && (!js_unsafe(x) || !has_byte(js_bytes(xs), x)))} do
+    js_in_grammar(xs)
+    js_grammar_has_no_unsafe_byte(0, js_bytes(xs), x)
+    js_grammar_has_no_line_separator(0, js_bytes(xs))
+  end
+
+  @[lemma]
+  pfn js_decode_step(st : Int, hi : Int, c : Int, t : List(Int))
+    : {Unit | js_decode(st, hi, Cons(c, t)) ==
+                (if js_step(st, c) < 0 do Nil
+                 else if st == 0 do (if c == 92 do js_decode(1, 0, t) else Cons(c, js_decode(0, 0, t)) end)
+                 else if st == 1 do (if c == 117 do js_decode(2, 0, t) else Cons(js_simple(c), js_decode(0, 0, t)) end)
+                 else if st == 4 do js_decode(5, js_hex_value(c), t)
+                 else if st == 5 do Cons(16 * hi + js_hex_value(c), js_decode(0, 0, t))
+                 else if st == 8 do Cons(226, Cons(128, Cons(c + 112, js_decode(0, 0, t))))
+                 else js_decode(js_step(st, c), 0, t) end end end end end end)} do () end
+
+  @[lemma]
+  pfn js_decode_u00_prefix(x : List(Int))
+    : {Unit | js_decode(0, 0, Cons(92, Cons(117, Cons(48, Cons(48, x))))) == js_decode(4, 0, x)} do
+    with fuel(js_step, 8) do with fuel(js_decode, 8) do () end end
+  end
+
+  @[lemma]
+  pfn js_decode_hex2(h : Int, l : Int, rest : List(Int))
+    : {Unit | !js_hex_digit(h) || !js_hex_digit(l)
+              || js_decode(4, 0, Cons(h, Cons(l, rest))) == Cons(16 * js_hex_value(h) + js_hex_value(l), js_decode(0, 0, rest))} do
+    js_decode_step(4, 0, h, Cons(l, rest))
+    js_decode_step(5, js_hex_value(h), l, rest)
+  end
+
+  @[lemma]
+  pfn js_decode_u00(h : Int, l : Int, rest : List(Int))
+    : {Unit | !js_hex_digit(h) || !js_hex_digit(l)
+              || js_decode(0, 0, Cons(92, Cons(117, Cons(48, Cons(48, Cons(h, Cons(l, rest)))))))
+                 == Cons(16 * js_hex_value(h) + js_hex_value(l), js_decode(0, 0, rest))} do
+    js_decode_u00_prefix(Cons(h, Cons(l, rest)))
+    js_decode_hex2(h, l, rest)
+  end
+
+  @[lemma]
+  pfn js_decode_cons(b : {Int | _ >= 0 && _ <= 255}, rest : List(Int))
+    : {Unit | js_decode(0, 0, js_cons(b, rest)) == Cons(b, js_decode(0, 0, rest))} do
+    if b == 92 do with fuel(js_step, 8) do with fuel(js_decode, 8) do () end end
+    else if b == 10 do with fuel(js_step, 8) do with fuel(js_decode, 8) do () end end
+    else if b == 13 do with fuel(js_step, 8) do with fuel(js_decode, 8) do () end end
+    else if b == 9 do with fuel(js_step, 8) do with fuel(js_decode, 8) do () end end
+    else if b == 60 do js_decode_u00(51, 99, rest)
+    else if b == 62 do js_decode_u00(51, 101, rest)
+    else if b == 61 do js_decode_u00(51, 100, rest)
+    else if js_hex_byte(b) do
+      js_hex_of_byte(b)
+      js_decode_u00(hex_hi(b), hex_lo(b), rest)
+    else js_decode_step(0, 0, b, rest) end end end end end end end end
+  end
+
+  @[lemma]
+  pfn js_decode_u20_prefix(x : List(Int))
+    : {Unit | js_decode(0, 0, Cons(92, Cons(117, Cons(50, Cons(48, x))))) == js_decode(7, 0, x)} do
+    with fuel(js_step, 8) do with fuel(js_decode, 8) do () end end
+  end
+
+  @[lemma]
+  pfn js_decode_u20_end(rest : List(Int))
+    : {Unit | js_decode(7, 0, Cons(50, Cons(56, rest))) == Cons(226, Cons(128, Cons(168, js_decode(0, 0, rest))))
+              && js_decode(7, 0, Cons(50, Cons(57, rest))) == Cons(226, Cons(128, Cons(169, js_decode(0, 0, rest))))} do
+    with fuel(js_step, 8) do with fuel(js_decode, 8) do () end end
+  end
+
+  @[lemma]
+  pfn js_decode_ls(d : {Int | _ == 168 || _ == 169}, rest : List(Int))
+    : {Unit | js_decode(0, 0, js_ls(d, rest)) == Cons(226, Cons(128, Cons(d, js_decode(0, 0, rest))))} do
+    js_decode_u20_prefix(Cons(50, Cons(d - 112, rest)))
+    js_decode_u20_end(rest)
+  end
+
+  doc "Reading an escaped JS string as a JS parser does gives back the input bytes, so escaping loses nothing."
+  @[lemma]
+  fn js_round_trip(xs : List(Int)) : {Unit | !all_bytes(xs) || js_decode(0, 0, js_bytes(xs)) == xs} do
+    match xs do
+    Nil -> ()
+    Cons(b, t) ->
+      if b == 226 && ls_tail(t) > 0 do
+        match t do
+        Nil -> ()
+        Cons(c, u) ->
+          ls_tail_cons(c, u)
+          match u do
+          Nil -> ()
+          Cons(d, v) ->
+            ls_third_cons(d, v)
+            all_bytes_cons(c, u)
+            all_bytes_cons(d, v)
+            js_round_trip(v)
+            if d == 168 || d == 169 do js_decode_ls(d, js_bytes(v)) else () end
+          end
+        end
+      else
+        js_round_trip(t)
+        if b >= 0 && b <= 255 do js_decode_cons(b, js_bytes(t)) else () end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn cat_nil(xs : List(Int)) : {Unit | cat_bytes(xs, Nil) == xs} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> cat_nil(t)
+    end
+  end
+
+  -- The specification of the escaper for an expression position: the escaped
+  -- string between two apostrophes, so that the value is one string literal.
+  ghost pfn js_expr_bytes(xs : List(Int)) : List(Int) do
+    Cons(39, cat_bytes(js_bytes(xs), Cons(39, Nil)))
+  end
+
+  pfn js_expr_accepts(s : String, o : String) : Bool do
+    string_byte_at(o, 0) == 39 && js_escapes_at(true, s, 0, o, 1)
+  end
+
+  doc "A string the JS string checker accepts holds exactly the specification's bytes for the input."
+  @[lemma]
+  fn js_string_accepts_sound(s : String, o : String)
+    : {Unit | !js_escapes_at(false, s, 0, o, 0) || bytes_from(o, 0) == js_bytes(bytes_from(s, 0))} do
+    js_escapes_sound(false, s, 0, o, 0)
+    cat_nil(js_bytes(bytes_from(s, 0)))
+  end
+
+  doc "A string the JS expression checker accepts is the escaped string between two apostrophes. With `js_has_no_unsafe_byte`, those two are the only apostrophes in it, so the value is one string literal and never code."
+  @[lemma]
+  fn js_expr_accepts_sound(s : String, o : String)
+    : {Unit | !js_expr_accepts(s, o) || bytes_from(o, 0) == js_expr_bytes(bytes_from(s, 0))} do
+    js_escapes_sound(true, s, 0, o, 1)
+    bytes_step(o, 0)
+  end
+
+  doc """
+  True when `o` is the escape the proved specification gives for `s` in
+  JavaScript: inside a string literal, or with `expr` at an expression position
+  (the same escape between two apostrophes).
+
+  For the tests that hold the escapers of the `~H` sigil to the specification.
+  """
+  @[stdlib_internal]
+  fn js_spec_accepts(expr : Bool, s : String, o : String) : Bool do
+    if expr do js_expr_accepts(s, o) else js_escapes_at(false, s, 0, o, 0) end
+  end
+
+  -- ── CSS contexts: `url(...)` ────────────────────────────────────────────
+  --
+  -- The `~H` escaper for a hole inside a CSS `url(...)` (MARCH_ESC_CSS_URL in
+  -- runtime/march_ctx_escape.h): the scheme test of a whole URL, then a
+  -- percent-encoding that keeps the bytes a URL is built from.
+  -- test/native/h_escape_proved_spec.march holds the runtime's escaper to
+  -- `css_url_spec_accepts`.
+  --
+  -- This is the escaper of a `<style>` element. It keeps `&`, which is a query
+  -- separator there and nothing else. In a `style` attribute the browser
+  -- decodes character references before it parses the CSS, so that position has
+  -- its own escaper, which writes `&` as `&amp;` (MARCH_ESC_CSS_URL_ATTR). It is
+  -- not specified here (specs/todos/2026-12-31-html-escape-proof-limits.md).
+
+  -- A byte the CSS URL escaper keeps: an unreserved byte, or one of
+  -- `/ : ? # @ [ ] ! $ & * + , ; = %`.
+  pfn css_url_safe(b : Int) : Bool do
+    url_unreserved(b) || b == 47 || b == 58 || b == 63 || b == 35 || b == 64 || b == 91 || b == 93
+    || b == 33 || b == 36 || b == 38 || b == 42 || b == 43 || b == 44 || b == 59 || b == 61 || b == 37
+  end
+
+  pfn cu_cons(b : Int, rest : List(Int)) : List(Int) do
+    if css_url_safe(b) do Cons(b, rest) else Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end
+  end
+
+  -- The percent-encoding step of the specification.
+  ghost pfn cu_bytes(xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(b, t) -> cu_cons(b, cu_bytes(t))
+    end
+  end
+
+  pfn cu_width(b : Int) : Int do if css_url_safe(b) do 1 else 3 end end
+
+  pfn cu_here(b : Int, o : String, j : Int) : Bool do
+    if css_url_safe(b) do string_byte_at(o, j) == b
+    else at3(o, j, 37, hex_hi(b), hex_lo(b)) end
+  end
+
+  @[decreases(len(s) - i)]
+  pfn cu_escapes_at(s : String, i : Int, o : String, j : Int) : Bool do
+    if i < 0 || j < 0 do false
+    else if i >= string_byte_length(s) do j == string_byte_length(o)
+    else
+      let b = string_byte_at(s, i)
+      if cu_here(b, o, j) do cu_escapes_at(s, i + 1, o, j + cu_width(b)) else false end
+    end end
+  end
+
+  @[lemma]
+  pfn cu_here_view(b : {Int | _ >= 0 && _ <= 255}, o : String, j : {Int | _ >= 0})
+    : {Unit | !cu_here(b, o, j) || bytes_from(o, j) == cu_cons(b, bytes_from(o, j + cu_width(b)))} do
+    if css_url_safe(b) do bytes_step(o, j)
+    else
+      hex_of_byte(b)
+      at3_view(o, j, 37, hex_hi(b), hex_lo(b))
+    end
+  end
+
+  doc "A string the CSS URL checker's encoding walk accepts holds exactly the bytes the specification's percent-encoding gives for the input."
+  @[lemma]
+  fn cu_escapes_sound(s : String, i : {Int | _ >= 0}, o : String, j : {Int | _ >= 0})
+    : {Unit | !cu_escapes_at(s, i, o, j) || bytes_from(o, j) == cu_bytes(bytes_from(s, i))} do
+    if i >= string_byte_length(s) do ()
+    else
+      bytes_step(s, i)
+      cu_here_view(byte_at(s, i), o, j)
+      cu_escapes_sound(s, i + 1, o, j + cu_width(byte_at(s, i)))
+    end
+  end
+
+  @[lemma]
+  pfn cu_cons_bytes(b : {Int | _ >= 0 && _ <= 255}, rest : List(Int), x : Int)
+    : {Unit | !has_byte(cu_cons(b, rest), x) || css_url_safe(x) || has_byte(rest, x)} do
+    hex_of_byte(b)
+    if css_url_safe(b) do ()
+    else with fuel(has_byte, 4) do () end end
+  end
+
+  doc "Every byte of an encoded CSS URL is one the escaper keeps: no parenthesis, quote, apostrophe, `<`, `>`, backslash, backtick, space, control byte or byte above 126. It cannot close the `url(` or a CSS string. It can hold `&`."
+  @[lemma]
+  fn cu_bytes_are_safe(xs : List(Int), x : Int)
+    : {Unit | !all_bytes(xs) || !has_byte(cu_bytes(xs), x) || css_url_safe(x)} do
+    match xs do
+    Nil -> ()
+    Cons(b, t) ->
+      cu_bytes_are_safe(t, x)
+      if b >= 0 && b <= 255 do cu_cons_bytes(b, cu_bytes(t), x) else () end
+    end
+  end
+
+  -- What a URL parser reads from percent-encoded text: `%` and two hex
+  -- digits of either case are one byte, and a `%` not followed by two hex
+  -- digits stays as it is. State 0 is plain, 1 is after `%`, 2 after `%H`
+  -- with the digit in `hi`.
+  ghost pfn url_decode(st : Int, hi : Int, ys : List(Int)) : List(Int) do
+    match ys do
+    Nil -> if st == 0 do Nil else if st == 1 do Cons(37, Nil) else Cons(37, Cons(hi, Nil)) end end
+    Cons(c, t) ->
+      if st == 0 do (if c == 37 do url_decode(1, 0, t) else Cons(c, url_decode(0, 0, t)) end)
+      else if st == 1 do
+        (if js_hex_digit(c) do url_decode(2, c, t)
+         else if c == 37 do Cons(37, url_decode(1, 0, t))
+         else Cons(37, Cons(c, url_decode(0, 0, t))) end end)
+      else
+        (if js_hex_digit(c) do Cons(16 * js_hex_value(hi) + js_hex_value(c), url_decode(0, 0, t))
+         else if c == 37 do Cons(37, Cons(hi, url_decode(1, 0, t)))
+         else Cons(37, Cons(hi, Cons(c, url_decode(0, 0, t)))) end end) end end
+    end
+  end
+
+  @[lemma]
+  pfn url_decode_step(st : Int, hi : Int, c : Int, t : List(Int))
+    : {Unit | url_decode(st, hi, Cons(c, t)) ==
+                (if st == 0 do (if c == 37 do url_decode(1, 0, t) else Cons(c, url_decode(0, 0, t)) end)
+                 else if st == 1 do
+                   (if js_hex_digit(c) do url_decode(2, c, t)
+                    else if c == 37 do Cons(37, url_decode(1, 0, t))
+                    else Cons(37, Cons(c, url_decode(0, 0, t))) end end)
+                 else
+                   (if js_hex_digit(c) do Cons(16 * js_hex_value(hi) + js_hex_value(c), url_decode(0, 0, t))
+                    else if c == 37 do Cons(37, Cons(hi, url_decode(1, 0, t)))
+                    else Cons(37, Cons(hi, Cons(c, url_decode(0, 0, t)))) end end) end end)} do () end
+
+  -- After a `%`, the two hex digits of `b` are read as `b`.
+  @[lemma]
+  pfn url_decode_hex(b : {Int | _ >= 0 && _ <= 255}, r : List(Int))
+    : {Unit | url_decode(1, 0, Cons(hex_hi(b), Cons(hex_lo(b), r))) == Cons(b, url_decode(0, 0, r))} do
+    js_hex_of_byte(b)
+    url_decode_step(1, 0, hex_hi(b), Cons(hex_lo(b), r))
+    url_decode_step(2, hex_hi(b), hex_lo(b), r)
+  end
+
+  -- An encoded byte is read as the byte itself is, in each state.
+  @[lemma]
+  pfn url_decode_escaped(st : {Int | _ == 0 || _ == 1 || _ == 2}, hi : Int, b : {Int | _ >= 0 && _ <= 255}, t : List(Int), r : List(Int))
+    : {Unit | css_url_safe(b) || url_decode(0, 0, r) != url_decode(0, 0, t)
+              || url_decode(st, hi, Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), r)))) == url_decode(st, hi, Cons(b, t))} do
+    url_decode_hex(b, r)
+    url_decode_step(st, hi, 37, Cons(hex_hi(b), Cons(hex_lo(b), r)))
+    url_decode_step(st, hi, b, t)
+  end
+
+  @[lemma]
+  pfn cu_cons_shape(b : Int, rest : List(Int))
+    : {Unit | (css_url_safe(b) && cu_cons(b, rest) == Cons(b, rest))
+              || (!css_url_safe(b) && cu_cons(b, rest) == Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))))} do () end
+
+  doc "A URL parser reads the same bytes from an encoded CSS URL as from the input: the encoding changes how the URL is written and not what it names. (It is not one-to-one: `%28` and `(` both give `%28`.)"
+  @[lemma]
+  fn cu_same_url(st : {Int | _ == 0 || _ == 1 || _ == 2}, hi : Int, xs : List(Int))
+    : {Unit | !all_bytes(xs) || url_decode(st, hi, cu_bytes(xs)) == url_decode(st, hi, xs)} do
+    match xs do
+    Nil -> ()
+    Cons(b, t) ->
+      cu_cons_shape(b, cu_bytes(t))
+      cu_same_url(0, 0, t)
+      if css_url_safe(b) do
+        cu_same_url(1, 0, t)
+        cu_same_url(2, b, t)
+        url_decode_step(st, hi, b, cu_bytes(t))
+        url_decode_step(st, hi, b, t)
+      else
+        if b >= 0 && b <= 255 do url_decode_escaped(st, hi, b, t, cu_bytes(t)) else () end
+      end
+    end
+  end
+
+  -- An encoded byte starts with `%`, which is no part of a scheme.
+  @[lemma]
+  pfn percent_ends_scheme(t : List(Int), acc : List(Int))
+    : {Unit | browser_rest(Cons(37, t), acc) == Nil && browser_scheme(Cons(37, t)) == Nil} do
+    with fuel(ascii_alpha, 4) do () end
+  end
+
+  @[lemma]
+  pfn cu_rest_scheme(xs : List(Int), acc : List(Int))
+    : {Unit | browser_rest(cu_bytes(xs), acc) == Nil || browser_rest(cu_bytes(xs), acc) == browser_rest(xs, acc)} do
+    match xs do
+    Nil -> ()
+    Cons(c, r) ->
+      cu_cons_shape(c, cu_bytes(r))
+      if css_url_safe(c) do
+        if scheme_byte(c) do cu_rest_scheme(r, Cons(ascii_lower(c), acc)) else () end
+      else percent_ends_scheme(Cons(hex_hi(c), Cons(hex_lo(c), cu_bytes(r))), acc) end
+    end
+  end
+
+  @[lemma]
+  pfn cu_scheme(xs : List(Int))
+    : {Unit | browser_scheme(cu_bytes(xs)) == Nil || browser_scheme(cu_bytes(xs)) == browser_scheme(xs)} do
+    match xs do
+    Nil -> ()
+    Cons(c, r) ->
+      cu_cons_shape(c, cu_bytes(r))
+      if css_url_safe(c) do
+        if ascii_alpha(c) do cu_rest_scheme(r, Cons(ascii_lower(c), Nil)) else () end
+      else percent_ends_scheme(Cons(hex_hi(c), Cons(hex_lo(c), cu_bytes(r))), Nil) end
+    end
+  end
+
+  doc "If the scheme test lets a value through, a browser reads no scheme from its encoding or reads `http`, `https`, `mailto`, `tel` or `ftp`. This is about the bytes the escaper writes, which are the bytes of the URL when the `url(...)` is in a `<style>` element. In a `style` attribute the browser decodes character references first, and the encoding keeps `&`."
+  @[lemma]
+  fn cu_has_allowed_scheme(xs : List(Int))
+    : {Unit | !scheme_ok(xs, 0, 0) || browser_scheme(cu_bytes(xs)) == Nil
+              || browser_scheme(cu_bytes(xs)) == Cons(112, Cons(116, Cons(116, Cons(104, Nil))))
+              || browser_scheme(cu_bytes(xs)) == Cons(115, Cons(112, Cons(116, Cons(116, Cons(104, Nil)))))
+              || browser_scheme(cu_bytes(xs)) == Cons(111, Cons(116, Cons(108, Cons(105, Cons(97, Cons(109, Nil))))))
+              || browser_scheme(cu_bytes(xs)) == Cons(108, Cons(101, Cons(116, Nil)))
+              || browser_scheme(cu_bytes(xs)) == Cons(112, Cons(116, Cons(102, Nil)))} do
+    cu_scheme(xs)
+    allowed_url_has_allowed_scheme(xs)
+  end
+
+  -- `o` is what the CSS URL escaper gives for `s`.
+  pfn css_url_accepts(s : String, o : String) : Bool do
+    if scheme_ok_from(s, 0, 0, 0) do cu_escapes_at(s, 0, o, 0) else is_unsafe_url_replacement(o) end
+  end
+
+  doc "A string the CSS URL checker accepts is `about:invalid#zSoyz` when the scheme test refuses the input, and otherwise holds exactly the percent-encoding of the input."
+  @[lemma]
+  fn css_url_accepts_sound(s : String, o : String)
+    : {Unit | !css_url_accepts(s, o)
+              || (!scheme_ok(bytes_from(s, 0), 0, 0) && is_unsafe_url_replacement(o))
+              || (scheme_ok(bytes_from(s, 0), 0, 0) && bytes_from(o, 0) == cu_bytes(bytes_from(s, 0)))} do
+    scheme_walk_is_model(s, 0, 0, 0)
+    cu_escapes_sound(s, 0, o, 0)
+  end
+
+  doc """
+  True when `o` is the escape the proved specification gives for `s` inside a
+  CSS `url(...)`: `about:invalid#zSoyz` unless the scheme is allowed, and
+  otherwise `s` with every byte percent-encoded but the unreserved ones and
+  `/ : ? # @ [ ] ! $ & * + , ; = %`.
+
+  For the tests that hold the escapers of the `~H` sigil to the specification.
+  """
+  @[stdlib_internal]
+  fn css_url_spec_accepts(s : String, o : String) : Bool do
+    css_url_accepts(s, o)
+  end
+
+  -- ── CSS contexts: values and declaration lists ──────────────────────────
+  --
+  -- The `~H` escapers for a CSS value and for a CSS declaration list
+  -- (MARCH_ESC_CSS_VALUE and MARCH_ESC_CSS_DECL in runtime/march_ctx_escape.h).
+  -- They are one escaper with a flag: `decl` also keeps `:` and `;`. A value
+  -- of the safe shape is kept as it is: every byte plain, every `(` straight
+  -- after an allowed function name, parentheses balanced. Any other value is
+  -- escaped strictly: every byte that is not plain becomes `\`, two upper-case
+  -- hex digits and a space. test/native/h_escape_proved_spec.march holds the
+  -- runtime's escapers to `css_spec_accepts`.
+
+  -- A byte of a CSS identifier: a letter, a digit, `-` or `_`.
+  pfn css_ident(c : Int) : Bool do
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95
+  end
+
+  -- A byte the escapers keep: an identifier byte, `#`, `%`, `.`, `,` or a
+  -- space, and in a declaration list `:` and `;`.
+  pfn css_plain(decl : Bool, c : Int) : Bool do
+    css_ident(c) || c == 35 || c == 37 || c == 46 || c == 44 || c == 32 || (decl && (c == 58 || c == 59))
+  end
+
+  pfn cssx_cons(decl : Bool, b : Int, rest : List(Int)) : List(Int) do
+    if css_plain(decl, b) do Cons(b, rest)
+    else Cons(92, Cons(hex_hi(b), Cons(hex_lo(b), Cons(32, rest)))) end
+  end
+
+  -- The strict escape.
+  ghost pfn cssx_bytes(decl : Bool, xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(b, t) -> cssx_cons(decl, b, cssx_bytes(decl, t))
+    end
+  end
+
+  pfn cssx_width(decl : Bool, b : Int) : Int do if css_plain(decl, b) do 1 else 4 end end
+
+  pfn cssx_here(decl : Bool, b : Int, o : String, j : Int) : Bool do
+    if css_plain(decl, b) do string_byte_at(o, j) == b
+    else at4(o, j, 92, hex_hi(b), hex_lo(b), 32) end
+  end
+
+  @[decreases(len(s) - i)]
+  pfn cssx_escapes_at(decl : Bool, s : String, i : Int, o : String, j : Int) : Bool do
+    if i < 0 || j < 0 do false
+    else if i >= string_byte_length(s) do j == string_byte_length(o)
+    else
+      let b = string_byte_at(s, i)
+      if cssx_here(decl, b, o, j) do cssx_escapes_at(decl, s, i + 1, o, j + cssx_width(decl, b)) else false end
+    end end
+  end
+
+  @[lemma]
+  pfn cssx_here_view(decl : Bool, b : {Int | _ >= 0 && _ <= 255}, o : String, j : {Int | _ >= 0})
+    : {Unit | !cssx_here(decl, b, o, j) || bytes_from(o, j) == cssx_cons(decl, b, bytes_from(o, j + cssx_width(decl, b)))} do
+    if css_plain(decl, b) do bytes_step(o, j)
+    else
+      hex_of_byte(b)
+      at4_view(o, j, 92, hex_hi(b), hex_lo(b), 32)
+    end
+  end
+
+  doc "A string the strict CSS checker accepts holds exactly the bytes the strict escape gives for the input."
+  @[lemma]
+  fn cssx_escapes_sound(decl : Bool, s : String, i : {Int | _ >= 0}, o : String, j : {Int | _ >= 0})
+    : {Unit | !cssx_escapes_at(decl, s, i, o, j) || bytes_from(o, j) == cssx_bytes(decl, bytes_from(s, i))} do
+    if i >= string_byte_length(s) do ()
+    else
+      bytes_step(s, i)
+      cssx_here_view(decl, byte_at(s, i), o, j)
+      cssx_escapes_sound(decl, s, i + 1, o, j + cssx_width(decl, byte_at(s, i)))
+    end
+  end
+
+  -- The grammar of strictly escaped text: 0 plain, 1 after `\`, 2 after
+  -- `\H`, 3 after `\HH`, where the space that ends the escape must follow.
+  ghost pfn cssx_step(decl : Bool, st : Int, c : Int) : Int do
+    if st == 0 do (if c == 92 do 1 else if css_plain(decl, c) do 0 else 0 - 1 end end)
+    else if st == 1 do (if hex_digit(c) do 2 else 0 - 1 end)
+    else if st == 2 do (if hex_digit(c) do 3 else 0 - 1 end)
+    else if st == 3 do (if c == 32 do 0 else 0 - 1 end)
+    else 0 - 1 end end end end
+  end
+
+  ghost pfn cssx_accepts(decl : Bool, st : Int, ys : List(Int)) : Bool do
+    match ys do
+    Nil -> st == 0
+    Cons(c, t) -> if cssx_step(decl, st, c) < 0 do false else cssx_accepts(decl, cssx_step(decl, st, c), t) end
+    end
+  end
+
+  -- A decoder: `\`, two hex digits and a space are one byte, and any other
+  -- byte is itself. `hi` is the value read so far inside an escape.
+  ghost pfn css_decode(st : Int, hi : Int, ys : List(Int)) : List(Int) do
+    match ys do
+    Nil -> Nil
+    Cons(c, t) ->
+      if st == 0 do (if c == 92 do css_decode(1, 0, t) else Cons(c, css_decode(0, 0, t)) end)
+      else if st == 1 do (if hex_digit(c) do css_decode(2, hex_value(c), t) else Nil end)
+      else if st == 2 do (if hex_digit(c) do css_decode(3, 16 * hi + hex_value(c), t) else Nil end)
+      else (if c == 32 do Cons(hi, css_decode(0, 0, t)) else Nil end) end end end
+    end
+  end
+
+  @[lemma]
+  pfn cssx_accepts_step(decl : Bool, st : Int, c : Int, t : List(Int))
+    : {Unit | cssx_accepts(decl, st, Cons(c, t)) == (cssx_step(decl, st, c) >= 0 && cssx_accepts(decl, cssx_step(decl, st, c), t))} do () end
+
+  @[lemma]
+  pfn cssx_cons_in_grammar(decl : Bool, b : {Int | _ >= 0 && _ <= 255}, rest : List(Int))
+    : {Unit | !cssx_accepts(decl, 0, rest) || cssx_accepts(decl, 0, cssx_cons(decl, b, rest))} do
+    if css_plain(decl, b) do cssx_accepts_step(decl, 0, b, rest)
+    else
+      hex_of_byte(b)
+      cssx_accepts_step(decl, 0, 92, Cons(hex_hi(b), Cons(hex_lo(b), Cons(32, rest))))
+      cssx_accepts_step(decl, 1, hex_hi(b), Cons(hex_lo(b), Cons(32, rest)))
+      cssx_accepts_step(decl, 2, hex_lo(b), Cons(32, rest))
+      cssx_accepts_step(decl, 3, 32, rest)
+    end
+  end
+
+  doc "Strictly escaped CSS text is plain bytes and `\\`, two upper-case hex digits and a space, and nothing else: every backslash in it starts such an escape, and the escape is always closed."
+  @[lemma]
+  fn cssx_in_grammar(decl : Bool, xs : List(Int)) : {Unit | !all_bytes(xs) || cssx_accepts(decl, 0, cssx_bytes(decl, xs))} do
+    match xs do
+    Nil -> ()
+    Cons(b, t) ->
+      cssx_in_grammar(decl, t)
+      if b >= 0 && b <= 255 do cssx_cons_in_grammar(decl, b, cssx_bytes(decl, t)) else () end
+    end
+  end
+
+  @[lemma]
+  pfn cssx_step_bytes(decl : Bool, st : Int, c : Int)
+    : {Unit | cssx_step(decl, st, c) < 0 || css_plain(decl, c) || c == 92} do () end
+
+  doc "Every byte of strictly escaped CSS text is a plain byte or a backslash: no parenthesis, quote, apostrophe, `<`, `>`, `&`, `/`, `*`, `{`, `}`, `@`, `!`, `=`, control byte or byte above 126, and outside a declaration list no `:` or `;`."
+  @[lemma]
+  fn cssx_grammar_bytes(decl : Bool, st : Int, ys : List(Int), x : Int)
+    : {Unit | !cssx_accepts(decl, st, ys) || !has_byte(ys, x) || css_plain(decl, x) || x == 92} do
+    match ys do
+    Nil -> ()
+    Cons(c, t) ->
+      cssx_grammar_bytes(decl, cssx_step(decl, st, c), t, x)
+      cssx_step_bytes(decl, st, c)
+      cssx_accepts_step(decl, st, c, t)
+    end
+  end
+
+  @[lemma]
+  pfn css_decode_step(st : Int, hi : Int, c : Int, t : List(Int))
+    : {Unit | css_decode(st, hi, Cons(c, t)) ==
+                (if st == 0 do (if c == 92 do css_decode(1, 0, t) else Cons(c, css_decode(0, 0, t)) end)
+                 else if st == 1 do (if hex_digit(c) do css_decode(2, hex_value(c), t) else Nil end)
+                 else if st == 2 do (if hex_digit(c) do css_decode(3, 16 * hi + hex_value(c), t) else Nil end)
+                 else (if c == 32 do Cons(hi, css_decode(0, 0, t)) else Nil end) end end end)} do () end
+
+  @[lemma]
+  pfn cssx_decode_cons(decl : Bool, b : {Int | _ >= 0 && _ <= 255}, rest : List(Int))
+    : {Unit | css_decode(0, 0, cssx_cons(decl, b, rest)) == Cons(b, css_decode(0, 0, rest))} do
+    if css_plain(decl, b) do css_decode_step(0, 0, b, rest)
+    else
+      hex_of_byte(b)
+      css_decode_step(0, 0, 92, Cons(hex_hi(b), Cons(hex_lo(b), Cons(32, rest))))
+      css_decode_step(1, 0, hex_hi(b), Cons(hex_lo(b), Cons(32, rest)))
+      css_decode_step(2, hex_value(hex_hi(b)), hex_lo(b), Cons(32, rest))
+      css_decode_step(3, 16 * hex_value(hex_hi(b)) + hex_value(hex_lo(b)), 32, rest)
+    end
+  end
+
+  doc "Decoding strictly escaped CSS text gives back the input bytes."
+  @[lemma]
+  fn cssx_round_trip(decl : Bool, xs : List(Int)) : {Unit | !all_bytes(xs) || css_decode(0, 0, cssx_bytes(decl, xs)) == xs} do
+    match xs do
+    Nil -> ()
+    Cons(b, t) ->
+      cssx_round_trip(decl, t)
+      if b >= 0 && b <= 255 do cssx_decode_cons(decl, b, cssx_bytes(decl, t)) else () end
+    end
+  end
+
+  -- The safe shape.
+
+  -- Two lists hold the same bytes. A function the checker reads cannot
+  -- compare lists with `==`; `same_bytes_is_eq` says this is the same test.
+  pfn same_bytes(xs : List(Int), ys : List(Int)) : Bool do
+    match xs do
+    Nil ->
+      match ys do
+      Nil -> true
+      Cons(_, _) -> false
+      end
+    Cons(a, r) ->
+      match ys do
+      Nil -> false
+      Cons(b, s) -> if a == b do same_bytes(r, s) else false end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn same_bytes_is_eq(xs : List(Int), ys : List(Int)) : {Unit | same_bytes(xs, ys) == (xs == ys)} do
+    match xs do
+    Nil ->
+      match ys do
+      Nil -> ()
+      Cons(_, _) -> ()
+      end
+    Cons(_, r) ->
+      match ys do
+      Nil -> ()
+      Cons(_, s) -> same_bytes_is_eq(r, s)
+      end
+    end
+  end
+
+  -- `n` is one of the function names a CSS value may call (css_fn_allow in
+  -- runtime/march_ctx_escape.c). `n` is lower case with its LAST byte first,
+  -- so `[114, 97, 118]` is `var`.
+  pfn css_fn_listed(n : List(Int)) : Bool do
+    same_bytes(n, [114, 97, 118])  -- var
+    || same_bytes(n, [99, 108, 97, 99])  -- calc
+    || same_bytes(n, [110, 105, 109])  -- min
+    || same_bytes(n, [120, 97, 109])  -- max
+    || same_bytes(n, [112, 109, 97, 108, 99])  -- clamp
+    || same_bytes(n, [98, 103, 114])  -- rgb
+    || same_bytes(n, [97, 98, 103, 114])  -- rgba
+    || same_bytes(n, [108, 115, 104])  -- hsl
+    || same_bytes(n, [97, 108, 115, 104])  -- hsla
+    || same_bytes(n, [101, 116, 97, 108, 115, 110, 97, 114, 116])  -- translate
+    || same_bytes(n, [120, 101, 116, 97, 108, 115, 110, 97, 114, 116])  -- translatex
+    || same_bytes(n, [121, 101, 116, 97, 108, 115, 110, 97, 114, 116])  -- translatey
+    || same_bytes(n, [100, 51, 101, 116, 97, 108, 115, 110, 97, 114, 116])  -- translate3d
+    || same_bytes(n, [101, 108, 97, 99, 115])  -- scale
+    || same_bytes(n, [120, 101, 108, 97, 99, 115])  -- scalex
+    || same_bytes(n, [121, 101, 108, 97, 99, 115])  -- scaley
+    || same_bytes(n, [101, 116, 97, 116, 111, 114])  -- rotate
+    || same_bytes(n, [120, 101, 116, 97, 116, 111, 114])  -- rotatex
+    || same_bytes(n, [121, 101, 116, 97, 116, 111, 114])  -- rotatey
+    || same_bytes(n, [122, 101, 116, 97, 116, 111, 114])  -- rotatez
+    || same_bytes(n, [119, 101, 107, 115])  -- skew
+    || same_bytes(n, [120, 119, 101, 107, 115])  -- skewx
+    || same_bytes(n, [121, 119, 101, 107, 115])  -- skewy
+    || same_bytes(n, [120, 105, 114, 116, 97, 109])  -- matrix
+    || same_bytes(n, [100, 51, 120, 105, 114, 116, 97, 109])  -- matrix3d
+    || same_bytes(n, [101, 118, 105, 116, 99, 101, 112, 115, 114, 101, 112])  -- perspective
+    || same_bytes(n, [114, 101, 105, 122, 101, 98, 45, 99, 105, 98, 117, 99])  -- cubic-bezier
+    || same_bytes(n, [115, 112, 101, 116, 115])  -- steps
+    || same_bytes(n, [116, 110, 101, 105, 100, 97, 114, 103, 45, 114, 97, 101, 110, 105, 108])  -- linear-gradient
+    || same_bytes(n, [116, 110, 101, 105, 100, 97, 114, 103, 45, 108, 97, 105, 100, 97, 114])  -- radial-gradient
+    || same_bytes(n, [116, 110, 101, 105, 100, 97, 114, 103, 45, 99, 105, 110, 111, 99])  -- conic-gradient
+    || same_bytes(n, [116, 110, 101, 105, 100, 97, 114, 103, 45, 114, 97, 101, 110, 105, 108, 45, 103, 110, 105, 116, 97, 101, 112, 101, 114])  -- repeating-linear-gradient
+    || same_bytes(n, [116, 110, 101, 105, 100, 97, 114, 103, 45, 108, 97, 105, 100, 97, 114, 45, 103, 110, 105, 116, 97, 101, 112, 101, 114])  -- repeating-radial-gradient
+  end
+
+  -- The shape test on a list of bytes. `depth` counts the open parentheses
+  -- and `acc` is the identifier being read, lower case, last byte first
+  -- (Nil outside an identifier). A `(` is allowed only straight after an
+  -- identifier that is a listed function name.
+  ghost pfn css_shape(decl : Bool, xs : List(Int), depth : Int, acc : List(Int)) : Bool do
+    match xs do
+    Nil -> depth == 0
+    Cons(c, r) ->
+      if css_ident(c) do css_shape(decl, r, depth, Cons(ascii_lower(c), acc))
+      else if c == 40 do (if css_fn_listed(acc) do css_shape(decl, r, depth + 1, Nil) else false end)
+      else if c == 41 do (if depth == 0 do false else css_shape(decl, r, depth - 1, Nil) end)
+      else if css_plain(decl, c) do css_shape(decl, r, depth, Nil)
+      else false end end end end
+    end
+  end
+
+  @[lemma]
+  pfn css_shape_step(decl : Bool, c : Int, r : List(Int), depth : Int, acc : List(Int))
+    : {Unit | css_shape(decl, Cons(c, r), depth, acc) ==
+                (if css_ident(c) do css_shape(decl, r, depth, Cons(ascii_lower(c), acc))
+                 else if c == 40 do (if css_fn_listed(acc) do css_shape(decl, r, depth + 1, Nil) else false end)
+                 else if c == 41 do (if depth == 0 do false else css_shape(decl, r, depth - 1, Nil) end)
+                 else if css_plain(decl, c) do css_shape(decl, r, depth, Nil)
+                 else false end end end end)} do () end
+
+  doc "Every byte of a value of the safe shape is plain or a parenthesis. In particular it holds no backslash, quote, `<`, `>` or `&`."
+  @[lemma]
+  fn css_shape_bytes(decl : Bool, xs : List(Int), depth : Int, acc : List(Int), x : Int)
+    : {Unit | !css_shape(decl, xs, depth, acc) || !has_byte(xs, x) || css_plain(decl, x) || x == 40 || x == 41} do
+    match xs do
+    Nil -> ()
+    Cons(c, r) ->
+      if css_ident(c) do css_shape_bytes(decl, r, depth, Cons(ascii_lower(c), acc), x)
+      else if c == 40 do css_shape_bytes(decl, r, depth + 1, Nil, x)
+      else if c == 41 do css_shape_bytes(decl, r, depth - 1, Nil, x)
+      else css_shape_bytes(decl, r, depth, Nil, x) end end end
+    end
+  end
+
+  -- The shape test on a string: the same walk as `css_shape`, by index.
+  @[decreases(len(s) - i)]
+  pfn css_shape_from(decl : Bool, s : String, i : Int, depth : Int, acc : List(Int)) : Bool do
+    if i < 0 do false
+    else if i >= string_byte_length(s) do depth == 0
+    else
+      let c = string_byte_at(s, i)
+      if css_ident(c) do css_shape_from(decl, s, i + 1, depth, Cons(ascii_lower(c), acc))
+      else if c == 40 do (if css_fn_listed(acc) do css_shape_from(decl, s, i + 1, depth + 1, Nil) else false end)
+      else if c == 41 do (if depth == 0 do false else css_shape_from(decl, s, i + 1, depth - 1, Nil) end)
+      else if css_plain(decl, c) do css_shape_from(decl, s, i + 1, depth, Nil)
+      else false end end end end
+    end end
+  end
+
+  doc "The shape test on a string is the specification's test on its bytes."
+  @[lemma]
+  fn css_shape_walk_is_model(decl : Bool, s : String, i : {Int | _ >= 0}, depth : Int, acc : List(Int))
+    : {Unit | css_shape_from(decl, s, i, depth, acc) == css_shape(decl, bytes_from(s, i), depth, acc)} do
+    if i >= string_byte_length(s) do ()
+    else
+      bytes_step(s, i)
+      css_shape_step(decl, byte_at(s, i), bytes_from(s, i + 1), depth, acc)
+      css_shape_walk_is_model(decl, s, i + 1, depth, Cons(ascii_lower(byte_at(s, i)), acc))
+      css_shape_walk_is_model(decl, s, i + 1, depth + 1, Nil)
+      css_shape_walk_is_model(decl, s, i + 1, depth - 1, Nil)
+      css_shape_walk_is_model(decl, s, i + 1, depth, Nil)
+    end
+  end
+
+  -- The specification of the two CSS escapers.
+  ghost pfn css_bytes(decl : Bool, xs : List(Int)) : List(Int) do
+    if css_shape(decl, xs, 0, Nil) do xs else cssx_bytes(decl, xs) end
+  end
+
+  @[lemma]
+  pfn css_decode_plain(xs : List(Int)) : {Unit | has_byte(xs, 92) || css_decode(0, 0, xs) == xs} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> css_decode_plain(t)
+    end
+  end
+
+  doc "Decoding the escape of a CSS value gives back the input bytes, whether the value was kept or escaped strictly."
+  @[lemma]
+  fn css_round_trip(decl : Bool, xs : List(Int)) : {Unit | !all_bytes(xs) || css_decode(0, 0, css_bytes(decl, xs)) == xs} do
+    cssx_round_trip(decl, xs)
+    css_shape_bytes(decl, xs, 0, Nil, 92)
+    css_decode_plain(xs)
+  end
+
+  doc "The escape of a CSS value is the value itself, of the safe shape, or strictly escaped text. Either way every byte of it is plain, a backslash or a parenthesis."
+  @[lemma]
+  fn css_bytes_are_safe(decl : Bool, xs : List(Int), x : Int)
+    : {Unit | !all_bytes(xs)
+              || ((css_shape(decl, css_bytes(decl, xs), 0, Nil) || cssx_accepts(decl, 0, css_bytes(decl, xs)))
+                  && (!has_byte(css_bytes(decl, xs), x) || css_plain(decl, x) || x == 92 || x == 40 || x == 41))} do
+    cssx_in_grammar(decl, xs)
+    cssx_grammar_bytes(decl, 0, cssx_bytes(decl, xs), x)
+    css_shape_bytes(decl, xs, 0, Nil, x)
+  end
+
+  -- `o` is what the CSS escaper gives for `s`.
+  pfn css_accepts(decl : Bool, s : String, o : String) : Bool do
+    if css_shape_from(decl, s, 0, 0, Nil) do o == s else cssx_escapes_at(decl, s, 0, o, 0) end
+  end
+
+  doc "A string the CSS checker accepts holds exactly the bytes the specification gives for the input: the input itself when it has the safe shape, and its strict escape otherwise."
+  @[lemma]
+  fn css_accepts_sound(decl : Bool, s : String, o : String)
+    : {Unit | !css_accepts(decl, s, o) || bytes_from(o, 0) == css_bytes(decl, bytes_from(s, 0))} do
+    css_shape_walk_is_model(decl, s, 0, 0, Nil)
+    cssx_escapes_sound(decl, s, 0, o, 0)
+  end
+
+  doc """
+  True when `o` is the escape the proved specification gives for `s` as a CSS
+  value, or with `decl` as a CSS declaration list: `s` itself when it has the
+  safe shape, and otherwise `s` with every byte that is not plain written as
+  `\\`, two hex digits and a space.
+
+  For the tests that hold the escapers of the `~H` sigil to the specification.
+  """
+  @[stdlib_internal]
+  fn css_spec_accepts(decl : Bool, s : String, o : String) : Bool do
+    css_accepts(decl, s, o)
+  end
+
 end

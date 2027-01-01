@@ -177,8 +177,6 @@ mod ForgeDepChange do
       let files = List.map(["forge.toml", "forge.lock"], fn f -> saved(ForgeProject.concat(root, f)))
       match ForgeCmdAdd.run(world, env, cwd, ask) do
         (_, Err(e)) -> Err(e)
-        -- The entry stays in forge.toml; that was said.
-        (_, Ok(ForgeCmdAdd.FaUnresolved)) -> Ok(true)
         (printed, Ok(ForgeCmdAdd.FaUndo(e))) ->
           let? _ = settle(world, env, cwd, printed, files, Nil, Err(e))
           Ok(true)

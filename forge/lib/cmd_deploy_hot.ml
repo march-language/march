@@ -2899,15 +2899,13 @@ let run_status ?(env="") () : (unit, string) result =
 
 (* ─── Build step ─────────────────────────────────────────────────────────── *)
 
+(** Build [proj] as a patch for [target] ([None]: this machine), whatever
+    forge.toml's [hot-reload] says; [build_so] is for that one. *)
 let build_so_for ~(drop : string list) ~(accept_unproved : string list) ~(target : string option) ~proj ~output
   : (string * string, string) result =
   let so_path = output ^ ".so" in
   let manifest_path = output ^ ".so.hcr_manifest" in
   let lib_env = Cmd_build.lib_path_env proj in
-  let target =
-    Option.bind proj.Project.hot_reload (fun hr ->
-      match target with Some _ -> target | None -> hr.Project.hr_target)
-  in
   let ffi_flags = Cmd_build.ffi_flags_of ?target ~root:proj.Project.root proj in
   let target_flag = match target with
     | Some t -> " --target " ^ Filename.quote t
@@ -2943,7 +2941,8 @@ let build_so_for ~(drop : string list) ~(accept_unproved : string list) ~(target
 
 (** [build_so_for] with the project's own target ([hr_target]). *)
 let build_so ~drop ~accept_unproved ~proj ~output =
-  build_so_for ~drop ~accept_unproved ~target:None ~proj ~output
+  let target = Option.bind proj.Project.hot_reload (fun hr -> hr.Project.hr_target) in
+  build_so_for ~drop ~accept_unproved ~target ~proj ~output
 
 (** [forge deploy hot --target T --module-prefix P]: this deploy's values for
     forge.toml's [hot-reload] [target] and [module_prefix].  The flags used to

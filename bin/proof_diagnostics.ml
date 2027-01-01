@@ -56,9 +56,16 @@ let print_trust_probe ~input ~is_user_span =
 let run_trust_probe ~filename ~options ~input ids =
   let output = Filename.temp_file "march-trust-probe" ".json" in
   Fun.protect ~finally:(fun () -> Sys.remove output) (fun () ->
+    (* The ids go through a file.  There is one per stdlib lemma, and Linux
+       refuses an argument over 128 KiB (MAX_ARG_STRLEN): past about 3,970
+       lemmas the probe did not start and every `trusted_dependencies` was
+       null. *)
+    let ids_file = Filename.temp_file "march-trust-probe" ".ids" in
+    Fun.protect ~finally:(fun () -> Sys.remove ids_file) (fun () ->
+    Out_channel.with_open_bin ids_file (fun oc -> output_string oc (String.concat "\n" ids));
     let filename = if String.starts_with ~prefix:"-" filename then "./" ^ filename else filename in
     let prog = Sys.executable_name in
-    let argv = Array.of_list ([prog; "--proof-trust-probe"; String.concat "," ids] @ options @ [filename]) in
+    let argv = Array.of_list ([prog; "--proof-trust-probe"; ids_file] @ options @ [filename]) in
     let status =
       let null = Unix.openfile "/dev/null" [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
       Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
@@ -76,7 +83,7 @@ let run_trust_probe ~filename ~options ~input ids =
       let report = Yojson.Safe.from_file output in
       if member "input" report <> `String input then None
       else Some (member "proved" report |> to_list |> List.map to_string |> Trust.Ids.of_list)
-    | _ -> None)
+    | _ -> None))
 
 let trust_attribution ~filename ~options ~is_user_span ~input sites =
   let candidates = Trust.all () in
