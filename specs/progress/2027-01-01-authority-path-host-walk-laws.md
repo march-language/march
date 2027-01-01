@@ -25,8 +25,11 @@ A check is now two steps:
 Every law is about `admits_pure`, for **any** scope list and **any** strings. So the laws hold
 whatever the filesystem answered, and nothing is assumed about `cap_realpath`.
 
-`subset` never read the filesystem. It is now `scopes_within`, with the same body (in a
-refinement, the name `subset` means the checker's own operator on sets).
+`subset` never read the filesystem, and is not changed. Its laws are stated on `scopes_within`,
+a specification-only function with the same body: no entry is outside (`first_outside`, which
+`launch_init` calls too). In a refinement the name `subset` means the checker's own operator on
+sets, so a law cannot name it. The existing law `scope_subset` says `subset` is exactly that
+test.
 
 ### Early exit and the number of `cap_realpath` calls
 
@@ -189,8 +192,7 @@ No law asked for was found false apart from 1 and 2.
   `any_dir_within`, `any_raw_within`, `norm_dirs`, `raw_dirs`, `dirs_within`, `wants_real`,
   `real_scopes`, `real_entry`, `real_arg`, `real_dirs`, `stops_scan`, `drop_path_scopes`.
 - `mock_covers` is `admits_in` with the kind alone as the chain (the same test as before).
-- `subset` is `scopes_within`; `covered` calls `entry_covers`; `launch_init`'s `all_unscoped`
-  calls `entry_unscoped`.
+- `covered` calls `entry_covers`; `launch_init`'s `all_unscoped` calls `entry_unscoped`.
 - Hosts: `HostPat` and `HostDecl` replace two tuples. `host_subsumes` is `decl_covers` of two
   decoded specs, `pattern_subsumes` is `pat_covers` of two decoded patterns, with `host_covers`,
   `path_covers`, `options_cover` and `text_covers` for the parts. `spec_pattern` reads the pattern
@@ -264,13 +266,17 @@ Not resolving into a list at all (deciding each entry as it is resolved) would c
 then the walk that runs would not be the walk the laws are about.
 
 **`--check`.** A one-line program, private `HOME`, fresh directory, three cold runs each: 5.1 to
-6.8 s before, 4.9 to 5.1 s after. No new function has a written `@[decreases]`. `all_chars`,
-which counts an index up to a length, is reflected now that `string_slice` and `string_contains`
-are read; the checker finds its metric itself.
+6.8 s before, 4.9 to 5.1 s after; seven more of each after the metric below was added: median
+6.7 s before, 6.2 s after (the machine was busier). One function has a new written metric:
+`all_chars`, `@[decreases(len(s) - i)]`. Without it the loop is reflected when `authority.march`
+is checked by itself, and not when a user program is: there the checker certifies a stdlib loop
+early only from a written metric. Fifteen lemmas that reach the host parser were then neither
+admitted from the manifest nor proved again in a user program, with no message. The test
+"every shipped lemma is admitted from the manifest" caught it.
 
 **Lowered code.** TIR goldens: ten post-lowering and ten post-Perceus files moved (new functions
 and types; the rest is renumbering). The whole-module counts in
-`test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus: functions 186 to 218,
+`test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus: functions 186 to 217,
 allocation sites 294 to 319, `inc` 73 to 91, `dec` 1426 to 1485. `test/test_unit_stability.ml`:
 the two provenance pins of the dev build fall by three (82 to 79, 77 to 74); the hot-reload pins
 do not move.
@@ -308,7 +314,11 @@ ten new symbols moved no existing diagnostic.
   Two of the first 31 survived and were wrong tests, which found a missing law: nothing said
   that a name scope admits only under a kind that takes a name. `scope_admits_its_sort` was added
   for it.
-- the 69 names in the manifest admission list.
+- the 69 names in the manifest admission list. With the list, the test "every shipped lemma is
+  admitted from the manifest" found the fifteen lemmas above.
+- `reflect-stdlib-sweep`, "March lemmas cover at least half the standard library", failed on a
+  first version that made `subset` call `scopes_within`: the law `scope_subset` pins the shape of
+  `subset`. `subset` was put back as it was.
 
 `test/test_authority_differential.ml`: the symlink test has a third line, a scope whose own
 path is a link loop (finding 3), in every runtime.

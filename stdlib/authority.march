@@ -409,12 +409,6 @@ mod Authority do
       true
   """
   fn subset(a : List(CapEntry), b : List(CapEntry)) : Bool do
-    scopes_within(a, b)
-  end
-
-  -- `subset`, under the name its laws use (in a refinement, `subset` is
-  -- the checker's own operator on sets).
-  pfn scopes_within(a : List(CapEntry), b : List(CapEntry)) : Bool do
     match first_outside(a, b) do
     None -> true
     Some(_) -> false
@@ -704,6 +698,9 @@ mod Authority do
     end
   end
 
+  -- (the metric is written so that the refinement checker certifies the
+  -- loop early in every program: the host-scope laws reach it)
+  @[decreases(len(s) - i)]
   pfn all_chars(s : String, allowed : String, i : Int) : Bool do
     if i >= string_byte_length(s) do true
     else if string_contains(allowed, string_slice(s, i, 1)) do all_chars(s, allowed, i + 1)
@@ -3424,6 +3421,17 @@ mod Authority do
   -- string, so whatever `cap_realpath` answered.
 
   ghost pfn cons_entry(e : CapEntry, t : List(CapEntry)) : List(CapEntry) do Cons(e, t) end
+
+  -- `subset`, under the name its laws use: in a refinement, `subset` is
+  -- the checker's own operator on sets.  The same body: no entry of `a` is
+  -- outside `b` (`first_outside`, which `launch_init` calls too).  The law
+  -- `scope_subset`, at the end, says `subset` is exactly this.
+  ghost pfn scopes_within(a : List(CapEntry), b : List(CapEntry)) : Bool do
+    match first_outside(a, b) do
+    None -> true
+    Some(_) -> false
+    end
+  end
 
   ghost pfn none_outside(r : Option(CapEntry)) : Bool do
     match r do
