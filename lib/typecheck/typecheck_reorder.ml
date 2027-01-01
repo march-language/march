@@ -15,6 +15,7 @@
     through [let open] and through aliases (Tc., TC., T.) that no grep can
     see. *)
 
+open Typecheck_journal
 include Typecheck_types
 
 (* Reorder each maximal contiguous run of top-level function declarations so a

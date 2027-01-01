@@ -462,6 +462,11 @@ val register_impl_shape :
 val render_cap_chain : string list -> string
 val last_nonexhaustive_match_spans : Ast.span list ref
 
+(** Everything a check leaves in the shared tables, lists and environment, as
+    lines, with type variables by number.  For the verify mode of the module
+    store (specs/features/typecheck-module-store.md). *)
+val store_state_lines : env -> string list
+
 (** The stdlib's type identities and the identities of type names written
     in stdlib files, as the last unseeded check left them; a seeded
     [check_module_core] uses them.  Set it when loading a cached stdlib env. *)

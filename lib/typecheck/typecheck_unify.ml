@@ -49,6 +49,7 @@
     through [let open] and through aliases (Tc., TC., T.) that no grep can
     see. *)
 
+open Typecheck_journal
 include Typecheck_types
 include Typecheck_env
 include Typecheck_builtins
@@ -1483,6 +1484,9 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
             carrying this [TCon] travels there ([record_home_defs]). *)
          (match Typecheck_nominal.record_ref name with
           | Some id ->
+            (* The first module to get here records the definition with its
+               own scope, which a stored result cannot hold. *)
+            break "it unfolds a record whose short name is declared twice";
             if not (Hashtbl.mem record_home_defs id) then
               Hashtbl.replace record_home_defs id (name.txt, params, field_decls, env);
             TCon (id, args')

@@ -29,6 +29,7 @@
 
 module Ast  = March_ast.Ast
 module Err  = March_errors.Errors
+open Typecheck_journal
 module StringSet = Set.Make(String)
 
 (* =================================================================
@@ -335,6 +336,7 @@ let record_field_sig (flds : (string * 'a) list) =
     do not poison a previously-registered bare name, and an unqualified name
     is preferred for display. *)
 let register_record_name ~name (fields : (string * Ast.ty) list) =
+  if !recording then record_names := (name, Obj.repr fields) :: !record_names;
   let sg = record_field_sig fields in
   let shape =
     fields
@@ -404,6 +406,7 @@ let fields_agree shapes flds =
 (** Recover the declared name for a record's field list, if unambiguous and
     if the field types can be the declared ones. *)
 let recover_record_name (flds : (string * ty) list) =
+  displayed := true;
   match Hashtbl.find_opt _record_names (record_field_sig flds) with
   | Some (Some rn) when List.exists (fun sh -> fields_agree sh flds) rn.rn_shapes ->
     Some rn.rn_name

@@ -97,6 +97,7 @@ val fn_transitive_capability_closures_tbl :
 type closure_view
 
 val closure_view_of : env -> closure_view
+val live_closure_view : known:(string, unit) Hashtbl.t -> env -> closure_view
 val closure_find : closure_view -> string -> string list option
 
 (** Views built, lookups answered, and lookups that fell back to the full
