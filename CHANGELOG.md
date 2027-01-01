@@ -404,6 +404,8 @@ git log is authoritative for exact commits.
 - **An unused import is reported even when another module uses the same name.** A function called `helper` in one
   module used to silence the "unused import" warning of an unrelated module that imports a `helper` and never uses
   it. You may see new warnings; each names an import you can delete.
+- **`forge format` reports a misspelt `actor` after `@invariant(...)`.** It formatted a file with
+  `@invariant(n >= 0)` above `actr A do` as if the word were `actor`; the compiler always rejected it.
 - **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
   at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
 - **A library module can call the entry module's functions.** `Entry.f(x)` in another file
