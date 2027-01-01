@@ -1,0 +1,3 @@
+mod Helper do
+  fn twice(n : Int) : Int do App.bump(n) + bump(n) end
+end

@@ -1,0 +1,3 @@
+mod Helper do
+  fn twice(f : Int -> Int, n : Int) : Int do f(f(n)) end
+end

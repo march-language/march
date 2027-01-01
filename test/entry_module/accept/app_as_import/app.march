@@ -1,0 +1,8 @@
+mod App do
+  needs IO.Console
+  type Colour = Red | Shade(Int)
+  fn bump(n : Int) : Int do n + 1 end
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(Helper.go(1))))
+  end
+end

@@ -1,7 +1,5 @@
--- Root cause 4 (a library module calls into the entry module).  The entry
--- module's declarations are unwrapped and checked after every sibling, so
--- the type of `Entry.helper` is not known here.  The call is remembered and
--- compared with the definition once the entry has been checked.
+-- Root cause 4 (a library module calls into the entry module): refused, so
+-- the wrong argument is not reported.
 mod Lib do
   fn bad() do Entry.helper("not an int") end
 end

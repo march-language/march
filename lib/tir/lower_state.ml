@@ -1260,15 +1260,28 @@ let decl_is_library (d : Ast.decl) : bool =
   file <> "" && file <> !_entry_file
   && not (March_typecheck.Typecheck_builtins.file_is_stdlib file)
 
+(** The module being lowered is from another file and has a nested module with
+    the entry's name, which is what that name means in it. *)
+let _nests_entry_name : bool ref = ref false
+
+let rec nests_module (name : string) (d : Ast.decl) : bool = match d with
+  | Ast.DMod (_, _, inner, _) ->
+    List.exists (function Ast.DMod (n, _, _, _) -> String.equal n.txt name | _ -> false) inner
+    || List.exists (nests_module name) inner
+  | _ -> false
+
 (** Run [f], which lowers the top-level declaration [d], whose span is [sp], with
     the builtin-shadow table that declaration's scope sees: the entry's when
     it is written in the entry file, the libraries' in a module loaded from
     another file, none in the stdlib and the prelude. *)
 let with_decl_builtin_shadows (d : Ast.decl) (sp : Ast.span) (f : unit -> 'a) : 'a =
   let entry = !_entry_file in
-  let saved = !_in_entry_file in
+  let saved = !_in_entry_file and saved_nests = !_nests_entry_name in
   _in_entry_file := entry = "" || entry = Ast.dummy_span.file || sp.Ast.file = entry;
-  Fun.protect ~finally:(fun () -> _in_entry_file := saved) (fun () ->
+  _nests_entry_name :=
+    Hashtbl.length _entry_members > 0 && not !_in_entry_file
+    && nests_module (List.hd (String.split_on_char '.' !_entry_module)) d;
+  Fun.protect ~finally:(fun () -> _in_entry_file := saved; _nests_entry_name := saved_nests) (fun () ->
   if entry <> "" && sp.Ast.file = entry
   then with_builtin_shadows !_entry_builtin_shadows f
   else if Hashtbl.length !_library_shadows > 0
@@ -1426,10 +1439,11 @@ let resolve_alias (env : env) (name : string) : string =
 
 (** The TIR name of the entry-module fn that the qualified [name] means in
     the code being lowered, if it means one.  Outside the entry file, a
-    module that shares the entry's name keeps its own members. *)
+    module that shares the entry's name keeps its own members, and so does a
+    module nested in the one being lowered. *)
 let entry_member (name : string) : string option =
   match Hashtbl.find_opt _entry_members name with
-  | Some (target, shared) when !_in_entry_file || not shared -> Some target
+  | Some (target, shared) when !_in_entry_file || not (shared || !_nests_entry_name) -> Some target
   | _ -> None
 
 (** The TIR name that the source name [name] refers to in [env]'s module. *)

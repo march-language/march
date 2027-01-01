@@ -3417,6 +3417,16 @@ let test_trees =
         check_file (dir ^ "/test/helper.march") (good "Helper"); check_file (dir ^ "/test/sub/deep/more.march") (good "More"); check_file (dir ^ "/test/notes.txt") "x" ]
   in
   let one ?(rest = "") ?(source = good "P") test = all [ check_file "p/forge.toml" (package ~rest "p"); check_file "p/lib/p.march" source; check_file "p/test/test_a.march" test ] in
+  (* Every test file is an ordinary module: whichever comes first, the others
+     can use its functions, `let`s, types and constructors.  Only [test_b]
+     declares the files it reads. *)
+  let test_files_as_peers =
+    all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" (good "P");
+          check_file "p/test/test_a.march" "mod TestA do\n  let base = 10\n  type Colour = Red | Shade(Int)\n  derive Eq for Colour\n  fn one(n : Int) : Int do n + 1 end\n  test \"a calls b\" do assert (TestB.shade(1) == Shade(1)) end\nend\n";
+          check_file "p/test/test_b.march" "mod TestB do\n  needs IO.FileRead\n  fn shade(n : Int) : TestA.Colour do TestA.Shade(n) end\n  test \"b uses a\" do assert (TestA.one(1) + TestA.base == 12) end\n  test \"b reads\" do\n    match File.read(\"forge.toml\") do\n      Ok(Ok(_)) -> assert true\n      _ -> assert false\n    end\n  end\nend\n";
+          check_file "p/test/sub/c_test.march" "mod CTest do\n  test \"c\" do assert (TestHelpers.next(TestHelpers.start) + Support.three() == 9) end\nend\n";
+          check_file "p/test/test_helpers.march" "mod TestHelpers do\n  let start = 5\n  fn next(n : Int) : Int do n + 1 end\nend\n";
+          check_file "p/test/support.march" "mod Support do\n  fn three() : Int do 3 end\nend\n" ] in
   let lemma text = "mod P do\n  @[lemma]\n  -- " ^ text ^ "\nend\n" in
   [ ("a suite", "p", suite "p", "",
       [ "test"; "test --verbose --filter 'a b' --seed 7"; "test --skip-properties"; "test --release"; "test --coverage --seed 'x y'"; "test --reflection-parity"; "test test/test_a.march";
@@ -3461,7 +3471,9 @@ let test_trees =
     ("a grant that cannot be placed", "p", all [ check_file "p/forge.toml" (package "p" ^ "[deps]\nghost = { path = \"../ghost\", grant = [] }\n"); check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" (a_test "TestA") ], "", [ "test"; "interactive" ]);
     ("an entry the REPL refuses", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" "-- FAIL\n" ], "", [ "interactive" ]);
     ("the real compiler", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" "mod TestA do\n  test \"one\" do assert (P.one() == 1) end\nend\n";
-        check_file "p/test/test_b.march" "mod TestB do\n  test \"two\" do assert (P.one() == 2) end\nend\n" ], "", [ "test"; "test test/test_a.march --verbose" ]) ]
+        check_file "p/test/test_b.march" "mod TestB do\n  test \"two\" do assert (P.one() == 2) end\nend\n" ], "", [ "test"; "test test/test_a.march --verbose" ]);
+    ("the real compiler: test files as modules", "p", test_files_as_peers, "", [ "test"; "test test/sub/c_test.march" ]);
+    ("the real compiler, interpreting: test files as modules", "p", test_files_as_peers, "MARCH_TEST_INTERPRETER=1", [ "test"; "test test/sub/c_test.march" ]) ]
 
 let test_test_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
@@ -3484,7 +3496,8 @@ let test_test_agrees () =
   let with_input form = Printf.sprintf "sh -c %s" (Filename.quote (Printf.sprintf "echo 'a line' | %s %s" forge form)) in
   List.iter
     (fun (name, dir, tree, vars, forms) ->
-      let real = name = "the real compiler" in
+      let real = String.starts_with ~prefix:"the real compiler" name in
+      let must_pass = String.ends_with ~suffix:"test files as modules" name in
       let march = if real then march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] else test_stand_in in
       List.iter
         (fun form ->
@@ -3496,6 +3509,8 @@ let test_test_agrees () =
           if real then ignore (outcome "off");
           let ((status, out, err, left) as ocaml) = outcome "off" in
           if has "uncaught exception" err then Alcotest.failf "%s, `forge %s`: %s" name form err;
+          if must_pass && (status <> 0 || not (has "0 failures" out || has " passed ===" out)) then
+            Alcotest.failf "%s, `forge %s` failed (%d):\n%s%s" name form status out err;
           check_same_outcome (Printf.sprintf "%s, `forge %s`" name form) ocaml (outcome march_forge);
           saw "ran a program" (has "ran, read: a line" out && has "on stderr" err);
           saw "interpreted" (has "interpreted test" out);
