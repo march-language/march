@@ -930,6 +930,7 @@ let needs_eq_dispatch
       (match Kind.find_variant k n, Kind.record_fields k n with
        | Some ctors, _ -> variant ctors
        | None, Some fs -> record fs
+       | None, None when List.mem_assoc n March_typecheck.Typecheck_builtins.builtin_types -> []
        | None, None ->
          (* A module's type is declared under its full name.  Of several that
             end in [n], any may be the one meant: look into them all. *)
