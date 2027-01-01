@@ -1,16 +1,17 @@
-# Experiment: the March parser inside the compiler's process
+# The March parser inside the compiler's process
 
-2026-12-31. Linux x86-64 only. Not a shipped feature.
+2026-12-31, updated 2027-01-01. Measured on Linux x86-64. Off by default.
 
 `MARCH_FRONTEND` runs the March frontend as a separate program for each parse.
-This experiment calls it as a function instead. With `MARCH_FRONTEND` naming a
-`.so`, `lib/inproc` opens the library and `Parse.module_` calls it. Everything
+`lib/inproc` calls it as a function instead. With `MARCH_FRONTEND` naming a
+`.so`, it opens the library and `Parse.module_` calls it. Everything
 else about the seam is the same, except that a tree crosses as bytes, not as wire text.
 
 ```bash
-lib/inproc/build.sh OUT
-MARCH_FRONTEND=OUT/libfront.so march app.march
-_build/default/lib/inproc/bench/bench.exe OUT/libfront.so time FILE...
+dune build selfhost/bin/march-frontend.so lib/inproc/bench/bench.exe
+L=$PWD/_build/default/selfhost/bin/march-frontend.so
+MARCH_FRONTEND=$L march app.march
+_build/default/lib/inproc/bench/bench.exe $L time FILE...
 ```
 
 ## Can the March runtime live in an OCaml process?
@@ -28,7 +29,7 @@ child does not have that thread and starts its own.
 | 4 domains calling at once | right answers |
 | REPL, whose JIT opens its own copy of the runtime | works |
 | a list literal of 20000 elements | works, 0.2 s |
-| a March `panic` | prints its report and **ends the compiler**, exit 1 |
+| a March `panic` | an OCaml `Failure` with its message; the next call works |
 
 ## Is it fast enough?
 
@@ -46,9 +47,9 @@ time was, on `parser.march`:
 
 - **The hand-over of the tree** (about 30 ms of wire text, written and read).
   The March writer now calls C functions that append to one buffer
-  (`lib/inproc/wire_buf.c`), and OCaml reads the bytes
+  (`selfhost/bin/wire_buf.c`), and OCaml reads the bytes
   (`March_wire.Ast_bytes`). Both sides are generated from `lib/ast/ast.ml`.
-- **The runtime library.** `build.sh` links the runtime into the library, with
+- **The runtime library.** `--export` links the runtime into the library, with
   the allocator compiled programs use and direct access to thread-local
   variables, instead of using the REPL's.
 - **A new thread for each call** (about 10 ms): cold stack, cold heap.
@@ -77,9 +78,11 @@ leave memory flat after the first few hundred. `list.march` used to leak about
 
 ## What a real version needs
 
-1. A compiler flag that builds a library exporting named March functions.
-   `build.sh` edits the emitted IR by hand.
-2. A panic that returns to the caller. A language server cannot die with it.
-3. macOS, the language server and the full suites with the switch on: none was
-   tried.
-4. The bootstrap question: the OCaml parser still builds the March one.
+1. Done 2027-01-01: `--export` builds the library
+   (`specs/progress/2027-01-01-export-c-library.md`); `selfhost/bin/dune` uses it.
+2. Done 2027-01-01: a March panic is an OCaml exception. A stack overflow and
+   running out of memory still end the process.
+3. The language server and the full suites with the switch on were not tried,
+   nor was macOS beyond what CI runs (`selfhost/test/test_inproc.ml`).
+4. The REPL entry points (`specs/todos/2026-12-25-selfhost-repl-entry-points.md`).
+5. The bootstrap question: the OCaml parser still builds the March one.

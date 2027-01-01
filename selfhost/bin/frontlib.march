@@ -1,0 +1,24 @@
+-- FrontLib: the March frontend as a C library (selfhost/bin/dune builds it with
+-- `march --compile --export answer`; lib/inproc calls it from the compiler).
+--
+-- `answer(name, src)` parses `src` and returns "bytes\n" and the tree in the
+-- byte form of lib/wire, or "error\n" and the diagnostic as wire text, as
+-- frontend.march does.
+mod FrontLib do
+  needs IO.Foreign
+
+  extern "march_wire" : Cap(IO.Foreign) do
+    fn start() : Unit = "march_wire_start"
+    fn finish() : String = "march_wire_finish"
+  end
+
+  fn answer(name : String, src : String) : String do
+    match MarchParse.module_(name, src) do
+      Ok(m) ->
+        start()
+        MarchAstBytes.b_module_(m)
+        finish()
+      Err(d) -> "error\n" ++ MarchParse.wire(d) ++ "\n"
+    end
+  end
+end

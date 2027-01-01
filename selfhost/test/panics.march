@@ -1,0 +1,9 @@
+-- A library with the frontend's interface (selfhost/bin/frontlib.march) that
+-- panics on "boom" (test_inproc.ml).
+mod FrontLib do
+  fn answer(name : String, src : String) : String do
+    let held = List.repeat(name ++ ": ", 3)
+    if src == "boom" do panic("bad text: " ++ src)
+    else String.join(List.take(held, 1), "") ++ src end
+  end
+end

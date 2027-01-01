@@ -141,7 +141,7 @@ classify() {
       add SUITES compiler errors; add DUNE @selfhost/runtest
       reason "$f" "compiler, errors, selfhost tests" ;;
     lib/inproc/*)
-      # Experiment: MARCH_FRONTEND naming a .so (specs/2026-12-31-march-parser-in-process.md).
+      # MARCH_FRONTEND naming a library: selfhost/test/test_inproc.ml.
       add SUITES compiler; add DUNE @selfhost/runtest
       reason "$f" "compiler, selfhost tests" ;;
     selfhost/*)
@@ -367,6 +367,7 @@ classify() {
     test/dep_grants/*) add SUITES dep_grants; reason "$f" "dep_grants" ;;
     test/captures/*) add SUITES captures; reason "$f" "captures" ;;
     test/test_reports/*) add SUITES test_reports; reason "$f" "test_reports" ;;
+    test/export_lib/*) add DUNE @test/runtest-export-lib; reason "$f" "the C library test" ;;
     # Read by test_eval.ml's "doctests run under their module's needs".
     test/doctest_cap/*) add SUITES eval; reason "$f" "eval" ;;
     # The capture oracle runs over the conformance fixtures too.

@@ -55,6 +55,7 @@ state llvm_toplevel.ml dbg_next_id not-read --debug-info (see dbg_files)
 state llvm_toplevel.ml dbg_nodes not-read --debug-info (see dbg_files)
 state llvm_toplevel.ml dbg_prov_nodes not-read --debug-info (see dbg_files)
 state llvm_toplevel.ml dbg_subprograms not-read --debug-info (see dbg_files)
+state llvm_toplevel.ml c_exports hashed --export: the C entry points the shared unit has in place of a main
 state llvm_toplevel.ml debug_info hashed --debug-info
 state llvm_toplevel.ml native_triple not-read the host triple, a constant of the compiler binary; the target is in the view and in the driver's switches
 state llvm_toplevel.ml pin_main hashed the REPL JIT's switch for main's linkage
@@ -74,6 +75,7 @@ state provenance.ml module_file traced the entry file: read through entry_file, 
 state provenance.ml pending traced spans not yet attached: read by span_of and effective_span only
 state provenance.ml table traced origins: find, span_of and effective_span record each lookup
 state tir_names.ml fn_local_counters hashed per-function numbering of registers and labels
+state unwind.ml library hashed through cas_tag: a --export library, whose default mode is [all]
 state unwind.ml active hashed whether any function has a cleanup pad
 state unwind.ml fns_with_pads hashed which functions have a cleanup pad
 state unwind.ml mode hashed MARCH_UNWIND, through Unwind.cas_tag

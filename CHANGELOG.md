@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`march --compile --export NAME[=SYMBOL] -o libfoo.so` builds a C library.** Each named function
+  becomes a C function. `Int`, `Float`, `Bool` and `String` cross; a panic comes back to the caller
+  as an error and does not end the process; the library starts itself on the first call. See
+  "Building a C library" in the FFI guide.
 - **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
@@ -2009,6 +2013,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A call to a module's own `extern` function could run another module's function, compiled only.**
+  With `extern ... fn start()` in one module and `import Other` in any other module of the program,
+  `start()` called `Other.start` when `Other` had one. The interpreter was right.
 - **Actor-qualified message constructors in renamed actors.** `Box.Poke(1)` (and `A.Box.Poke(1)`) now resolves when the actor `Box` was renamed to keep same-named nested actors apart, or because it is a standard-library actor. Before, it failed with "I don't know a constructor called `Box.Poke`"; in the standard library that error was hidden, so the REPL's whole-program capability check stopped early and accepted a module whose scoped file handle escaped its callback.
 - **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
 - **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A heartbeat, a join, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`.

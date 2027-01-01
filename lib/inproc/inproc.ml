@@ -1,13 +1,13 @@
-(* EXPERIMENT: the March frontend (selfhost/) called inside this process.
+(* The March frontend (selfhost/) called inside this process.
 
    With MARCH_FRONTEND naming a shared library (`....so`, built by
-   lib/inproc/build.sh) instead of a program, [Parse.module_] calls the March
+   selfhost/bin/dune) instead of a program, [Parse.module_] calls the March
    parser as a function: no process, no files.  A tree comes back as bytes
    ([March_wire.Ast_bytes]); a diagnostic as the wire text the program prints.
 
    The calls run on one thread that is kept between them, with a large, lazily
    mapped stack, so deep input has room.  A forked child starts its own.  A
-   March panic ends the whole process.
+   March panic raises [Failure] here, and the next call works.
 
    See specs/2026-12-31-march-parser-in-process.md for what was measured. *)
 

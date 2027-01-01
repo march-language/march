@@ -446,6 +446,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      modules are in scope. See [Lower_state.compute_shared_ctor_collisions]. *)
   Lower_state.compute_shared_ctor_collisions (stdlib_context @ m.mod_decls);
   collect_json_decoder_aliases collision_set (stdlib_context @ m.mod_decls);
+  Lower_state.note_externs m.mod_decls;
   (* env is constructed fresh here (module-scoped fields only — the
      reset-at-entry set, per the plan's landmine classification): [type_map]
      is set once from the caller's argument and never mutated again this

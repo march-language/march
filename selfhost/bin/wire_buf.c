@@ -1,4 +1,4 @@
-/* The byte form of a tree, written by the March side of lib/inproc and read by
+/* The byte form of a tree, written by frontlib.march and read by
    March_wire.Ast_bytes.  Linked into the frontend library, not into the
    compiler.  The format is described in lib/wire/gen/gen_wire.ml ("Bytes").
 
@@ -52,12 +52,21 @@ void march_wire_span(const str *f, int64_t l, int64_t c, int64_t el, int64_t ec)
     varint(zigzag(ec));
 }
 
-/* Hand the buffer to the caller, who frees it, and start a new one. */
-unsigned char *march_wire_take(size_t *n) {
-    unsigned char *b = buf;
-    *n = len;
-    buf = NULL;
-    len = cap = 0;
+/* Begin a tree.  A call that panicked may have left part of one. */
+void march_wire_start(void) {
+    len = 0;
     file = NULL;
-    return b;
+    grow(6);
+    memcpy(buf, "bytes\n", 6);
+    len = 6;
+}
+
+/* The bytes written since march_wire_start, as a String.  The buffer is kept
+   for the next call unless it grew large. */
+extern void *march_string_lit(const char *, int64_t);
+void *march_wire_finish(void) {
+    void *s = march_string_lit((const char *)buf, (int64_t)len);
+    if (cap > (4u << 20)) { free(buf); buf = NULL; cap = 0; }
+    len = 0;
+    return s;
 }

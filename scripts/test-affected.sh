@@ -130,6 +130,7 @@ expect dune "@selfhost/runtest" -- lib/parser/parser.mly
 expect dune "@selfhost/runtest" -- selfhost/gen/gen_tables.ml
 expect dune "@selfhost/runtest" -- lib/wire/gen/gen_wire.ml
 expect dune "@selfhost/runtest" -- lib/inproc/inproc.ml
+expect dune "@test/runtest-export-lib" -- test/export_lib/host.c
 expect dune "@selfhost/runtest" -- lib/parser/selfhost_frontend.ml
 expect dune "@selfhost/runtest" -- lib/format/format.ml
 expect dune "@forge/test/runtest" -- lib/lint/lint.ml

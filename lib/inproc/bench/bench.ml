@@ -1,5 +1,5 @@
-(* EXPERIMENT: measure the March frontend called in this process.
-   bench LIBFRONT.so MODE ARGS   (see lib/inproc/build.sh) *)
+(* Measure the March frontend called in this process.
+   bench LIBFRONT.so MODE ARGS   (_build/default/selfhost/bin/march-frontend.so) *)
 let read p = In_channel.with_open_bin p In_channel.input_all
 let lib = Sys.argv.(1)
 let answer name src = March_inproc.Inproc.call ~lib ~filename:name src

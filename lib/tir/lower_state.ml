@@ -1333,6 +1333,32 @@ let with_scope_locals (names : string list) (f : unit -> 'a) : 'a =
 let is_local_binding (name : string) : bool =
   Hashtbl.mem _fn_param_types name || Hashtbl.mem _scope_locals name
 
+(** The program's `extern` functions, as the declaring module's prefix and the
+    name (`start` in the entry module, `Lib.start` in `mod Lib`).  An extern
+    lowers to a bare name, so it is in no table of a module's functions.
+    Filled by [note_externs] before any body is lowered. *)
+let _extern_fns : (string, unit) Hashtbl.t = Hashtbl.create 16
+
+let note_externs (decls : Ast.decl list) : unit =
+  Hashtbl.reset _extern_fns;
+  let rec walk prefix = List.iter (function
+      | Ast.DExtern (e, _) ->
+        List.iter (fun (f : Ast.extern_fn) ->
+            Hashtbl.replace _extern_fns (prefix ^ f.Ast.ef_name.Ast.txt) ()) e.Ast.ext_fns
+      | Ast.DMod (n, _, inner, _) -> walk (prefix ^ n.Ast.txt ^ ".") inner
+      | _ -> ()) in
+  walk "" decls
+
+(** [name] is an extern of the module being lowered or of one around it. *)
+let is_extern_in_scope (env : env) (name : string) : bool =
+  let rec at prefix =
+    Hashtbl.mem _extern_fns (prefix ^ name)
+    || (prefix <> ""
+        && at (match String.rindex_from_opt prefix (String.length prefix - 2) '.' with
+            | Some i -> String.sub prefix 0 (i + 1)
+            | None -> "")) in
+  Hashtbl.length _extern_fns > 0 && at env.mod_prefix
+
 let resolve_alias (env : env) (name : string) : string =
   (* Generated code's spelling of a builtin ([Ast.unshadowable_builtins]):
      the builtin itself, whatever the program declares under the bare name. *)
@@ -1372,6 +1398,9 @@ let resolve_alias (env : env) (name : string) : string =
   (* Ambient top-level functions are visible unless this module imported a
      same-named function itself. Imports elsewhere do not hide them. *)
   if fn_origin = Some Ambient || is_top_level_fn name then name else
+  (* So is the module's own extern: an `import` in another module put its
+     `start` in the table below, and `start()` here called that one. *)
+  if is_extern_in_scope env name then name else
   (* The GLOBAL [_use_aliases] table is populated program-wide by EVERY module's
      bulk imports (e.g. a `import Bastion` in one module registers the dotted
      short name `Logger.debug` -> `Bastion.Logger.debug`).  Consulting it for a

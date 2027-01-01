@@ -20527,6 +20527,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/kill_replies.expected native_kill_replies.out)))
 
+; ── A March library called from C (`--export`, test/export_lib/run.sh):
+; every type that crosses, ownership both ways, panics as errors, no leak,
+; several threads, a fork, and what the flag refuses.
+(rule
+ (targets export_lib.out)
+ (enabled_if (<> %{os_type} Win32))
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../runtime/third_party)
+       (source_tree ../stdlib)
+       (source_tree export_lib))
+ (action
+  (with-stdout-to export_lib.out
+   (system "rm -rf export_lib.work; bash export_lib/run.sh %{exe:../bin/main.exe} export_lib.work; rm -rf export_lib.work"))))
+
+(rule
+ (aliases runtest runtest-export-lib)
+ (enabled_if (<> %{os_type} Win32))
+ (action (diff export_lib/expected export_lib.out)))
+
 ; ── Hot reload and killed handlers: cleanup pads in the base, in the patch, in
 ; both and in neither (test/hcr_kill_parked/app.march.in).  A frame without
 ; pads leaks what it held; none may crash.

@@ -30,6 +30,7 @@ stays the default and is what builds the March one.
 | `ast_shape.march`, `ast_spans.march` | nothing: generated from `lib/ast/ast.ml` by `lib/wire/gen/gen_wire.ml` | `MarchAstShape`: `w_module_` (a tree as text with every span left out; two trees are equal apart from spans when the texts are). `MarchAstSpans`: `e_decl` (the last source line of any span inside a declaration) |
 | `codes.march` | nothing: generated from `lib/errors/code.ml` and `specs/lang/errors/` by `gen/gen_codes.ml` | `MarchCodes`: `category` (the title of a diagnostic's header), `has_page` (whether `march --explain` has a page for the code) |
 | `frontend.march` | nothing | the program the compiler runs at the seam: a file's text in; the tree or one diagnostic out, as wire text. Built as `selfhost/bin/march-frontend` |
+| `bin/frontlib.march` | nothing | the same as a library the compiler calls in its own process: the tree comes back as bytes. Built as `selfhost/bin/march-frontend.so` |
 | `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, its tree as JSON from the parser, its parse diagnostic (as data, or drawn), the frontend's answer as wire text, or its formatted text; the test runs it |
 
 Not here: the REPL entry points (`repl_input`, `repl_sequence`, `expr_eof`,
@@ -58,6 +59,12 @@ a file and runs `PROGRAM NAME FILE`. The program answers with two lines:
 the older entry point that raises, crosses the same way when its lexbuf
 holds a whole unread text. Unset, empty or `off` means the OCaml frontend.
 The code is `lib/parser/selfhost_frontend.ml`.
+
+With `MARCH_FRONTEND` naming a library (`selfhost/bin/march-frontend.so`, or a
+`.dylib`), the compiler loads it and calls it, with no process or files
+(`lib/inproc`). A March panic is then an OCaml exception, and the next call
+works. `selfhost/test/test_inproc.ml` holds its answers equal to the OCaml
+frontend's. Speed and limits: `specs/2026-12-31-march-parser-in-process.md`.
 
 **The wire format.** The tree crosses as text, in a format made for this
 (`lib/wire`): positional, every field of every node, no names.

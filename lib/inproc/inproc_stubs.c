@@ -13,32 +13,34 @@
 
 typedef void *(*lit_fn)(const char *, int64_t);
 typedef void (*dec_fn)(void *);
-typedef void *(*answer_fn)(void *, void *);
+typedef int (*answer_fn)(const void *, const void *, void **, void **);
 
 static lit_fn str_new;
 static dec_fn str_release;
 static answer_fn answer;
-static unsigned char *(*take)(size_t *); /* the tree's bytes (wire_buf.c) */
 
 typedef struct {
     char *name, *src, *out;
     size_t name_len, src_len, out_len;
-    unsigned char *tree;
-    size_t tree_len;
+    int panicked; /* `out` is the panic's message */
 } job;
 
 /* The March call itself, on a thread of its own: the parser recurses deeper
    than an OCaml thread's stack allows. */
 static void *run(void *p) {
     job *j = p;
-    /* `answer` owns both arguments. */
-    char *r = answer(str_new(j->name, (int64_t)j->name_len), str_new(j->src, (int64_t)j->src_len));
+    void *name = str_new(j->name, (int64_t)j->name_len);
+    void *src = str_new(j->src, (int64_t)j->src_len);
+    void *result = NULL, *error = NULL;
+    j->panicked = answer(name, src, &result, &error);
+    str_release(name);
+    str_release(src);
+    char *r = j->panicked ? error : result;
     int64_t len;
     memcpy(&len, r + 16, 8); /* march_string: header(16), len, data */
     j->out = malloc((size_t)len + 1);
     if (j->out) { memcpy(j->out, r + 24, (size_t)len); j->out_len = (size_t)len; }
     str_release(r);
-    j->tree = take(&j->tree_len);
     return NULL;
 }
 
@@ -118,11 +120,8 @@ CAMLprim value inproc_open(value v_lib) {
     if (!lib) caml_failwith(dlerror());
     str_new = (lit_fn)dlsym(lib, "march_string_lit");
     str_release = (dec_fn)dlsym(lib, "march_decrc");
-    answer = (answer_fn)dlsym(lib, "march_frontend_answer");
-    void (*init)(void) = (void (*)(void))dlsym(lib, "march_frontend_init");
-    take = (unsigned char *(*)(size_t *))dlsym(lib, "march_wire_take");
-    if (!take || !str_new || !str_release || !answer || !init) caml_failwith("inproc: missing symbol");
-    init();
+    answer = (answer_fn)dlsym(lib, "FrontLib_answer");
+    if (!str_new || !str_release || !answer) caml_failwith("not a March frontend library");
     pthread_atfork(NULL, NULL, after_fork);
     CAMLreturn(Val_unit);
 }
@@ -146,11 +145,8 @@ CAMLprim value inproc_answer(value v_stack, value v_name, value v_src) {
     free(j.src);
     if (e) caml_failwith(strerror(e));
     if (!j.out) caml_raise_out_of_memory();
-    /* "bytes\n" and the tree, or "error\n" and the diagnostic. */
-    res = caml_alloc_string(j.out_len + j.tree_len);
-    memcpy(Bytes_val(res), j.out, j.out_len);
-    if (j.tree_len) memcpy(Bytes_val(res) + j.out_len, j.tree, j.tree_len);
+    res = caml_alloc_initialized_string(j.out_len, j.out);
     free(j.out);
-    free(j.tree);
+    if (j.panicked) caml_failwith_value(caml_alloc_sprintf("the March frontend panicked: %s", String_val(res)));
     CAMLreturn(res);
 }

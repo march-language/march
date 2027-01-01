@@ -8,11 +8,9 @@ could be the default:
 
 1. **Long list literals are slow.** Done 2026-12-31: the generated writer
    collects pieces and joins them once. 20000 elements take 0.2 s, not 7 s.
-2. **A process per parse.** Each `Parse.module_` call starts the program and
-   passes text through two temporary files. The language server and the REPL
-   need the March code in the compiler's own process. An experiment does this
-   with a shared library (`specs/2026-12-31-march-parser-in-process.md`,
-   which lists what a real version needs).
+2. **A process per parse.** Done 2027-01-01: `MARCH_FRONTEND` may name a
+   library, `selfhost/bin/march-frontend.so`, called in the compiler's own
+   process (`specs/2026-12-31-march-parser-in-process.md`).
 3. **The REPL entry points** do not cross
    (`2026-12-25-selfhost-repl-entry-points.md`), nor does `ty_of_lexbuf`.
 4. **A rejected text is parsed twice** by `Parse.module_of_lexbuf`, because

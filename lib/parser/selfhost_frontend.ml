@@ -69,7 +69,7 @@ let run_program (exe : string) ~(filename : string) (src : string) : string =
 let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : string) :
     (March_ast.Ast.module_, Errors.diagnostic list) result =
   let answer =
-    if Filename.check_suffix exe ".so" then
+    if Filename.check_suffix exe ".so" || Filename.check_suffix exe ".dylib" then
       match !in_process with
       | Some call -> call ~lib:exe ~filename src
       | None -> fail "this program cannot load a frontend library"

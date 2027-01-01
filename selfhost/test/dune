@@ -5,6 +5,7 @@
 ; plus the staged runtime/ and stdlib/ trees.
 (executable
  (name test_selfhost)
+ (modules test_selfhost)
  (libraries march_lexer march_parser march_errors march_ast march_dump march_wire march_format alcotest unix))
 
 (rule
@@ -22,3 +23,27 @@
      (setenv MARCH_TEST_SELFHOST_DIR %{workspace_root}/selfhost
       (setenv MARCH_TEST_ROOT %{workspace_root}
        (run %{exe:test_selfhost.exe}))))))))
+
+; test_inproc.ml: the frontend as a library (selfhost/bin/march-frontend.so)
+; called in this process.
+(executable
+ (name test_inproc)
+ (modules test_inproc)
+ (libraries march_inproc march_parser march_wire march_ast march_errors alcotest unix))
+
+(rule
+ (target panics.so)
+ (enabled_if (<> %{os_type} Win32))
+ (deps %{bin:march} panics.march
+       (source_tree %{workspace_root}/stdlib) (source_tree %{workspace_root}/runtime))
+ (action
+  (system "here=$PWD; root=$PWD/%{workspace_root}; home=$PWD/.panics-home; mkdir -p $home && cd $home && cp $here/panics.march . && HOME=$home MARCH_FRONTEND= MARCH_STDLIB=$root/stdlib MARCH_RUNTIME_DIR=$root/runtime $root/bin/main.exe --compile --opt 2 --export answer -o panics.so panics.march > log.txt 2>&1 || { cat log.txt; exit 1; }; cd .. && mv $home/panics.so %{target} && rm -rf $home")))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{os_type} Win32))
+ (deps test_inproc.exe panics.so %{workspace_root}/selfhost/bin/march-frontend.so
+       (source_tree %{workspace_root}/selfhost) (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/forge/march) (source_tree %{workspace_root}/test/errors))
+ (action
+  (system "r=%{workspace_root}; find $r/stdlib $r/forge/march $r/test/errors $r/selfhost -name '*.march' -not -path '*-home/*' | sort > inproc-files.txt; lib=$r/selfhost/bin/march-frontend.so; ./test_inproc.exe same $lib inproc-files.txt && ./test_inproc.exe fork $lib && ./test_inproc.exe panics ./panics.so")))
