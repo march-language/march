@@ -6088,11 +6088,19 @@ let test_cap_binary_agrees () =
     let status, out, err = run_in t ("programs", env, forge ^ " cap " ^ form) in
     ignore (sh programs "{ ls ../tmp; ls written own; } > ../left.txt 2>&1");
     (status, out, err, read (Filename.concat t "left.txt")) in
+  (* Installed is not enough: Ubuntu 24.04, GitHub's machines included, does not
+     let bubblewrap make a user namespace.  Then no program runs, and both
+     versions have to say so the same way. *)
+  let can_confine = Cap_sandbox.backend <> Cap_sandbox.Bwrap || Sys.command "bwrap --ro-bind / / true > /dev/null 2>&1" = 0 in
+  if not can_confine then prerr_endline "NOTE: bwrap cannot start on this machine, so no program ran inside the sandbox";
   let seen =
     List.map (fun w -> (w, ref 0))
       ([ "denied capability: IO.FileRead (via --deny IO)"; "not in --allow-only set"; "gate requires full coverage"; "pass --allow-foreign"; "no capability attribution"; "unattributed: IO.Clock"; "(none —"; "not listed: symbol"; "not listed: this binary"; "includes blocking"; "My__Lib.Deep"; "\"manifest\": null";
          "123456789012345678901234567890"; "manifest blobs found"; "malformed scope entry"; "invalid JSON"; "no such file"; "running with NO capabilities"; "is ADVISORY"; "IO_Teleport" ]
-       @ if Cap_sandbox.backend = Cap_sandbox.Unavailable then [ "refusing to run unsandboxed" ] else [ "can write own"; "cannot write own"; "args: a b  c"; "process exited 7"; "grant: IO.Console, IO.Clock"; "scoped to" ]) in
+       @ match Cap_sandbox.backend with
+         | Cap_sandbox.Unavailable -> [ "refusing to run unsandboxed" ]
+         | _ when can_confine -> [ "can write own"; "cannot write own"; "args: a b  c"; "process exited 7"; "grant: IO.Console, IO.Clock"; "scoped to" ]
+         | _ -> [ "bwrap: "; "scoped to" ]) in
   let compare_on form =
     let (_, out, err, _) as ocaml = outcome form "off" in
     check_same_outcome ("forge cap " ^ form) ocaml (outcome form march_forge);
