@@ -13,13 +13,10 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
      is reflected. A lambda there still blocks it; lift it to a named function.
    - **A program's call of a lemma with a function** still gives no facts (needs an equation
      between a specialised call `g[site](xs)` and `g(xs, const)`).
-   - **`Map.str_cmp` and `Map.int_cmp` have no parameter types** and compare with `<` through
-     `Ord`, so they are not of the curried shape. They need
-     `fn str_cmp(a : String) : String -> Bool do fn b -> str_lt(a, b) end` over a first-order
-     `str_lt`.
-   - Then, per comparator, inductions over the trie that prove the conditions of the `Map`
-     laws (`one_match`, `unbridged`, `merge_steps`): a transitive equality cannot be a
-     hypothesis of a lemma for every comparator.
+   - ~~**`Map.str_cmp` and `Map.int_cmp` have no parameter types**~~ and ~~the inductions over
+     the trie for one comparator~~: done 2027-01-01 for `Map.str_cmp`
+     (`specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`). What is left is in
+     `specs/todos/2027-01-01-clock-and-crdt-laws-open.md`.
 2. **A theorem cannot hold a lambda** (`map(map(xs, f), g) == map(xs, fn x -> g(f(x)))`).
 3. **A local `fn` that captures a function and also anything of a polymorphic type** stays out: a
    capture's type must be `Int`, `Bool`, `String`, a list of those, or a function

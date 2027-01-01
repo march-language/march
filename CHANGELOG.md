@@ -440,6 +440,15 @@ git log is authoritative for exact commits.
   it names functions as values. It is now, when each name is a function the checker knows (or
   only curries one), so laws can be stated about `merge` itself. A lambda among the arguments
   still keeps the function out.
+- **`VectorClock.merge` is proved commutative, associative and idempotent, and to dominate both
+  clocks.** Each law is about one actor's slot (`VectorClock.merge_commutes`,
+  `merge_associative`, `merge_idempotent`, `merge_dominates`), for every pair of clocks whose
+  maps are well formed. `CRDT.max_merge`, the join that `GCounter.merge` and `PNCounter.merge`
+  apply to their maps, has the same three laws. They rest on new laws of `Map.merge_with` at
+  String keys (`Map.str_get_after_merge_with`), which need no condition on the comparator.
+- `Math.max_of(a)`: `max_int` one argument at a time, the joining function the clocks and
+  counters pass to `Map.merge_with`. `Map.int_lt` and `Map.str_lt`: the orders `Map.int_cmp` and
+  `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.
 
 ### Fixed
 
@@ -1107,6 +1116,11 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **`Map.int_cmp` and `Map.str_cmp` have parameter types.** They were untyped and compared through
+  `Ord`, so `Map.str_cmp` also accepted keys of another type. `int_cmp` now takes `Int` and
+  `str_cmp` takes `String`, as their names and docs said. A map with another key type needs its
+  own comparator (`fn a -> fn b -> a < b`).
 
 - **`Map.entries` and `Map.to_list` build their list in one pass**, without a closure and without
   reversing it. Same entries, same order. The lemmas `Map.entries_in_fold_order` and

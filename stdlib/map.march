@@ -509,7 +509,10 @@ mod Map do
       march> lt1(1)
       false
   """
-  fn int_cmp(a) do fn b -> a < b end
+  fn int_cmp(a : Int) : Int -> Bool do fn b -> int_lt(a, b) end
+
+  doc "`a < b` on Int: the order `int_cmp` curries."
+  fn int_lt(a : Int, b : Int) : Bool do a < b end
 
   doc """
   Curried less-than comparator for String keys (lexicographic):
@@ -524,7 +527,10 @@ mod Map do
       march> lt_b("c")
       true
   """
-  fn str_cmp(a) do fn b -> a < b end
+  fn str_cmp(a : String) : String -> Bool do fn b -> str_lt(a, b) end
+
+  doc "`a < b` on String (byte order): the order `str_cmp` curries."
+  fn str_lt(a : String, b : String) : Bool do a < b end
 
   doc """
   Build a `Map(String, v)` from a list of pairs using the default String
@@ -4342,7 +4348,7 @@ mod Map do
   -- by `get_after_merge_with`.
 
   @[lemma]
-  pfn merge_opt_commutes(ga : Option(v), gb : Option(v), x : v, y : v, f : v -> v -> v)
+  fn merge_opt_commutes(ga : Option(v), gb : Option(v), x : v, y : v, f : v -> v -> v)
     : {Unit | (ga != None && ga != Some(x)) || (gb != None && gb != Some(y))
               || (ga == Some(x) && gb == Some(y) && f(x, y) != f(y, x))
               || merge_opt(ga, gb, f) == merge_opt(gb, ga, f)} do
@@ -4363,7 +4369,7 @@ mod Map do
   end
 
   @[lemma]
-  pfn merge_opt_idempotent(ga : Option(v), x : v, f : v -> v -> v)
+  fn merge_opt_idempotent(ga : Option(v), x : v, f : v -> v -> v)
     : {Unit | (ga != None && ga != Some(x)) || (ga == Some(x) && f(x, x) != x) || merge_opt(ga, ga, f) == ga} do
     match ga do
     None -> ()
@@ -4372,7 +4378,7 @@ mod Map do
   end
 
   @[lemma]
-  pfn merge_opt_associative(ga : Option(v), gb : Option(v), gc : Option(v), x : v, y : v, z : v, f : v -> v -> v)
+  fn merge_opt_associative(ga : Option(v), gb : Option(v), gc : Option(v), x : v, y : v, z : v, f : v -> v -> v)
     : {Unit | (ga != None && ga != Some(x)) || (gb != None && gb != Some(y)) || (gc != None && gc != Some(z))
               || (ga == Some(x) && gb == Some(y) && gc == Some(z) && f(f(x, y), z) != f(x, f(y, z)))
               || merge_opt(merge_opt(ga, gb, f), gc, f) == merge_opt(ga, merge_opt(gb, gc, f), f)} do
@@ -4386,11 +4392,11 @@ mod Map do
         match ga do
         None ->
           merge_val_new(vb, f, ga)
-          merge_val_new(f(vb, vc), f, ga)
+          merge_val_new(merge_val(Some(vb), vc, f), f, ga)
         Some(va) ->
           merge_val_both(va, vb, f)
-          merge_val_both(f(va, vb), vc, f)
-          merge_val_both(va, f(vb, vc), f)
+          merge_val_both(merge_val(Some(va), vb, f), vc, f)
+          merge_val_both(va, merge_val(Some(vb), vc, f), f)
         end
       end
     end
@@ -4468,5 +4474,197 @@ mod Map do
     get_after_merge_with(b, c, q, f, cmp)
     get_after_merge_with(a, merge_with(b, c, f, cmp), q, f, cmp)
     merge_opt_associative(raw_get(a, q, cmp), raw_get(b, q, cmp), raw_get(c, q, cmp), x, y, z, f)
+  end
+
+  -- ── The default String comparator (`str_cmp`) ──
+  --
+  -- Two strings neither of which is less than the other are the same
+  -- string, so the equality `str_cmp` gives is `==`. The conditions the laws
+  -- above put on the comparator then hold in every well-formed map with
+  -- String keys, and the laws can be stated without them.
+
+  @[lemma]
+  pfn str_eq_same(a : String, b : String) : {Unit | !cmp_eq(str_cmp, a, b) || a == b} do () end
+
+  @[lemma]
+  pfn str_same_eq(a : String, b : String) : {Unit | a != b || cmp_eq(str_cmp, a, b)} do () end
+
+  -- The key of an entry, at String: the checker reads a projection at a
+  -- type variable as of an unknown sort, and drops a fact that compares it
+  -- with a String.
+  ghost pfn str_key(pair : (String, v)) : String do
+    let (a, _) = pair
+    a
+  end
+
+  @[lemma]
+  pfn str_parts(pair : (String, v)) : {Unit | pair == (str_key(pair), pair_val(pair))} do () end
+
+  @[lemma]
+  pfn str_bucket_single(ps : List((String, v)), ch : Int, key : String)
+    : {Unit | !bucket_ok(ps, ch, str_cmp) || at_most_one(ps, key, str_cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      bucket_ok_cons(str_key(pair), pair_val(pair), rest, ch, str_cmp)
+      at_most_one_cons(str_key(pair), pair_val(pair), rest, key, str_cmp)
+      str_eq_same(str_key(pair), key)
+      str_bucket_single(rest, ch, key)
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn str_single(node : MapNode(String, v), key : String, h : Int, path : List(Int), level : Int)
+    : {Unit | level < 0 || !wf_from(node, path, level, 0, str_cmp) || single_on_path(node, key, h, str_cmp, level)} do
+    match node do
+    MapEmpty -> ()
+    MapLeaf(_, _, _) -> ()
+    MapBucket(ch, ps) ->
+      wf_bucket(ch, ps, path, level, 0, str_cmp)
+      str_bucket_single(ps, ch, key)
+    MapBranch(bitmap, children) ->
+      if level < 0 do ()
+      else if level >= 6 do ()
+      else if !wf_from(node, path, level, 0, str_cmp) do ()
+      else
+        if Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level)) do
+          Hamt.hash_slot_range(h, level)
+          wf_child_from(bitmap, children, path, level, str_cmp, 0, Hamt.hash_slot(h, level))
+          single_branch(bitmap, children, key, h, str_cmp, level)
+          str_single(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h,
+                     Cons(Hamt.hash_slot(h, level), path), level + 1)
+        else () end
+      end end end
+    end
+  end
+
+  doc """
+  With `str_cmp`, a key is equal to at most one stored key of its hash, in
+  every well-formed map. This is the condition `one_match` of the laws
+  above.
+  """
+  @[lemma]
+  fn str_one_match(m : Map(String, v), key : String) : {Unit | !well_formed(m, str_cmp) || one_match(m, key, str_cmp)} do
+    match m do
+    HamtMap(node) -> str_single(node, key, key_hash(key), Nil, 0)
+    end
+  end
+
+  @[lemma]
+  pfn no_bridge_cons(k1 : k, v1 : v, rest : List((k, v)), a : k, b : k, cmp : k -> k -> Bool)
+    : {Unit | no_bridge(Cons((k1, v1), rest), a, b, cmp)
+              == (!(cmp_eq(cmp, k1, a) && cmp_eq(cmp, k1, b)) && no_bridge(rest, a, b, cmp))} do () end
+
+  @[lemma]
+  pfn str_no_bridge(ps : List((String, v)), a : String, b : String) : {Unit | a == b || no_bridge(ps, a, b, str_cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      no_bridge_cons(str_key(pair), pair_val(pair), rest, a, b, str_cmp)
+      str_eq_same(str_key(pair), a)
+      str_eq_same(str_key(pair), b)
+      str_no_bridge(rest, a, b)
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn str_bridge_path(node : MapNode(String, v), a : String, b : String, h : Int, level : Int)
+    : {Unit | level < 0 || a == b || no_bridge_on_path(node, a, b, h, str_cmp, level)} do
+    match node do
+    MapEmpty -> ()
+    MapLeaf(_, lk, _) ->
+      str_eq_same(lk, a)
+      str_eq_same(lk, b)
+    MapBucket(_, ps) -> str_no_bridge(ps, a, b)
+    MapBranch(bitmap, children) ->
+      if level < 0 do ()
+      else if level >= 6 do ()
+      else
+        if Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level)) do
+          bridge_branch(bitmap, children, a, b, h, str_cmp, level)
+          str_bridge_path(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), a, b, h, level + 1)
+        else () end
+      end end
+    end
+  end
+
+  doc "With `str_cmp`, no stored key is equal to two different strings (`unbridged`)."
+  @[lemma]
+  fn str_unbridged(m : Map(String, v), a : String, b : String) : {Unit | a == b || unbridged(m, a, b, str_cmp)} do
+    match m do
+    HamtMap(node) -> str_bridge_path(node, a, b, key_hash(a), 0)
+    end
+  end
+
+  doc "With `str_cmp`, every step of a merge into a well-formed map satisfies `merge_steps`."
+  @[lemma]
+  fn str_merge_steps(es : List((String, v)), acc : Map(String, v), q : String, f : v -> v -> v)
+    : {Unit | !well_formed(acc, str_cmp) || merge_steps(es, acc, q, f, str_cmp)} do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      let k1 = str_key(pair)
+      let v1 = pair_val(pair)
+      let nv = merge_val(raw_get(acc, k1, str_cmp), v1, f)
+      merge_steps_cons(k1, v1, rest, acc, q, f, str_cmp)
+      str_one_match(acc, k1)
+      str_unbridged(acc, k1, q)
+      str_same_eq(k1, q)
+      insert_keeps_well_formed(acc, k1, nv, str_cmp)
+      str_merge_steps(rest, raw_insert(acc, k1, nv, str_cmp), q, f)
+    end
+  end
+
+  @[lemma]
+  pfn str_first_of_matching(es : List((String, v)), q : String)
+    : {Unit | matching(es, q, str_cmp) == Nil || first_key(es, q, str_cmp) == Some(q)} do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      matching_cons(str_key(pair), pair_val(pair), rest, q, str_cmp)
+      first_key_cons(str_key(pair), pair_val(pair), rest, q, str_cmp)
+      str_eq_same(str_key(pair), q)
+      str_first_of_matching(rest, q)
+    end
+  end
+
+  doc "With `str_cmp`, the stored key that a found key matches is that key itself."
+  @[lemma]
+  fn str_first_key(m : Map(String, v), q : String)
+    : {Unit | !well_formed(m, str_cmp) || raw_get(m, q, str_cmp) == None || first_key(entries(m), q, str_cmp) == Some(q)} do
+    str_one_match(m, q)
+    entries_match_get(m, q, str_cmp)
+    str_first_of_matching(entries(m), q)
+  end
+
+  doc """
+  Lookup after `merge_with` in a map with String keys and `str_cmp`: the
+  combination of the two lookups (`merge_opt`), for every joining function
+  and every key. `get_after_merge_with` with its conditions discharged.
+  """
+  @[lemma]
+  fn str_get_after_merge_with(a : Map(String, v), b : Map(String, v), q : String, f : v -> v -> v)
+    : {Unit | !well_formed(a, str_cmp) || !well_formed(b, str_cmp)
+              || raw_get(merge_with(a, b, f, str_cmp), q, str_cmp)
+                 == merge_opt(raw_get(a, q, str_cmp), raw_get(b, q, str_cmp), f)} do
+    str_one_match(b, q)
+    str_merge_steps(entries(b), a, q, f)
+    str_same_eq(q, q)
+    str_first_key(b, q)
+    get_after_merge_with(a, b, q, f, str_cmp)
+  end
+
+  doc "`merge_with` of two well-formed maps with String keys and `str_cmp` is well formed."
+  @[lemma]
+  fn str_merge_with_keeps_well_formed(a : Map(String, v), b : Map(String, v), f : v -> v -> v)
+    : {Unit | !well_formed(a, str_cmp) || well_formed(merge_with(a, b, f, str_cmp), str_cmp)} do
+    str_merge_steps(entries(b), a, "", f)
+    merge_with_keeps_well_formed(a, b, "", f, str_cmp)
   end
 end

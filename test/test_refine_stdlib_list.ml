@@ -1054,6 +1054,48 @@ let impl_mutation_tests =
       ~module_file:"map.march" ~lemmas:[ "merge_with_commutes"; "merge_with_idempotent"; "merge_with_associative" ]
       ~target:"      let new_val = merge_val(raw_get(acc, k, cmp), v, f)"
       ~replacement:"      let new_val = v";
+    (* 2027-01-01: the laws of `merge_with` at String keys with `str_cmp`,
+       and the merge laws of VectorClock and the CRDT counters built on them
+       (specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md). *)
+    law_mutation "Map: a String order that is not strict breaks the str_cmp laws"
+      ~module_file:"map.march" ~lemmas:[ "str_same_eq"; "str_merge_steps"; "str_get_after_merge_with" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "VectorClock: a String order that is not strict breaks every merge law" ~rows_file:"vector_clock.march"
+      ~module_file:"map.march"
+      ~lemmas:[ "slot_after_merge"; "merge_keeps_well_formed"; "merge_commutes"; "merge_idempotent"; "merge_associative";
+                "merge_dominates" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "VectorClock: a merge that returns its first clock breaks commutativity and dominance"
+      ~module_file:"vector_clock.march"
+      ~lemmas:[ "slot_after_merge"; "merge_commutes"; "merge_takes_larger"; "merge_dominates" ]
+      ~target:"      let merged = Map.merge_with(ma, mb, Math.max_of, Map.str_cmp)"
+      ~replacement:"      let merged = ma";
+    law_mutation "VectorClock: a join that keeps the smaller count breaks dominance" ~rows_file:"vector_clock.march"
+      ~module_file:"math.march" ~lemmas:[ "join_value"; "merge_takes_larger"; "merge_dominates"; "merge_keeps_counts" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    law_mutation "VectorClock: a join that subtracts breaks commutativity, idempotence and associativity"
+      ~rows_file:"vector_clock.march" ~module_file:"math.march"
+      ~lemmas:[ "join_commutes"; "join_idempotent"; "join_associative"; "merge_commutes"; "merge_idempotent";
+                "merge_associative" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:
+        "  fn max_of(a : Int) : Int -> Int do fn b -> less_by(a, b) end\n  fn less_by(a : Int, b : Int) : Int do a - b end";
+    law_mutation "CRDT: a join of count maps that returns the first map breaks its lookup and commutativity"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_max_merge"; "max_merge_commutes" ]
+      ~target:"    Map.merge_with(ma, mb, Math.max_of, Map.str_cmp)"
+      ~replacement:"    ma";
+    law_mutation "CRDT: a join that subtracts breaks the three laws of max_merge" ~rows_file:"crdt.march"
+      ~module_file:"math.march" ~lemmas:[ "max_merge_commutes"; "max_merge_idempotent"; "max_merge_associative" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:
+        "  fn max_of(a : Int) : Int -> Int do fn b -> less_by(a, b) end\n  fn less_by(a : Int, b : Int) : Int do a - b end";
+    law_mutation "CRDT: a GCounter merge that ignores its second counter is not the join of the two maps"
+      ~module_file:"crdt.march" ~lemmas:[ "pointwise_max" ]
+      ~target:"        GCounter(CRDT.max_merge(ma, mb))"
+      ~replacement:"        GCounter(CRDT.max_merge(ma, ma))";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2238,7 +2280,16 @@ end
             "merge_val_both"; "merge_go_wf"; "merge_go_miss"; "merge_go_hit"; "merge_with_keeps_well_formed";
             "get_after_merge_with_absent"; "get_after_merge_with_present"; "get_after_merge_with";
             "merge_opt_commutes"; "merge_opt_idempotent"; "merge_opt_associative"; "merge_with_commutes";
-            "merge_with_idempotent"; "merge_with_associative" ];
+            "merge_with_idempotent"; "merge_with_associative"; "str_eq_same"; "str_same_eq"; "str_bucket_single";
+            "str_single"; "str_one_match"; "str_no_bridge"; "str_bridge_path"; "str_unbridged"; "str_merge_steps";
+            "str_first_of_matching"; "str_first_key"; "str_get_after_merge_with"; "str_merge_with_keeps_well_formed" ];
+        check_file "vector_clock.march"
+          [ "merge_keeps_well_formed"; "slot_after_merge"; "join_commutes"; "join_idempotent"; "join_associative";
+            "merge_commutes"; "merge_idempotent"; "merge_associative"; "join_value"; "merge_takes_larger";
+            "merge_dominates"; "merge_keeps_counts" ];
+        check_file "crdt.march"
+          [ "max_merge_keeps_ok"; "count_after_max_merge"; "max_merge_commutes"; "max_merge_idempotent";
+            "max_merge_associative" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"

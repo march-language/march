@@ -4039,7 +4039,7 @@ mod UnrestrictedLaws do
   fn clock_pointwise_max(a : VectorClock, b : VectorClock, reply : Map(String, Int))
     : {Unit | on_result(VectorClock.merge(a, b),
                 Map.merge_with(match a do VectorClock(x) -> x end, match b do VectorClock(y) -> y end,
-                  fn left -> fn right -> Math.max_int(left, right), Map.str_cmp), reply,
+                  Math.max_of, Map.str_cmp), reply,
                 VectorClock(reply))} do () end
 
   @[lemma]

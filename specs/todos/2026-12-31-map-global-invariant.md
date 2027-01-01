@@ -9,16 +9,10 @@ trie, `entries` and `to_list` against `get`, `fold` against `entries`, and looku
 
 Still open:
 
-- **A law for one named comparator.** Every condition the laws carry (`one_match`, `unbridged`,
-  `merge_steps`, `first_key`) is a fact for a comparator whose equality is `==`, such as
-  `Map.str_cmp`, but a lemma may not name a function
-  (item 1 of `2026-12-30-lemmas-over-functions-limits.md`). Until it can, no law reaches
-  `VectorClock` or `CRDT`, whose functions pass `Map.str_cmp` and a lambda to `Map.merge_with`.
-- **The merge laws of `VectorClock` and `CRDT`.** `Map.merge_with` is proved commutative,
-  associative and idempotent one key at a time
-  (`specs/progress/2027-01-01-merge-with-algebra.md`); applying that to `VectorClock.merge` and
-  the CRDT merges waits on the item above. That a merge keeps the stored key of an entry
-  (`first_key`) is a condition of the associativity law and is not proved.
+- ~~**A law for one named comparator**~~ and ~~**the merge laws of `VectorClock` and
+  `CRDT`**~~: done 2027-01-01 for `Map.str_cmp`, `VectorClock.merge` and the two counters
+  (`specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`). What is left is in
+  `specs/todos/2027-01-01-clock-and-crdt-laws-open.md`.
 - **`keys`, `values`** against `get` (folds with a closure; `keys` is also assumed), and the
   lookup laws of `merge`, `filter`, `from_list`, `map_values`.
 - **Item 3 below** (`get`, `insert`, `remove` themselves; rule R9).

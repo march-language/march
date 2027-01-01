@@ -52,5 +52,8 @@ that sort, so nothing is assumed that the body path does not already state.
     curried comparator at `String`, an inductive lemma for every `k` called with a `String`
     (now gives the fact); the same theorem without the call stays unproved; a `String` in an
     `Option` and in a list of pairs; five false theorems are not admitted.
-- Refine oracle, compiler before against compiler after, same stdlib and fixtures: not run
-  when this was committed; the result is added below by a later commit.
+- Refine oracle (`scripts/refine-oracle.sh`), the compiler before this change against the
+  compiler after it, same stdlib, 737 fixtures: `REFINEMENT DIAGNOSTICS IDENTICAL (15289
+  lines)`. No row changed its verdict, in either direction.
+- `scripts/gen-lemma-manifest.sh --check` with the compiler after the change: fresh (the same
+  4031 stdlib lemmas prove, no new one).

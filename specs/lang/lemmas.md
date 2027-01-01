@@ -1068,8 +1068,8 @@ finds. `Map.fold_over_entries`: `fold(m, acc, f)` is a left fold over `entries(m
 `merge_with(a, b, f, cmp)` gives the combination of the two lookups (`Map.merge_opt`): the
 answer of `a` for a key that `b` lacks, and for a key that `b` holds with value `vq` that
 value, or `f(x)(vq)` when `a` holds `x`. The merge laws need every step of the merge to be as
-`Map.merge_steps` says, which a transitive equality gives; there is no way yet to say that
-once, or to prove it for one named comparator such as `Map.str_cmp`.
+`Map.merge_steps` says, which a transitive equality gives; there is no way to say that once
+for every comparator.
 
 `Map.merge_with_commutes`, `Map.merge_with_associative` and `Map.merge_with_idempotent` say
 that `merge_with` is commutative, associative and idempotent at a key where the joining
@@ -1077,6 +1077,30 @@ function is: for example, a lookup of `q` in `merge_with(a, b, f, cmp)` and in
 `merge_with(b, a, f, cmp)` gives the same answer when `f(x)(y) == f(y)(x)` for the two values
 the maps hold for `q`. They compare lookups and not maps, because two tries with the same
 entries can differ in the order inside a bucket.
+
+**String keys.** For `Map.str_cmp` the conditions are proved, not assumed: two strings neither
+of which is less than the other are the same string. `Map.str_one_match`, `Map.str_unbridged`,
+`Map.str_merge_steps` and `Map.str_first_key` say so for every well-formed map, and
+`Map.str_get_after_merge_with` and `Map.str_merge_with_keeps_well_formed` are the merge laws
+with nothing left to show but `Map.well_formed`:
+
+```march
+Map.str_get_after_merge_with(a, b, q, f)
+-- !well_formed(a, str_cmp) || !well_formed(b, str_cmp)
+--   || raw_get(merge_with(a, b, f, str_cmp), q, str_cmp)
+--      == merge_opt(raw_get(a, q, str_cmp), raw_get(b, q, str_cmp), f)
+```
+
+**Vector clocks and counters.** On these rest the laws of `VectorClock.merge`:
+`merge_commutes`, `merge_associative` and `merge_idempotent`, each for one actor's slot
+(`VectorClock.slot`), `slot_after_merge`, `merge_keeps_well_formed`, and `merge_dominates`:
+after a merge no actor's count (`VectorClock.value_at`, what `get` answers) is lower than in
+either clock, when no stored count is negative (`VectorClock.counts_at`, which
+`merge_keeps_counts` says `merge` keeps). `CRDT.max_merge`, the join `GCounter.merge` and
+`PNCounter.merge` apply to their maps, has the same three laws (`CRDT.max_merge_commutes`,
+`max_merge_associative`, `max_merge_idempotent`). They are stated of `max_merge` and not of the
+counters' `merge`, because the checker cannot yet tell apart the four types named `T` in
+`CRDT`.
 
 ## Which lemma to call: `--refine-infer`
 
