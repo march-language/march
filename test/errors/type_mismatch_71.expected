@@ -7,7 +7,7 @@ expected `Opts` but got `{ name : String, target : Option(a) }`. [type_mismatch]
                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     This is argument #1 of `label`, its parameter `o`.
-    Field `fast : Bool` is missing from the value provided.
+    Field `fast` is required (type `Bool`), but the value provided has no such field.
 
     the expected type comes from here:
 
@@ -24,7 +24,7 @@ expected `Opts` but got `{ fsat : Bool, name : String, target : Option(b) }`. [t
                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     This is argument #1 of `label`, its parameter `o`.
-    Field `fast : Bool` is missing from the value provided.
+    Field `fast` is required (type `Bool`), but the value provided has no such field.
     Field `fsat` is present in the value provided, but the expected type has no such field.
 
     the expected type comes from here:

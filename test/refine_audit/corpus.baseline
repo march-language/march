@@ -252,6 +252,8 @@ native_erased_param_field_read_leak_probe: coverage audit (user + stdlib): 4386 
 native_erased_param_field_read_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_erased_record_deep_release_probe: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_erased_record_deep_release_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_erased_record_eq_to_string: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
+native_erased_record_eq_to_string: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_erased_render_show: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_erased_render_show: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_erased_type_id: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
@@ -406,6 +408,8 @@ native_iface_method_as_value: coverage audit (user + stdlib): 4386 enforced, 0 i
 native_iface_method_as_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ignored_param_releases_captures: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
+native_ignored_param_releases_captures: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_impl_calls_nested_module_fn: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_impl_calls_nested_module_fn: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_inline_capture_toplevel_name: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
@@ -546,6 +550,8 @@ native_monitor_expiry_loopback: coverage audit (user + stdlib): 4386 enforced, 0
 native_monitor_expiry_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_monitor_releases_actors: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_monitor_releases_actors: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_msgpack_encode_large: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
+native_msgpack_encode_large: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_multihead_literal_arg: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_multihead_literal_arg: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_mutual_tco_deferred_drop: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
@@ -728,6 +734,8 @@ native_process_handle_leak_probe: coverage audit (user + stdlib): 4386 enforced,
 native_process_handle_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_process_run_large_output: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_process_run_large_output: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_process_run_stdin_and_signals: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
+native_process_run_stdin_and_signals: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_process_run_stream: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced
 native_process_run_stream: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_process_spawn_errors: coverage audit (user + stdlib): 4386 enforced, 0 inert (warned), 0 unenforced

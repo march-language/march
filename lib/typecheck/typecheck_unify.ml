@@ -75,23 +75,25 @@ let record_fields_note provided_flds required_flds =
   (* [report_type_mismatch]'s [expected] holds what was PROVIDED and its
      [found] what was REQUIRED, hence these names. *)
   let not_in others = List.filter (fun (name, _) -> not (List.mem_assoc name others)) in
-  let names ~typed flds =
-    String.concat ", " (List.map (fun (name, t) ->
-        if typed then Printf.sprintf "`%s : %s`" name (pp_ty t)
-        else Printf.sprintf "`%s`" name) flds) in
   let missing = match not_in provided_flds required_flds with
     | [] -> []
-    | [f] -> [ Printf.sprintf "Field %s is missing from the value provided." (names ~typed:true [f]) ]
-    | fs -> [ Printf.sprintf "Fields %s are missing from the value provided." (names ~typed:true fs) ]
+    | [(name, t)] ->
+      [ Printf.sprintf "Field `%s` is required (type `%s`), but the value provided has \
+                        no such field." name (pp_ty t) ]
+    | fs ->
+      [ Printf.sprintf "Fields %s are required, but the value provided has no such fields."
+          (String.concat ", "
+             (List.map (fun (name, t) -> Printf.sprintf "`%s` (type `%s`)" name (pp_ty t)) fs)) ]
   in
   let surplus = match not_in required_flds provided_flds with
     | [] -> []
     | [f] ->
-      [ Printf.sprintf "Field %s is present in the value provided, but the \
-                        expected type has no such field." (names ~typed:false [f]) ]
+      [ Printf.sprintf "Field `%s` is present in the value provided, but the \
+                        expected type has no such field." (fst f) ]
     | fs ->
       [ Printf.sprintf "Fields %s are present in the value provided, but the \
-                        expected type has no such fields." (names ~typed:false fs) ]
+                        expected type has no such fields."
+          (String.concat ", " (List.map (fun (name, _) -> "`" ^ name ^ "`") fs)) ]
   in
   match missing @ surplus with
   | _ :: _ as notes -> notes
