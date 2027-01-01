@@ -220,6 +220,10 @@ parser), it calls a ghost projection (`pat_of`, `decl_or`) instead.
   (`runtime/march_authority.c`), which these proofs do not cover.
 - Host scope options (`no_redirects`, `methods(...)`) are compared by `subset` and not read by
   `admits`, so no law joins them to a check.
+- A `PathsAt` built by hand with paths that are not normalized: `subset` in the March policy
+  now compares them as written (as `admits` does after resolving), where the C twin normalizes
+  first. `PathsAt` is documented as holding normalized paths, which is what `parse` gives it; a
+  program that builds path scopes by hand uses `Paths`, which both normalize.
 
 ## Cost
 
@@ -258,6 +262,26 @@ is, so a check builds no string per scope path.
 
 Not resolving into a list at all (deciding each entry as it is resolved) would cost nothing, and
 then the walk that runs would not be the walk the laws are about.
+
+**`--check`.** A one-line program, private `HOME`, fresh directory, three cold runs each: 5.1 to
+6.8 s before, 4.9 to 5.1 s after. No new function has a written `@[decreases]`. `all_chars`,
+which counts an index up to a length, is reflected now that `string_slice` and `string_contains`
+are read; the checker finds its metric itself.
+
+**Lowered code.** TIR goldens: ten post-lowering and ten post-Perceus files moved (new functions
+and types; the rest is renumbering). The whole-module counts in
+`test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus: functions 186 to 218,
+allocation sites 294 to 319, `inc` 73 to 91, `dec` 1426 to 1485. `test/test_unit_stability.ml`:
+the two provenance pins of the dev build fall by three (82 to 79, 77 to 74); the hot-reload pins
+do not move.
+
+**The audit baseline** (`test/refine_audit/`): every "(user + stdlib)" line moves by 69 enforced
+obligations, the number of new lemmas. Nothing became inert or unenforced.
+
+**The refinement oracle** (`scripts/oracle-base.sh refine`, 738 fixtures against the merge base):
+in 737 the only difference is the number of trusted stdlib lemmas (54 or 69 more); proved,
+violated and skipped counts are the same. The other fixture is `authority.march` itself. So the
+ten new symbols moved no existing diagnostic.
 
 ## Tests
 
