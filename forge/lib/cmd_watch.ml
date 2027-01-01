@@ -49,17 +49,19 @@ let run_here ~action ~interval ~clear ?target () =
     loop ()
 
 (* The March program does it when there is one (forge/march/cmd_watch.march).
-   Not for a topology app: its build starts with a check that is still here. *)
+   Not to run a topology app, whose `main` is made for the pools it runs
+   (Topology_run), nor when the compiler is too old for the check a build of
+   one starts with. *)
 let run ~action ~interval ~clear ?target () =
-  let topology =
+  let here =
     match Project.load () with
-    | Ok proj -> Topology.exists ~root:proj.Project.root
+    | Ok { Project.root; _ } -> Topology.exists ~root && (action = "run" || not (Topology.program_checks ~root))
     | Error _ -> false in
   let program () =
     March_program.run_checked (March_program.Unchecked { quiet = false })
       ([ "watch"; "--interval"; string_of_int interval ] @ (if clear then [ "--clear" ] else [])
        @ (match target with Some t -> [ "--target"; Cmd_build.normalise_target t ] | None -> []) @ [ "--"; action ]) in
-  match if topology then None else program () with
+  match if here then None else program () with
   | Some 0 -> Ok ()
   | Some status -> exit status
   | None -> run_here ~action ~interval ~clear ?target ()

@@ -23,14 +23,15 @@ let run_here ?(bump = "patch") () =
     end
 
 (* The March program does it when there is one (forge/march/cmd_release.march),
-   but for a topology app: its build starts with a check that is still here. *)
+   unless the compiler is too old for the check that a build of a topology app
+   starts with. *)
 let run ?(bump = "patch") () =
-  let topology =
+  let here =
     match Project.load () with
-    | Ok proj -> Topology.exists ~root:proj.Project.root
+    | Ok { Project.root; _ } -> Topology.exists ~root && not (Topology.program_checks ~root)
     | Error _ -> false in
   match
-    if topology then None
+    if here then None
     else March_program.run_checked (March_program.Unchecked { quiet = false }) [ "release-tag"; "--bump"; bump ]
   with
   | Some 0 -> Ok ()

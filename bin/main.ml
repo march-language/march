@@ -4164,6 +4164,7 @@ let compile filename =
      than falling through to the plain-text-only exit. There is no AST to
      serialize, so "module" is JSON null. *)
   let emit_core_ast_parse_failure (diags : March_errors.Errors.diagnostic list) =
+    if !topology_derived then begin print_string (Topology_gen.derived_text None); exit 1 end;
     if !emit_core_ast_file <> None then begin
       let doc =
         March_dump.Dump.json_obj [
@@ -4995,9 +4996,15 @@ let compile filename =
          (* This comes before the front end's diagnostics are printed. *)
          Proof_overlap.omit_front_end_text ();
          exit 1);
+      if !topology_derived then begin
+        Proof_overlap.omit_front_end_text ();
+        print_string (Topology_gen.derived_text (Some derived)); exit 0 end;
       Some (Topology_gen.json sess derived)
     | _ -> None
   in
+  if !topology_derived then begin
+    Proof_overlap.omit_front_end_text ();
+    print_string (Topology_gen.derived_text None); exit 1 end;
   if !emit_core_ast_file <> None then begin
     let contract = if frontend_rejected then [] else Lazy.force contract_diags in
     let cap = if frontend_rejected then [] else cap_diags () in
@@ -7824,6 +7831,13 @@ let () =
     exit (March_search.Search_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
   if Array.length argv >= 2 && argv.(1) = "refine-edit" then
     exit (March_refactor.Refine_apply.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
+  (* `march topology-index ROOT`: what a project's sources declare that a
+     topology.toml can name, for `forge topology` in March. *)
+  if Array.length argv = 3 && argv.(1) = "topology-index" then begin
+    if argv.(2) = "--probe" then exit 0;
+    print_string March_forge.Topology.(index_text (index_project ~root:argv.(2)));
+    exit 0
+  end;
   if Array.length argv >= 2 && argv.(1) = "refactor" then
     exit (March_refactor.Refactor_cli.main (Array.to_list (Array.sub argv 2 (Array.length argv - 2))));
   (* `march cap-scan (--under DIR | FILE...)`: what the files say about
@@ -8381,6 +8395,8 @@ let () =
      "<Actor.field,...>  Let a derived migrate_state drop these removed state fields (forge deploy hot --drop); recorded in the image's schemas, which the server audits");
     ("--emit-core-ast", Arg.String (fun f -> emit_core_ast_file := Some f),
      " <file.march>  Emit desugared core AST + verdict + diagnostics as JSON to stdout");
+    ("--topology-derived", Arg.String (fun f -> topology_derived := true; emit_core_ast_file := Some f),
+     " <file.march>  With --topology: print the capabilities and roles each pool's code reaches, one per line");
   ] in
   (* Tail-recursion-modulo-cons always runs; there is no flag or env var
      to turn it off (--trmc/--no-trmc removed 2026-09-22, MARCH_NO_TRMC

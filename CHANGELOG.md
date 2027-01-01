@@ -404,6 +404,13 @@ git log is authoritative for exact commits.
 ### Fixed
 
 - A compiled program could rarely crash with a segmentation fault as it exited, after printing all its output (seen on Linux). The runtime signalled a scheduler thread that had already ended.
+- **`forge run` in a library with a topology.toml says that there is no program to run.** It built the
+  library first and then failed with `No such file or directory`.
+- **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
+  listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
+- **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
+  capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
+  derived capabilities are unavailable, as they do for a program that does not typecheck.
 - **`forge add NAME` works for a package from the registry.** It wrote the version `*`, which forge does not accept, so
   every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
   packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of
@@ -434,6 +441,9 @@ git log is authoritative for exact commits.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **`forge lint` is fast again on a project of many modules.** For each name it could not resolve it read the
+  whole standard library again to look for a similar one. Linting an 80-file library took minutes; it takes
+  6 seconds.
 - **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
   the machine could have changed the code before it was installed.
 - **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
@@ -1063,6 +1073,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
+  `forge build` and `forge run FILE` start with. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).

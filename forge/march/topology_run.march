@@ -1,0 +1,109 @@
+-- ForgeTopologyRun: what `forge run` on a topology app does before it starts
+-- anything: load the topology, build, and work out which processes to start.
+--
+-- A port of `plan_here` in forge/lib/topology_run.ml (see
+-- forge/march/README.md); forge/test/test_forge_march.ml holds the two equal.
+-- The answer goes to a file.  forge's OCaml code reads it and starts, watches
+-- and stops the processes: that takes process groups and signals.
+mod ForgeTopologyRun do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.Clock
+
+  -- `processes`: one process for each host of each pool, not one for all.
+  type TrAsk = { overlay : Option(String), processes : Bool, build : ForgeCmdBuild.FbOptions }
+
+  -- One program to build: its name, and its pools (None: every pool).
+  type TrBuild = { name : String, pools : Option(List(String)) }
+
+  -- One process to start.
+  type TrSlot = { name : String, pool : String, labels : List(String), build : String }
+
+  doc "One program for the pools that share one, and one for each isolated pool."
+  fn builds_of(t : ForgeTopology.TpTopology) : List(TrBuild) do
+    let shared = List.map(List.filter(t.pools, fn p -> !p.isolate), fn p -> p.name)
+    let alone = List.map(List.filter(t.pools, fn p -> p.isolate), fn p -> { name: p.name, pools: Some([p.name]) })
+    if shared == Nil do alone else Cons({ name: "shared", pools: Some(shared) }, alone) end
+  end
+
+  pfn numbered(p : ForgeTopology.TpPool, hosts : List(ForgeTopology.TpHost), n : Int) : List(TrSlot) do
+    match hosts do
+      Nil -> Nil
+      Cons(h, rest) ->
+        let build = if p.isolate do p.name else "shared" end
+        Cons({ name: p.name ++ "-" ++ int_to_string(n), pool: p.name, labels: h.labels, build: build }, numbered(p, rest, n + 1))
+    end
+  end
+
+  doc "One process for each host of each pool, and one for a pool that lists none."
+  fn slots_of(t : ForgeTopology.TpTopology) : List(TrSlot) do
+    List.flat_map(t.pools, fn p -> numbered(p, (if List.length(p.hosts) == 0 do [{ host: "", labels: Nil }] else p.hosts end), 1))
+  end
+
+  doc "Every host label a role asks for: one process that runs every pool has them all."
+  fn labels_of(t : ForgeTopology.TpTopology) : List(String) do
+    ForgeTopologyCheck.sorted(List.flat_map(t.roles, fn r ->
+      match r.place do
+        Some(place) ->
+          match place.label do
+            Some(l) -> [l]
+            None -> Nil
+          end
+        None -> Nil
+      end))
+  end
+
+  -- Build each program; the result is where each one is.
+  pfn build_all(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, proj : ForgeProject.FpProject, o : ForgeCmdBuild.FbOptions,
+                said : List(String), builds : List(TrBuild), done : List((String, String))) : Result(List((String, String)), String) do
+    match builds do
+      Nil -> Ok(List.reverse(done))
+      Cons(b, rest) ->
+        let named = match b.pools do
+          Some(ps) -> { o with suffix: "-" ++ b.name, pools: Some(string_join(ps, ",")) }
+          None -> o
+        end
+        let one = { named with started: Authority.must(System.now_ms()) }
+        let? more = ForgeCmdBuild.run_after(world, env, cwd, said, one)
+        build_all(world, env, cwd, proj, o, more, rest, Cons((b.name, ForgeCmdBuild.output_of(proj, one)), done))
+    end
+  end
+
+  pfn slot_json(s : TrSlot) : ForgeJsonText.FjValue do
+    ForgeJsonText.FjObject([("name", ForgeJsonText.FjText(s.name)), ("pool", ForgeJsonText.FjText(s.pool)),
+                            ("labels", ForgeJsonText.strings(s.labels)), ("build", ForgeJsonText.FjText(s.build))])
+  end
+
+  pfn plan_json(t : ForgeTopology.TpTopology, slots : List(TrSlot), outputs : List((String, String))) : ForgeJsonText.FjValue do
+    let hard_ms = match t.drain do
+      Some(d) -> d.hard_ms
+      None -> None
+    end
+    ForgeJsonText.FjObject([("outputs", ForgeJsonText.FjObject(List.map(outputs, fn o -> (Tuple.first(o), ForgeJsonText.FjText(Tuple.second(o)))))),
+                            ("slots", ForgeJsonText.FjList(List.map(slots, fn s -> slot_json(s)))),
+                            ("labels", ForgeJsonText.strings(labels_of(t))),
+                            ("control", ForgeJsonText.FjBool(Option.is_some(t.control))),
+                            ("hard_ms", ForgeJsonText.int_or_null(hard_ms))])
+  end
+
+  doc "Load and build what `ask` says, and write the plan to `file`."
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : TrAsk, file : String) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        let? proj = loaded
+        let? _ = if proj.kind == "lib" do Err("this is a library: there is no program to compile and run") else Ok(()) end
+        let? t = ForgeCmdTopology.read(proj.root, ask.overlay)
+        let builds = if ask.processes do builds_of(t) else [{ name: "all", pools: None }] end
+        let slots = if ask.processes do slots_of(t) else Nil end
+        let said = { world with warned: Cons(path, world.warned) }
+        let? outputs = build_all(said, env, cwd, proj, { ask.build with overlay: ask.overlay }, Nil, builds, Nil)
+        match File.write(file, ForgeJsonText.pretty(plan_json(t, slots, outputs)) ++ "\n") do
+          Ok(Ok(_)) -> Ok(())
+          _ -> Err("cannot write " ++ file)
+        end
+    end
+  end
+end

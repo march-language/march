@@ -2609,8 +2609,25 @@ let topology_compiler_derived proj =
     Printf.eprintf "warning: derived caps unavailable: %s\n%!" m;
     None
 
+(* The March program runs the command (forge/march/cmd_topology.march). When
+   the toolchain in use has no `march topology-index`, it writes into the file
+   of [--old-file] and the code here does it: a status cannot say so, because
+   that of `gen` can be a plugin's. *)
+let topology_in_march what env rest =
+  let value name = function Some v -> [ name; v ] | None -> [] in
+  if March_program.locate () <> None then begin
+    let file = Filename.temp_file "forge_topology" ".old" in
+    let status = March_program.run ([ "topology"; what; "--old-file"; file ] @ value "--env" env @ rest) in
+    let old = (try (Unix.stat file).Unix.st_size > 0 with Unix.Unix_error _ -> false) in
+    (try Sys.remove file with Sys_error _ -> ());
+    match status with
+    | Some status when not old -> exit status
+    | _ -> ()
+  end
+
 let topology_check_cmd =
   let run env =
+    topology_in_march "check" env [];
     match topology_load_checked env with
     | Ok (_, t, _, path) ->
       Printf.printf "topology ok: %d role%s, %d pool%s; digest written to %s\n%!"
@@ -2627,6 +2644,7 @@ let topology_check_cmd =
 let topology_export_cmd =
   let json = Arg.(value & flag & info ["json"] ~doc:"Print the export as JSON (the only format today).") in
   let run env _json =
+    topology_in_march "export" env [];
     match topology_load_checked env with
     | Ok (proj, t, index, _) ->
       print_endline (Yojson.Safe.pretty_to_string
@@ -2660,6 +2678,8 @@ let topology_gen_cmd =
                  /opt/march/APP/APP.")
   in
   let run env target out release_dir =
+    let value name = function Some v -> [ name; v ] | None -> [] in
+    topology_in_march "gen" env (value "--out" out @ value "--release-dir" release_dir @ [ "--"; target ]);
     match topology_load_checked env with
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
     | Ok (proj, t, index, _) ->
