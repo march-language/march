@@ -2,8 +2,23 @@
 
 **The invariant itself is done** (`specs/progress/2026-12-31-map-trie-invariant.md`):
 `Map.well_formed`, true of the empty map, kept by `raw_insert` and `raw_remove`, and it gives
-`path_valid` for every key. What follows is the plan as first written; items 1 to 3 are still
-open and now have the invariant to stand on.
+`path_valid` for every key. **Items 1 and 2 below are done**
+(`specs/progress/2027-01-01-map-remove-entries-merge.md`): lookup after `remove` in a whole
+trie, `entries` and `to_list` against `get`, `fold` against `entries`, and lookup after
+`merge_with` under a condition on every step of the merge.
+
+Still open:
+
+- **A law for one named comparator.** Every condition the laws carry (`one_match`, `unbridged`,
+  `merge_steps`, `first_key`) is a fact for a comparator whose equality is `==`, such as
+  `Map.str_cmp`, but a lemma may not name a function
+  (item 1 of `2026-12-30-lemmas-over-functions-limits.md`). Until it can, no law reaches
+  `VectorClock` or `CRDT`, whose functions pass `Map.str_cmp` and a lambda to `Map.merge_with`.
+- **`keys`, `values`** against `get` (folds with a closure; `keys` is also assumed), and the
+  lookup laws of `merge`, `filter`, `from_list`, `map_values`.
+- **Item 3 below** (`get`, `insert`, `remove` themselves; rule R9).
+
+What follows is the plan as first written.
 
 After `specs/progress/2026-12-31-map-lookup-laws.md`. The insert laws are proved with
 `path_ok`, which is about the path of one hash. What that cannot give:

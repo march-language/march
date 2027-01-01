@@ -879,7 +879,10 @@ let impl_mutation_tests =
               [ "split_get_first"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
                 "insert_keeps_path"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths";
                 "bucket_remove_hit"; "remove_bucket_hit"; "wf_path_ok"; "split_wf"; "insert_keeps_wf"; "remove_keeps_wf";
-                "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed"; "well_formed_paths" ]));
+                "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed"; "well_formed_paths";
+                "remove_then_get"; "remove_other"; "get_after_remove"; "get_after_remove_other"; "matching_node";
+                "entries_match_get"; "fold_over_entries"; "merge_go_hit"; "get_after_merge_with_absent";
+                "get_after_merge_with_present"; "get_after_merge_with" ]));
     law_mutation "Map: a bucket insert that keeps the old value breaks get after insert in a bucket"
       ~module_file:"map.march" ~lemmas:[ "bucket_insert_hit" ]
       ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
@@ -987,6 +990,54 @@ let impl_mutation_tests =
       ~lemmas:[ "bitmap_clear_range"; "bitmap_popcount_clear"; "bitmap_rank_clear_higher"; "bitmap_rank_clear_lower" ]
       ~target:"    int_and(bitmap, int_not(int_shl(1, idx)))"
       ~replacement:"    int_or(bitmap, int_not(int_shl(1, idx)))";
+    (* 2027-01-01: what the invariant buys
+       (specs/progress/2027-01-01-map-remove-entries-merge.md): lookup after
+       remove in a whole trie, the entries against lookup, fold against the
+       entries, lookup after merge_with. *)
+    law_mutation "Map: a removal that puts the old child back breaks get after remove"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_get_kept"; "remove_then_get"; "get_after_remove" ]
+      ~target:"            MapBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))"
+      ~replacement:"            MapBranch(bitmap, Hamt.list_replace_at(children, idx, child))";
+    law_mutation "Map: a removal that drops the next child breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_get_gone"; "remove_other"; "get_after_remove_other" ]
+      ~target:"            let new_children = Hamt.list_delete_at(children, idx)"
+      ~replacement:"            let new_children = Hamt.list_delete_at(children, idx + 1)";
+    law_mutation "Map: a removal that loses the lone leaf of a branch breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_get_gone"; "remove_other"; "get_after_remove_other" ]
+      ~target:"              MapLeaf(_, _, _) -> sole"
+      ~replacement:"              MapLeaf(_, _, _) -> MapEmpty";
+    law_mutation "Map: entries that skip the leaves break the entries law and the fold law"
+      ~module_file:"map.march"
+      ~lemmas:[ "matching_node"; "entries_match_get"; "to_list_match_get"; "fold_node_entries"; "fold_over_entries" ]
+      ~target:"    MapLeaf(_, k, v) -> Cons((k, v), tail)"
+      ~replacement:"    MapLeaf(_, k, v) -> tail";
+    law_mutation "Map: entries that skip the buckets break the entries law and the fold law"
+      ~module_file:"map.march"
+      ~lemmas:[ "matching_bucket_hit"; "entries_match_get"; "fold_pairs_onto"; "fold_over_entries" ]
+      ~target:"    Cons(pair, rest) -> Cons(pair, pairs_onto(rest, tail))"
+      ~replacement:"    Cons(pair, rest) -> pairs_onto(rest, tail)";
+    law_mutation "Map: entries that list the children backwards break the fold law"
+      ~module_file:"map.march" ~lemmas:[ "entries_step_in"; "fold_children_entries"; "fold_over_entries" ]
+      ~target:"    Cons(c, rest) -> node_entries(c, children_entries(rest, tail))"
+      ~replacement:"    Cons(c, rest) -> children_entries(rest, node_entries(c, tail))";
+    law_mutation "Map: a fold that skips the branches breaks the fold law"
+      ~module_file:"map.march" ~lemmas:[ "fold_node_entries"; "fold_children_entries"; "fold_over_entries" ]
+      ~target:"    MapBranch(_, children) -> fold_children(acc, children, f)"
+      ~replacement:"    MapBranch(_, children) -> acc";
+    law_mutation "Map: a merge that overwrites instead of combining breaks lookup after merge_with"
+      ~module_file:"map.march" ~lemmas:[ "merge_go_cons"; "merge_go_hit"; "get_after_merge_with_present"; "get_after_merge_with" ]
+      ~target:"      let new_val = merge_val(raw_get(acc, k, cmp), v, f)"
+      ~replacement:"      let new_val = v";
+    law_mutation "Map: a merge that inserts nothing breaks lookup after merge_with"
+      ~module_file:"map.march"
+      ~lemmas:[ "merge_go_cons"; "merge_go_miss"; "merge_go_hit"; "merge_go_wf"; "get_after_merge_with_absent";
+                "get_after_merge_with_present"; "merge_with_keeps_well_formed" ]
+      ~target:"      merge_go(rest, raw_insert(acc, k, new_val, cmp), f, cmp)"
+      ~replacement:"      merge_go(rest, acc, f, cmp)";
+    law_mutation "Map: a merge value that forgets the old value breaks the law of merge_val"
+      ~module_file:"map.march" ~lemmas:[ "merge_val_both" ]
+      ~target:"      let combine = f(existing)"
+      ~replacement:"      let combine = f(new_v)";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2164,7 +2215,12 @@ end
             "wf_path_ok"; "wf_replaced_from"; "wf_widened_from"; "wf_narrowed_from"; "bucket_insert_ok";
             "bucket_remove_ok"; "split_wf"; "insert_keeps_wf"; "low_slot_found"; "wf_lone"; "remove_branch_wf";
             "remove_keeps_wf"; "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed";
-            "well_formed_paths" ];
+            "well_formed_paths"; "lone_slot"; "get_beside_deleted"; "remove_branch_get_kept"; "remove_branch_get_lone";
+            "remove_branch_get_gone"; "remove_then_get"; "remove_other"; "get_after_remove"; "get_after_remove_other";
+            "matching_bucket_hit"; "off_path_from"; "after_from"; "before_from"; "matching_node"; "entries_match_get";
+            "to_list_match_get"; "fold_node_entries"; "fold_children_entries"; "fold_over_entries"; "merge_val_new";
+            "merge_val_both"; "merge_go_wf"; "merge_go_miss"; "merge_go_hit"; "merge_with_keeps_well_formed";
+            "get_after_merge_with_absent"; "get_after_merge_with_present"; "get_after_merge_with" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"

@@ -4079,26 +4079,29 @@ mod UnrestrictedLaws do
                 Map.fold(match x do Members(m) -> m end, Nil, fn (acc, key, value) -> Cons(value, acc)), reply,
                 List.reverse(reply))} do () end
 
+  -- Each of these is the entries of its map, in the map's own order
+  -- (`Map.fold_over_entries` says what that order is).
+
   @[lemma]
   @[symbolic]
   fn all_registry_entries(x : Names, reply : List((String, GlobalRegistry.Entry)))
     : {Unit | on_result(GlobalRegistry.all_entries(x),
-                Map.fold(match x do Names(m) -> m end, Nil, fn (acc, key, value) -> Cons((key, value), acc)), reply,
-                List.reverse(reply))} do () end
+                Map.entries(match x do Names(m) -> m end), reply,
+                reply)} do () end
 
   @[lemma]
   @[symbolic]
   fn channel_entries(x : ActiveChannels, reply : List((String, Int)))
     : {Unit | on_result(ChannelSocket.all_channels(x),
-                Map.fold(match x do ActiveChannels(m) -> m end, Nil, fn (acc, key, value) -> Cons((key, value), acc)), reply,
-                List.reverse(reply))} do () end
+                Map.entries(match x do ActiveChannels(m) -> m end), reply,
+                reply)} do () end
 
   @[lemma]
   @[symbolic]
   fn clock_entries(x : VectorClock, reply : List((String, Int)))
     : {Unit | on_result(VectorClock.entries(x),
-                Map.fold(match x do VectorClock(m) -> m end, Nil, fn (acc, key, value) -> Cons((key, value), acc)), reply,
-                List.reverse(reply))} do () end
+                Map.to_list(match x do VectorClock(m) -> m end), reply,
+                reply)} do () end
 
   -- The encoder receives exactly the specified MessagePack value.
   -- Payloads, sequence numbers and endpoint identities are independent.

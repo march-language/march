@@ -172,12 +172,14 @@ mod CRDT do
     end
 
 
+    -- The entries are those of the map, in the map's own order
+    -- (`Map.fold_over_entries` says what that order is).
     @[lemma]
     @[symbolic]
-    fn entries_in_fold_order(x : T, reply : List((String, Int)))
+    fn entries_of_map(x : T, reply : List((String, Int)))
       : {Unit | on_result(entries(x),
-                  Map.fold(match x do GCounter(m) -> m end, Nil, fn (acc, key, value) -> Cons((key, value), acc)), reply,
-                  List.reverse(reply))} do () end
+                  Map.to_list(match x do GCounter(m) -> m end), reply,
+                  reply)} do () end
 
     @[lemma]
     @[symbolic]

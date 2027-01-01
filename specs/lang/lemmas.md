@@ -991,7 +991,7 @@ assumed contracts about their key sets, and a function with an assumed contract 
 definition in the logic. Each law says in its condition what it needs: the key is equal to
 itself under the comparator, the path of the key's hash is well formed (`Map.path_valid`),
 and for a second key with the same hash that no stored key is equal to both
-(`Map.unbridged`). Removal is proved for one bucket and one leaf, not yet for a whole trie.
+(`Map.unbridged`).
 
 `Map.well_formed(m, cmp)` is the invariant of a whole trie: every leaf and bucket is where the
 hash of its keys puts it, every branch has one child per occupied slot, and no bucket holds
@@ -1000,6 +1000,18 @@ two keys that are equal under `cmp`. `Map.empty_well_formed` says it of the empt
 and `Map.well_formed_paths` that it gives `Map.path_valid` for every key. Insert needs one
 condition: the new key is equal to at most one stored key of its hash (`Map.one_match`), which
 holds for every key when the comparator's equality is transitive.
+
+On the invariant rest the laws of the other operations. `Map.get_after_remove` and
+`Map.get_after_remove_other`: a removed key is gone and every other key keeps its answer.
+`Map.entries_match_get` (and `Map.to_list_match_get`): the entries a key matches, those with
+its hash that are equal to it under the comparator (`Map.matching`), are exactly the one `get`
+finds. `Map.fold_over_entries`: `fold(m, acc, f)` is a left fold over `entries(m)`
+(`Map.fold_pairs`), for every `f`. `Map.get_after_merge_with`: looking a key up in
+`merge_with(a, b, f, cmp)` gives the combination of the two lookups (`Map.merge_opt`): the
+answer of `a` for a key that `b` lacks, and for a key that `b` holds with value `vq` that
+value, or `f(x)(vq)` when `a` holds `x`. The merge laws need every step of the merge to be as
+`Map.merge_steps` says, which a transitive equality gives; there is no way yet to say that
+once, or to prove it for one named comparator such as `Map.str_cmp`.
 
 ## Which lemma to call: `--refine-infer`
 

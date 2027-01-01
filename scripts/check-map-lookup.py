@@ -453,6 +453,15 @@ def controls(source, functions, hamt_source):
     for name, old, new, _ in CONTROLS:
         require(text.count(old) == 1, f"expected one mutation site in {name}")
         text = text.replace(old, new)
+    # The merge laws, the last section of the module, describe each step of
+    # a merge with a ghost function that calls `raw_get`. The control that
+    # breaks `node_get`'s metric leaves `raw_get` without a definition, and a
+    # ghost function without one is an error. Drop that section in this
+    # temporary copy (as `broken_hamt` drops Hamt's laws): no control is in it.
+    merge_laws = text.index("  -- \u2500\u2500 `merge_with` \u2500\u2500\n")
+    require(all(old not in text[merge_laws:] and new not in text[merge_laws:] for _, old, new, _ in CONTROLS),
+            "a control is inside the merge laws")
+    text = text[:merge_laws] + "end\n"
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / source.name
         path.write_text(text)

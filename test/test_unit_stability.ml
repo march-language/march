@@ -312,7 +312,15 @@ let check_pins ?(units = "module") ~label ~flags pins () =
 (* 2026-12-31: 89/84 and 26/63/65 before `Map`'s trie code lost its closures
    and inner loops (specs/progress/2026-12-31-map-lookup-laws.md): the
    program's unit holds fewer of `Map`'s functions for an edit to renumber. *)
-let provenance_dev_pins = [ "body", 1, 79; "string", 1, 74; "fn", 1, 4 ]
+(* 2027-01-01: raised by seven (79 to 86, 74 to 81) when `Map.node_fold`'s
+   two loops became the top-level `fold_pairs` and `fold_children`
+   (specs/progress/2027-01-01-map-remove-entries-merge.md).  `fold_pairs`
+   gets an ownership specialization (`$own1`) per instance, seven in this
+   program, and those are emitted in the program's unit, as every `$own`
+   copy is (specs/todos/2026-12-24-own-specializations-in-program-unit.md).
+   The stdlib's unit lost 45 functions (the closures of the old loops and of
+   `entries`) and is still byte for byte the base build's. *)
+let provenance_dev_pins = [ "body", 1, 86; "string", 1, 81; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 19; "string", 1, 62; "fn", 1, 64 ]
 
 let tests =

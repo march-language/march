@@ -30,14 +30,19 @@ git log is authoritative for exact commits.
   found. `Map.get_after_insert_other`: every other key keeps its answer. `Map.get_empty`, and
   `Map.insert_keeps_paths`: insert keeps the trie well formed along the path of every key. They hold
   for any key type and any comparator, and say in their condition what they need of the key (for
-  example, that it is equal to itself). Removal is proved for one bucket and one leaf, not yet for a
-  whole trie. The laws are about `Map.raw_get` and `Map.raw_insert`, the code `Map.get` and
-  `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
+  example, that it is equal to itself). The laws are about `Map.raw_get` and `Map.raw_insert`, the
+  code `Map.get` and `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
 - **`Map` has an invariant over its whole trie, proved from the code.** `Map.well_formed(m, cmp)`:
   every leaf and bucket is where the hash of its keys puts it, every branch has one child per
   occupied slot, and no bucket holds two equal keys. `Map.empty_well_formed`,
   `Map.insert_keeps_well_formed` and `Map.remove_keeps_well_formed` show the map operations keep
   it, and `Map.well_formed_paths` gives the condition of the lookup laws from it.
+- **`Map`: laws for `remove`, `entries`, `fold` and `merge_with`, proved from the code.**
+  `Map.get_after_remove` and `Map.get_after_remove_other`: a removed key is gone and every other key
+  keeps its answer, through the whole trie. `Map.entries_match_get`: the entries a key matches are
+  exactly the one `get` finds. `Map.fold_over_entries`: `fold` is a fold over `entries`, for every
+  callback. `Map.get_after_merge_with`: a lookup after `merge_with` gives the combination of the two
+  lookups. Each law says in its condition what it needs of the comparator.
 - **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
   the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
   out of the logic by that clause.
@@ -1078,6 +1083,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Map.entries` and `Map.to_list` build their list in one pass**, without a closure and without
+  reversing it. Same entries, same order. The lemmas `Map.entries_in_fold_order` and
+  `Map.to_list_in_fold_order`, which described the old code, are replaced by
+  `Map.fold_over_entries`.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).
