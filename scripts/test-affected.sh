@@ -39,6 +39,8 @@ expect dune "@test/runtest-quic-tls" -- runtime/third_party/ngtcp2/lib/ngtcp2_co
 expect dune "@test/runtest-h3-conn" -- runtime/march_h3_conn.c runtime/third_party/nghttp3/lib/nghttp3_conn.c test/test_h3_conn.c
 expect checks "scripts/quic-march-test.sh" -- runtime/march_quic.c
 expect checks "scripts/quic-march-test.sh" -- stdlib/quic.march
+expect checks "scripts/gen-lemma-manifest.sh" -- stdlib/process.march
+expect checks "scripts/gen-lemma-manifest.sh" -- stdlib/datalog.march
 expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_sock.c
 expect checks "scripts/http3-test.sh" -- runtime/march_quic_sock.c
 expect checks "scripts/http3-test.sh" -- runtime/march_h3_host.c

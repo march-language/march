@@ -339,7 +339,8 @@ classify() {
       # Also forge/test/test_datalog_golden.ml: it holds this engine to a
       # recorded transcript and checks its lemmas.
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
-      add ORACLES refine ir; add CHECKS scripts/check-docs.sh; add DUNE @forge/test/runtest
+      add ORACLES refine ir; add CHECKS scripts/check-docs.sh scripts/gen-lemma-manifest.sh
+      add DUNE @forge/test/runtest
       reason "$f" "stdlib suites; refine+ir oracles; forge tests (Datalog golden test)" ;;
     stdlib/*)
       case "$f" in
@@ -347,7 +348,9 @@ classify() {
         stdlib/http_server.march) add CHECKS scripts/http3-test.sh scripts/h3spec.sh ;;
       esac
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
-      add ORACLES refine ir; add CHECKS scripts/check-docs.sh
+      # A stale stdlib/lemmas.verified makes every check of every program prove
+      # the changed lemmas again (twice the time), and no suite above fails.
+      add ORACLES refine ir; add CHECKS scripts/check-docs.sh scripts/gen-lemma-manifest.sh
       reason "$f" "stdlib, stdlib_march, eval, codegen, compiler, errors, test_reports; refine+ir oracles" ;;
 
     # ── tests and fixtures: the runner that owns them ─────────────────────
@@ -453,6 +456,8 @@ cd "$ROOT" || exit 2
 for c in $CHECKS; do
   case "$c" in
     scripts/determinism-oracle.sh) step "$c --corpus small" bash "$c" --corpus small ;;
+    # Without --check it rewrites the manifest.
+    scripts/gen-lemma-manifest.sh) step "$c --check" bash "$c" --check ;;
     scripts/h2spec.sh|test/test_h2_floods.sh)
       # Runs the compiler (it reads runtime/ itself, so no restaging needed).
       step "dune build bin/main.exe" dune build --root . bin/main.exe
