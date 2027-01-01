@@ -1,0 +1,9 @@
+mod Nested do
+  mod App do
+    fn bump(n : Int) : Int do n + 3 end
+  end
+  mod Tools do
+    fn go(n : Int) : Int do App.bump(n) + 1 end
+  end
+  fn go(n : Int) : Int do App.bump(n) + Tools.go(n) end
+end

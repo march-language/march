@@ -1,0 +1,4 @@
+mod Imported do
+  import Own
+  fn go(n : Int) : Int do bump(n) + code_of_red(n) end
+end

@@ -642,6 +642,11 @@ let module_registry : (string, value) Hashtbl.t = Hashtbl.create 64
     evaluating declarations one by one), where the entry is a bare [main]. *)
 let entry_main_name : string option ref = ref None
 
+(** A top-level module whose scope the test runner wants, filled when the
+    module has been evaluated: a test file's own module, which a test run puts
+    under an empty main module ([March_driver.Test_program]). *)
+let watched_module : (name * env ref) option ref = ref None
+
 (** Is the fn with this module-qualified name the entry `main`?  The rule
     compiled code applies ([Tir_names.entry_main_of_names]): only the entry's
     `needs` clause is a launch request rather than a frame. *)
@@ -4704,6 +4709,9 @@ let rec eval_decl (env : env) (d : decl) : env =
         | _ -> ()) decls;
     note_unimportable (current_doc_prefix ()) decls mod_env;
     module_stack := List.tl !module_stack;
+    (match !watched_module with
+     | Some (n, r) when n.txt = name.txt && n.span = name.span && !module_stack = [] -> r := mod_env
+     | _ -> ());
     (* Collect names actually defined by this module's declarations
        (DFn, DLet top bindings, nested DMod names).  We only expose
        these under the qualified prefix, not inherited outer bindings. *)
@@ -5767,7 +5775,29 @@ let collect_test_decls (m : module_) :
   List.iter (collect_decl "") m.mod_decls;
   (!setup_all_ref, !setup_ref, List.rev !tests)
 
+(** The scope that a test file's tests run in: the program's top level, or
+    that of [test_module], a module of it. *)
+let eval_test_env ~launch ~(test_module : name option) (m : module_) : env =
+  match test_module with
+  | None -> eval_module_env ~launch m
+  | Some name ->
+    let scope = ref [] in
+    watched_module := Some (name, scope);
+    Fun.protect ~finally:(fun () -> watched_module := None) (fun () ->
+        ignore (eval_module_env ~launch m));
+    !scope
+
+(** The declarations of the module [test_module] of [m], else [m]'s own. *)
+let test_module_decls (test_module : name option) (m : module_) : decl list =
+  match test_module with
+  | None -> m.mod_decls
+  | Some name ->
+    List.concat_map (function
+        | DMod (n, _, ds, _) when n.txt = name.txt && n.span = name.span -> ds
+        | _ -> []) m.mod_decls
+
 (** Run the test suite in [m] with the given options.
+    [test_module]: run the tests of this module of [m] instead of [m]'s own.
     Returns [(total, n_failed, failures)] so the caller can emit a summary.
     [~verbose] — emit each test name instead of dots.
     [~quiet]   — suppress all output; just return counts and failure list.
@@ -5782,11 +5812,12 @@ let collect_test_decls (m : module_) :
     [~capture_io] — when true, suppress print/log output during each test and
     include it in the failure message if the test fails.  Opt-in via @capture_io
     in the test source. *)
-let run_tests ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?(filter="") ?(capture_io=false) (m : module_) : int * int * (string * string) list =
+let run_tests ?test_module ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?(filter="") ?(capture_io=false) (m : module_) : int * int * (string * string) list =
   (* Build the module environment (registers all fns, lets, etc.).  The
      launch request of a test file is its module's `needs` line. *)
-  let env = eval_module_env ~launch:(March_ast.Cap_request.test_request m) m in
-  let (setup_all_opt, setup_opt, tests) = collect_test_decls m in
+  let env = eval_test_env ~launch:(March_ast.Cap_request.test_request m) ~test_module m in
+  let (setup_all_opt, setup_opt, tests) =
+    collect_test_decls { m with mod_decls = test_module_decls test_module m } in
   (* Apply filter *)
   let tests = if filter = "" then tests
               else List.filter (fun (name, _, _) ->
@@ -5918,7 +5949,7 @@ let run_tests ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?(filter="") ?
       Verbose   — "  ✓ doctest Option.is_some (1)"
       Dot mode  — one '.' per pass, 'F' per fail, 'E' per error
       Quiet     — no output; caller handles reporting. *)
-let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
+let run_doctests ?test_module ?(verbose=false) ?(quiet=false) ?(filter="")
     ?(keep_file : string -> bool = fun _ -> true)
     ~(parse_expr : string -> expr)
     (m : module_) : int * int * (string * string) list =
@@ -5931,8 +5962,9 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
      test file's own authority, which [run_tests] set in this process.  Each
      function's doctests then run under the authority its own module
      declares (below), not under that launch. *)
-  let eval_env decls = eval_module_env ~launch:("IO", false) { m with mod_decls = decls } in
-  let entry_file = m.mod_name.span.file in
+  let eval_env ?test_module decls =
+    eval_test_env ~launch:("IO", false) ~test_module { m with mod_decls = decls } in
+  let entry_file = (Option.value ~default:m.mod_name test_module).span.file in
   let is_entry_file f = f = entry_file in
   (* A doctest documents its own module, so its names mean what they mean
      there.  Three envs:
@@ -5953,9 +5985,16 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
         | Some f, _ -> not (is_entry_file f)
         | None, DMod (name, _, _, _) -> not (is_entry_file name.span.file)
         | None, _ -> true) m.mod_decls in
+  let is_test_module (n : name) = match test_module with
+    | Some t -> t.txt = n.txt && t.span = n.span | None -> false in
+  let without_uses decls = List.filter (fun d -> not (is_top_use d)) decls in
   let eval_scope = function
-    | `Entry -> eval_env m.mod_decls
-    | `Entry_nested -> eval_env (List.filter (fun d -> not (is_top_use d)) m.mod_decls)
+    | `Entry -> eval_env ?test_module m.mod_decls
+    | `Entry_nested when test_module <> None ->
+      eval_env ?test_module (List.map (function
+          | DMod (n, vis, ds, sp) when is_test_module n -> DMod (n, vis, without_uses ds, sp)
+          | d -> d) m.mod_decls)
+    | `Entry_nested -> eval_env (without_uses m.mod_decls)
     | `Library -> eval_env library_decls in
   (* The layers a doctest of a function runs inside: its module's `needs`
      line, a [ByModNeeds] layer (a module with no `needs` line requests
@@ -6008,6 +6047,8 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
              if not (is_entry_file def.fn_name.span.file) then `Library
              else if prefix = "" then `Entry else `Entry_nested in
            [(qname, doc, layers_of mod_name mod_needs qname def, scope)])
+      | DMod (mname, _, inner, _) when prefix = "" && is_test_module mname ->
+        collect_docs "" mname.txt inner
       | DMod (mname, _, inner, _) ->
         let new_prefix = if prefix = "" then mname.txt
                          else prefix ^ "." ^ mname.txt in

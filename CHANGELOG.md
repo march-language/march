@@ -537,10 +537,6 @@ git log is authoritative for exact commits.
   `@invariant(n >= 0)` above `actr A do` as if the word were `actor`; the compiler always rejected it.
 - **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
   at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
-- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
-  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
-  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
-  and refinement contracts are checked through such a call.
 - **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
   `f` it silently called that one, and where a parameter was named `f` it was a type error.
 - **A local recursive function named like its nested module's own function calls itself.** It
@@ -687,9 +683,8 @@ git log is authoritative for exact commits.
 - **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
   `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
   native code added 1 to the string's address. The same went for a function used above its definition from an actor,
-  an `impl`, a test, a module-level `let`, a function above such a `let`, a nested module, or a library module that
-  calls into the program's entry module. The error is at the wrong
-  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, or a nested
+  module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
@@ -801,6 +796,8 @@ git log is authoritative for exact commits.
 - A compiled program that declares its own type named `CsvRow` no longer crashes in `Csv`'s
   readers. The user's type changed the layout compiled code expected of the stdlib's.
 
+- The first `march --jit` run after installing a new compiler no longer panics with "this call was not resolved by the
+  compiler" on `Node.schema_of`, `Node.send` and the other typed remote-message calls.
 - The first `march --jit` run after installing a new compiler no longer mistakes a user type
   named like a builtin (`type Option = ...`) for the builtin.
 
@@ -851,6 +848,24 @@ git log is authoritative for exact commits.
   abort with "RC underflow", crash, or free a value still in use. The interpreter stopped the
   same call with "arity mismatch: expected 1 args, got 0"; it now runs it too, with `()` for
   the parameter.
+- **A library module cannot refer to the program's entry module.** A module loaded by `app.march`
+  that called `App.bump(...)` passed `march --check`, then stopped with "unbound variable" or did not
+  compile. The reference is now a type error (`entry_module_reference`) in `march --check`,
+  `march check`, `forge`, the interpreter, `--jit`, every compile target and the REPL. This covers
+  functions, constants, types, constructors, interfaces, actors and nested modules, by any name
+  (`App.bump`, bare `bump`, `import App`, `alias App`). **Types and constructors of the entry worked in a library before and are now
+  refused too**: move them into a module that both import.
+- **Test files are ordinary modules.** `forge test` built them as one program that started from the first
+  file, which made that file special: another test file could not use its `let`s, or did not build. The program
+  now starts from an empty main module where it matters. One test file's `needs IO.FileRead` no longer has to be
+  repeated in the first file.
+- **`test/test_helpers.march` is the place for functions that tests share.** `forge test FILE` and `march test
+  FILE` load it. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a helper or another test file needed an
+  `import` before its module could be used. See [Testing](docs/tooling.md#functions-that-tests-share).
+- **Two test files with the same module name are an error** (`duplicate_test_module`). With `mod Tests` in three
+  files, one was skipped without a word. **Two such files could both run before and are now refused**, and so is
+  a test file with the name of a module in `lib/`: rename one. A test file named after a stdlib module that
+  cannot be replaced (`mod List`) is refused too, as in any other file; it was accepted in the first test file.
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.

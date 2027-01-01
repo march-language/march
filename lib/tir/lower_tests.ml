@@ -39,15 +39,12 @@ let run
      setup body.  Test blocks written inside `mod X do ... end` call the
      module's own (often private) helpers UNQUALIFIED, but those helpers
      are emitted as "X.helper" — without the rename the test fn links
-     against an undefined bare symbol.  Same treatment as impl-method
-     bodies in collect_iface_impls. *)
-  let qualify_locals mod_prefix direct_fn_names fn =
-    if mod_prefix <> "" && direct_fn_names <> [] then
-      Lower_decls.rename_tir_vars mod_prefix direct_fn_names fn
-    else fn
-  in
+     against an undefined bare symbol.  [scopes] has the module's submodules
+     and the modules around it too, as for the module's own fns
+     ([Lower_decls.lower_mod_decls]). *)
+  let qualify_locals scopes fn = Lower_decls.rename_scoped_vars scopes fn in
   (* Lower a test-body expression to a zero-arg TIR function. *)
-  let lower_test_body test_env ~mod_prefix ~direct_fn_names ~test_span display_name body =
+  let lower_test_body test_env ~mod_prefix ~scopes ~test_span display_name body =
     let nth = Option.value ~default:0 (Hashtbl.find_opt seen (mod_prefix, display_name)) in
     Hashtbl.replace seen (mod_prefix, display_name) (nth + 1);
     let fn_name = Tir_names.test_fn_name ~mod_prefix ~display:display_name ~nth in
@@ -75,28 +72,28 @@ let run
          directly, not fn_kind), so FnNormal is honest here. *)
       fn_kind   = Tir.FnNormal;
     } in
-    let fn = qualify_locals mod_prefix direct_fn_names fn in
+    let fn = qualify_locals scopes fn in
     fns := fn :: !fns;
     test_pairs := (fn_name, display_name) :: !test_pairs
   in
   (* Recursive collector: descends into DDescribe and DMod blocks.
      [prefix] builds the human-readable display name; [mod_prefix] /
-     [direct_fn_names] track the enclosing module for symbol renaming.
+     [scopes] track the enclosing module for symbol renaming.
      [test_env] carries the CURRENT module's [current_module_aliases] —
      re-loaded per [DMod] descent from [_module_alias_snapshots] below,
      since this whole pass runs after [env]'s own module-alias scoping
      (in [lower_mod_decls] above) has already unwound. *)
-  let rec collect_tests test_env prefix ~mod_prefix ~direct_fn_names decls =
+  let rec collect_tests test_env prefix ~mod_prefix ~scopes decls =
     List.iter (fun d ->
       match d with
       | Ast.DTest (tdef, test_span) ->
         let display = if prefix = "" then tdef.Ast.test_name
                       else prefix ^ " " ^ tdef.Ast.test_name in
-        lower_test_body test_env ~mod_prefix ~direct_fn_names ~test_span
+        lower_test_body test_env ~mod_prefix ~scopes ~test_span
           display tdef.Ast.test_body
       | Ast.DDescribe (label, inner, _) ->
         let new_prefix = if prefix = "" then label else prefix ^ " " ^ label in
-        collect_tests test_env new_prefix ~mod_prefix ~direct_fn_names inner
+        collect_tests test_env new_prefix ~mod_prefix ~scopes inner
       | Ast.DSetup (body, _) ->
         (* Per-test setup: lower to __march_setup__ (overwritten by last decl) *)
         let body', locals = Lower_state.with_fn_body (fun () ->
@@ -109,7 +106,7 @@ let run
           fn_body   = body';
           fn_kind   = Tir.FnNormal;  (* `__march_setup__` — see test-runner comment above *)
         } in
-        fns := qualify_locals mod_prefix direct_fn_names fn :: !fns
+        fns := qualify_locals scopes fn :: !fns
       | Ast.DSetupAll (body, _) ->
         let body', locals = Lower_state.with_fn_body (fun () ->
             Lower_match.lower_expr test_env body) in
@@ -121,7 +118,7 @@ let run
           fn_body   = body';
           fn_kind   = Tir.FnNormal;  (* `__march_setup_all__` — see test-runner comment above *)
         } in
-        fns := qualify_locals mod_prefix direct_fn_names fn :: !fns
+        fns := qualify_locals scopes fn :: !fns
       | Ast.DMod (mname, _, inner_decls, _) ->
         let new_mod_prefix = mod_prefix ^ mname.txt ^ "." in
         (* Re-load this module's import aliases (saved during lower_mod_decls)
@@ -158,12 +155,15 @@ let run
           else f ()
         in
         let direct_fn_names = Lower_decls.direct_def_names inner_decls in
+        let scopes =
+          (new_mod_prefix, direct_fn_names @ Lower_decls.nested_qualified_fn_names inner_decls)
+          :: scopes in
         in_file_scope (fun () ->
           Lower_state.hiding_builtin_shadows direct_fn_names (fun () ->
             Lower_state.with_current_module_fns direct_fn_names (fun () ->
               collect_tests inner_env prefix ~mod_prefix:new_mod_prefix
-                ~direct_fn_names inner_decls)))
+                ~scopes inner_decls)))
       | _ -> ()
     ) decls
   in
-  collect_tests env "" ~mod_prefix:"" ~direct_fn_names:[] decls
+  collect_tests env "" ~mod_prefix:"" ~scopes:[] decls

@@ -49,7 +49,8 @@ Conventions:
 - Prefer `assert (got == expected)` over `assert f(got)`: a failing comparison shows both values
   and where they differ; a plain `assert cond` can only say it was false
 - Multiple asserts per test are fine
-- Use `pfn` for test-file-private helpers
+- Use `pfn` for test-file-private helpers; functions that several test files share go in `test/test_helpers.march`
+  (`mod TestHelpers`), which every test run loads. Each test file needs a module name of its own
 
 ## Property tests (Check.all)
 

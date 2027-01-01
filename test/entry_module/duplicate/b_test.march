@@ -1,0 +1,5 @@
+mod Tests do
+  test "b" do
+    assert true
+  end
+end

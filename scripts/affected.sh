@@ -363,6 +363,7 @@ classify() {
       add SUITES codegen; add DUNE @test/runtest-run_snapshots; add ORACLES ir
       reason "$f" "codegen, snapshots; ir oracle" ;;
     test/stdlib/*) add SUITES stdlib_march; reason "$f" "stdlib_march" ;;
+    test/entry_module/*) add DUNE @test/entry-module; reason "$f" "@test/entry-module" ;;
     test/errors/*) add SUITES errors; reason "$f" "errors" ;;
     test/dep_grants/*) add SUITES dep_grants; reason "$f" "dep_grants" ;;
     test/captures/*) add SUITES captures; reason "$f" "captures" ;;

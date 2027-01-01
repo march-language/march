@@ -1,0 +1,22 @@
+-- Each name in the libraries looks like the entry's and is not.
+mod App do
+  needs IO.Console
+  type Colour = Red | Shade(Int)
+  fn bump(n : Int) : Int do n + 1000 end
+  fn head(_xs : List(Int)) : Int do 1000 end
+  mod Tools do
+    fn go(n : Int) : Int do n + 1000 end
+  end
+  fn say(what : String, n : Int) : () needs IO.Console do
+    Authority.must(println(what ++ " " ++ int_to_string(n)))
+  end
+  fn main() needs IO.Console do
+    say("dotted", App.Router.go(1))
+    say("prefix", AppKit.go(1))
+    say("nested", Nested.go(1))
+    say("own", Own.go(1))
+    say("imported", Imported.go(1))
+    say("local", Local.go(1))
+    say("entry", bump(1) + Tools.go(1) + head([1]))
+  end
+end
