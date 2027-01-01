@@ -1048,6 +1048,76 @@ let html_escape_tests =
       ~target:"  pfn trie_allowed(t : Int) : Bool do t == 4 || t == 5 || t == 11 || t == 14 || t == 17 end"
       ~replacement:"  pfn trie_allowed(t : Int) : Bool do t == 4 || t == 5 || t == 11 || t == 14 || t == 17 || t == 99 end" ]
 
+(* 2026-12-31: the JS and CSS escapers of the `~H` sigil, specified in
+   stdlib/html.march ("JS contexts", "CSS contexts").  Each mutant is a slip
+   in the specification or in the checker that the test program runs
+   (test/native/h_escape_proved_spec.march), and must break a law. *)
+let js_css_escape_tests =
+  [ order_mutation "JS string: an apostrophe left raw breaks js_has_no_unsafe_byte"
+      ~module_file:"html.march" ~lemma:"js_has_no_unsafe_byte"
+      ~target:"  pfn js_hex_byte(b : Int) : Bool do b < 32 || b == 34 || b == 39 || b == 38 end"
+      ~replacement:"  pfn js_hex_byte(b : Int) : Bool do b < 32 || b == 34 || b == 38 end";
+    order_mutation "JS string: U+2029 left raw breaks js_has_no_unsafe_byte"
+      ~module_file:"html.march" ~lemma:"js_has_no_unsafe_byte"
+      ~target:"    Cons(d, _) -> if d == 168 || d == 169 do d else 0 end"
+      ~replacement:"    Cons(d, _) -> if d == 168 do d else 0 end";
+    order_mutation "JS string: a carriage return and a line feed escaped to the same text break js_round_trip"
+      ~module_file:"html.march" ~lemma:"js_round_trip"
+      ~target:"    else if b == 13 do Cons(92, Cons(114, rest))"
+      ~replacement:"    else if b == 13 do Cons(92, Cons(110, rest))";
+    order_mutation "JS string: a checker that accepts `\\u2028` for U+2029 breaks js_escapes_sound"
+      ~module_file:"html.march" ~lemma:"js_escapes_sound"
+      ~target:"    at4(o, j, 92, 117, 50, 48) && at2(o, j + 4, 50, d - 112)"
+      ~replacement:"    at4(o, j, 92, 117, 50, 48) && at2(o, j + 4, 50, 56)";
+    order_mutation "JS expression: a checker that does not ask for the closing apostrophe breaks js_expr_accepts_sound"
+      ~module_file:"html.march" ~lemma:"js_expr_accepts_sound"
+      ~target:"      (if quoted do string_byte_at(o, j) == 39 && j + 1 == string_byte_length(o) else j == string_byte_length(o) end)"
+      ~replacement:"      (if quoted do j + 1 == string_byte_length(o) else j == string_byte_length(o) end)";
+    order_mutation "JS expression: a checker that accepts a double quote in front breaks js_expr_accepts_sound"
+      ~module_file:"html.march" ~lemma:"js_expr_accepts_sound"
+      ~target:"    string_byte_at(o, 0) == 39 && js_escapes_at(true, s, 0, o, 1)"
+      ~replacement:"    string_byte_at(o, 0) == 34 && js_escapes_at(true, s, 0, o, 1)";
+    order_mutation "CSS: an escape with no closing space breaks cssx_in_grammar"
+      ~module_file:"html.march" ~lemma:"cssx_in_grammar"
+      ~target:"    else Cons(92, Cons(hex_hi(b), Cons(hex_lo(b), Cons(32, rest)))) end"
+      ~replacement:"    else Cons(92, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end";
+    order_mutation "CSS: a value returned unescaped whatever its shape breaks css_bytes_are_safe"
+      ~module_file:"html.march" ~lemma:"css_bytes_are_safe"
+      ~target:"    if css_shape(decl, xs, 0, Nil) do xs else cssx_bytes(decl, xs) end"
+      ~replacement:"    xs";
+    order_mutation "CSS value: a strict checker that keeps `:` and `;` breaks cssx_escapes_sound"
+      ~module_file:"html.march" ~lemma:"cssx_escapes_sound"
+      ~target:"    if css_plain(decl, b) do string_byte_at(o, j) == b"
+      ~replacement:"    if css_plain(true, b) do string_byte_at(o, j) == b";
+    order_mutation "CSS: a shape walk that lets a `)` with no `(` through breaks css_shape_walk_is_model"
+      ~module_file:"html.march" ~lemma:"css_shape_walk_is_model"
+      ~target:"      else if c == 41 do (if depth == 0 do false else css_shape_from(decl, s, i + 1, depth - 1, Nil) end)"
+      ~replacement:"      else if c == 41 do (if depth == 0 do true else css_shape_from(decl, s, i + 1, depth - 1, Nil) end)";
+    order_mutation "CSS: a shape walk that compares function names case-sensitively breaks css_shape_walk_is_model"
+      ~module_file:"html.march" ~lemma:"css_shape_walk_is_model"
+      ~target:"      if css_ident(c) do css_shape_from(decl, s, i + 1, depth, Cons(ascii_lower(c), acc))"
+      ~replacement:"      if css_ident(c) do css_shape_from(decl, s, i + 1, depth, Cons(c, acc))";
+    order_mutation "CSS declaration list: a checker that escapes it as a value breaks css_accepts_sound"
+      ~module_file:"html.march" ~lemma:"css_accepts_sound"
+      ~target:"    if css_shape_from(decl, s, 0, 0, Nil) do o == s else cssx_escapes_at(decl, s, 0, o, 0) end"
+      ~replacement:"    if css_shape_from(decl, s, 0, 0, Nil) do o == s else cssx_escapes_at(false, s, 0, o, 0) end";
+    order_mutation "CSS declaration list: a shape that refuses `:` and `;` breaks css_shape_walk_is_model"
+      ~module_file:"html.march" ~lemma:"css_shape_walk_is_model"
+      ~target:"      else if css_plain(decl, c) do css_shape(decl, r, depth, Nil)"
+      ~replacement:"      else if css_plain(false, c) do css_shape(decl, r, depth, Nil)";
+    order_mutation "CSS url: a `)` kept breaks cu_bytes_are_safe"
+      ~module_file:"html.march" ~lemma:"cu_bytes_are_safe"
+      ~target:"    if css_url_safe(b) do Cons(b, rest) else Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end"
+      ~replacement:"    if css_url_safe(b) || b == 41 do Cons(b, rest) else Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end";
+    order_mutation "CSS url: the low hex digit written twice breaks cu_same_url"
+      ~module_file:"html.march" ~lemma:"cu_same_url"
+      ~target:"    if css_url_safe(b) do Cons(b, rest) else Cons(37, Cons(hex_hi(b), Cons(hex_lo(b), rest))) end"
+      ~replacement:"    if css_url_safe(b) do Cons(b, rest) else Cons(37, Cons(hex_lo(b), Cons(hex_lo(b), rest))) end";
+    order_mutation "CSS url: a checker that skips the scheme test breaks css_url_accepts_sound"
+      ~module_file:"html.march" ~lemma:"css_url_accepts_sound"
+      ~target:"    if scheme_ok_from(s, 0, 0, 0) do cu_escapes_at(s, 0, o, 0) else is_unsafe_url_replacement(o) end"
+      ~replacement:"    if string_byte_length(s) >= 0 do cu_escapes_at(s, 0, o, 0) else is_unsafe_url_replacement(o) end" ]
+
 (* 2026-12-24: string order in the reflected logic.  `<`, `<=`, `>`, `>=` at
    String inside a reflected function compare an uninterpreted Int key
    (Reflect_state.key_sym).  The first list must prove; the second states
@@ -2312,7 +2382,7 @@ end
         let text = In_channel.with_open_bin out In_channel.input_all in
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
-  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests @ html_escape_tests
+  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests @ html_escape_tests @ js_css_escape_tests
   @ string_prefix_tests @ authority_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do

@@ -315,6 +315,11 @@ allowlist and then percent-encodes only what is structural in CSS or HTML —
 percent-encoding being the right tool because the URL layer decodes it *after*
 CSS and HTML have parsed.
 
+**Known gap.** The escaper keeps `&`, so in a `style` attribute a character
+reference in the value survives and can close the `url(`
+(`x&#41;;position:fixed`). It is safe in a `<style>` element. See
+`specs/todos/2026-12-31-css-url-escaper-keeps-ampersand.md`.
+
 Since 2026-10-11 `url(...)` tracks its scheme the way a URL attribute does, so
 the scheme check of one value cannot be extended by the template:
 `url(${s}:x)` with s = `javascript` used to pass. `cssurl` is now only the
