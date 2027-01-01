@@ -384,4 +384,33 @@ end
         in
         if not (U.has_code out "cap_bound") then
           Alcotest.failf "expected `cap_bound` for a Hash impl that prints:
-%s" out) ]
+%s" out);
+    (* 2027-01-01: `Map`'s invariant laws are for a caller too
+       (specs/progress/2027-01-01-map-remove-entries-merge.md).  A lemma
+       outside the module chains "insert keeps the invariant" and "get after
+       remove"; without the first step the second has no well-formed map to
+       start from, and the same theorem is not proved. *)
+    gated "a caller's lemma chains Map's invariant laws: insert, remove, then the key is gone" (fun () ->
+        let out =
+          run
+            {|mod T do
+  @[lemma]
+  fn inserted_then_removed(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool)
+    : {Unit | !Map.well_formed(m, cmp) || !Map.one_match(m, key, cmp)
+              || !Map.one_match(Map.raw_insert(m, key, val, cmp), key, cmp)
+              || Map.raw_get(Map.raw_remove(Map.raw_insert(m, key, val, cmp), key, cmp), key, cmp) == None} when Hash(k) do
+    Map.insert_keeps_well_formed(m, key, val, cmp)
+    Map.get_after_remove(Map.raw_insert(m, key, val, cmp), key, cmp)
+  end
+  @[lemma]
+  fn missing_step(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool)
+    : {Unit | !Map.well_formed(m, cmp) || !Map.one_match(m, key, cmp)
+              || !Map.one_match(Map.raw_insert(m, key, val, cmp), key, cmp)
+              || Map.raw_get(Map.raw_remove(Map.raw_insert(m, key, val, cmp), key, cmp), key, cmp) == None} when Hash(k) do
+    Map.get_after_remove(Map.raw_insert(m, key, val, cmp), key, cmp)
+  end
+end
+|}
+        in
+        lemma_ok out "inserted_then_removed";
+        lemma_refused out "missing_step") ]

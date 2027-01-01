@@ -126,6 +126,9 @@ every program. Fixed in the driver: `2027-01-01-trust-probe-argument-limit.md`.
 `pairs_onto`, `children_entries`, `node_fold`, `merge_go`, `merge_val`), each of which must
 break named laws; 10 new names in the control case; 27 in the manifest-admission case.
 
+`reflect-fn-lemma`: a lemma outside the module chains `insert_keeps_well_formed` and
+`get_after_remove` and proves; the same theorem without the first call does not.
+
 ## Numbers
 
 Old code (the commit before) against new, same compiler.
