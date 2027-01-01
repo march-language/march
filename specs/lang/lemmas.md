@@ -952,8 +952,24 @@ Anything else is refused, and the lemma is reported `not proved` with the reason
 - a wrapper that computes (`fn b -> lt(a, b + 1)`) or swaps the arguments (`fn b -> lt(b, a)`):
   write that as a named function and curry it;
 - a lambda in the theorem, with or without a captured variable;
-- a name in a reflected function's own body (`fn merge(a, b) do Map.merge_with(a, b, f, Map.str_cmp) end`
-  is still not reflected).
+- a name that is not passed straight to a function: `let c = if flag do by_lt else by_gt end`.
+
+**In a function's own body.** A function that passes such names on is itself usable in a
+predicate:
+
+```march
+fn max_of(a : Int) : Int -> Int do fn b -> Math.max_int(a, b) end
+
+fn merge(a : Map(String, Int), b : Map(String, Int)) : Map(String, Int) do
+  Map.merge_with(a, b, max_of, Map.str_cmp)
+end
+```
+
+`Map.merge_with` is defined for any function, and here it is given two that the checker
+knows, so a theorem can mention `merge(a, b)` and the laws of `Map.merge_with` apply to it.
+The rules for `merge` itself do not change: a lambda among the arguments, a name the rule
+above refuses, or a function that names itself (which makes it recursive) keep it out, and
+`--reflect-report` says which.
 
 ---
 
@@ -1325,8 +1341,7 @@ build checks it, so a reviewer doesn't have to.
   overflow in proofs is planned for a later phase.
 - **A law about any function can be applied to one function only inside a lemma, by name.** See
   [Lemmas over functions](#one-function-write-its-name). A program's call of such a lemma gives
-  no facts yet, a function that names another in its own body is not reflected, and a theorem
-  can't hold a lambda (so `map` composition can't be stated).
+  no facts yet, and a theorem can't hold a lambda (so `map` composition can't be stated).
 - **Quantifiers must be bounded.** Theorem predicates and proof assertions can use
   `forall i in lo..hi, P`, `exists i in lo..hi, P`, and membership domains
   `elts(xs)` / `keys(m)`. See [Bounded quantifiers]({{ site.baseurl }}/docs/refinement-types/#bounded-quantifiers)

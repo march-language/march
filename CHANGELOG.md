@@ -435,6 +435,11 @@ git log is authoritative for exact commits.
   `fn pick(x : k, y : k) : k` and strings `s`, `t` was skipped as a sort conflict, and a lemma
   with a parameter of type `k` gave its caller no fact when called with a `String`, without a
   warning. Both are checked now.
+- **A function that passes named functions on can be used in a predicate.**
+  `fn merge(a, b) do Map.merge_with(a, b, max_of, Map.str_cmp) end` was not reflected, because
+  it names functions as values. It is now, when each name is a function the checker knows (or
+  only curries one), so laws can be stated about `merge` itself. A lambda among the arguments
+  still keeps the function out.
 
 ### Fixed
 

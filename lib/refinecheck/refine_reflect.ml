@@ -229,6 +229,16 @@ let rec ast_has_float (t : A.ty) =
   | A.TyArrow (a, b) | A.TyNatOp (_, a, b) -> ast_has_float a || ast_has_float b
   | A.TyVar _ | A.TyNat _ | A.TyChan _ -> false
 
+let rec ast_has_tyvar (t : A.ty) =
+  match t with
+  | A.TyVar _ -> true
+  | A.TyCon (_, args) -> List.exists ast_has_tyvar args
+  | A.TyRefine (b, _, _) | A.TyLinear (_, b) | A.TyScoped b | A.TyNeeds (b, _) -> ast_has_tyvar b
+  | A.TyTuple ts -> List.exists ast_has_tyvar ts
+  | A.TyRecord fs -> List.exists (fun (_, t) -> ast_has_tyvar t) fs
+  | A.TyArrow (a, b) | A.TyNatOp (_, a, b) -> ast_has_tyvar a || ast_has_tyvar b
+  | A.TyNat _ | A.TyChan _ -> false
+
 let rec ty_has_float (t : T.ty) =
   match T.repr t with
   | T.TCon (n, args) -> RT.bare n = "Float" || List.exists ty_has_float args
@@ -320,6 +330,13 @@ let lemma_blocked : (A.span, int * string) Hashtbl.t = Hashtbl.create 16
     whose calls its applications are, and how many arguments make one
     ([Reflect_state.fn_consts]).  Filled with [lemma_blocked]. *)
 let fn_values : (A.span, int * int) Hashtbl.t = Hashtbl.create 16
+
+(** The ordinary functions reflected because every function they pass to a
+    function defined for any function is a named, reflected one, and the
+    calls where they do ([named_call_sites], by call span). *)
+let named_units : (int, unit) Hashtbl.t = Hashtbl.create 16
+
+let named_call_sites : (A.span, unit) Hashtbl.t = Hashtbl.create 16
 
 (** L5: each site the last [analyze] found naming a lemma as a value, with
     the lemma's name. *)
@@ -1555,6 +1572,8 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
   Hashtbl.reset proof_blocks;
   Hashtbl.reset fn_values;
   Hashtbl.reset Reflect_state.fn_value_refused;
+  Hashtbl.reset named_units;
+  Hashtbl.reset named_call_sites;
   lemma_value_uses := [];
   let is_lemma v = List.mem "lemma" (unit_ v).RT.u_attrs in
   (* A function named as a value (2027-01-01).  What its applications are:
@@ -1599,6 +1618,94 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
          | _ -> None)
       | _ -> None
   in
+  (* ── Functions that pass a named function on (2027-01-01) ──────────────
+     `fn merge(a, b) do Map.merge_with(a, b, max_of, Map.str_cmp) end`: the
+     callee is defined for any total, pure function ([generic_units]), and
+     what it is given here is one: a function that is reflected, by name.
+     So the call has a meaning, the callee's own definition with the
+     constant of each named function ([fn_values]) in the place of its
+     function parameter, and `merge` can be reflected.
+
+     This runs after the two fixpoints above and only adds.  A function comes
+     in when it is not recursive, has no event of its own but the names it
+     passes there, and every dependency that fails is such a call: the callee is generic, every
+     function argument is a name (no lambda), and each name stands for a
+     reflected, monomorphic function ([value_form]).  Every other rule
+     applies to it as before: it had to pass them to get here.  A function
+     that was kept out only by one of these comes in on a later round.
+
+     Not recursive: naming a function is an edge of the call graph
+     ([Refine_term]'s `Reference`), so `h(n) = g(n, h) + 1` is recursive and
+     stays out; nothing here gives it a termination certificate. *)
+  let monomorphic (v : int) =
+    let u = unit_ v in
+    List.for_all (function Some t -> not (ast_has_tyvar t) | None -> false) u.RT.u_param_tys
+    && (match u.RT.u_ret with Some r -> not (ast_has_tyvar r) | None -> false)
+  in
+  (* The named functions a call of a generic unit passes, one per function
+     parameter: the function each stands for, how many arguments make a call
+     of it, and where the name is written.  [None] when the callee is not
+     generic, or any function argument is something else: a lambda, a local
+     value, a name the graph did not resolve to one top-level function, or a
+     function that may not be named. *)
+  let named_site (s : RT.site) : (int * int * A.span) list option =
+    match s.RT.s_target with
+    | RT.S_unit v when s.RT.s_call && gen.(v) && not (Hashtbl.mem g.RT.ambiguous s.RT.s_span) ->
+      let vu = unit_ v in
+      if List.length s.RT.s_args <> List.length vu.RT.u_params then None
+      else begin
+        let one (a : A.expr) =
+          match a with
+          | A.EVar nm when not (Hashtbl.mem g.RT.ambiguous nm.A.span) -> (
+            match Hashtbl.find_opt ref_at nm.A.span with
+            | Some { RT.s_target = RT.S_unit f; _ } -> (
+              match value_form f with
+              | Some (t, ar) when refl.(t) && (not gen.(t)) && monomorphic t -> Some (t, ar, nm.A.span)
+              | _ -> None)
+            | _ -> None)
+          | _ -> None
+        in
+        let got = List.filteri (fun i _ -> is_arrow_param vu i) s.RT.s_args |> List.map one in
+        if got <> [] && List.for_all Option.is_some got then Some (List.map Option.get got) else None
+      end
+    | _ -> None
+  in
+  (* The only events such a function may have: the names those calls pass
+     ("names X as a value", which a call of a specialisable callee has
+     already set aside). *)
+  let named_spans i =
+    List.concat_map
+      (fun (_, s) -> match named_site s with Some ns -> List.map (fun (_, _, sp) -> sp) ns | None -> [])
+      deps.(i)
+  in
+  let grew = ref true in
+  while !grew do
+    grew := false;
+    for i = 0 to n - 1 do
+      let u = unit_ i in
+      if (not refl.(i)) && (not gen.(i)) && u.RT.u_kind = RT.Top
+         && (not (List.mem "lemma" u.RT.u_attrs))
+         && (not (RT.is_recursive g i))
+         && List.for_all (fun ((_, s) as d) -> dep_ok d || named_site s <> None) deps.(i)
+         && (let spans = named_spans i in
+             List.for_all
+               (fun e -> e.ev_rule = 7 && String.starts_with ~prefix:"names " e.ev_text && List.mem e.ev_span spans)
+               local.(i))
+      then begin
+        refl.(i) <- true;
+        grew := true;
+        List.iter
+          (fun (_, s) ->
+            match named_site s with
+            | Some names ->
+              Hashtbl.replace named_units i ();
+              Hashtbl.replace named_call_sites s.RT.s_span ();
+              List.iter (fun (t, ar, nsp) -> Hashtbl.replace fn_values nsp (t, ar)) names
+            | None -> ())
+          deps.(i)
+      end
+    done
+  done;
   (* The event "names X as a value" of a lemma, when X may be named: the
      function its applications call is reflected, as a direct call of it
      from this lemma would have to be. *)
@@ -3881,11 +3988,17 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
     if Hashtbl.mem g.RT.ambiguous sp then ()
     (* A function defined for any function: only where the function it is
        given is one the logic may treat as pure ([generic_units]). *)
-    else if Hashtbl.mem generic_units v && not (Hashtbl.mem Fn_value.lemma_calls sp || Hashtbl.mem in_generic sp) then ()
+    else if Hashtbl.mem generic_units v
+            && not (Hashtbl.mem Fn_value.lemma_calls sp || Hashtbl.mem in_generic sp || Hashtbl.mem named_call_sites sp)
+    then ()
     else
     match sym_of.(v) with
     | Some sym when Hashtbl.mem RS.syms sym && not (Hashtbl.mem axiom_tier sym) ->
+      (* A call that passes named, reflected functions ([named_call_sites])
+         is a call like any other: what it is given is pure, so two of
+         them are equal also where the program runs. *)
       if Hashtbl.mem generic_units v && not (Hashtbl.mem Fn_value.lemma_calls sp)
+         && (not (Hashtbl.mem named_call_sites sp))
          && not (spec_perturb "fn-definition-sites") then
         Hashtbl.replace RS.definition_only sp ();
       if Hashtbl.mem hidden_units v then
@@ -4050,7 +4163,7 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
         (* The body: a failure leaves the symbol uninterpreted, which is
            sound (no equation is asserted), only weaker. *)
         try
-          RE.fn_sorts := Hashtbl.mem generic_units u.RT.u_id;
+          RE.fn_sorts := Hashtbl.mem generic_units u.RT.u_id || Hashtbl.mem named_units u.RT.u_id;
           Fun.protect ~finally:(fun () -> RE.fn_sorts := false) @@ fun () ->
           let body = match u.RT.u_clauses with [ c ] -> c.RT.o_body | _ -> raise Decline in
           let names =

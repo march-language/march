@@ -7,11 +7,10 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
    function's name, or the name of a function that only curries one, is a constant whose
    applications are the function's calls. Still missing, and what keeps the `Map` laws away
    from `VectorClock` and `CRDT`:
-   - **A name in a reflected function's body.** `VectorClock.merge` is
-     `Map.merge_with(ma, mb, <lambda>, Map.str_cmp)`; it is not reflected (R7), so no theorem
-     can mention it. The same constant would do, with the joining lambda lifted to a named
-     function. It is wider than the lemma case: the function then appears in ordinary
-     refinement checks too.
+   - ~~**A name in a reflected function's body.**~~ Done 2027-01-01
+     (`specs/progress/2027-01-01-named-functions-in-bodies.md`): a function blocked only by
+     a call that passes named, reflected functions to a function defined for any function
+     is reflected. A lambda there still blocks it; lift it to a named function.
    - **A program's call of a lemma with a function** still gives no facts (needs an equation
      between a specialised call `g[site](xs)` and `g(xs, const)`).
    - **`Map.str_cmp` and `Map.int_cmp` have no parameter types** and compare with `<` through

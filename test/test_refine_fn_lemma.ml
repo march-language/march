@@ -524,9 +524,97 @@ let naming_caller_tests =
         List.iter (lemma_not_admitted out) [ "no_step"; "not_apart"; "takes_and_names_wrong" ])
   ]
 
+(* 2027-01-01: a function that passes named functions on. *)
+let passes_on =
+  {|mod B do
+  fn slt(a : String, b : String) : Bool do a < b end
+  fn scmp(a : String) : String -> Bool do fn b -> slt(a, b) end
+  fn lt(a : Int, b : Int) : Bool do a < b end
+  fn gt(a : Int, b : Int) : Bool do a > b end
+  fn icmp(a : Int) : Int -> Bool do fn b -> lt(a, b) end
+  fn gcmp(a : Int) : Int -> Bool do fn b -> gt(a, b) end
+  fn noisy(a : Int, b : Int) : Bool do
+    println("cmp")
+    a < b
+  end
+  fn ncmp(a : Int) : Int -> Bool do fn b -> noisy(a, b) end
+  fn poly(a : k, b : k) : Bool do true end
+  fn pcmp(a : Int) : Int -> Bool do fn b -> poly(a, b) end
+  fn appk(f : k -> k -> Bool, a : k, b : k) : Bool do
+    let l = f(a)
+    l(b)
+  end
+  fn less_s(a : String, b : String) : Bool do appk(scmp, a, b) end
+  fn less_i(a : Int, b : Int) : Bool do appk(icmp, a, b) end
+  fn more_i(a : Int, b : Int) : Bool do appk(gcmp, a, b) end
+  fn caller(a : Int) : Bool do less_i(a, a + 1) end
+  fn app_outer(f : k -> k -> Bool, a : k, b : k) : Bool do appk(f, a, b) end
+  fn less_o(a : Int, b : Int) : Bool do app_outer(icmp, a, b) end
+  fn less_n(a : Int, b : Int) : Bool do appk(ncmp, a, b) end
+  fn less_p(a : Int, b : Int) : Bool do appk(pcmp, a, b) end
+  fn less_lam(a : Int, b : Int) : Bool do appk(fn x -> fn y -> x < y, a, b) end
+  fn chosen(flag : Bool, a : Int, b : Int) : Bool do
+    let c = if flag do icmp else gcmp end
+    appk(c, a, b)
+  end
+  fn twice(f : Int -> Int, x : Int) : Int do f(x) end
+  fn rec_h(n : Int) : Int do if n <= 0 do 0 else twice(rec_h, n - 1) end end
+  fn need_true(b : {Bool | _ == true}) : Int do 1 end
+  fn program(a : String, b : String) : Int do
+    if slt(a, b) do need_true(less_s(a, b)) else 0 end
+  end
+  fn program_bad(a : String, b : String) : Int do
+    if slt(a, b) do need_true(less_s(b, a)) else 0 end
+  end
+  @[lemma]
+  fn l_s(a : String, b : String) : {Unit | less_s(a, b) == slt(a, b)} do () end
+  @[lemma]
+  fn l_i(a : Int, b : Int) : {Unit | less_i(a, b) == lt(a, b)} do () end
+  @[lemma]
+  fn l_caller(a : Int) : {Unit | caller(a) == less_i(a, a + 1)} do () end
+  -- a callee that hands the function on (it is not specialised per call)
+  @[lemma]
+  fn l_o(a : Int, b : Int) : {Unit | less_o(a, b) == appk(icmp, a, b)} do () end
+  -- false
+  @[lemma]
+  fn l_wrong(a : Int, b : Int) : {Unit | less_i(a, b) == gt(a, b)} do () end
+  @[lemma]
+  fn l_other(a : Int, b : Int) : {Unit | less_i(a, b) == more_i(a, b)} do () end
+  -- the function is not reflected, so nothing is known of it
+  @[lemma]
+  fn l_n(a : Int, b : Int) : {Unit | less_n(a, b) == less_n(a, b)} do () end
+  @[lemma]
+  fn l_lam(a : Int, b : Int) : {Unit | less_lam(a, b) == (a < b)} do () end
+  @[lemma]
+  fn l_chosen(a : Int, b : Int) : {Unit | chosen(true, a, b) == lt(a, b)} do () end
+end
+|}
+
+let passes_on_tests =
+  [ gated "a function that passes named, reflected functions on is reflected; any other function value still blocks it"
+      (fun () ->
+        let out = run ~args:"--check --refine-report-sites=all --reflect-report" passes_on in
+        let module R = Test_refine_reflect in
+        List.iter (R.reflected out) [ "less_s"; "less_i"; "more_i"; "caller"; "less_o"; "program" ];
+        (* The rules of the enclosing function are the old ones. *)
+        R.blocked out "less_n" "R6:calls ncmp, which is not reflected";
+        R.blocked out "less_p" "R6:calls pcmp, which is not reflected";
+        R.blocked out "less_lam" "R7:passes appk a function value that is not a lambda or a function's name";
+        R.blocked out "chosen" "R7:";
+        (* Naming is calling: a function that names itself is recursive, with
+           no certificate. *)
+        R.blocked out "rec_h" "R2:";
+        List.iter (lemma_ok out) [ "l_s"; "l_i"; "l_caller"; "l_o" ];
+        List.iter (lemma_not_admitted out) [ "l_wrong"; "l_other"; "l_n"; "l_lam"; "l_chosen" ];
+        (* In a program: the call has the meaning of its definition, and no more. *)
+        U.expect out ~line:36 ~callee:"need_true" "proved";
+        U.not_proved out ~line:39 ~callee:"need_true")
+  ]
+
 let tests =
   gate_tests
   @ naming_caller_tests
+  @ passes_on_tests
   @ [ gated "a polymorphic function at String, in a theorem and in a lemma's call" (fun () ->
         let out = run at_string in
         List.iter (lemma_ok out)
