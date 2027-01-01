@@ -478,10 +478,13 @@ git log is authoritative for exact commits.
   so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
   ran out of budget there. The checker reads `hash` as an unknown function, so the manifest now
   leaves those impls out. `--check --refine-report` of such a program: 34 s to 13 s.
-- **`march --check --proof-diagnostics-json` gave `"trusted_dependencies": null` for every
-  obligation** once the standard library had more trusted lemmas than fit in one command-line
-  argument (128 KiB on Linux): the recheck that finds the dependencies could not be started,
-  and nothing said so. The list now goes in a file.
+- **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
+  The launch check compares the grant with the request as written, and a capability check compares
+  the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
+  passed as narrower than a request for `IO.FileRead("/srv/a")` and then admitted files under `b`.
+  A request that carries a scope now stays in force under the grant, and an operation needs both.
+  The launch error for a grant that is not inside the request is unchanged. A path check under such
+  a grant costs one more layer (about 0.9 µs natively).
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
