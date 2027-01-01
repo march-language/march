@@ -1658,6 +1658,62 @@ let desugar_fn_def_tys ?(scoped_ok = true) (def : fn_def) : fn_def =
                  @ List.map (fun i -> Printf.sprintf "scoped_param:%d" i) (List.sort compare !scoped);
     fn_clauses = clauses }
 
+(* The type of a parameter without its refinements, or [None] if it says
+   something that holds for one head only (linear, a capture set). *)
+let rec base_ty (t : ty) : ty option =
+  let all ts =
+    List.fold_right (fun t acc ->
+        match base_ty t, acc with Some t, Some ts -> Some (t :: ts) | _ -> None) ts (Some []) in
+  match t with
+  | TyRefine (t, _, _) -> base_ty t
+  | TyCon (n, ts) -> Option.map (fun ts -> TyCon (n, ts)) (all ts)
+  | TyTuple ts -> Option.map (fun ts -> TyTuple ts) (all ts)
+  | TyArrow (a, b) ->
+    (match base_ty a, base_ty b with Some a, Some b -> Some (TyArrow (a, b)) | _ -> None)
+  | TyRecord fs ->
+    Option.map (fun ts -> TyRecord (List.map2 (fun (n, _) t -> (n, t)) fs ts)) (all (List.map snd fs))
+  | TyVar _ | TyNat _ | TyNatOp _ | TyChan _ -> Some t
+  | TyLinear _ | TyNeeds _ | TyScoped _ -> None
+
+(* [Some pairs] if two types read the same but for the letters of their type
+   variables, which [pairs] lists. *)
+let rec same_shape (a : ty) (b : ty) : (string * string) list option =
+  let all xs ys =
+    if List.length xs <> List.length ys then None
+    else
+      List.fold_left2 (fun acc x y ->
+          match acc, same_shape x y with Some l, Some m -> Some (m @ l) | _ -> None) (Some []) xs ys in
+  match a, b with
+  | TyVar x, TyVar y -> Some [ (x.txt, y.txt) ]
+  | TyCon (n, xs), TyCon (m, ys) when n.txt = m.txt -> all xs ys
+  | TyTuple xs, TyTuple ys -> all xs ys
+  | TyArrow (x, r), TyArrow (y, q) -> all [ x; r ] [ y; q ]
+  | TyRecord xs, TyRecord ys when List.map (fun (n, _) -> n.txt) xs = List.map (fun (n, _) -> n.txt) ys ->
+    all (List.map snd xs) (List.map snd ys)
+  | TyNat x, TyNat y when x = y -> Some []
+  | TyNatOp (o, x, r), TyNatOp (o', y, q) when o = o' -> all [ x; r ] [ y; q ]
+  | TyChan _, TyChan _ when a = b -> Some []
+  | _ -> None
+
+let rec ty_span ~default (t : ty) : span =
+  match t with
+  | TyCon (n, _) | TyVar n -> n.span
+  | TyArrow (t, _) | TyTuple (t :: _) | TyRecord ((_, t) :: _) -> ty_span ~default t
+  | _ -> default
+
+(* The type that the heads of a function give their [i]th parameter, and the
+   annotations that read otherwise: another name for the type, or a mistake.
+   Only the typechecker can tell. *)
+let merged_param_ty (clauses : fn_clause list) (i : int) : ty option * ty list =
+  let written =
+    List.filter_map (fun (c : fn_clause) ->
+        match List.nth_opt c.fc_params i with
+        | Some (FPNamed p | FPDefault (p, _)) when p.param_lin = Unrestricted -> Option.bind p.param_ty base_ty
+        | _ -> None) clauses in
+  match written with
+  | [] -> (None, [])
+  | t :: rest -> (Some t, List.filter (fun u -> same_shape t u = None) rest)
+
 let desugar_fn_def ?scoped_ok (def : fn_def) (fn_span : span) : fn_def =
   let def = desugar_fn_def_tys ?scoped_ok def in
   let def = { def with fn_attr_args = List.map (fun (name, args) ->
@@ -1739,9 +1795,9 @@ let desugar_fn_def ?scoped_ok (def : fn_def) (fn_span : span) : fn_def =
        Keeping the user's own names, not fresh ones, is what keeps the
        predicate's `n` bound; capture in a later arm's body is impossible
        since that arm never runs.  Any other shape (a literal or guard in
-       the first clause) keeps dropping the types: adopting a non-dominating
-       head's refinement as the whole function's contract would reject a
-       value another head legitimately handles. *)
+       the first clause) keeps the types without their refinements: adopting
+       a non-dominating head's refinement as the whole function's contract
+       would reject a value another head legitimately handles. *)
     let first_dominates =
       first.fc_guard = None
       && List.for_all
@@ -1764,14 +1820,33 @@ let desugar_fn_def ?scoped_ok (def : fn_def) (fn_span : span) : fn_def =
         match List.nth first.fc_params i with
         | FPNamed p | FPDefault (p, _) -> FPNamed { p with param_name = name }
         | FPPat _ -> mk_named_param name
-      else mk_named_param name
+      else
+        let ty, others = merged_param_ty clauses i in
+        (* If a head says otherwise, an error names this parameter: point at
+           the annotation it has. *)
+        let param_name =
+          match ty with
+          | Some t when others <> [] -> { name with span = ty_span ~default:name.span t }
+          | _ -> name in
+        FPNamed { param_name; param_ty = ty; param_lin = Unrestricted }
+    in
+    (* A head's annotation that reads differently from the merged one is
+       checked where the argument is matched. *)
+    let scrutinee_arg i name =
+      if first_dominates then EVar name
+      else
+        List.fold_left (fun e t ->
+            let sp = ty_span ~default:fn_span t in
+            (* The argument's own span is generated: an error there is not shown. *)
+            let e = match e with EVar n -> EVar { n with span = sp } | e -> e in
+            EAnnot (e, t, sp)) (EVar name) (snd (merged_param_ty clauses i))
     in
 
     (* Build the scrutinee expression from the generated arg names. *)
     let scrutinee : expr =
       match arg_names with
-      | [n] -> EVar n
-      | ns  -> ETuple (List.map (fun n -> EVar n) ns, fn_span)
+      | [n] -> scrutinee_arg 0 n
+      | ns  -> ETuple (List.mapi scrutinee_arg ns, fn_span)
     in
 
     (* Convert one clause into a match branch. *)

@@ -734,7 +734,12 @@ and report_type_mismatch env ~span ~occurs_violation ~reason ?provided ?diff exp
           (match StrMap.find_opt n env.binder_spans with
            | Some bsp when bsp <> span && bsp <> p.p_span ->
              [ { Err.lbl_span = bsp;
-                 lbl_message = Printf.sprintf "`%s` was bound here as `%s`" n t } ]
+                 lbl_message =
+                   (* The one argument of a function's several heads
+                      ([Desugar.desugar_fn_def]) has no name in the source. *)
+                   if String.starts_with ~prefix:"__arg" n then
+                     Printf.sprintf "another head of the function gives this parameter the type `%s`" t
+                   else Printf.sprintf "`%s` was bound here as `%s`" n t } ]
            | _ -> [])
         | None -> []
       in

@@ -1,0 +1,7 @@
+-- EXPECT-ERROR: expected `String` but got `Int`.
+mod Main do
+  fn size(0, label : Int) : Int do 0 end
+  fn size(n, label : String) : Int do n end
+
+  fn main() : Int do size(1, 2) end
+end

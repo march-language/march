@@ -1950,7 +1950,7 @@ let call_arg_payload env (fname : string) (args : Ast.expr list) (sp : Ast.span)
     let param = match pnames with
       | Some ps when idx < List.length ps ->
         let p = List.nth ps idx in
-        if p = "" || p.[0] = '$' then None else Some p
+        if p = "" || p.[0] = '$' || String.starts_with ~prefix:"__arg" p then None else Some p
       | _ -> None in
     let text =
       if piped && idx = 0 then

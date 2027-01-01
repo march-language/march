@@ -439,6 +439,10 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **Parameter types count in a function with several heads or a value guard.** With
+  `fn g(x : Int, n : Int) : Int when n > 0`, the call `g("x", 1)` typechecked: the annotations of such a
+  function were ignored, and so was a bound in brackets (`fn f[a : Eq](Nil, y : a)`). Two heads that give
+  one parameter different types are now an error.
 - **A generic function has the bounds of what it calls.** With `fn g(x) do f(x) end` and `f` declared
   `when Show(a)`, a call of `g` at a type with no `Show` typechecked, and then failed at run time or
   in the compiled build. It is now an error at the call. The same goes for `==`, `<` and `+` on a

@@ -237,7 +237,8 @@ fn describe[k : Hash, v : Show](key : k, value : v) : String do
 end
 ```
 
-Use this form too for a function that has a value guard (`when x < y`) or several heads. If the same
+Use this form too for a function that has a value guard (`when x < y`) or several heads; write
+the bounds on the first head. If the same
 set of bounds comes up often, declare an interface that `requires` them all and constrain on that.
 It needs an `impl`, even an empty one, for each type:
 

@@ -1,0 +1,17 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_73.march
+
+expected `Int` but got `String`. [type_mismatch]
+
+6 |   fn main() : Int do clamp("x", 1) end
+                               ^^^
+
+    This is argument #1 of `clamp`.
+
+    the expected type comes from here:
+
+6 |   fn main() : Int do clamp("x", 1) end
+                         ^^^^^^^^^^^^^
+    run `march --explain type_mismatch`
+
+

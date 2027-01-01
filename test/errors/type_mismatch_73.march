@@ -1,0 +1,7 @@
+-- EXPECT-ERROR: expected `Int` but got `String`.
+mod Main do
+  fn clamp(x : Int, limit : Int) : Int when x > limit do limit end
+  fn clamp(x : Int, limit : Int) : Int do x end
+
+  fn main() : Int do clamp("x", 1) end
+end

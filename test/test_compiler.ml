@@ -6367,6 +6367,31 @@ end|})
 
 (* Discharge defaults the body's own [Num] variable to Int; the bound lifted
    beside it must still be asked of the caller's type. *)
+(* The heads are merged into one clause, whose parameters once had no type. *)
+let test_annotations_with_several_heads () =
+  let errors what expected body =
+    Alcotest.(check bool) what expected
+      (has_errors (typecheck ("mod M do\n  type P = P(Int)\n  type R = A(Int) | B(String)\n" ^ body ^ "\nend"))) in
+  let heads = "  fn f(Nil, y : Int) : Int do 1 end\n  fn f(Cons(x, r), y : Int) : Int do 2 end\n" in
+  errors "a right argument" false (heads ^ "  fn u() do f([], 1) end");
+  errors "a wrong argument" true (heads ^ "  fn u() do f([], \"s\") end");
+  let guard = "  fn g(x : Int, n : Int) : Int when n > 0 do 1 end\n" in
+  errors "a value guard, right" false (guard ^ "  fn u() do g(1, 1) end");
+  errors "a value guard, wrong" true (guard ^ "  fn u() do g(\"x\", 1) end");
+  let bound = "  fn h[a : Eq](Nil, y : a) : Int do 1 end\n  fn h(Cons(x, r), y : a) : Int do 2 end\n" in
+  errors "a bound in brackets that holds" false (bound ^ "  fn u() do h([], 1) end");
+  errors "a bound in brackets that does not" true (bound ^ "  fn u() do h([], P(1)) end");
+  errors "heads that disagree" true
+    "  fn k(0, y : Int) : Int do 1 end\n  fn k(n, y : String) : Int do 2 end";
+  errors "a later head's annotation alone" true
+    "  fn k(0, y) : Int do 1 end\n  fn k(n, y : Int) : Int do 2 end\n  fn u() do k(1, \"s\") end";
+  errors "other letters" false
+    "  fn k(0, y : a) : Int do 1 end\n  fn k(n, y : b) : Int do 2 end\n  fn u() do k(0, 1) + k(0, \"s\") end";
+  errors "a refinement on one head binds no other" false
+    "  fn k(0, y : {v : Int | v > 0}) : Int do y end\n  fn k(n, y : Int) : Int do y end\n  fn u() do k(1, 0 - 1) end";
+  errors "another name for the same type" false
+    "  mod N do\n    type T = T(Int)\n  end\n  use N.*\n  fn k(0, y : T) : Int do 1 end\n  fn k(n, y : N.T) : Int do 2 end"
+
 let test_inferred_bound_survives_num_default () =
   check_bounds "Float has no Sp" [ (9, "`Float` does not implement interface `Sp`.") ]
     (inferred_bound_errors (sp_prelude ^ {|  fn num(x) do
@@ -22418,6 +22443,7 @@ let compiler_suites =
           Alcotest.test_case "arity: nested qualified"             `Quick test_tc_arity_qualified_nested;
           Alcotest.test_case "arity: nested-module under-application" `Quick test_tc_arity_nested_module_under_application;
           Alcotest.test_case "arity: nested-module calls ok"       `Quick test_tc_arity_nested_module_calls_ok;
+          Alcotest.test_case "annotations of a function with several heads" `Quick test_annotations_with_several_heads;
           Alcotest.test_case "nested mod named like stdlib: own pfn" `Quick test_tc_nested_module_named_like_stdlib_calls_own_pfn;
           Alcotest.test_case "arity: qualified correct calls ok"   `Quick test_tc_arity_qualified_ok;
           Alcotest.test_case "root_cap() is rejected"              `Quick test_tc_root_cap_call_rejected;

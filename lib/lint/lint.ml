@@ -810,9 +810,7 @@ let unstated_bound (env : Tc.env) (fd : Ast.fn_def) (scheme : Tc.scheme) : strin
     match List.find_opt (fun (_, w) -> w = v) written with
     | Some (id, _) -> Some id
     | None -> List.assoc_opt v values in
-  (* What the signature states.  Read from the source: the checker ignores a
-     bracketed bound of a function with several heads or a value guard
-     (specs/todos/2027-01-01-annotations-dropped-with-several-heads.md). *)
+  (* What the signature states, read from the source. *)
   let stated =
     List.filter_map
       (function (v, Ast.TyCon (n, [])) -> Option.map (fun id -> (id, n.Ast.txt)) (named v.Ast.txt) | _ -> None)

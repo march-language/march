@@ -1,0 +1,18 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_72.march
+
+expected `String` but got `Int`. [type_mismatch]
+
+4 |   fn size(n, label : String) : Int do n end
+                         ^^^^^^
+
+    I got this expectation from the type annotation.
+    Use `int_to_string(x)` to convert an Int to a String.
+
+    another head of the function gives this parameter the type `Int`:
+
+3 |   fn size(0, label : Int) : Int do 0 end
+                         ^^^
+    run `march --explain type_mismatch`
+
+
