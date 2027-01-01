@@ -987,6 +987,12 @@ march: MARCH_GRANT grants IO.FileRead, which main does not request (main request
 A grant given to `march` as `--grant` (a run, `march repl` or `march test`) is named
 `--grant` in these lines instead of `MARCH_GRANT`.
 
+"Within the request" is decided on the scopes as written. A capability operation is checked
+on the paths the filesystem reaches, and a grant path can be a symbolic link that leads out
+of the requested directory. So when `main`'s request carries a scope, the request stays in
+force under the grant: an operation must be admitted by both. A refusal by the request reads
+`refused by the launch grant (...)` with `main`'s request as the scope list.
+
 **Scoped function `needs`.** A function bound may carry scopes. While the function runs,
 its clause is a further limit around everything it reaches by direct calls, and the
 scopes are checked against the target each operation is given:
