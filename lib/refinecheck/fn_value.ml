@@ -159,7 +159,8 @@ let names_fn_value ~(is_fn_at : A.span -> bool) ~(binders : A.fn_def -> string l
 
 let rewrite_fn ~(is_fn_at : A.span -> bool) ~binders (span_of : A.expr -> A.span) (fd : A.fn_def) : A.fn_def =
   let fns = fn_params fd in
-  let names = fns = [] && names_fn_value ~is_fn_at ~binders fd in
+  (* Also in a lemma that takes a function: it may name another one. *)
+  let names = names_fn_value ~is_fn_at ~binders fd in
   if names then Hashtbl.replace naming fd.A.fn_name.A.span ();
   match fns with
   | [] when not names -> fd

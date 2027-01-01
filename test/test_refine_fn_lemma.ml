@@ -429,8 +429,104 @@ let gate_tests =
             check "opt(s) == Some(pick(s, n))" false (S.Eq (app "|t:opt|" [ s ], some (app "|t:pick|" [ s; n ])))))
   ]
 
+(* 2027-01-01: what a lemma that names a function gives its callers, and a
+   lemma that takes one function and names another. *)
+let naming_callers =
+  {|mod N do
+  fn slt(a : String, b : String) : Bool do a < b end
+  fn scmp(a : String) : String -> Bool do fn b -> slt(a, b) end
+  fn lt(a : Int, b : Int) : Bool do a < b end
+  fn icmp(a : Int) : Int -> Bool do fn b -> lt(a, b) end
+  ghost fn eqc(cmp : k -> k -> Bool, a : k, b : k) : Bool do
+    let l = cmp(a)
+    let r = cmp(b)
+    if l(b) do false else if r(a) do false else true end end
+  end
+  ghost fn key_of(pair : (String, v)) : String do
+    let (a, _) = pair
+    a
+  end
+  ghost fn val_of(pair : (k, v)) : v do
+    let (_, b) = pair
+    b
+  end
+  @[lemma]
+  fn parts(pair : (String, v)) : {Unit | pair == (key_of(pair), val_of(pair))} do () end
+  -- no entry is equal to both `a` and `b`
+  ghost fn nb(ps : List((k, v)), a : k, b : k, cmp : k -> k -> Bool) : Bool do
+    match ps do
+    Nil -> true
+    Cons(pair, rest) -> do
+      let (k1, _) = pair
+      !(eqc(cmp, k1, a) && eqc(cmp, k1, b)) && nb(rest, a, b, cmp)
+    end
+    end
+  end
+  @[lemma]
+  fn nb_cons(k1 : k, v1 : v, rest : List((k, v)), a : k, b : k, cmp : k -> k -> Bool)
+    : {Unit | nb(Cons((k1, v1), rest), a, b, cmp) == (!(eqc(cmp, k1, a) && eqc(cmp, k1, b)) && nb(rest, a, b, cmp))} do () end
+  @[lemma]
+  fn eq_same(a : String, b : String) : {Unit | !eqc(scmp, a, b) || a == b} do () end
+  @[lemma]
+  fn step(k1 : String, v1 : v, rest : List((String, v)), a : String, b : String)
+    : {Unit | a == b || !nb(rest, a, b, scmp) || nb(Cons((k1, v1), rest), a, b, scmp)} do
+    nb_cons(k1, v1, rest, a, b, scmp)
+    eq_same(k1, a)
+    eq_same(k1, b)
+  end
+  -- an induction whose every step is the fact of a lemma that names `scmp`
+  @[lemma]
+  fn all_apart(ps : List((String, v)), a : String, b : String) : {Unit | a == b || nb(ps, a, b, scmp)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      parts(pair)
+      step(key_of(pair), val_of(pair), rest, a, b)
+      all_apart(rest, a, b)
+    end
+  end
+  @[lemma]
+  fn no_step(ps : List((String, v)), a : String, b : String) : {Unit | a == b || nb(ps, a, b, scmp)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      parts(pair)
+      no_step(rest, a, b)
+    end
+  end
+  -- false: two equal strings are bridged by an entry with that key
+  @[lemma]
+  fn not_apart(ps : List((String, v)), a : String) : {Unit | nb(ps, a, a, scmp)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      parts(pair)
+      step(key_of(pair), val_of(pair), rest, a, a)
+      not_apart(rest, a)
+    end
+  end
+  fn pick2(f : Int -> Int, cmp : Int -> Int -> Bool, a : Int, b : Int) : Int do
+    let l = cmp(a)
+    if l(b) do f(a) else f(b) end
+  end
+  @[lemma]
+  fn takes_and_names(f : Int -> Int, a : Int, b : Int) : {Unit | !lt(a, b) || pick2(f, icmp, a, b) == f(a)} do () end
+  @[lemma]
+  fn takes_and_names_wrong(f : Int -> Int, a : Int, b : Int) : {Unit | !lt(a, b) || pick2(f, icmp, a, b) == f(b)} do () end
+end
+|}
+
+let naming_caller_tests =
+  [ gated "a lemma that names a function gives its fact to a caller; a lemma may take one function and name another"
+      (fun () ->
+        let out = run naming_callers in
+        List.iter (lemma_ok out) [ "eq_same"; "step"; "all_apart"; "takes_and_names" ];
+        List.iter (lemma_not_admitted out) [ "no_step"; "not_apart"; "takes_and_names_wrong" ])
+  ]
+
 let tests =
   gate_tests
+  @ naming_caller_tests
   @ [ gated "a polymorphic function at String, in a theorem and in a lemma's call" (fun () ->
         let out = run at_string in
         List.iter (lemma_ok out)

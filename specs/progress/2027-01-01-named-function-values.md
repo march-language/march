@@ -50,3 +50,20 @@ definition. Files: `lib/refinecheck/{reflect_state,fn_value,refine_check,refine_
   `app(mxw, a, b) >= a` with `mx` an `if` needs the call in the theorem, a case split, or fuel.
 - Only in lemmas. A function that names another in its own body is still not reflected.
 - A polymorphic target, and any polymorphic function at `String`, are still refused.
+
+## Follow-up, same day
+
+Two cases the first commit missed, found when the `Map` laws for `Map.str_cmp` were written:
+
+- **A lemma that names a function gave its callers no fact.** The fact of a lemma call is the
+  theorem with the arguments in place of the parameters, and a theorem with any other free
+  name is not instantiated (`classify_pred` in `lib/refinecheck/refine_encode.ml`). A named
+  function is not a free value: it is the same constant at every call, so it is now left in
+  place.
+- **A lemma that takes a function could not also name one** (`Fn_value.rewrite_fn` looked for
+  names only in a lemma with no function parameter).
+
+Test: group `reflect-fn-lemma`, "a lemma that names a function gives its fact to a caller":
+an induction over a list of pairs whose every step is the fact of such a lemma; the same
+induction without the call, and a false theorem, are not admitted.
+

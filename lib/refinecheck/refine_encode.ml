@@ -826,7 +826,7 @@ let classify_pred (binder : string) (params : string list) (pred : A.expr) : pre
       go q.body;
       bound := old
     | None -> match e with
-    | A.EVar { A.txt; _ } ->
+    | A.EVar { A.txt; span } ->
       if List.mem txt !bound || txt = binder || txt = "_" then ()
       (* The set literal, as marked by [mark_set_empty], names no value.  A
          bare `empty` anywhere else is an ordinary name and is classified
@@ -834,6 +834,10 @@ let classify_pred (binder : string) (params : string list) (pred : A.expr) : pre
       else if txt = set_empty_literal then ()
       else if List.mem txt params then
         (if not (List.mem txt !used) then used := txt :: !used)
+      (* A function named as a value in a lemma's theorem
+         ([Reflect_state.fn_value_term], by the name's span): a constant,
+         the same at every call of the lemma. *)
+      else if !Reflect_state.fn_value_term span <> None then ()
       else bad := true
     (* The head of an application is a function/operator name, not a value
        reference: only its arguments can carry free variables. *)
