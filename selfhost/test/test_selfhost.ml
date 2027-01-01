@@ -706,6 +706,10 @@ let error_cases =
     m "@[deprecated(\"x\")]\nmod Inner do\nend";
     m "@[inline]\nprotocol P do\n  A -> B : Ping\nend";
     m "@[no_alloc]\nactor A do\n  state { n : Int }\n  init { n: 0 }\nend";
+    (* an invariant goes before an actor and nothing else *)
+    m "@invariant(n >= 0)\nactr A do\n  state { n : Int }\n  init { n: 0 }\nend";
+    m "@invariant(n >= 0)\n@[remote]\nactr A do\n  state { n : Int }\n  init { n: 0 }\nend";
+    m "@invariant(n >= 0)\nfn f() do 1 end";
     m "doc \"x\"\ntype T = A";
     m "fn f(0) do 1 end\nfn g() do 2 end\nfn f(n) do 3 end";
     "mod T do\nfn f(0) do 1 end\ntype X = A\nfn f(n) do 3 end\nend\n";

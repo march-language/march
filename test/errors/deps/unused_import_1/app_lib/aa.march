@@ -1,0 +1,5 @@
+mod Aa do
+  import LibA
+
+  fn one() : Int do 1 end
+end
