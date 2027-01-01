@@ -8,8 +8,9 @@
 -- forge/test/test_forge_march.ml holds the two equal.
 mod ForgeJsonText do
 
-  -- `Json.Number` is a Float; the numbers here are whole and can be large.
-  type FjValue = FjNull | FjBool(Bool) | FjInt(Int) | FjText(String) | FjList(List(FjValue)) | FjObject(List((String, FjValue)))
+  -- `Json.Number` is a Float; the whole numbers here can be large.  FjBig is
+  -- one that an Int cannot hold, as it was written.
+  type FjValue = FjNull | FjBool(Bool) | FjInt(Int) | FjBig(String) | FjFloat(Float) | FjText(String) | FjList(List(FjValue)) | FjObject(List((String, FjValue)))
 
   pfn margin() : Int do 78 end
 
@@ -47,6 +48,8 @@ mod ForgeJsonText do
       FjNull -> "null"
       FjBool(b) -> if b do "true" else "false" end
       FjInt(n) -> int_to_string(n)
+      FjBig(s) -> s
+      FjFloat(f) -> ForgeFloatText.json(f)
       FjText(s) -> ForgeText.json_quoted(s)
       FjList(Nil) -> "[]"
       FjList(xs) -> "[ " ++ string_join(List.map(xs, fn x -> flat(x)), ", ") ++ " ]"
@@ -113,4 +116,14 @@ mod ForgeJsonText do
 
   doc "The value over as many lines as it needs, with no newline at the end."
   fn pretty(v : FjValue) : String do boxed("", v, 0) end
+
+  doc "The value on one line with no space in it, as `Yojson.Safe.to_string` writes it."
+  fn compact(v : FjValue) : String do
+    match v do
+      FjList(xs) -> "[" ++ string_join(List.map(xs, fn x -> compact(x)), ",") ++ "]"
+      FjObject(fields) ->
+        "{" ++ string_join(List.map(fields, fn f -> ForgeText.json_quoted(Tuple.first(f)) ++ ":" ++ compact(Tuple.second(f))), ",") ++ "}"
+      _ -> flat(v)
+    end
+  end
 end

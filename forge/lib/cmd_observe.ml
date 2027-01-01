@@ -121,9 +121,26 @@ let boot_of (hello : Yojson.Safe.t) : (string, string) result =
   | _ -> Error "observe: the node's HELLO gave no boot id"
   | exception _ -> Error "observe: the node's HELLO gave no boot id"
 
+(** The March program's status for a command that only asks
+    (forge/march/cmd_observe.march); [None] when there is no program. *)
+let in_march what ~socket ~env ~json rest : int option =
+  March_program.run
+    ((what :: (if json then [ "--json" ] else []))
+     @ (match socket with Some p -> [ "--socket"; p ] | None -> [])
+     @ (if env = "" then [] else [ "--env"; env ])
+     @ rest)
+
+(** {!in_march} for a command that fails with a message: it has printed it.
+    Status 3: the program leaves the answer to [here]. *)
+let march_or what ~socket ~env ~json rest (here : unit -> (unit, string) result) : (unit, string) result =
+  match in_march what ~socket ~env ~json rest with
+  | Some 0 -> Ok ()
+  | Some 3 | None -> here ()
+  | Some n -> exit n
+
 (** Run one request; every target's reply is printed (one line each with
     [~json]).  The result is an error if any target failed. *)
-let run ?(debug = No_debug) ~(socket : string option) ~(env : string) ~(json : bool)
+let run_here ~debug ~(socket : string option) ~(env : string) ~(json : bool)
     ~(words : string list) ~(sections : string list) () : (unit, string) result =
   let request =
     match debug_request debug with
@@ -167,6 +184,14 @@ let run ?(debug = No_debug) ~(socket : string option) ~(env : string) ~(json : b
             in
             if failures = [] then Ok () else Error (String.concat "; " failures)
 
+(** {!run_here}, in the March program unless the request has to be signed. *)
+let run ?(debug = No_debug) ~socket ~env ~json ~words ~sections () =
+  let here () = run_here ~debug ~socket ~env ~json ~words ~sections () in
+  if debug <> No_debug then here ()
+  else
+    march_or "observe" ~socket ~env ~json
+      (List.concat_map (fun s -> [ "--section"; s ]) sections @ ("--" :: words)) here
+
 (* ── forge diagnose ──────────────────────────────────────────────────── *)
 
 (** [forge diagnose]: two SNAPSHOTs [window_ms] apart from each target, the
@@ -177,6 +202,12 @@ let run ?(debug = No_debug) ~(socket : string option) ~(env : string) ~(json : b
     forge/test/fixtures/diagnose) for the first target. *)
 let run_diagnose ~(socket : string option) ~(env : string) ~(json : bool)
     ~(window_ms : int) ~(dump : string option) () : int =
+  match
+    in_march "diagnose" ~socket ~env ~json
+      ([ "--window"; string_of_int window_ms ] @ match dump with Some f -> [ "--dump"; f ] | None -> [])
+  with
+  | Some n -> n
+  | None ->
   let targets : (string * (string -> (Yojson.Safe.t, string) result)) list =
     match socket with
     | Some path -> [ (path, Observe_client.query_socket path) ]
@@ -333,6 +364,9 @@ let counter_sort s = List.mem s [ "slices"; "msgs_in"; "msgs_out" ]
     max(1 s, 4 x the snapshot's cost). *)
 let run_top ~(socket : string option) ~(env : string) ~(sort : string) ~(n : int)
     ~(window_ms : int) ~(once : bool) ?(json = false) () : (unit, string) result =
+  march_or "top" ~socket ~env ~json
+    ((if once then [ "--once" ] else [])
+     @ [ "--sort"; sort; "--count"; string_of_int n; "--window"; string_of_int window_ms ]) @@ fun () ->
   let target =
     match socket with
     | Some path -> Ok (path, Observe_client.query_socket path)
@@ -382,6 +416,7 @@ let run_top ~(socket : string option) ~(env : string) ~(sort : string) ~(n : int
     observe summary; otherwise the summary of each forge.toml [hot-reload]
     host (or of [--socket]). *)
 let run_status ~(socket : string option) ~(env : string) ~(json : bool) () : (unit, string) result =
+  march_or "status" ~socket ~env ~json [] @@ fun () ->
   let summarise name ask =
     match ask summary_request with
     | Ok reply -> (name, Ok (reply_summary reply))

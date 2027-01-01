@@ -1167,6 +1167,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge observe REQUEST`, `forge top`, `forge status` and `forge diagnose` run in March**, in `forge-march`. What they
+  print is the same. When a node's answer is not JSON, the end of the error message has other words.
 - **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
   The plan is the same text as before, and deploying itself has not changed.
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The

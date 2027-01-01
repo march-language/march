@@ -1,0 +1,167 @@
+-- ForgeJsonExact: JSON with its numbers as they were written.
+--
+-- `Json.parse` makes every number a Float, so 1 and 1.0 are the same to it and
+-- a large whole number loses its last digits.  Here each number first goes
+-- into a string with a mark in front; `Json.parse` then reads the text, and
+-- the marked strings become numbers again.
+--
+-- It also has the readers the observe commands use.  They never fail: what is
+-- absent or of another kind reads as 0, "" or an empty list, as in
+-- forge/lib/diagnose.ml.
+mod ForgeJsonExact do
+
+  -- In front of a number.  A string that starts with the byte U+0001, which
+  -- JSON can only write as `\u0001`, gets a second one.
+  pfn mark() : String do "\\u0001#" end
+
+  pfn is_number(b : Int) : Bool do b >= 48 && b <= 57 || b == 45 || b == 43 || b == 46 || b == 101 || b == 69 end
+
+  -- Past the quote that closes the string `i` is in.
+  pfn string_end(s : String, i : Int) : Int do
+    let b = string_byte_at(s, i)
+    if b < 0 do i
+    else if b == 34 do i + 1
+    else string_end(s, if b == 92 && string_byte_at(s, i + 1) >= 0 do i + 2 else i + 1 end) end end
+  end
+
+  pfn number_end(s : String, i : Int) : Int do if is_number(string_byte_at(s, i)) do number_end(s, i + 1) else i end end
+
+  -- `s` from `i` on, in pieces, last first; what is before `i` and after
+  -- `start` is not in `acc` yet.
+  pfn marked(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    let b = string_byte_at(s, i)
+    if b < 0 do Cons(string_slice(s, start, string_byte_length(s) - start), acc)
+    else if b == 34 do
+      let past = string_end(s, i + 1)
+      if string_slice(s, i + 1, 6) == "\\u0001" do marked(s, past, i + 1, Cons("\\u0001", Cons(string_slice(s, start, i + 1 - start), acc)))
+      else marked(s, past, start, acc) end
+    else if b == 45 || b >= 48 && b <= 57 do
+      let past = number_end(s, i)
+      marked(s, past, past, Cons("\"" ++ mark() ++ string_slice(s, i, past - i) ++ "\"", Cons(string_slice(s, start, i - start), acc)))
+    else marked(s, i + 1, start, acc) end end end
+  end
+
+  pfn has_point(s : String, i : Int) : Bool do
+    let b = string_byte_at(s, i)
+    if b < 0 do false else b == 46 || b == 101 || b == 69 || has_point(s, i + 1) end
+  end
+
+  pfn number(s : String) : Result(ForgeJsonText.FjValue, String) do
+    match Json.parse(s) do
+      Ok(Json.Number(f)) ->
+        if has_point(s, 0) do Ok(ForgeJsonText.FjFloat(f))
+        else
+          match ForgeText.int_of_string(s) do
+            Some(n) -> Ok(ForgeJsonText.FjInt(n))
+            None -> Ok(ForgeJsonText.FjBig(s))
+          end
+        end
+      Ok(_) -> Err("invalid number " ++ s)
+      Err(e) -> Err(e)
+    end
+  end
+
+  pfn unmarked(s : String) : String do
+    if string_byte_at(s, 0) == 1 do string_slice(s, 1, string_byte_length(s) - 1) else s end
+  end
+
+  pfn all_of(xs : List(Json.JsonValue), acc : List(ForgeJsonText.FjValue)) : Result(ForgeJsonText.FjValue, String) do
+    match xs do
+      Nil -> Ok(ForgeJsonText.FjList(List.reverse(acc)))
+      Cons(x, rest) ->
+        let? v = exact(x)
+        all_of(rest, Cons(v, acc))
+    end
+  end
+
+  pfn all_fields(xs : List((String, Json.JsonValue)), acc : List((String, ForgeJsonText.FjValue))) : Result(ForgeJsonText.FjValue, String) do
+    match xs do
+      Nil -> Ok(ForgeJsonText.FjObject(List.reverse(acc)))
+      Cons(x, rest) ->
+        let? v = exact(Tuple.second(x))
+        all_fields(rest, Cons((unmarked(Tuple.first(x)), v), acc))
+    end
+  end
+
+  pfn exact(j : Json.JsonValue) : Result(ForgeJsonText.FjValue, String) do
+    match j do
+      Json.Null -> Ok(ForgeJsonText.FjNull)
+      Json.Bool(b) -> Ok(ForgeJsonText.FjBool(b))
+      -- Every number is marked.
+      Json.Number(f) -> Ok(ForgeJsonText.FjFloat(f))
+      Json.Str(s) ->
+        if string_byte_at(s, 0) == 1 && string_byte_at(s, 1) == 35 do number(string_slice(s, 2, string_byte_length(s) - 2))
+        else Ok(ForgeJsonText.FjText(unmarked(s))) end
+      Json.Array(xs) -> all_of(xs, Nil)
+      Json.Object(fields) -> all_fields(fields, Nil)
+    end
+  end
+
+  doc "The value in the text, or what is wrong with it."
+  fn parse(s : String) : Result(ForgeJsonText.FjValue, String) do
+    let? j = Json.parse(string_join(List.reverse(marked(s, 0, 0, Nil)), ""))
+    exact(j)
+  end
+
+  -- ── Reading ───────────────────────────────────────────────────────────
+
+  pfn among(fields : List((String, ForgeJsonText.FjValue)), key : String) : Option(ForgeJsonText.FjValue) do
+    match fields do
+      Nil -> None
+      Cons(f, rest) -> if Tuple.first(f) == key do Some(Tuple.second(f)) else among(rest, key) end
+    end
+  end
+
+  doc "What the object holds under `key`: the first one; None for any other value."
+  fn find(v : ForgeJsonText.FjValue, key : String) : Option(ForgeJsonText.FjValue) do
+    match v do
+      ForgeJsonText.FjObject(fields) -> among(fields, key)
+      _ -> None
+    end
+  end
+
+  doc "`find`, or null."
+  fn member(v : ForgeJsonText.FjValue, key : String) : ForgeJsonText.FjValue do Option.unwrap_or(find(v, key), ForgeJsonText.FjNull) end
+
+  doc "The whole number, without a float's fraction; or 0."
+  fn int_of(v : ForgeJsonText.FjValue) : Int do
+    match v do
+      ForgeJsonText.FjInt(n) -> n
+      ForgeJsonText.FjFloat(f) -> float_truncate(f)
+      _ -> 0
+    end
+  end
+
+  fn int_at(v : ForgeJsonText.FjValue, key : String) : Int do int_of(member(v, key)) end
+
+  fn list_at(v : ForgeJsonText.FjValue, key : String) : List(ForgeJsonText.FjValue) do
+    match member(v, key) do
+      ForgeJsonText.FjList(xs) -> xs
+      _ -> Nil
+    end
+  end
+
+  fn text_opt(v : ForgeJsonText.FjValue, key : String) : Option(String) do
+    match member(v, key) do
+      ForgeJsonText.FjText(s) -> Some(s)
+      _ -> None
+    end
+  end
+
+  fn text_at(v : ForgeJsonText.FjValue, key : String) : String do Option.unwrap_or(text_opt(v, key), "") end
+
+  fn is_null(v : ForgeJsonText.FjValue) : Bool do
+    match v do
+      ForgeJsonText.FjNull -> true
+      _ -> false
+    end
+  end
+
+  doc "The first text in the list under `key`, when the list starts with one."
+  fn first_text(v : ForgeJsonText.FjValue, key : String) : Option(String) do
+    match list_at(v, key) do
+      Cons(ForgeJsonText.FjText(s), _) -> Some(s)
+      _ -> None
+    end
+  end
+end

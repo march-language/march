@@ -32,6 +32,10 @@
 --   forge-march init
 --   forge-march phases --port PORT --page FILE
 --   forge-march deploy-plan FILE
+--   forge-march observe [--json] [--socket PATH] [--env NAME] [--section NAME]... -- [REQUEST...]
+--   forge-march diagnose [--json] [--socket PATH] [--env NAME] [--window MS] [--dump FILE]
+--   forge-march status [--json] [--socket PATH] [--env NAME]
+--   forge-march top [--json] [--once] [--socket PATH] [--env NAME] [--sort ATTR] [--count N] [--window MS]
 --   forge-march cap-inspect [--json] [--deny CAP]... [--allow-only] [--allow CAP]... [--allow-foreign] [--strict] -- BINARY
 --   forge-march cap-run [--allow-only] [--allow CAP]... -- BINARY ARGS...
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
@@ -67,8 +71,12 @@ mod ForgeMain do
   needs IO.Clock
   needs IO.FileRead
   needs IO.FileWrite
+  needs IO.NetConnect
   needs IO.NetListen
   needs IO.Process
+
+  type FmNode = { at : ForgeCmdObserve.CoWhere, json : Bool, once : Bool, sort : String, count : Int, window : Int, dump : Option(String),
+                  sections : List(String), words : List(String) }
 
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
 
@@ -119,6 +127,7 @@ mod ForgeMain do
                  -- FmPlan(what to run, the file for the plan, for an error)
                  | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmPhases(Int, String) | FmDeployPlan(String)
+                 | FmObserve(FmNode) | FmDiagnose(FmNode) | FmStatus(FmNode) | FmTop(FmNode)
                  | FmInspect(ForgeCapBinary.CbGate, String) | FmSandboxed(Option(List(String)), String, List(String))
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
@@ -606,6 +615,10 @@ mod ForgeMain do
       Cons("cap-inspect", rest) -> inspect_args(rest, { json: false, deny: Nil, allow_only: None, allow_foreign: false, strict: false })
       Cons("cap-run", rest) -> sandbox_args(rest, None)
       ["deploy-plan", file] -> FmDeployPlan(file)
+      Cons("observe", rest) -> node_args(rest, plain_node(), fn o -> FmObserve(o))
+      Cons("diagnose", rest) -> node_args(rest, plain_node(), fn o -> FmDiagnose(o))
+      Cons("status", rest) -> node_args(rest, plain_node(), fn o -> FmStatus(o))
+      Cons("top", rest) -> node_args(rest, plain_node(), fn o -> FmTop(o))
       ["phases", "--port", n, "--page", page] ->
         match ForgeText.int_of_string(n) do
           Some(port) -> FmPhases(port, page)
@@ -711,6 +724,40 @@ mod ForgeMain do
       _ -> FmUsage
     end
   end
+
+  -- The options of observe, diagnose, status and top.  Each takes them all
+  -- and uses its own; forge passes no others.
+  pfn plain_node() : FmNode do
+    { at: { socket: None, env: "" }, json: false, once: false, sort: "mbox", count: 20, window: 1000, dump: None, sections: Nil, words: Nil }
+  end
+
+  pfn node_args(args : List(String), o : FmNode, make : FmNode -> FmCommand) : FmCommand do
+    let at = o.at
+    match args do
+      Nil -> make(o)
+      Cons("--", words) -> make({ o with words: words })
+      Cons("--json", rest) -> node_args(rest, { o with json: true }, make)
+      Cons("--once", rest) -> node_args(rest, { o with once: true }, make)
+      Cons("--socket", Cons(v, rest)) -> node_args(rest, { o with at: { at with socket: Some(v) } }, make)
+      Cons("--env", Cons(v, rest)) -> node_args(rest, { o with at: { at with env: v } }, make)
+      Cons("--section", Cons(v, rest)) -> node_args(rest, { o with sections: Cons(v, o.sections) }, make)
+      Cons("--sort", Cons(v, rest)) -> node_args(rest, { o with sort: v }, make)
+      Cons("--dump", Cons(v, rest)) -> node_args(rest, { o with dump: Some(v) }, make)
+      Cons("--count", Cons(v, rest)) ->
+        match ForgeText.int_of_string(v) do
+          Some(n) -> node_args(rest, { o with count: n }, make)
+          None -> FmUsage
+        end
+      Cons("--window", Cons(v, rest)) ->
+        match ForgeText.int_of_string(v) do
+          Some(n) -> node_args(rest, { o with window: n }, make)
+          None -> FmUsage
+        end
+      _ -> FmUsage
+    end
+  end
+
+  pfn exit_with(code : Int) : Unit do if code == 0 do () else Authority.ignore(Process.exit(code)) end end
 
   -- Ok(false): the toolchain cannot answer.  forge takes over then.
   pfn finish_or_old(r : Result(Bool, String)) : Unit do
@@ -957,6 +1004,10 @@ mod ForgeMain do
         let env = outside()
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_or_old(ForgeCapBinary.run(Authority.must(Process.env("FORGE_MARCH_FORGE")), env.march_home, cwd, env.tmp, grant, bin, rest, allowed))
+      FmObserve(o) -> finish(ForgeCmdObserve.run(world, cwd, o.at, o.json, List.reverse(o.sections), o.words))
+      FmDiagnose(o) -> exit_with(ForgeCmdObserve.run_diagnose(world, cwd, o.at, o.json, o.window, o.dump))
+      FmStatus(o) -> finish_or_old(ForgeCmdObserve.run_status(world, cwd, o.at, o.json))
+      FmTop(o) -> finish(ForgeCmdObserve.run_top(world, cwd, o.at, { sort: o.sort, count: o.count, window: o.window, once: o.once, json: o.json }))
       FmDeployPlan(file) -> if ForgeCmdDeployPlan.run(file) do () else Authority.ignore(Process.exit(3)) end
       FmPhases(port, page) -> finish(ForgeCmdPhases.run(port, page))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))

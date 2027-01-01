@@ -184,6 +184,10 @@ OCaml plan, and let OCaml carry it out.
 
 ### Phase 7: observe (1,975 lines, 2 rounds)
 
+`observe REQUEST`, `top`, `diagnose`, and `status` without a topology are **done**
+(`specs/progress/2027-01-01-forge-observe-in-march.md`). Left: the signed requests, `status` with a
+topology (it needs the reconciler), `shell`, `rpc`, the panels, the crash dumps and the full-screen view.
+
 `status`, `top`, `diagnose`, `shell` and `rpc` first. `observe`, a full-screen
 terminal program, last: March has no terminal library for it.
 
