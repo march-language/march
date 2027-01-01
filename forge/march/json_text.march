@@ -1,0 +1,116 @@
+-- ForgeJsonText: JSON laid out as OCaml forge prints it.
+--
+-- A port of `Yojson.Safe.pretty_to_string` for the values forge writes.  The
+-- bytes matter: a node hashes the .forge/topology.json it was given.  What
+-- fits in 78 columns (the margin of OCaml's `Format`) stays on one line; a
+-- list of plain values that does not fit is wrapped like text, everything else
+-- gets a line for each item.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeJsonText do
+
+  -- `Json.Number` is a Float; the numbers here are whole and can be large.
+  type FjValue = FjNull | FjBool(Bool) | FjInt(Int) | FjText(String) | FjList(List(FjValue)) | FjObject(List((String, FjValue)))
+
+  pfn margin() : Int do 78 end
+
+  fn strings(xs : List(String)) : FjValue do FjList(List.map(xs, fn x -> FjText(x))) end
+
+  doc "`null` for None."
+  fn text_or_null(v : Option(String)) : FjValue do
+    match v do
+      Some(s) -> FjText(s)
+      None -> FjNull
+    end
+  end
+
+  doc "`null` for None."
+  fn int_or_null(v : Option(Int)) : FjValue do
+    match v do
+      Some(n) -> FjInt(n)
+      None -> FjNull
+    end
+  end
+
+  pfn is_plain(v : FjValue) : Bool do
+    match v do
+      FjList(Nil) -> true
+      FjObject(Nil) -> true
+      FjList(_) -> false
+      FjObject(_) -> false
+      _ -> true
+    end
+  end
+
+  -- The value on one line.
+  pfn flat(v : FjValue) : String do
+    match v do
+      FjNull -> "null"
+      FjBool(b) -> if b do "true" else "false" end
+      FjInt(n) -> int_to_string(n)
+      FjText(s) -> ForgeText.json_quoted(s)
+      FjList(Nil) -> "[]"
+      FjList(xs) -> "[ " ++ string_join(List.map(xs, fn x -> flat(x)), ", ") ++ " ]"
+      FjObject(Nil) -> "{}"
+      FjObject(fields) -> "{ " ++ string_join(List.map(fields, fn f -> label(f) ++ flat(Tuple.second(f))), ", ") ++ " }"
+    end
+  end
+
+  pfn label(f : (String, FjValue)) : String do ForgeText.json_quoted(Tuple.first(f)) ++ ": " end
+
+  -- The number of characters: every byte but those that continue one.
+  pfn width_from(s : String, i : Int, n : Int) : Int do
+    if i < 0 do n
+    else
+      let b = string_byte_at(s, i)
+      width_from(s, i - 1, if b >= 128 && b < 192 do n else n + 1 end)
+    end
+  end
+
+  pfn width(s : String) : Int do width_from(s, string_byte_length(s) - 1, 0) end
+
+  -- As Format counts: a box as wide as the space that is left does not fit.
+  pfn fits(s : String, col : Int) : Bool do width(s) < margin() - col end
+
+  pfn line_at(col : Int) : String do "\n" ++ String.repeat(" ", col) end
+
+  -- Plain values from `col` on, as many on a line as fit; `at` is where the
+  -- next one would go.
+  pfn wrapped(items : List(String), col : Int, at : Int, acc : List(String)) : String do
+    match items do
+      Nil -> string_join(List.reverse(acc), "")
+      Cons(s, rest) ->
+        let piece = if List.is_empty(rest) do s else s ++ "," end
+        let n = width(piece)
+        if List.is_empty(acc) do wrapped(rest, col, col + n, [piece])
+        else if n + 1 >= margin() - at do wrapped(rest, col, col + n, Cons(piece, Cons(line_at(col), acc)))
+        else wrapped(rest, col, at + 1 + n, Cons(piece, Cons(" ", acc))) end end
+    end
+  end
+
+  -- `v` after `before`, in a box that starts at `col`.
+  pfn boxed(before : String, v : FjValue, col : Int) : String do
+    let one_line = before ++ flat(v)
+    if is_plain(v) || fits(one_line, col) do one_line
+    else
+      let below = col + 2
+      match v do
+        FjObject(fields) ->
+          before ++ "{" ++ line_at(below)
+          ++ string_join(List.map(fields, fn f -> boxed(label(f), Tuple.second(f), below)), "," ++ line_at(below)) ++ line_at(col) ++ "}"
+        FjList(xs) -> before ++ "[" ++ line_at(below) ++ items(xs, below) ++ line_at(col) ++ "]"
+        _ -> one_line
+      end
+    end
+  end
+
+  pfn items(xs : List(FjValue), col : Int) : String do
+    let texts = List.map(xs, fn x -> flat(x))
+    let one_line = string_join(texts, ", ")
+    if fits(one_line, col) do one_line
+    else if List.all(xs, fn x -> is_plain(x)) do wrapped(texts, col, col, Nil)
+    else string_join(List.map(xs, fn x -> boxed("", x, col)), "," ++ line_at(col)) end end
+  end
+
+  doc "The value over as many lines as it needs, with no newline at the end."
+  fn pretty(v : FjValue) : String do boxed("", v, 0) end
+end

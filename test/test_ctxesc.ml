@@ -1343,30 +1343,93 @@ let test_css_url_scheme_exploits_do_not_compile () =
 
 (* Every honest CSS url() shape still compiles and every hole still gets the
    CSS url escaper. *)
+(* A `url(...)` hole in a `style` attribute: the browser decodes the
+   attribute's character references, then parses the CSS.  The value must not
+   be able to write a byte through a reference.  Until 2027-01-01 the escaper
+   kept `&`, so `x&#41;;position:fixed` closed the `url(`. *)
+let html_decode (s : string) : string =
+  (* What an attribute value decodes to, for the references a value can spell:
+     `&amp;`, and decimal and hex numeric ones. *)
+  let b = Buffer.create (String.length s) in
+  let n = String.length s in
+  let rec go i =
+    if i >= n then ()
+    else if s.[i] <> '&' then (Buffer.add_char b s.[i]; go (i + 1))
+    else
+      match String.index_from_opt s i ';' with
+      | Some j when j - i <= 10 ->
+        let body = String.sub s (i + 1) (j - i - 1) in
+        let code =
+          if body = "amp" then Some 38
+          else if String.length body > 1 && body.[0] = '#' then
+            (let d = String.sub body 1 (String.length body - 1) in
+             int_of_string_opt (if d.[0] = 'x' || d.[0] = 'X' then "0" ^ d else d))
+          else None
+        in
+        (match code with
+         | Some c when c < 256 -> Buffer.add_char b (Char.chr c); go (j + 1)
+         | _ -> Buffer.add_char b '&'; go (i + 1))
+      | _ -> Buffer.add_char b '&'; go (i + 1)
+  in
+  go 0;
+  Buffer.contents b
+
+let test_css_url_attr_value_cannot_decode_out () =
+  let values =
+    [ "x&#41;;position:fixed;top:0"; "x&#x29;;position:fixed"; "x&#39;&#41;;top:0;x:url(&#39;";
+      "x&#34;&#41;;top:0"; "javascript&#58;alert(1)"; "java&#9;script:alert(1)"; "a&amp;#41;b";
+      "x&#92;29 ;top:0"; "x&#32;y"; "&#41;"; "&"; "a&b"; "/img/a.png?v=2&x=1" ]
+  in
+  List.iter
+    (fun v ->
+      let out = E.apply C.EscCssUrlAttr v in
+      let seen = html_decode out in
+      (* What the CSS parser receives is what the body form writes: no byte
+         that ends a url-token or a CSS string. *)
+      Alcotest.(check string) (Printf.sprintf "decoded attribute for %S" v) (E.apply C.EscCssUrl v) seen;
+      String.iter
+        (fun c ->
+          if List.mem c [ '('; ')'; '"'; '\''; '\\'; ' '; '<'; '>' ] || Char.code c < 32 then
+            Alcotest.failf "%S reaches the CSS parser as %S, which holds %C" v seen c)
+        seen)
+    values;
+  (* The control: the body form in an attribute is the bug. *)
+  Alcotest.(check bool) "the body escaper would let `)` through a reference" true
+    (String.contains (html_decode (E.apply C.EscCssUrl "x&#41;;position:fixed")) ')');
+  (* And the attribute is where the template puts the attribute form. *)
+  Alcotest.(check (list escaper)) "style attribute" [ C.EscCssUrlAttr ]
+    (escapers_of "attr" [ "<div style=\"background:url("; ")\">x</div>" ]);
+  Alcotest.(check (list escaper)) "style body" [ C.EscCssUrl ]
+    (escapers_of "body" [ "<style>a{background:url("; ")}</style>" ])
+
+(* Every honest CSS url() shape still compiles, and every hole gets the CSS
+   url escaper of its position. *)
 let test_css_url_templates_keep_compiling () =
-  let u = C.EscCssUrl and v = C.EscCssValue in
+  (* [a]: in a `style` attribute, where `&` must be a reference; [u]: in a
+     `<style>` body, where nothing is decoded. *)
+  let u = C.EscCssUrl and a = C.EscCssUrlAttr and v = C.EscCssValue in
   let case what lits want =
     Alcotest.(check (list escaper)) what want (escapers_of what lits) in
-  case "whole url" [ "<div style=\"background:url("; ")\">x</div>" ] [ u ];
+  case "whole url" [ "<div style=\"background:url("; ")\">x</div>" ] [ a ];
   case "quoted whole url"
-    [ "<div style=\"background:url('"; "')\">x</div>" ] [ u ];
+    [ "<div style=\"background:url('"; "')\">x</div>" ] [ a ];
   case "entity-quoted whole url"
-    [ "<div style=\"background:url(&quot;"; "&quot;)\">x</div>" ] [ u ];
+    [ "<div style=\"background:url(&quot;"; "&quot;)\">x</div>" ] [ a ];
   case "path then hole"
-    [ "<div style=\"background:url(/img/"; ".png)\">x</div>" ] [ u ];
+    [ "<div style=\"background:url(/img/"; ".png)\">x</div>" ] [ a ];
   case "literal scheme then hole"
-    [ "<div style=\"background:url(https://cdn.example/"; ")\">x</div>" ] [ u ];
+    [ "<div style=\"background:url(https://cdn.example/"; ")\">x</div>" ] [ a ];
   case "base then path"
-    [ "<div style=\"background:url("; "/"; ")\">x</div>" ] [ u; u ];
+    [ "<div style=\"background:url("; "/"; ")\">x</div>" ] [ a; a ];
   case "adjacent holes"
-    [ "<div style=\"background:url("; ""; ")\">x</div>" ] [ u; u ];
+    [ "<div style=\"background:url("; ""; ")\">x</div>" ] [ a; a ];
   case "base then query"
-    [ "<div style=\"background:url("; "?v="; ")\">x</div>" ] [ u; u ];
+    [ "<div style=\"background:url("; "?v="; ")\">x</div>" ] [ a; a ];
   case "value after the url"
     [ "<div style=\"background:url("; ") no-repeat;color:"; "\">x</div>" ]
-    [ u; v ];
+    [ a; v ];
   case "colon after a settled path"
-    [ "<div style=\"background:url("; "/a:b)\">x</div>" ] [ u ];
+    [ "<div style=\"background:url("; "/a:b)\">x</div>" ] [ a ];
   case "style body" [ "<style>a{background:url("; ")}</style>" ] [ u ];
   case "style body, two urls"
     [ "<style>a{background:url("; ")} b{background:url(/x/"; ")}</style>" ]
@@ -1449,6 +1512,8 @@ let corpus_tests =
       test_css_url_scheme_exploits_do_not_compile;
     Alcotest.test_case "css url templates keep compiling" `Quick
       test_css_url_templates_keep_compiling;
+    Alcotest.test_case "css url: a value's character reference cannot leave url( in a style attribute" `Quick
+      test_css_url_attr_value_cannot_decode_out;
     Alcotest.test_case "css url corpus renders no dangerous scheme" `Quick
       test_css_url_corpus_renders_no_dangerous_scheme ]
 

@@ -170,6 +170,7 @@ type ctx = Llvm_ctx.ctx = {
   mutable tco_dup_bound : string list;
   mutable tco_defer_slot : string;
   reuse_orphan_boxes : (string, string list) Hashtbl.t;
+  settled_tokens : (string, unit) Hashtbl.t;
   let_alias : (string, string) Hashtbl.t;
   mutable mutual_tco_group      : string list;
   mutable mutual_tco_tag_slot   : string;

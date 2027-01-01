@@ -1,0 +1,9 @@
+-- `Aa` imports `LibA` and uses nothing from it.  `Bb` has a `helper` of its
+-- own: using it says nothing about `Aa`'s import.  `Cc`'s import is used, by
+-- the module nested in it, so there is one warning.
+-- DEP: app_lib deps/unused_import_1/app_lib none
+mod Main do
+  fn main() do
+    Aa.one() + Bb.two() + Cc.Inner.three()
+  end
+end

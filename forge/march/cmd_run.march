@@ -84,6 +84,27 @@ mod ForgeCmdRun do
     if rc == 0 do Ok(()) else Err("program exited with code " ++ int_to_string(rc)) end
   end
 
+  -- Check the topology of the project `cwd` is in, if it has one.  The result
+  -- knows which warnings were printed.  Without a project that can be read
+  -- there is nothing to check: the run says what is wrong.
+  pfn gated(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String) : Result(ForgeProject.FpWorld, String) do
+    match ForgeProject.find_root(cwd) do
+      None -> Ok(world)
+      Some(root) ->
+        match ForgeProject.load_from_dir(root) do
+          (path, ws, loaded) ->
+            let _ = ForgeWarn.fresh(world, Nil, path, ws)
+            let said = { world with warned: Cons(path, world.warned) }
+            match loaded do
+              Err(_) -> Ok(said)
+              Ok(proj) ->
+                let? _ = ForgeCmdTopology.gate(world, march_home, cwd, proj, None)
+                Ok(said)
+            end
+        end
+    end
+  end
+
   doc """
   An interpreted `forge run`.  `file` is
   a single file to run, with `args` for the program; without it the
@@ -91,9 +112,10 @@ mod ForgeCmdRun do
   the MARCH_GRANT the program runs under, when there is one: forge keeps it
   out of this program's own environment, where it would narrow this program.
   """
-  fn run(world : ForgeProject.FpWorld, march_home : Option(String), grant : Option(String), cwd : String, dump_phases : Bool,
+  fn run(given : ForgeProject.FpWorld, march_home : Option(String), grant : Option(String), cwd : String, dump_phases : Bool,
          file : Option(String), args : List(String)) : Result((), String) do
     let granted = grant_env(grant)
+    let? world = gated(given, march_home, cwd)
     match file do
       Some(f) ->
         if !exists(f) do Err("file not found: " ++ f)
@@ -181,8 +203,9 @@ mod ForgeCmdRun do
   end
 
   doc "`forge run --compiled FILE`: compile one file into a temporary directory, and run it."
-  fn run_file_compiled(world : ForgeProject.FpWorld, march_home : Option(String), grant : Option(String), cwd : String, o : ForgeCmdBuild.FbOptions,
+  fn run_file_compiled(given : ForgeProject.FpWorld, march_home : Option(String), grant : Option(String), cwd : String, o : ForgeCmdBuild.FbOptions,
                        file : String, args : List(String)) : Result((), String) do
+    let? world = gated(given, march_home, cwd)
     if !exists(file) do Err("file not found: " ++ file)
     else if is_dir(file) do Err("not a file: " ++ file)
     else

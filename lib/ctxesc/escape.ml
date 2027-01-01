@@ -257,13 +257,17 @@ let css_url_safe c =
          space or control bytes terminate a url-token. *)
       | _ -> false)
 
-let css_url s =
+(* [attr]: the `url(...)` is in a `style` attribute, whose character
+   references the browser decodes before it parses the CSS.  `&` is then
+   written `&amp;`: kept as it is, `x&#41;;position:fixed` closed the `url(`. *)
+let css_url ?(attr = false) s =
   if not (url_scheme_is_allowed s) then "about:invalid#zSoyz"
   else begin
     let b = Buffer.create (String.length s) in
     String.iter
       (fun c ->
-         if css_url_safe c then Buffer.add_char b c
+         if attr && c = '&' then Buffer.add_string b "&amp;"
+         else if css_url_safe c then Buffer.add_char b c
          else (Buffer.add_char b '%'; buf_add_hex2 b c))
       s;
     Buffer.contents b
@@ -278,6 +282,7 @@ let apply (e : C.escaper) s =
   | C.EscCssValue -> css ~decl:false s
   | C.EscCssDecl -> css ~decl:true s
   | C.EscCssUrl -> css_url s
+  | C.EscCssUrlAttr -> css_url ~attr:true s
   | C.EscJsString -> js_string s
   | C.EscJsExpr -> js_expr s
   | C.EscUrlPath -> url_path s
@@ -287,7 +292,7 @@ let apply_id id s =
   match List.find_opt (fun e -> C.escaper_id e = id)
           [ C.EscHtml; C.EscAttr; C.EscUrlComponent; C.EscUrlWhole;
             C.EscCssValue; C.EscJsString; C.EscNone; C.EscCssDecl;
-            C.EscCssUrl; C.EscJsExpr; C.EscUrlPath ] with
+            C.EscCssUrl; C.EscJsExpr; C.EscUrlPath; C.EscCssUrlAttr ] with
   | Some e -> apply e s
   | None ->
     invalid_arg

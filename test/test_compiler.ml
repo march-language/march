@@ -9910,6 +9910,20 @@ let check_user_file_loaded ~what files entry_src expected_file =
   Alcotest.(check bool) (what ^ ": loads the user's " ^ expected_file) true
     (List.exists (fun f -> Filename.basename f = expected_file) user_files)
 
+(* The "Did you mean" module names are read from disk once, not once per
+   unresolved name: `forge lint` on an 80-file library took minutes instead of
+   seconds (specs/progress/2026-12-31-lint-rereads-stdlib.md). *)
+let test_stdlib_module_names_read_once () =
+  let module R = March_modules.Module_registry in
+  let first = R.stdlib_module_names () in
+  Alcotest.(check bool) "scanned the stdlib's modules" true (List.length first > 100);
+  List.iter (fun must ->
+      Alcotest.(check bool) (must ^ " is listed under its declared name") true
+        (List.mem must first))
+    [ "BigInt"; "Yaml"; "HttpClient" ];
+  Alcotest.(check bool) "the second call returns the cached list" true
+    (R.stdlib_module_names () == first)
+
 (* The other side of [test_use_every_stdlib_module_resolves]: a user module
    that shares a stdlib module's name still loads from the user's file,
    wherever the resolver finds user modules, not only at the conventional
@@ -22107,6 +22121,8 @@ let compiler_suites =
           Alcotest.test_case
             "`use M.*` resolves for every stdlib module"
             `Quick test_use_every_stdlib_module_resolves;
+          Alcotest.test_case "stdlib module names are read once"
+            `Quick test_stdlib_module_names_read_once;
           Alcotest.test_case
             "a user module named like a stdlib module still loads from its file"
             `Quick test_user_module_named_like_stdlib_still_loads;

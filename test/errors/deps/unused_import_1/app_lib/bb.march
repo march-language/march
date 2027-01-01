@@ -1,0 +1,5 @@
+mod Bb do
+  fn helper(x : Int) : Int do x * 2 end
+
+  fn two() : Int do helper(Aa.one()) end
+end

@@ -295,6 +295,25 @@ let concat_sym = "$strcat"
    different keys) and pin the order of the literals in the query. *)
 let key_sym = "$strkey"
 
+(* `string_starts_with(s, p)` (2026-12-31) is an uninterpreted relation on
+   strings.  [Refine_reflect.unfold] adds, for the ground applications of a
+   query, four facts.  Each holds of every runtime:
+
+   - native (`march_string_starts_with`, runtime/march_runtime.c):
+     `s.len >= p.len` and the first `p.len` bytes are equal (memcmp);
+   - the interpreter (lib/eval/eval_builtins.ml): the same test on OCaml
+     strings, which are bytes;
+   - JavaScript (runtime/march_runtime.mjs): `s.startsWith(p)` on UTF-16
+     code units.  Byte length there is the length of the encoding
+     (`march_encode_bytes`), which a code-unit prefix never exceeds: a unit
+     encodes to 1..3 bytes, a surrogate pair to 4, and a pair cut in two
+     leaves a lone surrogate of 3.
+
+   The facts: a string starts with itself; with the empty string;
+   `starts(a, b)` and `starts(b, c)` give `starts(a, c)`; and `starts(a, b)`
+   gives `len(b) <= len(a)`.  Nothing else is assumed: in particular not
+   that two strings are equal, nor anything about a literal's content. *)
+let prefix_sym = "$strpre"
 (* A byte of a string (2026-12-31).  `string_byte_at(s, i)` is the
    uninterpreted [byte_sym] of the string and the index: a builtin that reads
    an immutable value, so equal arguments give equal results, and that is all
@@ -604,7 +623,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = hash_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f || Hashtbl.mem fn_consts f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = prefix_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = hash_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f || Hashtbl.mem fn_consts f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -619,6 +638,8 @@ let sig_of (f : string) : fsig option =
     Some { fs_sym = f; fs_name = "string_concat"; fs_params = [ str_sort; str_sort ]; fs_ret = str_sort; fs_nvars = 0 }
   else if f = key_sym then
     Some { fs_sym = f; fs_name = "string order key"; fs_params = [ str_sort ]; fs_ret = Smt.SInt; fs_nvars = 0 }
+  else if f = prefix_sym then
+    Some { fs_sym = f; fs_name = "string_starts_with"; fs_params = [ str_sort; str_sort ]; fs_ret = Smt.SBool; fs_nvars = 0 }
   else if f = byte_sym then
     Some { fs_sym = f; fs_name = "string_byte_at"; fs_params = [ str_sort; Smt.SInt ]; fs_ret = Smt.SInt; fs_nvars = 0 }
   else if int_op_of_sym f <> None then

@@ -10591,6 +10591,9 @@ let rec check_decl env (d : Ast.decl) : env =
       ) { scope_env with local_fns = StrMap.empty; current_module = name.txt;
           need_scope_stack = [] :: env.need_scope_stack;
           own_records = own_records_in ~outer:env.own_records decls;
+          (* This module's own index: a name used here marks this module's
+             imports and its enclosing modules', never a sibling's. *)
+          import_idx = copy_import_index env.import_idx;
           cap_qual_prefix =
             (if env.cap_qual_prefix = "" then name.txt
              else env.cap_qual_prefix ^ "." ^ name.txt) } decls in

@@ -3,7 +3,7 @@
 -- A port of `build` in forge/lib/cmd_build.ml and what it uses (see
 -- forge/march/README.md).  forge/test/test_forge_march.ml holds the two
 -- equal.  forge's OCaml code first looks for zig (for another platform) and
--- checks topology.toml, and gives this program the compiler flags for it.
+-- prints the closing line.
 mod ForgeCmdBuild do
   needs IO.Console
   needs IO.FileRead
@@ -18,7 +18,8 @@ mod ForgeCmdBuild do
   -- `pmap_threshold` and `js_int_check` are MARCH_PMAP_THRESHOLD and
   -- MARCH_JS_INT_CHECK.
   type FbOptions = { release : Bool, hot_reload : Bool, dump_phases : Bool, target : Option(String), suffix : String, flags : String,
-                     after : String, protocols : Option(String), frozen : Bool, started : Int, pmap_threshold : Option(String), js_int_check : Option(String) }
+                     after : String, protocols : Option(String), frozen : Bool, started : Int, pmap_threshold : Option(String), js_int_check : Option(String),
+                     overlay : Option(String), pools : Option(String) }
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
@@ -65,7 +66,8 @@ mod ForgeCmdBuild do
     end
   end
 
-  pfn lower(s : String) : String do string_join(List.reverse(lower_from(s, 0, Nil)), "") end
+  doc "`s` with its letters A to Z in lower case."
+  fn lower(s : String) : String do string_join(List.reverse(lower_from(s, 0, Nil)), "") end
 
   doc "True for a target that runs in a browser."
   fn is_browser_target(target : Option(String)) : Bool do
@@ -422,7 +424,7 @@ mod ForgeCmdBuild do
   end
 
   pfn built(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions, printed : List(String),
-            proj : ForgeProject.FpProject, files : List(String)) : Result((), String) do
+            proj : ForgeProject.FpProject, files : List(String)) : Result(List(String), String) do
     let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, ForgeBuildPaths.build_scope(o.release, proj))
     match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, o.release, true, proj) do
       (granted, loads) ->
@@ -438,7 +440,7 @@ mod ForgeCmdBuild do
                   if failed > 0 do Err("typecheck failed")
                   else
                     islands(prefix, proj.root, o.release)
-                    Ok(())
+                    Ok(printed3)
                   end
               end
             else
@@ -446,7 +448,8 @@ mod ForgeCmdBuild do
                 Err(e) -> Err(e)
                 Ok(entry) ->
                   let flags = compiler_flags(world, cwd, o, printed3, proj, Cons(entry, files))
-                  build_app(env, o, proj, prefix, cache_dir, files, entry, flags)
+                  let? _ = build_app(env, o, proj, prefix, cache_dir, files, entry, flags)
+                  Ok(printed3)
               end
             end
         end
@@ -469,18 +472,37 @@ mod ForgeCmdBuild do
     end
   end
 
+  pfn topology_flags(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions, proj : ForgeProject.FpProject) : Result(String, String) do
+    let? flags = ForgeCmdTopology.gate(world, env.march_home, cwd, proj, o.overlay)
+    match (flags, o.pools) do
+      ("", _) -> Ok("")
+      (_, Some(ps)) -> Ok(flags ++ " --topology-pools " ++ ForgeText.shell_quoted(ps))
+      _ -> Ok(flags)
+    end
+  end
+
   doc """
   `forge build` in the project `cwd` is in.  forge prints
   the closing line (`built: ...`), and the error when this gives one.
   """
   fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions) : Result((), String) do
+    let? _ = run_after(world, env, cwd, Nil, o)
+    Ok(())
+  end
+
+  doc """
+  `run`, for one of several builds.  `said` is the manifest warnings the ones
+  before it printed; the result is those and its own.
+  """
+  fn run_after(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, said : List(String), o : FbOptions) : Result(List(String), String) do
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
-        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        let printed = ForgeWarn.fresh(world, said, path, ws)
         match loaded do
           Err(e) -> Err(e)
           Ok(proj) ->
             let? _ = cross_compiler(o.target)
+            let? topology = topology_flags(world, env, cwd, o, proj)
             let? _ = ForgePrepare.ready(env.march_home, cwd, o.frozen, proj)
             Authority.ignore(Dir.mkdir_p(build_dir(proj.root, o)))
             ForgePrepare.preprocess(proj)
@@ -493,7 +515,7 @@ mod ForgeCmdBuild do
               (_, Err(_)) -> false
             end
             if files == Nil && !has_entry do Err("no .march files found in " ++ join(proj.root, "lib"))
-            else built(world, env, cwd, o, printed, proj, files) end
+            else built(world, env, cwd, { o with flags: topology ++ o.flags }, printed, proj, files) end
         end
     end
   end

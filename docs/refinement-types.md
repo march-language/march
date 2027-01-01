@@ -1479,6 +1479,9 @@ Functions with several parameters, and functions that return a list or a
   every other literal, and the same value as that literal in a predicate. With
   `fn tag(n : Int) : String do if n > 0 do "a" else "b" end end`, both
   `tag(1) == "a"` and `tag(1) != tag(0)` are proved.
+  Two things more are known: the order of two strings
+  ([String order](#string-order-inside-a-reflected-function)) and four facts about
+  `string_starts_with` ([below](#string_starts_with-inside-a-reflected-function)).
 - **A record** is its declared type: `p.x`, `{ x: n, y: m }`, `{ p with x: n }`
   and a `{ x, y }` pattern in a `match` or a `let` all translate. Records are
   matched to their declared type by their field names, so a function over a
@@ -2596,6 +2599,89 @@ and it is false.
 
 A comparison written directly in a predicate or as the condition of an `if` in a lemma body is
 not read yet (`{String | _ <= low}` is skipped). Put it in a small function and call that.
+
+### `string_starts_with` inside a reflected function
+
+`string_starts_with(s, p)` is understood when it appears in the body of a
+[reflected function](#reflection-your-functions-in-predicates). A function that tests a prefix
+is then reflectable, and laws about it are provable:
+
+```march
+fn under_any(name : String, prefixes : List(String)) : Bool do
+  match prefixes do
+  Nil -> false
+  Cons(p, rest) -> string_starts_with(name, p) || under_any(name, rest)
+  end
+end
+
+fn starts(a : String, b : String) : Bool do string_starts_with(a, b) end
+
+-- A name under a prefix that is itself under one of the list is under the list.
+@[lemma]
+fn under_any_step(n : String, p : String, ps : List(String))
+  : {Unit | !starts(n, p) || !under_any(p, ps) || under_any(n, ps)} do
+  match ps do
+  Nil -> ()
+  Cons(_, rest) -> under_any_step(n, p, rest)
+  end
+end
+```
+
+The logic does not know what a string contains. "Starts with" is an unknown relation between
+two strings, and the solver is told four facts about it. Nothing else is assumed.
+
+| Fact | In symbols |
+|---|---|
+| A string starts with itself. | `starts(a, a)` |
+| Every string starts with the empty string. | `starts(a, "")` |
+| The relation is transitive. | `starts(a, b)` and `starts(b, c)` give `starts(a, c)` |
+| A prefix is no longer than the string. | `starts(a, b)` gives `len(b) <= len(a)` |
+
+Each fact is true of all three implementations: the native runtime compares the first
+`len(p)` bytes after checking `len(s) >= len(p)`, the interpreter does the same on its byte
+strings, and the JavaScript runtime calls `startsWith` on UTF-16 code units, where a prefix in
+code units never encodes to more bytes than the whole string.
+
+What is not provable, because the checker is told nothing that would give it:
+
+- anything about a literal's content: `starts(a, "/")` is unknown, and so is
+  `string_starts_with("/srv", "/")`;
+- that a prefix of the same length is the same string;
+- any link to `++` (`starts(a ++ b, a)` is not proved).
+
+Statements that are false stay unproved: "if `a` starts with `b` then `b` starts with `a`",
+"a prefix is equal to the string", "of any two strings one starts with the other", "two
+prefixes of one string are prefixes of each other".
+
+The facts are stated for the applications that appear in the question, not as general rules.
+Transitivity is stated for each two applications whose middle strings may be equal. In a
+question with more than 24 applications it is stated only where the two middle strings are
+written the same way, which keeps the question small. A proof that chains more steps than
+the checker follows on its own can call a transitivity lemma of its own, as any lemma.
+
+A call written directly in a predicate is not read yet (`{Unit | string_starts_with(a, a)}` is
+skipped). Put it in a small function, as `starts` above, and call that.
+
+### A `match` on string literals inside a reflected function
+
+A `match` whose arms are string literals is read as the chain of `==` tests it runs:
+
+```march
+fn parent(k : String) : String do
+  match k do
+  "IO.FileRead" -> "IO.FileSystem"
+  "IO.FileSystem" -> "IO"
+  _ -> ""
+  end
+end
+
+@[lemma]
+fn chain_ends(k : String) : {Unit | parent(parent(parent(k))) == ""} do () end
+```
+
+Before, such a function was listed as reflected by `--reflect-report`, but every predicate
+that called it was skipped. A string literal nested inside a constructor pattern
+(`Cons("", rest) -> ..`) is still not read; match the constructor first and compare with `==`.
 
 ### Int builtins: remainders, shifts and bit operations
 

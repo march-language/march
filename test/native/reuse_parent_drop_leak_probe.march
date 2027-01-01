@@ -1,0 +1,160 @@
+-- Leak guard for a cell that a match arm REUSES after the arm has let go of
+-- the parent that also held it.
+--
+-- `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` rebuilds the inner Arrow,
+-- so Perceus turns that into a reuse of the matched cell. At the arm's head
+-- the cell is shared with its parent `t`, so the arm counts `b` and `c` up.
+-- Until 2026-12-31 the reuse then asked a second time whether the cell was
+-- shared. When `t` was released in between, it no longer was: the arm wrote
+-- the cell in place and the cell's own references to `b` and `c` had no owner.
+-- Every object below them leaked, on every call.
+--
+-- The question is now asked once, at the arm's head (lib/tir/llvm_case.ml,
+-- Case_handoff.reuse_is_last_mention). The `kept` legs hold a second reference
+-- to the whole tree: a release too many there frees a live tree, so their sums
+-- are the double-free witnesses.
+--
+-- SIGNAL: live_allocs() deltas over 500 calls; each must be 0.
+mod ReuseParentDropLeakProbe do
+  needs IO.Console
+
+  type Ty = V(String) | Arrow(Ty, Ty) | Needs(Ty, Int)
+  type Chain = End | Link(Option(Float), String, Chain)
+
+  @[no_warn_recursion]
+  pfn size(t : Ty) : Int do
+    match t do
+      V(s) -> string_byte_length(s)
+      Arrow(a, b) -> size(a) + size(b)
+      Needs(u, n) -> size(u) + n
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn grow(t : Ty) : Ty do
+    match t do
+      V(s) -> V(s ++ "!")
+      Arrow(a, b) -> Arrow(grow(b), grow(a))
+      Needs(u, n) -> Needs(grow(u), n + 1)
+    end
+  end
+
+  pfn v(n : Int) : Ty do V("v" ++ int_to_string(n)) end
+
+  pfn tree() : Ty do
+    Arrow(v(1), Arrow(Arrow(v(2), v(3)), Arrow(v(4), v(5))))
+  end
+
+  -- the parent goes first in the arm, then the rebuilt cell is passed on
+  @[no_warn_recursion]
+  pfn leading(t : Ty, n : Int) : Ty do
+    match t do
+      Arrow(a, Arrow(b, c)) -> Arrow(a, leading(Arrow(b, c), n))
+      _ -> Needs(t, n)
+    end
+  end
+
+  -- the parent goes inside a call
+  pfn in_call(t : Ty) : Ty do
+    match t do
+      Arrow(a, Arrow(b, c)) ->
+        let k = size(t)
+        Needs(Arrow(b, c), k)
+      _ -> t
+    end
+  end
+
+  -- ... and calls consume the fields before the cell is rebuilt
+  pfn consumed(t : Ty) : Ty do
+    match t do
+      Arrow(a, Arrow(b, c)) ->
+        let k = size(t)
+        Needs(Arrow(grow(b), grow(c)), k)
+      _ -> t
+    end
+  end
+
+  -- the rebuild is on one path only; the other returns the cell itself
+  pfn one_path(t : Ty, n : Int) : Ty do
+    match t do
+      Arrow(a, inner) ->
+        match inner do
+          Arrow(b, c) ->
+            let k = size(t)
+            if n == 0 do inner else Needs(Arrow(c, b), k) end
+          _ -> a
+        end
+      _ -> t
+    end
+  end
+
+  -- a boxed Float field: the cell also owns the box the binder copied from
+  @[no_warn_recursion]
+  pfn bump(c : Chain) : Chain do
+    match c do
+      Link(x, s, Link(y, r, rest)) -> Link(x, s, bump(Link(y, r ++ "+", rest)))
+      _ -> c
+    end
+  end
+
+  pfn chain(n : Int) : Chain do
+    if n == 0 do End
+    else Link(string_to_float("1.5"), int_to_string(n), chain(n - 1)) end
+  end
+
+  @[no_warn_recursion]
+  pfn weigh(c : Chain) : Int do
+    match c do
+      Link(Some(f), s, rest) -> float_to_int(f *. 2.0) + string_byte_length(s) + weigh(rest)
+      Link(None, s, rest) -> string_byte_length(s) + weigh(rest)
+      End -> 0
+    end
+  end
+
+  pfn once(leg : Int) : Int do
+    if leg == 0 do size(leading(tree(), 1))
+    else if leg == 1 do size(in_call(tree()))
+    else if leg == 2 do size(consumed(tree()))
+    else if leg == 3 do size(one_path(tree(), 0)) + size(one_path(tree(), 1))
+    else if leg == 4 do weigh(bump(chain(4)))
+    else kept(leg - 5) end end end end end
+  end
+
+  -- DOUBLE-FREE WITNESS: the tree is read again after the match
+  pfn kept(leg : Int) : Int do
+    if leg == 4 do
+      let c = chain(4)
+      let n = weigh(bump(c))
+      n * 100 + weigh(c)
+    else
+      let t = tree()
+      let r = if leg == 0 do leading(t, 1)
+        else if leg == 1 do in_call(t)
+        else if leg == 2 do consumed(t)
+        else one_path(t, 1) end end end
+      size(r) * 100 + size(t)
+    end
+  end
+
+  pfn loop(leg : Int, n : Int, acc : Int) : Int do
+    if n == 0 do acc else loop(leg, n - 1, acc + once(leg)) end
+  end
+
+  pfn legs(leg : Int) : Unit do
+    if leg > 9 do ()
+    else
+      -- warm outside the window, so one-time statics do not count
+      let first = once(leg)
+      let before = live_allocs()
+      let total = loop(leg, 500, 0)
+      let left = live_allocs() - before
+      println(int_to_string(leg) ++ ": " ++ int_to_string(first) ++ " "
+        ++ int_to_string(total) ++ " leaked=" ++ int_to_string(left))
+      legs(leg + 1)
+    end
+  end
+
+  fn main() do
+    legs(0)
+  end
+end
