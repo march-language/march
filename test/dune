@@ -3197,6 +3197,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/record_branch_field_result.expected native_record_branch_field_result.out)))
 
+; record_branch_field_statement: the same, where the branch is the argument of a
+; call that is a statement (specs/progress/2027-01-01-branch-value-field-released-twice.md).
+(rule
+ (targets native_record_branch_field_statement native_record_branch_field_statement.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/record_branch_field_statement.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_record_branch_field_statement
+        native/record_branch_field_statement.march)
+   (with-stdout-to native_record_branch_field_statement.out
+        (system "./native_record_branch_field_statement")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_branch_field_statement.expected native_record_branch_field_statement.out)))
+
 ; ── n-ary string concat, compiled ─────────────────────────────────────────
 ; Control.serialize twice on one release, compiled: the second call used to
 ; read the signature the first had released (dd step 12b; see the fixture).
