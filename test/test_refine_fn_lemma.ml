@@ -24,6 +24,16 @@ let lemma_refused out name =
           (U.lines out))
   then Alcotest.failf "expected the lemma `%s` to be refused:\n%s" name out
 
+(* Not admitted, whichever way: left unproved, or refuted by running it. *)
+let lemma_not_admitted out name =
+  if not
+       (List.exists
+          (fun l ->
+            U.contains l ("`" ^ name ^ "`")
+            && (U.contains l "is not proved" || U.contains l "is not a valid lemma" || U.contains l "is false"))
+          (U.lines out))
+  then Alcotest.failf "expected the lemma `%s` not to be admitted:\n%s" name out
+
 let sorting =
   {|mod S do
   fn insert_by(x : a, xs : List(a), cmp : a -> a -> Bool) : List(a) do
@@ -241,4 +251,137 @@ end
 |}
         in
         lemma_ok out "same";
-        lemma_refused out "swapped") ]
+        lemma_refused out "swapped");
+    (* 2026-12-31: a datatype that holds a list of itself (a trie node), at a
+       concrete instance.  The instance's list field was declared at the
+       `Elem` instance, z3 rejected every query that named it, and no lemma
+       about such a walk could prove, not even `find(E, ..) == None`. *)
+    gated "a node type that holds a list of itself: a walk by depth proves its steps" (fun () ->
+        let out =
+          run
+            {|mod T do
+  type Nd(k, v) = E | L(Int, k, v) | B(Int, List(Nd(k, v))) | Bucket(Int, List((k, v)))
+  fn child(cs : List(Nd(k, v)), n : Int) : Nd(k, v) do
+    match cs do
+    Nil -> E
+    Cons(h, t) -> if n == 0 do h else child(t, n - 1) end
+    end
+  end
+  @[decreases(7 - level)]
+  fn find(node : Nd(Int, v), key : Int, h : Int, level : Int) : Option(v) do
+    match node do
+    E -> None
+    L(lh, lk, lv) -> if lh == h && lk == key do Some(lv) else None end
+    Bucket(_, _) -> None
+    B(bm, cs) -> if level >= 7 do None else find(child(cs, bm), key, h, level + 1) end
+    end
+  end
+  @[lemma]
+  fn empty_node(key : Int, h : Int, level : Int) : {Unit | find(E, key, h, level) == None} do () end
+  @[lemma]
+  fn one_child(n : Nd(Int, v), key : Int, h : Int, level : Int)
+    : {Unit | level < 0 || level >= 7 || find(B(0, Cons(n, Nil)), key, h, level) == find(n, key, h, level + 1)} do () end
+  @[lemma]
+  fn a_leaf(key : Int, val : v, h : Int, level : Int)
+    : {Unit | find(L(h, key, val), key, h, level) == Some(val)} do () end
+  -- false: the walk goes on into the child
+  @[lemma]
+  fn stops_early(n : Nd(Int, v), key : Int, h : Int, level : Int)
+    : {Unit | level < 0 || level >= 7 || find(B(0, Cons(n, Nil)), key, h, level) == None} do () end
+end
+|}
+        in
+        List.iter (lemma_ok out) [ "empty_node"; "one_child"; "a_leaf" ];
+        lemma_refused out "stops_early");
+    (* 2026-12-31: `hash` in the logic.  Congruence and nothing else; and a
+       `when Hash(a)` clause is not code (it kept `h` out of the logic). *)
+    gated "hash is a function of its argument and nothing more (RED: MARCH_REFLECT_HASH=0)" (fun () ->
+        let src =
+          {|mod T do
+  fn h(x : a) : Int when Hash(a) do hash(x) end
+  fn h30(x : a) : Int when Hash(a) do int_and(hash(x), 1073741823) end
+  fn hs(x : String) : Int do hash(x) end
+  @[lemma]
+  fn same(x : a, y : a) : {Unit | x != y || h(x) == h(y)} do () end
+  @[lemma]
+  fn same_int(x : Int, y : Int) : {Unit | x != y || h(x) == h(y)} do () end
+  @[lemma]
+  fn same_string(x : String, y : String) : {Unit | x != y || hs(x) == hs(y)} do () end
+  @[lemma]
+  fn same_list(x : List(Int), y : List(Int)) : {Unit | x != y || h30(x) == h30(y)} do () end
+  @[lemma]
+  fn same_pair(x : Int, y : Int) : {Unit | h30((x, y)) == h30((x, y))} do () end
+  @[lemma]
+  fn injective(x : Int, y : Int) : {Unit | h(x) != h(y) || x == y} do () end
+  @[lemma]
+  fn not_negative(x : Int) : {Unit | h(x) >= 0} do () end
+  @[lemma]
+  fn apart(x : Int, y : Int) : {Unit | x == y || h(x) != h(y)} do () end
+  @[lemma]
+  fn across_types(x : Int, s : String) : {Unit | h(x) == hs(s)} do () end
+  @[lemma]
+  fn of_its_parts(x : Int, y : Int) : {Unit | h((x, y)) == h(x) * 31 + h(y)} do () end
+end
+|}
+        in
+        let out = run src in
+        List.iter (lemma_ok out) [ "same"; "same_int"; "same_string"; "same_list"; "same_pair" ];
+        List.iter (lemma_not_admitted out) [ "injective"; "not_negative"; "apart"; "across_types"; "of_its_parts" ];
+        let red = run ~env:"MARCH_REFLECT_HASH=0" src in
+        List.iter (lemma_refused red) [ "same"; "same_int"; "same_string"; "same_list" ]);
+    gated "a claim about the value of a hash is refuted by running it" (fun () ->
+        let out =
+          run
+            {|mod T do
+  fn h(x : Int) : Int do hash(x) end
+  @[lemma]
+  fn fixed(x : Int) : {Unit | h(x) == x} do () end
+end
+|}
+        in
+        if not (List.exists (fun l -> U.contains l "`fixed`" && U.contains l "is false") (U.lines out)) then
+          Alcotest.failf "expected the lemma `fixed` to be refuted with a value:
+%s" out);
+    gated "a hand-written Hash impl: the same value has the same hash, and its body stays unknown" (fun () ->
+        let out =
+          run
+            {|mod T do
+  type P = P(Int)
+  impl Hash(P) do
+    fn hash(p) do
+      match p do P(n) -> n + 1 end
+    end
+  end
+  fn h(x : a) : Int when Hash(a) do hash(x) end
+  @[lemma]
+  fn same(x : P, y : P) : {Unit | x != y || h(x) == h(y)} do () end
+  @[lemma]
+  fn known(n : Int) : {Unit | h(P(n)) == n + 1} do () end
+end
+|}
+        in
+        lemma_ok out "same";
+        lemma_refused out "known");
+    (* What "hash is a function" rests on for a program's own impl: the
+       compiler refuses one that has an effect. *)
+    gated "a Hash impl with an effect is rejected" (fun () ->
+        let out =
+          run
+            {|mod T do
+  needs IO.Console
+  type P = P(Int)
+  impl Hash(P) do
+    fn hash(p) do
+      println("hashing")
+      match p do P(n) -> n end
+    end
+  end
+  fn main() : Unit do
+    println(int_to_string(hash(P(1))))
+  end
+end
+|}
+        in
+        if not (U.has_code out "cap_bound") then
+          Alcotest.failf "expected `cap_bound` for a Hash impl that prints:
+%s" out) ]

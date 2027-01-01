@@ -1,0 +1,6 @@
+mod ToolTest do
+  import App
+  test "go" do
+    assert bump(1) == 2
+  end
+end

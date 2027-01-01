@@ -66,6 +66,9 @@ Recommendation: ask the compiler for `lint`, `refactor`, `search`, `refine`
 and `cap query`. Leave `format` to #1697. Decide `ffi gen-c` and the API
 comparison when #1697 has landed or been dropped. No phase below waits for it.
 
+Changed 2026-12-31: #1697 has landed, and `lint` runs its rules in March on the
+March parser. The OCaml copy stays while forge needs a fallback.
+
 **D2. Does deploy move at all?** Phases 6 and 7 are 11,767 lines. They sign
 code, change running servers and depend on hashes that must match the
 compiler's. A mistake there costs more than in any other command, and users see
@@ -143,7 +146,7 @@ program's environment. It goes to the client on stdin today. Test that.
 
 | Round | Commands | New compiler command |
 |---|---|---|
-| 4a | `lint` (**done**, `specs/progress/2026-12-30-forge-lint-in-march.md`) | `march lint`: run the rules over files, one finding per line |
+| 4a | `lint` (**done**, `specs/progress/2026-12-27-forge-lint-in-march.md`) | the rules run in March on the March parser; `march lint-types` answers for the two that need types |
 | 4b | `refactor` (`rename`, `move`, `replace`, `fix`, `bundle`; **done**, `specs/progress/2026-12-30-forge-search-and-refactor-in-march.md`) | `march refactor`: change the files, one line for each |
 | 4c | `search` (**done**, same note) | `march search`: answer the query, over the directories forge names |
 | 4d | `refine` (**done**, `specs/progress/2026-12-30-forge-refine-in-march.md`), `ffi add-rust` (**done**, `specs/progress/2026-12-30-forge-ffi-add-rust-in-march.md`), `ffi gen-c` | `march refine-edit`: write a proposal into a file; D1 for `gen-c` |

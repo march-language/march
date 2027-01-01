@@ -27,8 +27,8 @@ def load(path, stdlib=False):
     if stdlib and Path(path).name == "map.march":
         variants = {d["name"]["txt"]: {v["name"]["txt"]: len(v["args"])
                     for v in d["def"]["variants"]} for d in decls if d["kind"] == "DType"}
-        require(variants["Map"] == {"HamtMap": 1} and variants["HEntry"] ==
-                {"HEmpty": 0, "HLeaf": 3, "HCollision": 2, "HBranch": 2},
+        require(variants["Map"] == {"HamtMap": 1} and variants["MapNode"] ==
+                {"MapEmpty": 0, "MapLeaf": 3, "MapBucket": 2, "MapBranch": 2},
                 "update the induction cases for the changed representation")
     functions = {}
     for decl in decls:
@@ -130,7 +130,7 @@ class Run:
             return self.rules[name](*args)
         if name in self.functions:
             return self.body(name, *args)
-        ops = {"==": "=", "<": "bvslt", "<=": "bvsle", "int_and": "bvand", "int_shr": "bvashr",
+        ops = {"==": "=", "<": "bvslt", "<=": "bvsle", ">=": "bvsge", "int_and": "bvand", "int_shr": "bvashr",
                "int_shl": "bvshl", "int_popcount": "pop", "hash": "raw",
                "+": "bvadd", "-": "bvsub", "*": "bvmul"}
         op = ops[name]
@@ -145,7 +145,7 @@ class Run:
     def body(self, name, *args):
         clause, = self.functions[name]
         guard = clause["guard"]
-        require(guard is None or (name == "get" and guard["kind"] == "ECon"
+        require(guard is None or (name in ("get", "raw_get") and guard["kind"] == "ECon"
                 and guard["name"]["txt"] == "Hash"), f"unsupported guard in {name}")
         names = [(p["param"] if p["kind"] == "FPNamed" else p["pattern"])["name"]["txt"]
                  for p in clause["params"]]
@@ -252,10 +252,10 @@ def root(r):
     # The adapter made by get must implement equality for *any* two keys,
     # independently of the query it closes over. lt need only have equality
     # as its incomparability relation. No injectivity of Hash is required.
-    def tree(node, key, h, equal, level):
+    def tree(node, key, h, cmp, level):
         require(node == ("root",), "get changed the root")
         r.goals.extend([eq(key, "q"), eq(h, HASH), eq(level, ZERO),
-                        eq(equal("left", "right"), eq("left", "right"))])
+                        eq(r.call("cmp_eq", cmp, "left", "right"), eq("left", "right"))])
         return "answer"
 
     r.rules["node_get"] = tree
@@ -281,6 +281,7 @@ def collision(r, pairs, expected):
         return "suffix"
 
     r.rules["coll_find"] = tail
+    as_equality(r)
     r.goals.append(eq(r.body("coll_find", pairs, "q", eq), expected))
 
 
@@ -292,9 +293,9 @@ def nth(r):
         r.goals.append(app("bvult", i, app("bvsub", "length", ONE)))
         return app("rest", i)
 
-    r.rules["list_nth_safe"] = tail
+    r.rules["child_at"] = tail
     xs = ("Cons", "head", ("remaining",))
-    actual = r.body("list_nth_safe", xs, "index")
+    actual = r.body("child_at", xs, "index")
     expected = app("ite", eq("index", ZERO), "head", app("rest", app("bvsub", "index", ONE)))
     r.goals.append(eq(actual, expected))
 
@@ -310,7 +311,20 @@ def bitmap(r, i):
     ])
 
 
+def as_equality(r):
+    # The node functions take the comparator and ask `cmp_eq` of it. Inside a
+    # node proof the comparator is the marker `eq`: `cmp_eq` of it is
+    # equality. That `cmp_eq` of the real comparator is equality is the
+    # root proof's obligation.
+    def cmp_eq(cmp, a, b):
+        require(cmp is eq, "changed collision equality")
+        return eq(a, b)
+
+    r.rules["cmp_eq"] = cmp_eq
+
+
 def node(r, entry, expected):
+    as_equality(r)
     result = r.body("node_get", entry, "q", HASH, eq, "level")
     r.goals.append(eq(result, expected))
 
@@ -324,7 +338,7 @@ def bucket(r):
         return {("Nil",): "Miss", ("bucket",): "answer"}[pairs]
 
     r.rules["coll_find"] = find
-    node(r, ("HCollision", "stored", ("bucket",)), "answer")
+    node(r, ("MapBucket", "stored", ("bucket",)), "answer")
 
 
 def branch(r):
@@ -350,8 +364,8 @@ def branch(r):
         return app("contents", entry[1])
 
     r.rules.update({"Hamt.bitmap_has": has, "Hamt.bitmap_rank": rank,
-                    "list_nth_safe": select, "node_get": child})
-    result = r.body("node_get", ("HBranch", "bitmap", ("children",)), "q", HASH, eq, "level")
+                    "child_at": select, "node_get": child})
+    result = r.body("node_get", ("MapBranch", "bitmap", ("children",)), "q", HASH, eq, "level")
     # Soundness: a hit has an actual binding in an occupied child.
     # Completeness: an arbitrary child binding for q must be returned.
     r.goals.extend([
@@ -378,9 +392,9 @@ def proofs(functions):
     prove("dense child induction", nth, "(bvult index length)", f"(bvule length {word(32)})")
     for i in range(32):
         prove(f"bitmap slot {i}", lambda r: bitmap(r, i), BITMAP)
-    prove("empty node", lambda r: node(r, ("HEmpty",), "Miss"))
+    prove("empty node", lambda r: node(r, ("MapEmpty",), "Miss"))
     prove("leaf binding", lambda r: node(
-        r, ("HLeaf", "(masked k)", "k", "val"), "(ite (= k q) (Hit val) Miss)"))
+        r, ("MapLeaf", "(masked k)", "k", "val"), "(ite (= k q) (Hit val) Miss)"))
     prove("collision binding", bucket, f"(=> (distinct answer Miss) (= stored {HASH}))")
     # An arbitrary occupied child containing q must be at q's slice.
     # Neither the parent's answer nor existence of a binding is assumed.
@@ -396,17 +410,19 @@ def proofs(functions):
 # Typecheck the controls together, then replace just ONE function per proof.
 # A parse/type error, timeout, or unsupported term never counts as a rejection.
 CONTROLS = [
-    ("get", "node_get(node, key, h, eq, 0)", "node_get(node, key, h, eq, 1)",
+    ("raw_get", "node_get(node, key, key_hash(key), cmp, 0)", "node_get(node, key, key_hash(key), cmp, 1)",
      "Map.get hash, comparator and root"),
     ("key_hash", "int_and(hash(k), 1073741823)", "int_and(hash(k), 1073741822)",
      "Map.get hash, comparator and root"),
     ("cmp_eq", "lt_ba(a)", "lt_ba(b)", "Map.get hash, comparator and root"),
     ("int_cmp", "fn int_cmp(a) do fn b -> a < b end", "fn int_cmp(a) do fn b -> a <= b end",
      "integer comparator"),
-    ("coll_find", "else coll_find(rest, key, eq) end", "else None end", "collision first match"),
-    ("list_nth_safe", "list_nth_safe(t, n - 1)", "list_nth_safe(t, n)", "dense child induction"),
-    ("node_get", "node_get(child, key, h, eq, level + 1)",
-     "node_get(child, key, h, eq, level)", "branch depth 0"),
+    ("coll_find", "      else coll_find(rest, key, cmp) end\n", "      else None end\n", "collision first match"),
+    ("child_at", "child_at(t, n - 1)", "child_at(t, n)", "dense child induction"),
+    # `level + 2` and not `level`: the walk must still be shown to end, or the
+    # mutant is refused before the independent check sees it.
+    ("node_get", "node_get(child, key, h, cmp, level + 1)",
+     "node_get(child, key, h, cmp, level + 2)", "branch depth 0"),
 ]
 
 

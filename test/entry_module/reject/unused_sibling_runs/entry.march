@@ -1,0 +1,11 @@
+-- Nothing names these modules, but the program runs code of theirs: a
+-- module-level `let`, and an `impl` for the entry's own type.
+mod App do
+  needs IO.Console
+  type Colour = Red | Shade(Int)
+  type Other = Other
+  fn bump(n : Int) : Int do n + 1 end
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(bump(1))))
+  end
+end

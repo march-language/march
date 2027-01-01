@@ -1,0 +1,1 @@
+{"severity":"warning","file":"deps/app_lib/aa.march","start_line":2,"start_col":2,"end_line":2,"end_col":13,"message":"Unused import: nothing from `LibA` is used.\nRemove this import or use something from it.","code":"unused_import","fix":null,"labels":[],"notes":[],"category":"UNUSED"}

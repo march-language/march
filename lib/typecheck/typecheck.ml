@@ -10591,6 +10591,9 @@ let rec check_decl env (d : Ast.decl) : env =
       ) { scope_env with local_fns = StrMap.empty; current_module = name.txt;
           need_scope_stack = [] :: env.need_scope_stack;
           own_records = own_records_in ~outer:env.own_records decls;
+          (* This module's own index: a name used here marks this module's
+             imports and its enclosing modules', never a sibling's. *)
+          import_idx = copy_import_index env.import_idx;
           cap_qual_prefix =
             (if env.cap_qual_prefix = "" then name.txt
              else env.cap_qual_prefix ^ "." ^ name.txt) } decls in
@@ -15663,6 +15666,30 @@ let layer_install ~(errors : Err.ctx) (blob : string) : env * Err.ctx * scheme S
   errors.Err.diagnostics <- layer_ctx.Err.diagnostics;
   ({ e with errors }, layer_ctx, seed_vars)
 
+(** Whether [decls] mention the module [name], or something in it. *)
+let mentions_module name decls = StringSet.mem name (module_refs_in_decls ~deep:true decls)
+
+(** The references from [m]'s library modules to [m] itself, its entry module
+    ([Typecheck_entry]).  [stdlib] has the builtins and the standard library
+    in scope; it is forced only when a name might be theirs. *)
+let entry_references ~(stdlib : env Lazy.t) (m : Ast.module_) : Typecheck_entry.reference list =
+  let seeded (kind : Typecheck_entry.kind) name =
+    let env = Lazy.force stdlib in
+    match kind with
+    | Typecheck_entry.Value -> StrMap.mem name env.vars
+    | Typecheck_entry.Constructor -> StrMap.mem name env.ctors
+    | Typecheck_entry.Type -> StrMap.mem name env.types || StrMap.mem name env.interfaces
+    | Typecheck_entry.Module ->
+      let prefix = name ^ "." in
+      (match StrMap.find_first_opt (fun k -> String.compare k prefix >= 0) env.vars with
+       | Some (k, _) -> String.starts_with ~prefix k
+       | None -> false) in
+  Typecheck_entry.find m ~seeded
+    ~iter_scoped:(fun f locals e ->
+        iter_expr_scoped (fun scope e -> f (fun n -> List.mem_assoc n scope) e)
+          (List.map (fun n -> (n, LOpaque)) locals) e)
+    ~refs:(fun ds -> let refs = module_refs_in_decls ~deep:true ds in fun n -> StringSet.mem n refs)
+
 let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   (* The seed, as its summary and the environment itself, forced only where
@@ -15774,6 +15801,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
            check gets its own copy; the seed keeps only its own bodies. *)
         { se with errors; fn_row_bodies = Hashtbl.copy se.fn_row_bodies }
       | None -> base_env errors (Hashtbl.create 256)) in
+  (* Refused references to the entry module: reported at the end of the check. *)
+  let entry_references = entry_references ~stdlib:pass1_init m in
   (* A fresh placeholder registry per check ([close_dep_group] reads it). *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
   March_ast.Entry_module.name := m.Ast.mod_name.Ast.txt;
@@ -16054,6 +16083,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
      whole-program check, exactly as without [?layer]. *)
   let staged =
     match layer, seed with
+    | _ when entry_references <> [] -> None
     | Some (lh : Typecheck_layer.hooks), Some (seed_summary, _) ->
       let is_l d = match d with
         | Ast.DMod (_, Ast.Public, _, _) -> lh.Typecheck_layer.lh_is_layer d
@@ -16355,6 +16385,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
        if ds == base then acc
        else match ds with [] -> acc | d :: rest -> added (d :: acc) rest in
      List.iter (Err.report errors) (added [] ctx.Err.diagnostics));
+  Typecheck_entry.report errors entry_references;
   (errors, type_map, { final_env with record_names_snapshot = record_names_dump ();
                                       json_derive_sites })
 

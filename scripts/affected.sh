@@ -317,8 +317,12 @@ classify() {
       add SUITES compiler query_cli lsp; add DUNE @forge/test/runtest; reason "$f" "compiler, query_cli, lsp, forge tests" ;;
     lib/query/*)
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
-    lib/lint/*|lib/refactor/*)
-      # `march lint`, `march refactor`: the same test runs the forge commands through them.
+    lib/lint/*)
+      # forge/march/lint_rules.march is held equal to it (test_lint_march.ml).
+      add SUITES compiler stdlib lsp; add DUNE @forge/test/runtest
+      reason "$f" "compiler, stdlib, lsp, forge tests" ;;
+    lib/refactor/*)
+      # `march refactor`: forge/test/test_forge_march.ml runs `forge refactor` through it.
       add SUITES compiler lsp; add DUNE @forge/test/runtest; reason "$f" "compiler, lsp, forge tests" ;;
     lib/format/*)
       # selfhost/format.march is held equal to it; forge format has both.
@@ -355,6 +359,7 @@ classify() {
       add SUITES codegen; add DUNE @test/runtest-run_snapshots; add ORACLES ir
       reason "$f" "codegen, snapshots; ir oracle" ;;
     test/stdlib/*) add SUITES stdlib_march; reason "$f" "stdlib_march" ;;
+    test/entry_module/*) add DUNE @test/entry-module; reason "$f" "@test/entry-module" ;;
     test/errors/*) add SUITES errors; reason "$f" "errors" ;;
     test/dep_grants/*) add SUITES dep_grants; reason "$f" "dep_grants" ;;
     test/captures/*) add SUITES captures; reason "$f" "captures" ;;

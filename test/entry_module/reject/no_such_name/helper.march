@@ -1,0 +1,3 @@
+mod Helper do
+  fn go(n : Int) : Int do App.bmup(n) end
+end

@@ -1,0 +1,28 @@
+-- `Entry.f` in the entry file, where the bare `f` means something else.
+mod Entry do
+  needs IO.Console
+
+  mod Inner do
+    fn id(x : Int) : Int do x + 1 end
+    fn outer(n : Int) : Int do Entry.id(n) end
+    -- A local recursive fn named like this module's own.
+    fn local(n : Int) : Int do
+      fn id(k : Int) : Int do if k == 0 do 0 else id(k - 1) end end
+      id(n)
+    end
+  end
+
+  fn id(x) do x end
+  fn param(id : Int) : Int do Entry.id(id) end
+  fn add(x : Int, y : Int \\ 10) : Int do x + y end
+
+  fn adding(add : Int) : Int do Entry.add(add) + Entry.add(add, 5) end
+
+  fn main() do
+    println(id("generic"))
+    println(int_to_string(Inner.outer(4)))
+    println(int_to_string(Inner.local(3)))
+    println(int_to_string(param(5)))
+    println(int_to_string(adding(1)))
+  end
+end

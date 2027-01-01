@@ -2686,6 +2686,34 @@ let tester_ctor ?(srt : Smt.sort option) (c : string) : string option =
    `{Int | _ > 0}` field is an Int field.  Before 2026-09-13 this fell through
    to the opaque `Elem` sort, which is harmless while nothing reads a refined
    field, and wrong the moment a stored-field contract reflects one. *)
+(* A type written INSIDE a field's type (`Nd(k, v)` in `List(Nd(k, v))`, the
+   pair in `List((k, v))`), with [Smt.SParam i] for the declaring datatype's
+   own [i]th parameter at any depth.  Until 2026-12-31 this was
+   [instance_sort_of_ty], which reads a parameter as `Elem`: the field of
+   `type Nd(k, v) = B(Int, List(Nd(k, v)))` was `(M_List M_Nd)` at every
+   instance, so `M_Nd$Int$Int` declared its children as a list of the `Elem`
+   instance while every term put `M_Nd$Int$Int` nodes there, and z3 rejected
+   each query that named such a datatype at a concrete instance (every
+   lemma about a trie).  At the `Elem` instance the two readings agree. *)
+let rec nested_field_sort ~(pnames : string list) (t : A.ty) : Smt.sort =
+  match t with
+  | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> nested_field_sort ~pnames b
+  | A.TyVar v ->
+    (match List.find_index (fun n -> n = v.A.txt) pnames with
+     | Some i -> Smt.SParam i
+     | None -> Smt.sdata "Elem")
+  | A.TyTuple (_ :: _ :: _ as ts) ->
+    Smt.SData (tuple_adt (List.length ts), List.map (nested_field_sort ~pnames) ts)
+  | A.TyCon ({ A.txt; _ }, (_ :: _ as args))
+    when Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) txt)
+         && (try Hashtbl.find adt_arity (adt_sort_name ~arity:(List.length args) txt) with Not_found -> 0) > 0 ->
+    let adt = adt_sort_name ~arity:(List.length args) txt in
+    let n = Hashtbl.find adt_arity adt in
+    Smt.SData
+      (adt, List.init n (fun i ->
+           match List.nth_opt args i with Some a -> nested_field_sort ~pnames a | None -> Smt.sdata "Elem"))
+  | _ -> instance_sort_of_ty t
+
 let rec smt_sort_of_field ?(pnames : string list = []) (t : A.ty) : Smt.sort =
   match t with
   | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> smt_sort_of_field ~pnames b
@@ -2722,7 +2750,7 @@ let rec smt_sort_of_field ?(pnames : string list = []) (t : A.ty) : Smt.sort =
       let arg i =
         match List.nth_opt args i with
         | Some (A.TyVar v) when List.mem v.A.txt pnames -> smt_sort_of_field ~pnames (A.TyVar v)
-        | Some t -> instance_sort_of_ty t
+        | Some t -> nested_field_sort ~pnames t
         | None -> Smt.sdata "Elem"
       in
       Smt.SData (adt, List.init n arg)

@@ -1,0 +1,11 @@
+exit: 0
+-- WARNING: UNUSED ---------------- deps/app_lib/aa.march
+
+Unused import: nothing from `LibA` is used. [unused_import]
+Remove this import or use something from it.
+
+2 |   import LibA
+      ^^^^^^^^^^^
+
+
+

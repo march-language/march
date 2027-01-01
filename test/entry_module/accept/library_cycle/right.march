@@ -1,0 +1,3 @@
+mod Right do
+  fn odd(n : Int) : Bool do if n == 0 do false else Left.even(n - 1) end end
+end

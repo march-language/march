@@ -31,7 +31,6 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `toolchain_install.march` | the network part of `forge/lib/toolchain.ml` | `ForgeToolchainInstall`: `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: find a release on GitHub, check its checksum, put it in place, make it the active one |
 | `cmd_archive.march` | `forge/lib/cmd_archive.ml` and the registry in `archive_store.ml` | `ForgeCmdArchive`: tools for every project: `forge install NAME@SOURCE`, `uninstall`, `archives`, `update`, `verify` |
-| `cmd_lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: read `.march-lint.toml`, find the files, have the compiler run the rules (`march lint`), report |
 | `project_facts.march` | the first half of `forge/lib/cmd_facts.ml`, the rules step of `cmd_check.ml` | `ForgeProjectFacts`: collect the project's facts (`march facts`, and which package each module is in) for `forge facts`, and run a project's rules.dl after `forge check` |
 | `cmd_refine.march` | `forge/lib/cmd_refine.ml` | `ForgeCmdRefine`: `forge refine`: ask the compiler for refinement types, report, have it write them (`march refine-edit`, `lib/refactor/refine_apply.ml`), and `--infer` over the whole project |
 | `cmd_ffi.march` | `add_rust` in `forge/lib/cmd_ffi.ml` | `ForgeCmdFfi`: `forge ffi add-rust`: write a Rust crate to start a binding from. `forge ffi gen-c` works on the syntax tree and is OCaml |
@@ -96,6 +95,8 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
 | `cmd_init.march` | `forge/lib/cmd_init.ml` | `ForgeCmdInit`: `forge init` |
 | `cmd_format.march` | `forge/lib/cmd_format.ml` | `ForgeCmdFormat`: `forge format`. The formatter and the parser under it are `selfhost/format.march` and `selfhost/parse.march` |
+| `lint.march` | `forge/lib/cmd_lint.ml` | `ForgeCmdLint`: `forge lint`: the configuration, the files, the report |
+| `lint_rules.march` | `lib/lint/lint.ml` | `ForgeLintRules`: the rules, over the tree `selfhost/parse.march` gives |
 | `scaffold.march` | `forge/lib/scaffold.ml` | `ForgeScaffold`: `forge new`: the files of a new project |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
@@ -563,7 +564,7 @@ answer and each project rule with a plain walk over the graph.
     the sources one after another and a Ctrl-C at the end.
 31. Ctrl-C while the program that `forge watch` started is running.
 32. `forge lint`: 12 projects and 20 forms, with the real compiler and with one
-    that has no `march lint`: every severity, a config for every rule, configs
+    that has no `march lint-types`: every severity, a config for every rule, configs
     that are wrong, files that do not parse.
 33. `forge search` and `forge refactor`, the same way: 4 projects with path, git
     and registry dependencies, whose files change between two searches; 5 projects
@@ -697,15 +698,25 @@ before it prepares anything. `forge/test/test_affected.ml` tests it.
 `forge-march bench [--json] [--filter NAME] --error-file FILE`.
 It times a program with `System.monotonic_ns`; OCaml reads the wall clock.
 
-`forge lint` runs its rules over the compiler's syntax tree, so the compiler has
-a command for it: `march lint [--rule RULE=SEVERITY]... FILE...` prints
-`march-lint 1` and then one finding a line, with tabs between severity, file,
-line, column, rule and message (`findings_text` in `lib/lint/lint.ml`). A pinned
-toolchain from before that prints something else; the program then gives the
-error `old`, having printed nothing, and forge runs the rules it is linked with.
+## `forge lint`: the compiler answers one question
 
-`forge search` and `forge refactor` need the parser too and work the same way,
-with `march search` and `march refactor`. The first writes to the terminal
+The rules run on the tree of the parser written in March. Two of them need
+types: `safety/discard-result` and `dead-code/unreachable-after-diverge`. For
+these the program writes the files' names into a file and runs
+`march lint-types LIST`, which prints the span of every expression of type
+`Result` or `Never`. With both rules off it does not run the compiler.
+
+As with `forge audit`, a pinned toolchain may not have the command. The
+program then exits with status 3 before it prints anything, and forge runs
+the OCaml code; `FORGE_MARCH_TRACE=1` says so.
+
+`forge/test/test_lint_march.ml` holds the two equal. A change to a rule is a
+change to `lib/lint/lint.ml` and to `lint_rules.march`.
+
+## Commands the compiler answers whole
+
+`forge search` and `forge refactor` need the parser and code shared with the
+compiler, so the compiler runs them: `march search` and `march refactor`. The first writes to the terminal
 itself, so the program asks `march search --probe` before. `forge refine --apply`
 asks `march refine-edit --probe` before it prints or changes anything.
 

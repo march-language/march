@@ -1,0 +1,4 @@
+mod Helper do
+  import App.Inner
+  fn go(n : Int) : Int do up(n) end
+end

@@ -137,3 +137,10 @@ This is an isolated conditional proof. It does not establish that every
 constructor and update preserves the invariant or that every user callback
 satisfies the premises. The public March membership contract still carries
 `@[assume]` until the checker can enforce those boundaries.
+
+## 2026-12-31: lookup after insert is proved for `Map`
+
+`specs/progress/2026-12-31-map-lookup-laws.md`: `get` after `insert`, the frame laws and
+"insert keeps every path well formed", from the trie code, for any key type and comparator.
+The `@[assume]` contracts over `keys` are untouched: they need the invariant over the whole
+trie (`specs/todos/2026-12-31-map-global-invariant.md`).

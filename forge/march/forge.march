@@ -27,6 +27,7 @@
 --   forge-march licenses [--json] [--strict]
 --   forge-march clean [--cas] [--all]
 --   forge-march format [--check | --stdin-file FILE]
+--   forge-march lint [--strict] [--all] --error-file FILE
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
 --   forge-march phases --port PORT --page FILE
@@ -58,7 +59,8 @@
 -- It exits 0 on success, 1 with `error: ...` on stderr when the command
 -- fails, and 2 when it does not understand the arguments.  `audit` exits 1
 -- too when the audit fails, and 3, with nothing printed, when the toolchain's
--- `march` cannot answer it: forge then runs its OCaml audit.
+-- `march` cannot answer it: forge then runs its OCaml audit.  `lint` exits 3
+-- in the same case.
 mod ForgeMain do
   needs IO.Console
   needs IO.Clock
@@ -76,6 +78,8 @@ mod ForgeMain do
                  | FmToolInstall(Option(String)) | FmToolUse(String) | FmToolRemote | FmUpgrade
                  | FmNew(String, String, Option(String))
                  | FmFormat(Bool) | FmFormatStdin(String)
+                 -- FmLint(strict, all, where to write the error)
+                 | FmLint(Bool, Bool, String)
                  | FmCheck | FmOutdated
                  -- FmDeps(the file for an error, for the warnings printed), FmUpdate(package; none: all)
                  | FmDeps(String, String) | FmDepsGated(Bool) | FmAdd(ForgeCmdAdd.FaAsk) | FmUpdate(Option(String), String, String)
@@ -89,7 +93,6 @@ mod ForgeMain do
                  | FmCompiled(ForgeCmdBuild.FbOptions, Option(String), List(String))
                  | FmWatch(String, Int, Bool, Option(String))
                  | FmRelease(String)
-                 | FmLint(Bool, Bool, String)
                  | FmCap(Bool, Option(String))
                  | FmAddRust(String, String, String)
                  | FmSearch(List(String))
@@ -615,6 +618,7 @@ mod ForgeMain do
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
       Cons("licenses", rest) -> licenses_args(rest, false, false)
       Cons("clean", rest) -> clean_args(rest, false, false)
+      Cons("lint", rest) -> lint_args(rest, false, false)
       Cons("format", Nil) -> FmFormat(false)
       Cons("format", Cons("--check", Nil)) -> FmFormat(true)
       Cons("format", Cons("--stdin-file", Cons(file, Nil))) -> FmFormatStdin(file)
@@ -663,7 +667,6 @@ mod ForgeMain do
       Cons("search", rest) -> FmSearch(rest)
       Cons("refactor", Cons("--dry-run", rest)) -> FmRefactor(true, rest)
       Cons("refactor", rest) -> FmRefactor(false, rest)
-      Cons("lint", rest) -> lint_args(rest, false, false)
       Cons("task", Cons(name, Cons("--", rest))) -> FmTask(name, rest)
       Cons("doc", Cons("--", rest)) -> FmDoc(rest)
       Cons("notebook-render", Cons(renderer, Cons("--output", Cons(o, Cons("--", Cons(input, Nil)))))) -> FmRender(renderer, Some(o), input)
@@ -782,6 +785,12 @@ mod ForgeMain do
       FmInit -> finish(ForgeCmdInit.run(cwd))
       FmFormat(check) -> finish(ForgeCmdFormat.run(world, cwd, check))
       FmFormatStdin(file) -> finish(ForgeCmdFormat.run_stdin(file))
+      FmLint(strict, all, file) ->
+        match ForgeCmdLint.run(world, outside(), cwd, strict, all) do
+          Ok(ForgeCmdLint.FlDone) -> ()
+          Ok(ForgeCmdLint.FlOld) -> Authority.ignore(Process.exit(3))
+          Err(m) -> finish_to(file, Err(m))
+        end
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
       FmAudit(record, inferred, allow) ->
         match ForgeAudit.run(world, outside(), cwd, record, inferred, allow) do
@@ -881,9 +890,6 @@ mod ForgeMain do
           Ok(false) -> Authority.ignore(Process.exit(3))
           Err(m) -> finish(Err(m))
         end
-      FmLint(strict, all, error_file) ->
-        let env = outside()
-        finish_to(error_file, ForgeCmdLint.run(world, env.march_home, cwd, strict, all))
       FmTask(name, rest) ->
         match ForgeTasks.run(world, task_env(), cwd, name, rest) do
           Ok(0) -> ()
@@ -962,6 +968,7 @@ mod ForgeMain do
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
         IO.warn("       forge-march format [--check | --stdin-file FILE]")
+        IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march [--check-deps] check")
         IO.warn("       forge-march run [--dump-phases] [--file FILE] -- ARGS...")
         IO.warn("       forge-march compile -- FILE")
@@ -987,7 +994,6 @@ mod ForgeMain do
         IO.warn("       forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...")
         IO.warn("       forge-march ffi-add-rust --dir DIR --march-path PATH -- NAME")
         IO.warn("       forge-march (cap-query | cap-coverage) [--dir DIR]")
-        IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march task TOOL.TASK -- ARGS...")
         IO.warn("       forge-march doc -- ARGS...")
         IO.warn("       forge-march notebook-render RENDERER [--output FILE] -- FILE")

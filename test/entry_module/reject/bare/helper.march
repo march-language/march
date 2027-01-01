@@ -1,0 +1,13 @@
+mod Helper do
+  type Mine = Mine
+  fn go(n : Int) : Int do bump(n) end
+  fn lets(n : Int) : Int do n + limit end
+  fn nested(n : Int) : Int do Inner.up(n) end
+  fn made() do Shade(1) end
+  fn by_type() do Colour.Red end
+  fn typed(_c : Colour) : Int do 1 end
+  impl Speak(Mine) do
+    fn speak(_m) do "x" end
+  end
+  fn spoken(m : Mine) : String do speak(m) end
+end

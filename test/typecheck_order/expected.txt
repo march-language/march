@@ -1,6 +1,6 @@
 entry_referenced exit=1
-    expected `Int` but got `String`. [type_mismatch]
-    at 6 |   fn bad() do Entry.helper("not an int") end
+    `Entry.helper` refers to the program's entry module. A module that the program loads cannot do that. [entry_module_reference]
+    at 4 |   fn bad() do Entry.helper("not an int") end
 hard_cycle exit=1
     expected `TicketT` but got `String`. [type_mismatch]
     at 5 |   fn code() do Ticket.number("not a ticket") end

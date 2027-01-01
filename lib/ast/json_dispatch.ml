@@ -44,6 +44,13 @@ let schemas : (Ast.span, string) Hashtbl.t = Hashtbl.create 32
 
 let reset () = Hashtbl.reset tbl; Hashtbl.reset schemas
 
+(** Run [f], a check of something else (the stdlib, when the JIT compiles its
+    prelude), and put back what the program's own check recorded. *)
+let isolated (f : unit -> 'a) : 'a =
+  let saved_tbl = Hashtbl.copy tbl and saved_schemas = Hashtbl.copy schemas in
+  let restore into saved = Hashtbl.reset into; Hashtbl.iter (Hashtbl.replace into) saved in
+  Fun.protect f ~finally:(fun () -> restore tbl saved_tbl; restore schemas saved_schemas)
+
 let record_schema (sp : Ast.span) (hash : string) : unit = Hashtbl.replace schemas sp hash
 
 let find_schema (sp : Ast.span) : string =
