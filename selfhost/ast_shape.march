@@ -14,6 +14,13 @@ mod MarchAstShape do
 
   pfn bool(b : Bool) : String do if b do "1" else "0" end end
 
+  -- As `float_of_string` in OCaml reads it: `1.0e999` is a literal too.
+  pfn num(f : Float) : String do
+    if float_is_nan(f) do "nan"
+    else if float_is_infinite(f) do (if f > 0.0 do "inf" else "-inf" end)
+    else MarchAstJson.float(f) end end
+  end
+
   pfn o_items(xs : List(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do
     match xs do
       Nil -> out
@@ -76,7 +83,7 @@ mod MarchAstShape do
   pfn o_literal(x : AstLiteral, out : List(String)) : List(String) do
     match x do
       AstLitInt(v1) -> Cons(")", Cons(int_to_string(v1), Cons("(0 ", out)))
-      AstLitFloat(v2) -> Cons(")", Cons(MarchAstJson.float(v2), Cons("(1 ", out)))
+      AstLitFloat(v2) -> Cons(")", Cons(num(v2), Cons("(1 ", out)))
       AstLitString(v3) -> Cons(")", o_str(v3, Cons("(2 ", out)))
       AstLitBool(v4) -> Cons(")", Cons(bool(v4), Cons("(3 ", out)))
       AstLitAtom(v5) -> Cons(")", o_str(v5, Cons("(4 ", out)))
@@ -408,102 +415,113 @@ mod MarchAstShape do
     Cons(")", o_option(x.ef_symbol, Cons(" ", o_ty(x.ef_ret_ty, Cons(" ", Cons(bool(x.ef_raises), Cons(" ", Cons(bool(x.ef_blocking), Cons(" ", o_list(x.ef_param_consumed, Cons(" ", o_list(x.ef_params, Cons(" ", o_name(x.ef_name, Cons("( ", out))), fn (v437, v438) -> o_tuple_3(v437, v438))), fn (v439, v440) -> Cons(bool(v439), v440))))))))), fn (v441, v442) -> o_str(v441, v442)))
   end
 
-  doc "A module as wire text."
-  fn w_module_(x : AstModule) : String do joined(o_module_(x, Nil)) end
-
   @[no_warn_recursion]
   pfn o_module_(x : AstModule, out : List(String)) : List(String) do
     Cons(")", o_list(x.mod_decls, Cons(" ", o_name(x.mod_name, Cons("( ", out))), fn (v443, v444) -> o_decl(v443, v444)))
   end
 
   @[no_warn_recursion]
+  pfn o_repl_input(x : AstReplInput, out : List(String)) : List(String) do
+    match x do
+      ReplDecl(v445) -> Cons(")", o_decl(v445, Cons("(0 ", out)))
+      ReplExpr(v446) -> Cons(")", o_expr(v446, Cons("(1 ", out)))
+      ReplLetQ(v447, v448) -> Cons(")", o_expr(v448, Cons(" ", o_pattern(v447, Cons("(2 ", out)))))
+      ReplLetStar(v449, v450) -> Cons(")", o_expr(v450, Cons(" ", o_pattern(v449, Cons("(3 ", out)))))
+      ReplEOF -> Cons("(4)", out)
+    end
+  end
+
+  doc "What `MarchParse.module_` gives, as wire text."
+  fn w_module_(x : AstModule) : String do joined(o_module_(x, Nil)) end
+
+  @[no_warn_recursion]
   pfn o_tuple_0(x : (AstName, AstPattern), out : List(String)) : List(String) do
     match x do
-      (v445, v446) -> Cons(")", o_pattern(v446, Cons(" ", o_name(v445, Cons("( ", out)))))
+      (v451, v452) -> Cons(")", o_pattern(v452, Cons(" ", o_name(v451, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_1(x : (AstName, AstExpr), out : List(String)) : List(String) do
     match x do
-      (v447, v448) -> Cons(")", o_expr(v448, Cons(" ", o_name(v447, Cons("( ", out)))))
+      (v453, v454) -> Cons(")", o_expr(v454, Cons(" ", o_name(v453, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_2(x : (AstExpr, AstExpr), out : List(String)) : List(String) do
     match x do
-      (v449, v450) -> Cons(")", o_expr(v450, Cons(" ", o_expr(v449, Cons("( ", out)))))
+      (v455, v456) -> Cons(")", o_expr(v456, Cons(" ", o_expr(v455, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_3(x : (AstName, AstTy), out : List(String)) : List(String) do
     match x do
-      (v451, v452) -> Cons(")", o_ty(v452, Cons(" ", o_name(v451, Cons("( ", out)))))
+      (v457, v458) -> Cons(")", o_ty(v458, Cons(" ", o_name(v457, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_4(x : (List(AstName), Option(String)), out : List(String)) : List(String) do
     match x do
-      (v453, v454) -> Cons(")", o_option(v454, Cons(" ", o_list(v453, Cons("( ", out), fn (v455, v456) -> o_name(v455, v456))), fn (v457, v458) -> o_str(v457, v458)))
+      (v459, v460) -> Cons(")", o_option(v460, Cons(" ", o_list(v459, Cons("( ", out), fn (v461, v462) -> o_name(v461, v462))), fn (v463, v464) -> o_str(v463, v464)))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_5(x : (String, List(AstExpr)), out : List(String)) : List(String) do
     match x do
-      (v459, v460) -> Cons(")", o_list(v460, Cons(" ", o_str(v459, Cons("( ", out))), fn (v461, v462) -> o_expr(v461, v462)))
+      (v465, v466) -> Cons(")", o_list(v466, Cons(" ", o_str(v465, Cons("( ", out))), fn (v467, v468) -> o_expr(v467, v468)))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_6(x : (List((List(AstName), Option(String))), AstSpan), out : List(String)) : List(String) do
     match x do
-      (v463, v464) -> Cons(")", Cons("_", Cons(" ", o_list(v463, Cons("( ", out), fn (v465, v466) -> o_tuple_4(v465, v466)))))
+      (v469, v470) -> Cons(")", Cons("_", Cons(" ", o_list(v469, Cons("( ", out), fn (v471, v472) -> o_tuple_4(v471, v472)))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_7(x : (Int, Int), out : List(String)) : List(String) do
     match x do
-      (v467, v468) -> Cons(")", Cons(int_to_string(v468), Cons(" ", Cons(int_to_string(v467), Cons("( ", out)))))
+      (v473, v474) -> Cons(")", Cons(int_to_string(v474), Cons(" ", Cons(int_to_string(v473), Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_8(x : (AstName, List(AstProtocolStep)), out : List(String)) : List(String) do
     match x do
-      (v469, v470) -> Cons(")", o_list(v470, Cons(" ", o_name(v469, Cons("( ", out))), fn (v471, v472) -> o_protocol_step(v471, v472)))
+      (v475, v476) -> Cons(")", o_list(v476, Cons(" ", o_name(v475, Cons("( ", out))), fn (v477, v478) -> o_protocol_step(v477, v478)))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_9(x : (AstName, List(AstTy)), out : List(String)) : List(String) do
     match x do
-      (v473, v474) -> Cons(")", o_list(v474, Cons(" ", o_name(v473, Cons("( ", out))), fn (v475, v476) -> o_ty(v475, v476)))
+      (v479, v480) -> Cons(")", o_list(v480, Cons(" ", o_name(v479, Cons("( ", out))), fn (v481, v482) -> o_ty(v481, v482)))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_10(x : (List(List(AstName)), AstSpan), out : List(String)) : List(String) do
     match x do
-      (v477, v478) -> Cons(")", Cons("_", Cons(" ", o_list(v477, Cons("( ", out), fn (v479, v480) -> o_list(v479, v480, fn (v481, v482) -> o_name(v481, v482))))))
+      (v483, v484) -> Cons(")", Cons("_", Cons(" ", o_list(v483, Cons("( ", out), fn (v485, v486) -> o_list(v485, v486, fn (v487, v488) -> o_name(v487, v488))))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_11(x : (AstName, AstFnDef), out : List(String)) : List(String) do
     match x do
-      (v483, v484) -> Cons(")", o_fn_def(v484, Cons(" ", o_name(v483, Cons("( ", out)))))
+      (v489, v490) -> Cons(")", o_fn_def(v490, Cons(" ", o_name(v489, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
   pfn o_tuple_12(x : (AstName, List(AstName)), out : List(String)) : List(String) do
     match x do
-      (v485, v486) -> Cons(")", o_list(v486, Cons(" ", o_name(v485, Cons("( ", out))), fn (v487, v488) -> o_name(v487, v488)))
+      (v491, v492) -> Cons(")", o_list(v492, Cons(" ", o_name(v491, Cons("( ", out))), fn (v493, v494) -> o_name(v493, v494)))
     end
   end
 

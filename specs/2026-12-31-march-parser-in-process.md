@@ -84,5 +84,6 @@ leave memory flat after the first few hundred. `list.march` used to leak about
    running out of memory still end the process.
 3. The language server and the full suites with the switch on were not tried,
    nor was macOS beyond what CI runs (`selfhost/test/test_inproc.ml`).
-4. The REPL entry points (`specs/todos/2026-12-25-selfhost-repl-entry-points.md`).
+4. Done 2027-01-01: the REPL entry points cross too
+   (`specs/progress/2027-01-01-selfhost-repl-entry-points.md`).
 5. The bootstrap question: the OCaml parser still builds the March one.

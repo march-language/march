@@ -11,11 +11,11 @@ could be the default:
 2. **A process per parse.** Done 2027-01-01: `MARCH_FRONTEND` may name a
    library, `selfhost/bin/march-frontend.so`, called in the compiler's own
    process (`specs/2026-12-31-march-parser-in-process.md`).
-3. **The REPL entry points** do not cross
-   (`2026-12-25-selfhost-repl-entry-points.md`), nor does `ty_of_lexbuf`.
-4. **A rejected text is parsed twice** by `Parse.module_of_lexbuf`, because
-   its callers catch the OCaml parser's exceptions. Moving those callers to
-   `Parse.module_` removes the second parse.
+3. **The REPL entry points.** Done 2027-01-01
+   (`specs/progress/2027-01-01-selfhost-repl-entry-points.md`).
+4. **A rejected text is parsed twice** by the `*_of_lexbuf` functions of
+   `Parse`, because their callers catch the OCaml parser's exceptions. Moving
+   those callers to the text forms removes the second parse.
 5. **Not run with the switch on:** the full compiler, eval, codegen and
    stdlib suites, and the oracles. Note that cached results are served
    without parsing, so such a run needs a fresh `HOME` and cwd to mean

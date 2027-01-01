@@ -21,10 +21,10 @@ stays the default and is what builds the March one.
 | `ast.march` | the types of `lib/ast/ast.ml` and its pure helpers | `MarchAst`: every node type; `show_ty`, `show_needs`, `proof_children`, `inspect_unprintable_ty`, the defaults |
 | `filter.march` | `make` in `lib/parser/token_filter.ml` | `MarchFilter`: `next` (the next token the parser sees), `tokens`, `message`, `position` |
 | `ast_json.march` | `lib/dump/ast_json.ml` | `MarchAstJson`: `module_`, `decl`, `expr`, `pattern`, `ty`, `fn_def` (a tree as the JSON `--emit-core-ast` prints), `float` (C's `%.17g`), `str` |
-| `parser.march` | the grammar of `lib/parser/parser.mly` | `MarchParser`: `module_` (the text of a file to its `AstModule`, or where it was rejected), `where_` |
-| `parse.march` | `lib/parser/parse.ml`, the grammar's `error` productions, `make_with_state` in `lib/parser/token_filter.ml` | `MarchParse`: `module_` (the text of a file to its `AstModule`, or the diagnostic the OCaml parser gives), `show` |
+| `parser.march` | the grammar of `lib/parser/parser.mly` | `MarchParser`: `module_` (the text of a file to its `AstModule`, or where it was rejected); `module_of_tokens`, `repl_input_of_tokens`, `repl_sequence_of_tokens`, `expr_of_tokens`, `ty_of_tokens` (the grammar's five entry points); `where_` |
+| `parse.march` | `lib/parser/parse.ml`, the grammar's `error` productions, `make_with_state` in `lib/parser/token_filter.ml` | `MarchParse`: `module_` (the text of a file to its `AstModule`, or the diagnostic the OCaml parser gives); `repl_input`, `repl_sequence`, `expr`, `ty` (the same for the other entry points); `show` |
 | `parser_tables.march` | nothing: generated from `lib/parser/parser.mly` by `gen/gen_tables.ml` | `MarchParserTables`: menhir's LR(1) automaton for the grammar, as strings |
-| `ast_wire.march` | nothing: generated from `lib/ast/ast.ml` by `lib/wire/gen/gen_wire.ml` | `MarchAstWire`: `w_module_` (a tree as wire text, the form the OCaml compiler reads back), `w_span`, `str` |
+| `ast_wire.march` | nothing: generated from `lib/ast/ast.ml` by `lib/wire/gen/gen_wire.ml` | `MarchAstWire`: `w_module_` (a tree as wire text, the form the OCaml compiler reads back) and one such function per entry point; `w_span`, `str` |
 | `format.march` | `lib/format/format.ml` | `MarchFormat`: `format_source` (a file's text to its formatted text, with the round-trip check), `format_module`, `verify`, `comments`; `fmt_ty`, `fmt_pat`, `expr_inline` |
 | `render.march` | `render_diagnostic` and `render_fix_block` in `lib/errors/errors.ml`, without colour | `MarchRender`: `render` (a parse diagnostic as the text the compiler prints: header, source line, carets, notes, the fix as changed lines, the explain pointer) |
 | `ast_shape.march`, `ast_spans.march` | nothing: generated from `lib/ast/ast.ml` by `lib/wire/gen/gen_wire.ml` | `MarchAstShape`: `w_module_` (a tree as text with every span left out; two trees are equal apart from spans when the texts are). `MarchAstSpans`: `e_decl` (the last source line of any span inside a declaration) |
@@ -33,9 +33,6 @@ stays the default and is what builds the March one.
 | `bin/frontlib.march` | nothing | the same as a library the compiler calls in its own process: the tree comes back as bytes. Built as `selfhost/bin/march-frontend.so` |
 | `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, its tree as JSON from the parser, its parse diagnostic (as data, or drawn), the frontend's answer as wire text, or its formatted text; the test runs it |
 
-Not here: the REPL entry points (`repl_input`, `repl_sequence`, `expr_eof`,
-`ty_eof`). See `specs/todos/2026-12-25-selfhost-repl-entry-points.md`.
-
 The formatter and the diagnostic renderer are not frontend pieces: the
 compiler does not reach them through the seam. They are here because they
 sit on the parser, and their first user is `forge format`
@@ -43,8 +40,9 @@ sit on the parser, and their first user is `forge format`
 
 ## The seam
 
-The two halves of the frontend meet at `March_parser.Parse.module_`: text
-goes in; a tree or one diagnostic comes out. Nothing else is shared. The
+The two halves of the frontend meet at `March_parser.Parse` (`module_`, and
+`repl_input`, `repl_sequence`, `expr` and `ty`): text goes in; a tree or one
+diagnostic comes out. Nothing else is shared. The
 lexer, the token filter, the parser and the parse diagnostics are on one
 side, and desugaring, type checking and the back end are on the other.
 
@@ -54,10 +52,11 @@ MARCH_FRONTEND=$PWD/_build/default/selfhost/bin/march-frontend march app.march
 ```
 
 With `MARCH_FRONTEND` naming a program, `Parse.module_` writes the source to
-a file and runs `PROGRAM NAME FILE`. The program answers with two lines:
-`ok` and the tree, or `error` and the diagnostic. `Parse.module_of_lexbuf`,
-the older entry point that raises, crosses the same way when its lexbuf
-holds a whole unread text. Unset, empty or `off` means the OCaml frontend.
+a file and runs `PROGRAM module NAME FILE`; the other functions put their own
+name in place of `module`. The program answers with two lines: `ok` and the
+tree, or `error` and the diagnostic. The older forms that raise
+(`Parse.module_of_lexbuf`, ...) cross the same way when their lexbuf holds a
+whole unread text. Unset, empty or `off` means the OCaml frontend.
 The code is `lib/parser/selfhost_frontend.ml`.
 
 With `MARCH_FRONTEND` naming a library (`selfhost/bin/march-frontend.so`, or a
@@ -109,12 +108,8 @@ error, or answers with something else raises `Failure`. The compiler never
 falls back to the OCaml parser quietly, because then a run with the variable
 set would prove nothing.
 
-**What does not cross**, and stays OCaml whatever the variable says:
-
-- the REPL entry points (`repl_input`, `repl_sequence`, `expr`) and
-  `ty_of_lexbuf`: not ported
-  (`specs/todos/2026-12-25-selfhost-repl-entry-points.md`);
-- a lexbuf that reads from a channel, or does not start at line 1.
+**What does not cross**, and stays OCaml whatever the variable says: a lexbuf
+that reads from a channel, or does not start at line 1.
 
 **Limits** (`specs/todos/2026-12-26-selfhost-seam-open-items.md`):
 
@@ -129,7 +124,7 @@ set would prove nothing.
 - **Caches.** A result the compiler already cached (`--check`, a compiled
   artifact) is served without parsing. To be sure a run crossed the seam,
   use a fresh `HOME` and working directory.
-- **A rejected text is parsed twice** by `module_of_lexbuf`: the OCaml
+- **A rejected text is parsed twice** by the `*_of_lexbuf` forms: the OCaml
   parser runs after the March one to raise the exception its callers catch.
 
 ## Names

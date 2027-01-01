@@ -437,6 +437,9 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge format` no longer hangs on a float literal that is too large.** A literal such as `2.0e400` is
+  infinity, and the formatter looked for its digits forever. It is now printed as `1.0e999`, which means the
+  same. `march --fmt` used to refuse such a file.
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and

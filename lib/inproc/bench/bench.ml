@@ -2,7 +2,7 @@
    bench LIBFRONT.so MODE ARGS   (_build/default/selfhost/bin/march-frontend.so) *)
 let read p = In_channel.with_open_bin p In_channel.input_all
 let lib = Sys.argv.(1)
-let answer name src = March_inproc.Inproc.call ~lib ~filename:name src
+let answer name src = March_inproc.Inproc.call ~lib ~entry:"module" ~filename:name src
 
 type r = Tree of March_ast.Ast.module_ | Diag of March_errors.Errors.diagnostic
 

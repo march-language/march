@@ -1,9 +1,9 @@
 -- FrontLib: the March frontend as a C library (selfhost/bin/dune builds it with
 -- `march --compile --export answer`; lib/inproc calls it from the compiler).
 --
--- `answer(name, src)` parses `src` and returns "bytes\n" and the tree in the
--- byte form of lib/wire, or "error\n" and the diagnostic as wire text, as
--- frontend.march does.
+-- `answer(entry, name, src)` parses `src` from one of the grammar's entry
+-- points and returns "bytes\n" and the tree in the byte form of lib/wire, or
+-- "error\n" and the diagnostic as wire text, as frontend.march does.
 mod FrontLib do
   needs IO.Foreign
 
@@ -12,13 +12,24 @@ mod FrontLib do
     fn finish() : String = "march_wire_finish"
   end
 
-  fn answer(name : String, src : String) : String do
-    match MarchParse.module_(name, src) do
-      Ok(m) ->
+  pfn tree(r : Result(a, ParseDiag), write : a -> Unit) : String do
+    match r do
+      Ok(x) ->
         start()
-        MarchAstBytes.b_module_(m)
+        write(x)
         finish()
       Err(d) -> "error\n" ++ MarchParse.wire(d) ++ "\n"
+    end
+  end
+
+  fn answer(entry : String, name : String, src : String) : String do
+    match entry do
+      "module" -> tree(MarchParse.module_(name, src), fn x -> MarchAstBytes.b_module_(x))
+      "repl_input" -> tree(MarchParse.repl_input(name, src), fn x -> MarchAstBytes.b_repl_input(x))
+      "repl_sequence" -> tree(MarchParse.repl_sequence(name, src), fn x -> MarchAstBytes.b_repl_sequence(x))
+      "expr" -> tree(MarchParse.expr(name, src), fn x -> MarchAstBytes.b_expr(x))
+      "ty" -> tree(MarchParse.ty(name, src), fn x -> MarchAstBytes.b_ty(x))
+      _ -> "no entry point " ++ entry ++ "\n"
     end
   end
 end

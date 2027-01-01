@@ -28,9 +28,6 @@
 -- belongs to.  `MarchParse` (parse.march) turns either into the diagnostic
 -- the OCaml parser gives; it owns the grammar's `error` productions.
 --
--- Also not ported: the REPL entry points (`repl_input`, `repl_sequence`,
--- `expr_eof`, `ty_eof`).
---
 -- selfhost/test/test_selfhost.ml holds this equal to the OCaml parser: both
 -- print the tree as JSON and the test compares the text.  A check's text is
 -- compared through MarchParse, in the test's `errors` group.
@@ -3932,6 +3929,107 @@ mod MarchParser do
       Ok((m, _)) -> Ok(m)
       Err(e) -> Err(e)
     end
+  end
+
+  -- ---- The other entry points ----
+
+  -- Does a declaration start here?  A few tokens start an expression too:
+  -- `fn name(` and `fn name[` are functions and any other `fn` a lambda, and
+  -- `tag` is a name unless a tag's name follows it.
+  @[no_warn_recursion]
+  pfn starts_decl(p : ParseState) : Bool do
+    match peek(p) do
+      TkFn ->
+        let p1 = advance(p)
+        let after = tk2(p1)
+        (is_lower(peek(p1)) || tk(p1) == "SEND") && (after == "LPAREN" || after == "LBRACKET")
+      TkTag -> is_upper(peek2(p))
+      TkGhost -> true
+      t -> !starts_expr(t)
+    end
+  end
+
+  -- `LET QUESTION simple_pattern EQUALS expr`, and the same with `STAR`.
+  @[no_warn_recursion]
+  pfn repl_let(p : ParseState) do
+    let? (pat, p1) = simple_pattern(advance(advance(p)))
+    let? p2 = expect(p1, "EQUALS")
+    let? (e, p3) = expr(p2)
+    Ok(((pat, e), p3))
+  end
+
+  -- One declaration, binding or expression.
+  @[no_warn_recursion]
+  pfn repl_item(p : ParseState) do
+    match (peek(p), peek2(p)) do
+      (TkLet, TkQuestion) ->
+        let? (b, p1) = repl_let(p)
+        match b do
+          (pat, e) -> Ok((ReplLetQ(pat, e), p1))
+        end
+      (TkLet, TkStar) ->
+        let? (b, p1) = repl_let(p)
+        match b do
+          (pat, e) -> Ok((ReplLetStar(pat, e), p1))
+        end
+      _ ->
+        if starts_decl(p) do
+          let? (d, p1) = decl(p)
+          Ok((ReplDecl(d), p1))
+        else
+          let? (e, p1) = expr(p)
+          Ok((ReplExpr(e), p1))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn first_state(file : String, toks : List(LexToken)) : ParseState do
+    { toks: toks, file: file, el: 1, ec: 0, n: 0 }
+  end
+
+  -- `item` and then the end of the input.
+  @[no_warn_recursion]
+  pfn whole(p : ParseState, item) do
+    let? (x, p1) = item(p)
+    let? _ = expect(p1, "EOF")
+    Ok(x)
+  end
+
+  doc "The expression that the filtered tokens `toks` spell (the grammar's `expr_eof`)."
+  fn expr_of_tokens(file : String, toks : List(LexToken)) : Result(AstExpr, ParseError) do
+    whole(first_state(file, toks), fn p -> expr(p))
+  end
+
+  doc "The type that the filtered tokens `toks` spell (the grammar's `ty_eof`)."
+  fn ty_of_tokens(file : String, toks : List(LexToken)) : Result(AstTy, ParseError) do
+    whole(first_state(file, toks), fn p -> ty(p))
+  end
+
+  doc "One input at the REPL's prompt (the grammar's `repl_input`)."
+  fn repl_input_of_tokens(file : String, toks : List(LexToken)) : Result(AstReplInput, ParseError) do
+    let p = first_state(file, toks)
+    match (peek(p), peek2(p)) do
+      (TkEof, _) -> Ok(ReplEOF)
+      (TkLowerIdent(name), TkEquals) ->
+        let p1 = advance(p)
+        check("repl_input", p, advance(p1), "unexpected `" ++ name ++ " = ...` — did you mean `let " ++ name ++ " = ...`?",
+          Some("let " ++ name ++ " = expr"), p1)
+      _ -> whole(p, fn q -> repl_item(q))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn not_eof(t : Tok) : Bool do
+    match t do
+      TkEof -> false
+      _ -> true
+    end
+  end
+
+  doc "Declarations and expressions in any order (the grammar's `repl_sequence`)."
+  fn repl_sequence_of_tokens(file : String, toks : List(LexToken)) : Result(List(AstReplInput), ParseError) do
+    whole(first_state(file, toks), fn p -> many(p, fn t -> not_eof(t), fn q -> repl_item(q), Nil))
   end
 
   doc "The text of a token the grammar's `soft_lower_name` takes: a lower-case name, or a keyword that is a name in that place."

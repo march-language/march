@@ -13,15 +13,15 @@
 
 typedef void *(*lit_fn)(const char *, int64_t);
 typedef void (*dec_fn)(void *);
-typedef int (*answer_fn)(const void *, const void *, void **, void **);
+typedef int (*answer_fn)(const void *, const void *, const void *, void **, void **);
 
 static lit_fn str_new;
 static dec_fn str_release;
 static answer_fn answer;
 
 typedef struct {
-    char *name, *src, *out;
-    size_t name_len, src_len, out_len;
+    char *entry, *name, *src, *out;
+    size_t entry_len, name_len, src_len, out_len;
     int panicked; /* `out` is the panic's message */
 } job;
 
@@ -29,10 +29,12 @@ typedef struct {
    than an OCaml thread's stack allows. */
 static void *run(void *p) {
     job *j = p;
+    void *entry = str_new(j->entry, (int64_t)j->entry_len);
     void *name = str_new(j->name, (int64_t)j->name_len);
     void *src = str_new(j->src, (int64_t)j->src_len);
     void *result = NULL, *error = NULL;
-    j->panicked = answer(name, src, &result, &error);
+    j->panicked = answer(entry, name, src, &result, &error);
+    str_release(entry);
     str_release(name);
     str_release(src);
     char *r = j->panicked ? error : result;
@@ -126,21 +128,25 @@ CAMLprim value inproc_open(value v_lib) {
     CAMLreturn(Val_unit);
 }
 
-CAMLprim value inproc_answer(value v_stack, value v_name, value v_src) {
-    CAMLparam3(v_stack, v_name, v_src);
+CAMLprim value inproc_answer(value v_stack, value v_entry, value v_name, value v_src) {
+    CAMLparam4(v_stack, v_entry, v_name, v_src);
     CAMLlocal1(res);
     job j = {0};
+    j.entry_len = caml_string_length(v_entry);
     j.name_len = caml_string_length(v_name);
     j.src_len = caml_string_length(v_src);
+    j.entry = malloc(j.entry_len + 1);
     j.name = malloc(j.name_len + 1);
     j.src = malloc(j.src_len + 1);
-    if (!j.name || !j.src) caml_raise_out_of_memory();
+    if (!j.entry || !j.name || !j.src) caml_raise_out_of_memory();
+    memcpy(j.entry, String_val(v_entry), j.entry_len);
     memcpy(j.name, String_val(v_name), j.name_len);
     memcpy(j.src, String_val(v_src), j.src_len);
     size_t stack = (size_t)Long_val(v_stack);
     caml_enter_blocking_section();
     int e = call(&j, stack);
     caml_leave_blocking_section();
+    free(j.entry);
     free(j.name);
     free(j.src);
     if (e) caml_failwith(strerror(e));

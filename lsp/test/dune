@@ -9,6 +9,7 @@
  (deps %{exe:../../bin/main.exe})
  (libraries
   march_forge
+  march_inproc
   march_ast
   march_parser
   march_lexer
