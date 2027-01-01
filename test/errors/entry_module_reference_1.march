@@ -1,0 +1,9 @@
+-- A library module calls a function of the program's entry module.
+-- DEP: helper deps/entry_module_reference_1/helper none
+mod App do
+  needs IO.Console
+  fn bump(n : Int) : Int do n + 1 end
+  fn main() needs IO.Console do
+    println(int_to_string(Helper.twice(1)))
+  end
+end

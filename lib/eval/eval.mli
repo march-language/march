@@ -402,6 +402,7 @@ val run_module : March_ast.Ast.module_ -> unit
 type test_result = TestPass | TestFail of string | TestError of string
 val indent_lines : string -> string -> string
 val run_tests :
+  ?test_module:March_ast.Ast.name ->
   ?verbose:bool ->
   ?quiet:bool ->
   ?dot_stream:bool ->
@@ -409,6 +410,7 @@ val run_tests :
   ?capture_io:bool ->
   March_ast.Ast.module_ -> int * int * (string * string) list
 val run_doctests :
+  ?test_module:March_ast.Ast.name ->
   ?verbose:bool ->
   ?quiet:bool ->
   ?filter:string ->

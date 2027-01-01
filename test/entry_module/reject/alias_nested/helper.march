@@ -1,0 +1,4 @@
+mod Helper do
+  alias App.Inner as I
+  fn go(n : Int) : Int do I.up(n) end
+end

@@ -1,0 +1,4 @@
+mod Aliased do
+  alias Own as App
+  fn go(n : Int) : Int do App.go(n) end
+end

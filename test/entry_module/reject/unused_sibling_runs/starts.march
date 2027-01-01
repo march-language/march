@@ -1,0 +1,10 @@
+mod Starts do
+  type Mark = Mark
+  impl Show(Mark) do
+    fn show(_m) do "mark" end
+  end
+  let start = first(1)
+  fn first(n : Int) : Int do App.bump(n) end
+  -- Not run, so not refused.
+  fn later(n : Int) : Int do App.bump(n) end
+end

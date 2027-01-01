@@ -74,12 +74,14 @@ let duplicate_actor = "duplicate_actor"
 let duplicate_binder = "duplicate_binder"
 let duplicate_constructor = "duplicate_constructor"
 let duplicate_field = "duplicate_field"
+let duplicate_test_module = "duplicate_test_module"
 let duplicate_handler = "duplicate_handler"
 let duplicate_protocol = "duplicate_protocol"
 let elif_keyword = "elif_keyword"
 let empty_match = "empty_match"
 let endpoints_label_invalid = "endpoints_label_invalid"
 let endpoints_name_clash = "endpoints_name_clash"
+let entry_module_reference = "entry_module_reference"
 let extern_cap_missing = "extern_cap_missing"
 let extern_needs_foreign = "extern_needs_foreign"
 let field_access_non_record = "field_access_non_record"
@@ -336,12 +338,14 @@ let all = [
   duplicate_binder;
   duplicate_constructor;
   duplicate_field;
+  duplicate_test_module;
   duplicate_handler;
   duplicate_protocol;
   elif_keyword;
   empty_match;
   endpoints_label_invalid;
   endpoints_name_clash;
+  entry_module_reference;
   extern_cap_missing;
   extern_needs_foreign;
   field_access_non_record;
@@ -569,7 +573,7 @@ let category_table : (string * string list) list = [
     template_unterminated; then_keyword ];
   "NAMING", [
     alias_shadows_module; ambiguous_constructor; ambiguous_type; dep_module_conflict; duplicate_binder; duplicate_constructor;
-    duplicate_field; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
+    duplicate_field; duplicate_test_module; entry_module_reference; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
     stdlib_module_replaced; stdlib_module_reserved; unbound_variable;
     unknown_constructor; unknown_export; unknown_qualified_name;
     unknown_record_field ];

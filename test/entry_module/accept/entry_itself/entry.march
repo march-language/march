@@ -1,0 +1,24 @@
+-- The entry may name itself, and so may the modules nested in it.
+mod App do
+  needs IO.Console
+  import Helper.{twice}
+  type Colour = Red | Shade(Int)
+  fn bump(n : Int) : Int do n + 1 end
+  mod Inner do
+    fn up(n : Int) : Int do App.bump(n) + 10 end
+    fn paint() : App.Colour do Red end
+  end
+  fn show_it(c : App.Colour) : Int do
+    match c do
+      Red -> 7
+      _ -> 0
+    end
+  end
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(App.bump(1))))
+    Authority.must(println(int_to_string(App.Inner.up(1))))
+    Authority.must(println(int_to_string(show_it(Inner.paint()))))
+    -- What a library needs from the entry goes in as an argument.
+    Authority.must(println(int_to_string(twice(App.bump, 1))))
+  end
+end

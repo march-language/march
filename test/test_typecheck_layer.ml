@@ -656,6 +656,8 @@ let classified : (string * cls) list = [
   (* typecheck_exhaustive.ml, typecheck_modcaps.ml *)
   "send_roots_for_tests", Skip "test knob with no writer";
   "proof_based_panic_surface", Key;
+  "building", Skip "Typecheck_entry: a program it refuses uses no layer";
+  "listed_files", Skip "Typecheck_entry: a program it refuses uses no layer";
   (* typecheck_nominal.ml: computed from the whole program before pass 1 *)
   "refs", Key; "user_reserved_refs", Key; "current_entry", Key; "arity_tbl", Key;
   "short_tbl", Key; "std_identity_tbl", Key;

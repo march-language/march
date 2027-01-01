@@ -1,0 +1,3 @@
+mod Support do
+  fn two() : Int do ATest.base() + 1 end
+end

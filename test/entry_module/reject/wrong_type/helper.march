@@ -1,0 +1,4 @@
+mod Helper do
+  -- The argument is wrong too: only the reference is reported.
+  fn go(_n : Int) : Int do App.bump("one") end
+end

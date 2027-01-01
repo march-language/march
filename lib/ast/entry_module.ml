@@ -1,9 +1,11 @@
 (** The entry module's name, for the passes that resolve a reference by name.
 
     The entry module's members are top-level declarations: the capability
-    rows, the contract table and TIR all know its [fn f] as [f].  A module
-    from another file calls it [Entry.f], and so does the entry file where the
-    bare name means something else ([Desugar.strip_entry_self_qual]).  A pass
+    rows, the contract table and TIR all know its [fn f] as [f].  The entry
+    file writes [Entry.f] where the bare name means something else
+    ([Desugar.strip_entry_self_qual]), and so may another file when the entry
+    is a test file; in any other program that is refused
+    ([Typecheck_entry]).  A pass
     whose table has no [Entry.f] looks up [member "Entry.f"] = [Some "f"].
 
     Without that step the reference resolves to nothing, and a check that
