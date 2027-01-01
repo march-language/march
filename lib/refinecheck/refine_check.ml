@@ -11495,6 +11495,20 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
         ([Refine_term.reachable_sccs]) only to collect these files.  The SCCs
         form a DAG, so a set per SCC, built from its successors' sets. *)
      let module FS = Set.Make (String) in
+     (* The calls of `hash` that dispatch to an [impl Hash].  The logic reads
+        `hash` as an unknown function ([Refine_reflect.hash_ops]), so no impl's
+        body can change a proof, and the digest does not follow these edges:
+        a program with its own `impl Hash` keeps the stdlib's manifest entries.
+        A `hash` that resolves to a function (a module that declares its own)
+        is an ordinary edge and stays in the digest. *)
+     let hash_dispatch : (int * A.span, unit) Hashtbl.t = Hashtbl.create 64 in
+     List.iter
+       (fun (st : Refine_term.site) ->
+         match st.Refine_term.s_target with
+         | Refine_term.S_impls _ when List.mem st.Refine_term.s_name Refine_reflect.hash_ops ->
+           Hashtbl.replace hash_dispatch (st.Refine_term.s_src, st.Refine_term.s_span) ()
+         | _ -> ())
+       g.Refine_term.sites;
      let closure_files : (int, FS.t) Hashtbl.t = Hashtbl.create 256 in
      let rec files_from si =
        match Hashtbl.find_opt closure_files si with
@@ -11513,7 +11527,8 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
                List.fold_left
                  (fun acc (e : Refine_term.edge) ->
                    let d = g.Refine_term.scc_of.(e.Refine_term.e_dst) in
-                   if d = si then acc else FS.union acc (files_from d))
+                   if d = si || Hashtbl.mem hash_dispatch (e.Refine_term.e_src, e.Refine_term.e_span) then acc
+                   else FS.union acc (files_from d))
                  acc g.Refine_term.out.(u))
              own members
          in

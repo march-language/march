@@ -2918,6 +2918,22 @@ end
               Alcotest.failf "len_append must be proved again with a stale entry:\n%s" out;
             if not (List.mem ("trusted", "append_nil") rows) then
               Alcotest.failf "the other entries still admit their lemmas:\n%s" out));
+    (* `hash` is an unknown function in the logic, so an `impl Hash` cannot
+       change a proof and is not part of a lemma's digest.  Before 2027-01-01
+       this program proved every `Map` law that reaches `hash` again, and
+       about 50 of them ran out of budget there. *)
+    gated "stdlib_lemma_manifest: a program's own Hash impl keeps the Map laws admitted" (fun () ->
+        let out =
+          run "mod U do\n  type Rec = { a : Int, b : Int }\n  derive Eq, Hash for Rec\n  fn f(n : Int) : Int do n end\nend\n"
+        in
+        let rows = stdlib_lemma_rows ~file:"map.march" out in
+        List.iter
+          (fun name ->
+            if not (List.mem ("trusted", name) rows) then
+              Alcotest.failf "map.march: %s is not admitted from the manifest" name;
+            if List.exists (fun (v, c) -> c = name && v <> "trusted") rows then
+              Alcotest.failf "map.march: %s was proved again although only a Hash impl was added" name)
+          [ "key_hash_range"; "get_after_insert"; "get_after_insert_other"; "wf_leaf" ]);
     Alcotest.test_case "stdlib_lemma_manifest: stdlib/lemmas.verified is fresh" `Slow (fun () ->
         if not (U.z3_available ()) then Alcotest.skip ();
         let root = Test_helpers.march_project_root () in
