@@ -263,7 +263,21 @@ module IM = Map.Make (Int)
 type held = {
   cls  : int SM.t;     (* name -> object *)
   held : int IM.t;     (* object -> references this frame holds *)
+  envs : int list IM.t;
+  (* A closure this frame allocated -> the objects its environment took a
+     reference to, one entry per reference. *)
+  freed : int list IM.t;
+  (* The answer of [march_decrc_freed c] -> [c]'s entry of [envs]. *)
 }
+
+(* The atoms released by the run of releases that [e] starts with. *)
+let rec leading_releases (e : Tir.expr) : Tir.atom list =
+  match e with
+  | Tir.ESeq (a, b) ->
+    (match leading_releases a with [] -> [] | xs -> xs @ leading_releases b)
+  | Tir.EDecRC a | Tir.EAtomicDecRC a -> [ a ]
+  | Tir.EApp (f, [ a ]) when String.starts_with ~prefix:"__drop" f.Tir.v_name -> [ a ]
+  | _ -> []
 
 type value = Obj of int | Owned | Borrowed
 
@@ -289,6 +303,39 @@ let holdings (an : analysis) (fd : Tir.fn_def) (at : Tir.expr -> (string -> int 
     let known = Borrow.StringMap.mem callee an.borrow_map
                 || not (Hashtbl.mem an.callees callee) in
     List.filteri (fun i _ -> not (known && Borrow.is_borrowed an.borrow_map callee i)) args in
+  let objs atoms st = List.filter_map (fun a -> obj a st) atoms in
+  (* What a [let] of [rhs] says about closure environments, [st] being the
+     state before [rhs] and [o] the object it binds. *)
+  let rec note_env (rhs : Tir.expr) st o st' =
+    match rhs with
+    (* [inc_rc r; alloc $Clo(.., r)]: a statement binds no name, so [st] still
+       says which object each capture is. *)
+    | Tir.ESeq (_, last) -> note_env last st o st'
+    | Tir.EAlloc (Tir.TCon (n, _), xs) | Tir.EReuse (_, Tir.TCon (n, _), xs)
+      when Tir_names.is_clo_struct n ->
+      { st' with envs = IM.add o (objs xs st) st'.envs }
+    | Tir.EApp ({ Tir.v_name = "march_decrc_freed"; _ }, [ c ]) ->
+      (match Option.bind (obj c st) (fun c -> IM.find_opt c st.envs) with
+       | Some captured -> { st' with freed = IM.add o captured st'.freed }
+       | None -> st')
+    | _ -> st' in
+  (* [body] is the arm that runs when the environment died: the references it
+     held are the frame's now.  The arm opens by releasing them
+     ([Drop.rewrite_apply_clo_drop]), so without the credit those releases
+     would be charged to the frame's own references.  Only what the arm does
+     release there is credited: a capture nothing releases stays leaked. *)
+  let credit_captures captured (body : Tir.expr) st =
+    let rec remove1 o = function
+      | [] -> None
+      | x :: r when x = o -> Some r
+      | x :: r -> Option.map (fun r -> x :: r) (remove1 o r) in
+    fst (List.fold_left (fun (st, left) a ->
+        match obj a st with
+        | None -> (st, left)
+        | Some o ->
+          (match remove1 o left with
+           | Some left -> (change 1 a st, left)
+           | None -> (st, left))) (st, captured) (leading_releases body)) in
   let after_call e st =
     if an.jumps e then
       at e (fun name -> match SM.find_opt name st.cls with
@@ -298,7 +345,10 @@ let holdings (an : analysis) (fd : Tir.fn_def) (at : Tir.expr -> (string -> int 
     match e with
     | Tir.ELet (v, rhs, body) ->
       Option.bind (go st rhs) (fun (st', value) ->
-          go (bind v value { st' with cls = st.cls }) body)
+          let bound = bind v value { st' with cls = st.cls } in
+          let bound = match SM.find_opt v.Tir.v_name bound.cls with
+            | Some o -> note_env rhs st o bound | None -> bound in
+          go bound body)
     | Tir.ESeq (a, b) ->
       Option.bind (go st a) (fun (st', _) -> go { st' with cls = st.cls } b)
     | Tir.EAtom a -> Some (st, match obj a st with Some o -> Obj o | None -> Borrowed)
@@ -337,6 +387,10 @@ let holdings (an : analysis) (fd : Tir.fn_def) (at : Tir.expr -> (string -> int 
           | Some _, Some o, [ _ ] when shares -> Obj o
           | Some x, _, _ when not shares && arm_takes_over x.Tir.v_name b -> Owned
           | _ -> Borrowed in
+        let st = match Option.bind (obj scrut st) (fun o -> IM.find_opt o st.freed) with
+          | Some captured when b.Tir.br_tag = "True" ->
+            credit_captures captured b.Tir.br_body st
+          | _ -> st in
         go (List.fold_left (fun st v -> bind v value st) st b.Tir.br_vars) b.Tir.br_body in
       let results = List.filter_map Fun.id
           (List.map arm brs @ (match default with Some d -> [ go st d ] | None -> [])) in
@@ -367,7 +421,7 @@ let holdings (an : analysis) (fd : Tir.fn_def) (at : Tir.expr -> (string -> int 
         || (has_modes && not (Borrow.is_borrowed an.borrow_map fd.Tir.fn_name i)
             && not (Tir_verify_rc.is_dps fd.Tir.fn_name && i = n - 1)) in
       (bind p (if owned then Owned else Borrowed) st, i + 1))
-      ({ cls = SM.empty; held = IM.empty }, 0) fd.Tir.fn_params in
+      ({ cls = SM.empty; held = IM.empty; envs = IM.empty; freed = IM.empty }, 0) fd.Tir.fn_params in
   ignore (go st0 fd.Tir.fn_body)
 
 (** Walk [fd] backwards.  Returns what its body does with each parameter, and the calls

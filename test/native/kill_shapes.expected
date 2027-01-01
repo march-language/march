@@ -13,6 +13,8 @@ mutual loop: released
 mutual loop, other end: released
 tail modulo cons: released
 niche scrutinee: released
+fallback closure: released
+fallback closure, shared: released
 linear value: released
 under a C frame: released
-shared: 59 27 s5
+shared: 59 27 s5 12

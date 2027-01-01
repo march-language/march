@@ -12,6 +12,8 @@ mod KillShapes do
   type Tree = Leaf | Node(Tree, String, Tree)
   type Pt = Pt(Float, Float)
   type Row = Eof | Row(List(String))
+  type Shape = Dot | Box(String, List(String)) | Both(Shape, Shape)
+  type Rec = { name : String, tags : List(String), inner : Option(Shape) }
   always_linear type Tok = Tok(String)
 
   fn build(d : Int, tag : String) : Tree do
@@ -131,6 +133,30 @@ mod KillShapes do
     end
   end
 
+  -- The guard gives the match a fallback closure, which captures [r] beside the
+  -- frame's own reference; the arm that parks has already released it.
+  fn pick(r : Rec, k : Int) : Rec do
+    match r.inner do
+      Some(Both(Box(a, xs), other)) when k > 0 ->
+        let j = park()
+        { r with tags: Cons(a, xs), inner: Some(other), name: r.name ++ int_to_string(j) }
+      Some(s) -> { r with inner: Some(Both(s, s)) }
+      None -> r
+    end
+  end
+
+  fn rec_of(s : String) : Rec do
+    { name: s ++ "n", tags: [s ++ "t"], inner: Some(Both(Box(s ++ "a", [s ++ "x"]), Dot)) }
+  end
+
+  fn rec_size(r : Rec) : Int do
+    let n = match r.inner do
+      Some(Both(Box(a, xs), _)) -> String.byte_size(a) + total(xs)
+      _ -> 0
+    end
+    n + String.byte_size(r.name) + total(r.tags)
+  end
+
   fn spend(t : Tok) : Int do
     match t do Tok(s) -> String.byte_size(s) end
   end
@@ -227,6 +253,11 @@ mod KillShapes do
       end
     end
 
+    on Fallback(r : Rec) do
+      let got = pick(r, 1)
+      { state with log: Cons(got.name, got.tags) }
+    end
+
     on Lin(a : String) do
       let tok = Tok(a ++ "tok")
       let keep = a ++ "keep"
@@ -312,8 +343,12 @@ mod KillShapes do
     -- 1 per kill: the elements of a half-built list stay behind.
     check("tail modulo cons", 300, fn p -> send(p, Trmc(Cons("a", xs))))
     check("niche scrutinee", 20, fn p -> send(p, Niche(xs)))
+    let kept = rec_of(s)
+    check("fallback closure", 20, fn p -> send(p, Fallback(rec_of("own"))))
+    check("fallback closure, shared", 20, fn p -> send(p, Fallback(kept)))
     check("linear value", 20, fn p -> send(p, Lin(s)))
     check("under a C frame", 20, fn p -> send(p, ThroughC(s)))
-    println("shared: " ++ int_to_string(size(t)) ++ " " ++ int_to_string(total(xs)) ++ " " ++ s)
+    println("shared: " ++ int_to_string(size(t)) ++ " " ++ int_to_string(total(xs)) ++ " " ++ s
+      ++ " " ++ int_to_string(rec_size(kept)))
   end
 end

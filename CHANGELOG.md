@@ -405,6 +405,10 @@ git log is authoritative for exact commits.
 
 - **A compiled lambda that ignores its parameter releases what it captured.** Each call of
   `fn _ -> List.length(xs)` stored in a data type leaked `xs`.
+- **Killing an actor releases a value that a guarded `match` was looking at.** When the arm that was
+  waiting had a `when` guard, the matched value leaked on each kill.
+- **Restarting a supervised child no longer leaks its record.** A compiled program kept one small
+  object for every restart.
 - **`Process.run` does the same interpreted and compiled.** The child's stdin is empty in both
   (a compiled program shared its own), and a child ended by signal n gives code 128 + n, as a
   shell does (it was `-1` compiled). `Process.wait_proc` gives the same code.

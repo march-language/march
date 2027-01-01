@@ -437,7 +437,10 @@ done
 for page in specs/lang/errors/*.md; do
   [ -f "$page" ] || continue
   slug=$(basename "$page" .md)
-  if ! echo "$consts" | grep -qx "$slug"; then
+  # Not `echo | grep -q`: grep leaves at the first match, and an echo still
+  # writing (the list is over 4096 bytes) dies of SIGPIPE, which pipefail
+  # reports as no match.
+  if ! grep -qx "$slug" <<<"$consts"; then
     echo "  UNKNOWN PAGE: $page names no code in $code_ml"
     g_problems=$((g_problems + 1))
   fi

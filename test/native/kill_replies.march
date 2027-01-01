@@ -160,8 +160,8 @@ mod KillReplies do
     sleep_ms(300)
     let left = live_allocs() - before
     println("killed: " ++ (if killed > 3900 do "about 4000" else int_to_string(killed) end))
-    -- The one left is the child's own record, which a supervised restart does
-    -- not release (specs/todos/2026-12-22-restarted-child-record-leaks.md).
+    -- Nothing is left, the child's own record included: a restart releases the
+    -- reference its spawn returned.
     println("live objects left per kill: " ++ int_to_string((left + killed / 2) / killed))
     println("done")
   end

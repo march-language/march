@@ -56,13 +56,23 @@ reference to the closure, which leaves the frame one. The walk then charges `__d
 the `True` arm to the frame, though it releases the closure's reference. That arm ends at 0, the
 other at 1, and the arms join at the minimum, so the pad gets nothing for `r`.
 
-## Suggested fix
+## Fixed (2027-01-01)
 
-Credit the captures back. In the `True` arm of `case march_decrc_freed(c)`, where `c` was bound to
-an `EAlloc` of a closure in the same function, add one reference to each heap capture before
-walking the arm: freeing the environment is what hands them over. Do it only when the allocation
-is in sight and owns its captures (`Drop.owning_apply_fns`). In doubt, keep today's leak.
+`Unwind.holdings` now remembers what each closure allocated in the function captured. When the
+frame's `march_decrc_freed(c)` frees such a closure, the references the environment held are the
+frame's, so the walk credits them back in the `True` arm, before it charges the arm's releases.
 
-Done when the reproducer leaves nothing live per kill and is a line of
-`test/native/kill_shapes.march`, with the unwind sweeps of `specs/lang/golden/sanitize.sh` clean.
-Run it under valgrind with `MARCH_MALLOC=libc` too: the bundled allocator hides a double release.
+- Only the run of releases the arm opens with is credited, and only for objects the closure did
+  capture. That needs no answer from `Drop.owning_apply_fns`: an environment that does not own its
+  captures has no such releases. A case the walk does not recognise still leaks, as before.
+- The allocation is usually the end of a block (`inc_rc r; alloc $Clo(.., r)`), which the walk
+  looks through.
+
+`test/native/kill_shapes.march` has two new lines, "fallback closure" and "fallback closure,
+shared". The first printed `LEAKED 1000` (5 objects per kill) with the old compiler. The fixture,
+`handler_unwind` and `kill_replies` run clean under ASan with `MARCH_UNWIND=stop` and `all`, and
+the two new lines, built as programs of their own, run clean under valgrind with `MARCH_MALLOC=libc`.
+
+Valgrind over the whole fixture is not usable: some runs report invalid reads at addresses on
+green-thread stacks, or crash, and others are clean. The compiler from before this fix does the same. The
+runtime does not register its stacks with valgrind.

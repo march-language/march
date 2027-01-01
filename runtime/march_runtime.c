@@ -8202,7 +8202,7 @@ static march_death_reason march_meta_death_reason(march_actor_meta *meta) {
 /* [supervisor] is the supervisor's record and [sup_meta] its meta, both
  * pinned by the caller (meta_pin) for the whole restart: the spawn closure
  * below is March code, so this can switch threads and wait. */
-static void *march_respawn_child(void *supervisor, march_actor_meta *sup_meta, int child_idx) {
+static void march_respawn_child(void *supervisor, march_actor_meta *sup_meta, int child_idx) {
     march_sup_child *child = &sup_meta->sup_children[child_idx];
     int64_t old_pid_index = sup_child_pid(sup_meta, child_idx);
     /* The dead incarnation's TOMBSTONE, not its meta (which is freed once its
@@ -8323,7 +8323,12 @@ static void *march_respawn_child(void *supervisor, march_actor_meta *sup_meta, i
      * mailbox silently ate its messages. */
     if (new_meta) sup_slot_publish(supervisor, sup_meta, child_idx);
 
-    return new_child;
+    /* The thunk handed its caller one reference to the record, as `spawn`
+     * hands one to a March caller, and the actor table took its own
+     * (march_spawn_common).  Nothing here keeps the record: the slot names the
+     * child by pid index.  The child may be dead already, and then this is the
+     * last reference. */
+    march_decrc(new_child);
 }
 
 /* one_for_one: only the crashed child is respawned; siblings untouched.
