@@ -4972,7 +4972,7 @@ let test_lint_agrees () =
   let t = Filename.temp_dir "forge_march_lint" "" in
   let c = Filename.concat t "c" in
   let march = march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] in
-  (* A compiler from before `march lint` takes the word for a file. *)
+  (* A compiler from before `march lint-types` takes the word for a file. *)
   let old = march_script [ "echo 'march: lint: no such file' >&2; exit 1" ] in
   let path = Printf.sprintf "PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "bin")) in
   let has needle text = Str.string_match (Str.regexp (".*" ^ Str.quote needle)) (String.map (fun ch -> if ch = '\n' then ' ' else ch) text) 0 in
