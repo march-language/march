@@ -425,6 +425,12 @@ git log is authoritative for exact commits.
   indicators and an explicit indentation digit. The body is raw text and the value is always
   a `YStr`. Every GitHub workflow with a `run: |` step now parses; before, block scalars
   were an error.
+- **Inside a lemma, a function's name can stand for the function.** A law proved for every
+  comparator can be applied to one: `insert_len(x, xs, by_lt)`, and a theorem can say
+  `len(insert_by(x, xs, by_lt)) == len(xs) + 1`. The name may be a function usable in a predicate,
+  or one that only curries such a function (`fn by_lt(a) do fn b -> lt(a, b) end`). A function
+  with an effect, without a termination proof, `@[opaque]` or with an `@[assume]` contract is
+  refused with the reason, and so is a lambda. See "Lemmas over functions" in the lemmas guide.
 
 ### Fixed
 

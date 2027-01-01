@@ -2,17 +2,27 @@
 
 After `specs/progress/2026-12-30-lemmas-over-functions.md`.
 
-1. **A law cannot be applied to one function.** `Sort.insertion_sort_in_order(xs, my_cmp)` gives a
-   program no facts. It needs a constant for a named reflected function, the equation
-   `apply(const, x) == my_cmp(x)`, and an equation between a specialised call `g[site](xs)` and
-   `g(xs, const)`. The termination graph must count naming a function as calling it, or
-   `h(n) = g(n, h) + 1` gets an equation although it never returns.
-   Found again 2027-01-01: this is what keeps every `Map` law away from `VectorClock` and
-   `CRDT`. Their merges are `Map.merge_with(ma, mb, <lambda>, Map.str_cmp)`; a lemma that
-   writes `Map.str_cmp` is refused (`invalid_lemma (L2): it names Map.str_cmp as a value`), so
-   the conditions of the laws (`one_match`, `unbridged`, `merge_steps`), all of them facts for
-   a comparator whose equality is `==`, cannot be proved for it
-   (`specs/progress/2027-01-01-merge-with-algebra.md`).
+1. **A law can be applied to one function only inside a lemma.** Done 2027-01-01 for a name
+   written in a lemma (`specs/progress/2027-01-01-named-function-values.md`): a reflected
+   function's name, or the name of a function that only curries one, is a constant whose
+   applications are the function's calls. Still missing, and what keeps the `Map` laws away
+   from `VectorClock` and `CRDT`:
+   - **A name in a reflected function's body.** `VectorClock.merge` is
+     `Map.merge_with(ma, mb, <lambda>, Map.str_cmp)`; it is not reflected (R7), so no theorem
+     can mention it. The same constant would do, with the joining lambda lifted to a named
+     function. It is wider than the lemma case: the function then appears in ordinary
+     refinement checks too.
+   - **A program's call of a lemma with a function** still gives no facts (needs an equation
+     between a specialised call `g[site](xs)` and `g(xs, const)`).
+   - **`Map.str_cmp` and `Map.int_cmp` have no parameter types** and compare with `<` through
+     `Ord`, so they are not of the curried shape. They need
+     `fn str_cmp(a : String) : String -> Bool do fn b -> str_lt(a, b) end` over a first-order
+     `str_lt`.
+   - **Item 9 below** (a polymorphic function at `String`): every `Map` law is polymorphic
+     in the key and both modules use `String` keys.
+   - Then, per comparator, inductions over the trie that prove the conditions of the `Map`
+     laws (`one_match`, `unbridged`, `merge_steps`): a transitive equality cannot be a
+     hypothesis of a lemma for every comparator.
 2. **A theorem cannot hold a lambda** (`map(map(xs, f), g) == map(xs, fn x -> g(f(x)))`).
 3. **A local `fn` that captures a function and also anything of a polymorphic type** stays out: a
    capture's type must be `Int`, `Bool`, `String`, a list of those, or a function
@@ -33,7 +43,16 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
    (`specs/progress/2026-12-31-map-lookup-laws.md`).
 9. **A polymorphic function at `String`.** `fn zero(x : a) : Int do 0 end` with
    `zero(s) == 0` for `s : String` is `unreflectable-predicate` (found 2026-12-31). A
-   function written at `String` works.
+   function written at `String` works. Measured 2027-01-01: the refusal is the sort gate
+   (`wellsorted` in `lib/refinecheck/refine_encode.ml`), which wants an `Int`-like term
+   wherever a parameter's sort is not `String`. It also drops, silently, the fact of a lemma
+   called with a `String` at a parameter of type `k`. Inside a reflected function's body the
+   call works (the instance `zero@Str` is made). With the gate bypassed in an experiment,
+   `pick(a, b) == a`, a curried comparator at `String`, and an inductive polymorphic lemma
+   applied at a `String` all proved, and the control without the lemma call stayed unproved.
+   The fix is to let a `String` term stand at a type-variable parameter when every parameter
+   of that variable agrees, and to treat the result as `String` when the result is that
+   variable. Not done: it changes what the checker accepts and needs its own controls.
 10. **A tuple bound by `let` or by a nested pattern in a lemma body** gives the proof no
     equation between the tuple and its parts (`let (k, v) = pair`, `Cons((k, v), rest) ->`),
     and a `match` on a call gives none between the call and the pattern. Workaround: take the

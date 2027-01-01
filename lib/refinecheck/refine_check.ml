@@ -7420,6 +7420,19 @@ let warn_predicate_expr ?(abstract_refs : string list = []) ?(in_scope : scope_f
     | A.EApp (f, args, _) -> go f; List.iter go args
     | A.ETuple (es, _) | A.ECon (_, es, _) | A.EAtom (_, es, _) -> List.iter go es
     | A.EAnnot (e, _, _) -> go e
+    (* A function's name as a value (a lemma's theorem) that got no constant:
+       the function that would have to be reflected says why it is not. *)
+    | A.EVar { A.txt = x; span } when !Reflect_state.active && Hashtbl.mem Reflect_state.fn_value_refused span -> (
+      let f = Hashtbl.find Reflect_state.fn_value_refused span in
+      match Hashtbl.find_opt Reflect_state.blocked_by_name f with
+      | Some (why, at) ->
+        Err.warning ~code:Err.Code.refinement_unchecked errctx ~span
+          (Printf.sprintf
+             "`%s` is not reflected, so this refinement is not checked: it %s (line %d).\n\
+              note: a function's name can stand for the function in a lemma when the function is \
+              usable in a predicate, or only curries one that is (`fn %s(a) do fn b -> f(a, b) end`)."
+             f why at.A.start_line x)
+      | None -> ())
     | A.ELit _ | A.EVar _ -> ()
     | _ -> ()
   in
@@ -8006,7 +8019,7 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
   let saved_enclosing = !enclosing_fn in
   let saved_abstracts = !current_abstracts in
   let saved_fn_sorts = !fn_sorts in
-  fn_sorts := Fn_value.fn_params fd <> [];
+  fn_sorts := Fn_value.passes_fn fd;
   trusted_fn := is_trusted;
   enclosing_fn := Some fd;
   (* `p` is uninterpreted for exactly this walk (design 2026-09-20 §2a). *)
@@ -10927,7 +10940,12 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     | Some pm -> pm.pm_module
     | None ->
       Fn_value.reset ();
-      { m with A.mod_decls = Fn_value.rewrite ~span_of:March_typecheck.Typecheck.span_of_expr m.A.mod_decls }
+      let is_fn_at (sp : A.span) =
+        match Option.bind type_map (fun tm -> Hashtbl.find_opt tm sp) with
+        | Some t -> (match March_typecheck.Typecheck.repr t with March_typecheck.Typecheck.TArrow _ -> true | _ -> false)
+        | None -> false
+      in
+      { m with A.mod_decls = Fn_value.rewrite ~is_fn_at ~binders:fn_binders ~span_of:March_typecheck.Typecheck.span_of_expr m.A.mod_decls }
   in
   March_refine.Prof.mark "prepare module";
   call_type_map := type_map;

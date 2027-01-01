@@ -49,9 +49,25 @@ let apply_spans : (A.span, unit) Hashtbl.t = Hashtbl.create 64
 
 let lemma_calls : (A.span, unit) Hashtbl.t = Hashtbl.create 64
 
+(** The lemmas (by name span) that take no function but write a
+    function-typed name as a value, `Map.raw_get(m, k, Map.str_cmp)`
+    (2027-01-01).  Such a lemma is checked as one that takes a function is:
+    the calls in it may name a function that takes functions.  Whether the
+    name may be written is [Refine_reflect]'s rule, not this module's. *)
+let naming : (A.span, unit) Hashtbl.t = Hashtbl.create 16
+
+(** The whole declaration of each such lemma: a name inside its theorem is
+    found by position ([Refine_reflect]). *)
+let naming_decls : A.span list ref = ref []
+
+(** A lemma whose calls may pass a function on: it takes one, or names one. *)
+let passes_fn (fd : A.fn_def) : bool = fn_params fd <> [] || Hashtbl.mem naming fd.A.fn_name.A.span
+
 let reset () =
   Hashtbl.reset apply_spans;
-  Hashtbl.reset lemma_calls
+  Hashtbl.reset lemma_calls;
+  Hashtbl.reset naming;
+  naming_decls := []
 
 (* The span of `cmp(x` in `cmp(x, y)`: no expression of the program has it. *)
 let upto (sp : A.span) (x : A.span) : A.span = { sp with A.end_line = x.A.end_line; end_col = x.A.end_col }
@@ -99,9 +115,54 @@ let map (f : A.expr -> A.expr) (e : A.expr) : A.expr =
     A.EProof (p, sp)
   | e -> e
 
-let rewrite_fn (span_of : A.expr -> A.span) (fd : A.fn_def) : A.fn_def =
-  match fn_params fd with
-  | [] -> fd
+(* Does [fd], an ordinary lemma, write a name that may be a function's in a
+   place that is not the head of a call?  Either the typechecker gave the
+   name a function type ([is_fn_at]; it records none inside a predicate), or
+   the name is bound nowhere in the lemma ([binders]: its parameters and
+   every pattern and `let`), so it is a top-level one.  An over-approximation
+   is safe: the answer only lets the lemma's calls name a function that
+   takes functions, and such a call still needs an argument the logic can
+   read. *)
+let names_fn_value ~(is_fn_at : A.span -> bool) ~(binders : A.fn_def -> string list) (fd : A.fn_def) : bool =
+  let has a = List.mem a fd.A.fn_attrs in
+  if (not (has "lemma")) || has "symbolic" || has "by_reduction" then false
+  else begin
+    let found = ref false in
+    let bound = ref ("_" :: binders fd) in
+    let rec scan (e : A.expr) : A.expr =
+      (match e with
+       | A.EVar v -> if is_fn_at v.A.span || not (List.mem v.A.txt !bound) then found := true
+       | A.EApp (A.EVar _, args, _) -> List.iter (fun a -> ignore (scan a)) args
+       | e -> ignore (map scan e));
+      e
+    in
+    let rec ty (t : A.ty) =
+      match t with
+      | A.TyRefine (b, n, p) ->
+        ty b;
+        let saved = !bound in
+        Option.iter (fun (n : A.name) -> bound := n.A.txt :: !bound) n;
+        ignore (scan p);
+        bound := saved
+      | A.TyLinear (_, b) -> ty b
+      | _ -> ()
+    in
+    List.iter
+      (fun (c : A.fn_clause) ->
+        List.iter (function A.FPNamed { A.param_ty = Some t; _ } -> ty t | _ -> ()) c.A.fc_params;
+        Option.iter (fun g -> ignore (scan g)) c.A.fc_guard;
+        ignore (scan c.A.fc_body))
+      fd.A.fn_clauses;
+    Option.iter ty fd.A.fn_ret_ty;
+    !found
+  end
+
+let rewrite_fn ~(is_fn_at : A.span -> bool) ~binders (span_of : A.expr -> A.span) (fd : A.fn_def) : A.fn_def =
+  let fns = fn_params fd in
+  let names = fns = [] && names_fn_value ~is_fn_at ~binders fd in
+  if names then Hashtbl.replace naming fd.A.fn_name.A.span ();
+  match fns with
+  | [] when not names -> fd
   | fns ->
     let rec go (e : A.expr) : A.expr =
       match e with
@@ -141,11 +202,12 @@ let rewrite_fn (span_of : A.expr -> A.span) (fd : A.fn_def) : A.fn_def =
     in
     { fd with A.fn_clauses = List.map clause fd.A.fn_clauses; fn_ret_ty = Option.map ty fd.A.fn_ret_ty }
 
-let rewrite ~span_of (decls : A.decl list) : A.decl list =
+let rewrite ~is_fn_at ~binders ~span_of (decls : A.decl list) : A.decl list =
   let rec decl (d : A.decl) =
     match d with
     | A.DFn (fd, sp) ->
-      let fd' = rewrite_fn span_of fd in
+      let fd' = rewrite_fn ~is_fn_at ~binders span_of fd in
+      if Hashtbl.mem naming fd.A.fn_name.A.span then naming_decls := sp :: !naming_decls;
       if fd' == fd then d else A.DFn (fd', sp)
     | A.DMod (n, v, inner, sp) -> A.DMod (n, v, List.map decl inner, sp)
     | d -> d

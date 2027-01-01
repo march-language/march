@@ -184,6 +184,36 @@ let fn_adt_name = "$Fn"
 
 let apply_sym = "|r:apply|"
 
+(** A named function as a value in a lemma (2027-01-01).  `Map.str_cmp`
+    written where a lemma's callee takes a function is a CONSTANT of the
+    function's sort.  The logic learns what it is one application at a time:
+    [apply(apply(c, a), b) = f(a, b)], where [f] is the reflected function
+    the name stands for, so the equation is [f]'s own definition and nothing
+    else ([Refine_reflect.unfold]).  Constant symbol -> ([f]'s symbol, its
+    arity, the constant's sort). *)
+let fn_consts : (string, string * int * Smt.sort) Hashtbl.t = Hashtbl.create 8
+
+(** A function's name written as a value in a lemma's declaration that got no
+    constant, by the name's span: the function whose reflection was needed
+    (the one a curried wrapper calls, or the named one itself).  For the
+    "not reflected" warning only. *)
+let fn_value_refused : (March_ast.Ast.span, string) Hashtbl.t = Hashtbl.create 8
+
+(** The constant a function name written at [span] is, when a lemma may
+    name it there.  Set by [Refine_reflect.install]; both translators (a
+    lemma's body, a predicate) ask here. *)
+let fn_value_term : (March_ast.Ast.span -> Smt.term option) ref = ref (fun _ -> None)
+
+let fn_const_sym (flat : string) : string =
+  let inner = if String.length flat >= 2 && flat.[0] = '|' then String.sub flat 1 (String.length flat - 2) else flat in
+  "|fnval:" ^ inner ^ "|"
+
+(** Is [k] (as written, or as z3 prints it) such a constant?  A model's
+    value for one is the solver's own numbering of functions, which a
+    counterexample never shows. *)
+let is_fn_const_name (k : string) : bool =
+  String.starts_with ~prefix:"|fnval:" k || String.starts_with ~prefix:"fnval:" k
+
 (** §2.3 (D9): one logic symbol per Float operator in a reflected body.
 
     Until 2026-11-15 each was declared opaque (`declare-fun`), so a proof got
@@ -574,7 +604,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = hash_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = hash_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f || Hashtbl.mem fn_consts f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -608,6 +638,9 @@ let sig_of (f : string) : fsig option =
     match float_sig f with
     | Some (ps, r) -> Some { fs_sym = f; fs_name = f; fs_params = ps; fs_ret = r; fs_nvars = 0 }
     | None when Hashtbl.mem str_lits f -> Some { fs_sym = f; fs_name = f; fs_params = []; fs_ret = str_sort; fs_nvars = 0 }
+    | None when Hashtbl.mem fn_consts f ->
+      let _, _, sort = Hashtbl.find fn_consts f in
+      Some { fs_sym = f; fs_name = f; fs_params = []; fs_ret = sort; fs_nvars = 0 }
     | None -> Hashtbl.find_opt syms f
 
 (** A Bool-valued logic application (base or instance): a formula. *)

@@ -907,11 +907,58 @@ or as `specialised` when its calls with a lambda also have a definition.
 - **It says nothing about a running program's function values.** In a program, `f` may read a
   clock or stop the program, so two calls `g(x, f)` are not known to be equal, and calling the
   lemma does not change that.
-- **It can't be applied to one function yet.** Inside a lemma, `insert_len(x, xs, my_cmp)` is an
-  error (L2). In a program that call is accepted but gives no facts, and a lambda there is an
-  error.
+- **In a program it can't be applied to one function yet.** There `insert_len(x, xs, my_cmp)`
+  is accepted but gives no facts, and a lambda is an error. Inside a lemma a function's name
+  works: see below.
 - `@[symbolic]` lemmas can take functions as well, and accept lambdas. They check a fixed shape,
   such as a list of two elements, not every size.
+
+### One function: write its name
+
+Inside a lemma, a function's name can be written where a function is expected: in the theorem,
+or as the argument of another lemma.
+
+```march
+fn lt(a : Int, b : Int) : Bool do a < b end
+fn by_lt(a : Int) : Int -> Bool do fn b -> lt(a, b) end   -- the comparator programs pass
+
+@[lemma]
+fn insert_len_lt(x : Int, xs : List(Int))
+  : {Unit | len(insert_by(x, xs, by_lt)) == len(xs) + 1} do
+  insert_len(x, xs, by_lt)      -- the law for every function, applied to this one
+end
+```
+
+The name stands for the function itself. Each full application of it in the proof is a call of
+the function, and the checker unfolds that call as it unfolds any other (so
+[fuel](#decided-steps-and-fuel) counts the same way). Nothing else is known about the name, so a
+law about `by_lt` proves nothing about another function of the same type.
+
+**Which names.** The rule is the one for calling: the function must be usable in a predicate
+(it always returns, has no effect, cannot fail, is not `@[opaque]` and has no `@[assume]`
+contract). Two shapes are read:
+
+- a function with no function in its signature, such as `fn inc(n : Int) : Int`;
+- a function that only curries another one: `fn by_lt(a) do fn b -> lt(a, b) end`. March has no
+  partial application, so every comparator is written this way. The name `by_lt` then stands for
+  `lt`: same arguments, same order, nothing computed in between.
+
+The function the name stands for (`inc`, `lt`) must not be polymorphic, and a function named
+directly needs its parameter and result types written.
+
+Anything else is refused, and the lemma is reported `not proved` with the reason
+(`` `noisy` is not reflected, so this refinement is not checked: it calls println ``):
+
+- a wrapper that computes (`fn b -> lt(a, b + 1)`) or swaps the arguments (`fn b -> lt(b, a)`):
+  write that as a named function and curry it;
+- a lambda in the theorem, with or without a captured variable;
+- a name in a reflected function's own body (`fn merge(a, b) do Map.merge_with(a, b, f, Map.str_cmp) end`
+  is still not reflected).
+
+One more limit: a law for a polymorphic function cannot yet be used at a `String` value
+(`fn pick(x : k, y : k) : k`, `pick(s, t) == s` with `s : String` is skipped, and a lemma called
+with a `String` where its parameter has type `k` gives no fact). Inside a function's body the same
+call works.
 
 ---
 
@@ -1281,10 +1328,10 @@ build checks it, so a reviewer doesn't have to.
   largest value. A lemma such as `{Unit | inc(n) > n}` proves, although at the largest `Int`
   the program's `n + 1` wraps around. `forge test` flags such a lemma `overflow?`. Checking
   overflow in proofs is planned for a later phase.
-- **A law about any function can't be applied to one function.** See
-  [Lemmas over functions](#lemmas-over-functions): a lemma can take a function, but calling it
-  with a named function or a lambda gives no facts yet, and a theorem can't hold a lambda (so
-  `map` composition can't be stated).
+- **A law about any function can be applied to one function only inside a lemma, by name.** See
+  [Lemmas over functions](#one-function-write-its-name). A program's call of such a lemma gives
+  no facts yet, a function that names another in its own body is not reflected, and a theorem
+  can't hold a lambda (so `map` composition can't be stated).
 - **Quantifiers must be bounded.** Theorem predicates and proof assertions can use
   `forall i in lo..hi, P`, `exists i in lo..hi, P`, and membership domains
   `elts(xs)` / `keys(m)`. See [Bounded quantifiers]({{ site.baseurl }}/docs/refinement-types/#bounded-quantifiers)

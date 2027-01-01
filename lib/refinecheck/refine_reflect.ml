@@ -316,6 +316,11 @@ let proof_blocks : (A.span, string option) Hashtbl.t = Hashtbl.create 16
     declaring span: (2 or 3, the first offending event's text). *)
 let lemma_blocked : (A.span, int * string) Hashtbl.t = Hashtbl.create 16
 
+(** A function named as a value in a lemma, by the name's span: the unit
+    whose calls its applications are, and how many arguments make one
+    ([Reflect_state.fn_consts]).  Filled with [lemma_blocked]. *)
+let fn_values : (A.span, int * int) Hashtbl.t = Hashtbl.create 16
+
 (** L5: each site the last [analyze] found naming a lemma as a value, with
     the lemma's name. *)
 let lemma_value_uses : (A.span * string) list ref = ref []
@@ -1548,8 +1553,84 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
      lemma and does not apply. *)
   Hashtbl.reset lemma_blocked;
   Hashtbl.reset proof_blocks;
+  Hashtbl.reset fn_values;
+  Hashtbl.reset Reflect_state.fn_value_refused;
   lemma_value_uses := [];
   let is_lemma v = List.mem "lemma" (unit_ v).RT.u_attrs in
+  (* A function named as a value (2027-01-01).  What its applications are:
+     - a first-order function [f(p1, .., pn)]: its own calls, [n] arguments;
+     - a curried wrapper, `fn g(p1, .., pm) do fn q1 -> .. fn qk -> f(p1, ..,
+       pm, q1, .., qk) end`: the calls of [f].  March has no partial
+       application, so every comparator and every joining function is written
+       this way; the wrapper adds nothing to [f] but the shape.
+     [None] for anything else: a lambda that computes, a function that takes
+     or returns another in some other way. *)
+  let value_form (v : int) : (int * int) option =
+    let u = unit_ v in
+    let plain (t : A.ty option) = match t with Some t -> not (ast_is_arrow t) | None -> false in
+    if u.RT.u_kind <> RT.Top || List.mem "lemma" u.RT.u_attrs then None
+    else
+      match u.RT.u_clauses with
+      | [ c ] when List.for_all Option.is_some c.RT.o_params && c.RT.o_params <> [] ->
+        let rec strip (e : A.expr) = match e with A.EBlock ([ x ], _) | A.EAnnot (x, _, _) -> strip x | e -> e in
+        let rec lams acc (e : A.expr) =
+          match strip e with
+          | A.ELam ([ q ], b, _) -> lams (q.A.param_name.A.txt :: acc) b
+          | e -> (List.rev acc, e)
+        in
+        let own = List.map Option.get c.RT.o_params in
+        (match lams [] c.RT.o_body with
+         | [], _ ->
+           if List.for_all plain u.RT.u_param_tys && plain u.RT.u_ret then Some (v, List.length own) else None
+         | extra, A.EApp (A.EVar _, args, sp) ->
+           let names = own @ extra in
+           let distinct = List.length (List.sort_uniq compare names) = List.length names in
+           let same =
+             List.length args = List.length names
+             && List.for_all2 (fun (a : A.expr) n -> match a with A.EVar x -> x.A.txt = n | _ -> false) args names
+           in
+           (match Hashtbl.find_opt call_at sp with
+            | Some { RT.s_target = RT.S_unit f; RT.s_src; _ }
+              when distinct && same && s_src = v && (unit_ f).RT.u_kind = RT.Top
+                   && (not (Hashtbl.mem g.RT.ambiguous sp))
+                   && List.length (unit_ f).RT.u_params = List.length names ->
+              Some (f, List.length names)
+            | _ -> None)
+         | _ -> None)
+      | _ -> None
+  in
+  (* The event "names X as a value" of a lemma, when X may be named: the
+     function its applications call is reflected, as a direct call of it
+     from this lemma would have to be. *)
+  let named_value (e : ev) : bool =
+    e.ev_rule = 7 && String.starts_with ~prefix:"names " e.ev_text
+    && (not (Hashtbl.mem g.RT.ambiguous e.ev_span))
+    &&
+    match Hashtbl.find_opt ref_at e.ev_span with
+    | Some { RT.s_target = RT.S_unit v; _ } -> (
+      match value_form v with
+      | Some (f, ar) when refl.(f) && not (Hashtbl.mem generic_units f) ->
+        Hashtbl.replace fn_values e.ev_span (f, ar);
+        true
+      | _ -> false)
+    | _ -> false
+  in
+  (* The same in a lemma's theorem and its parameters' refinements.  The
+     graph resolves a name there in the scope it is written in
+     ([Refine_term.graph.pred_sites]); which lemmas name one is
+     [Fn_value.naming_decls]. *)
+  List.iter
+    (fun ((sp : A.span), tgt) ->
+      match tgt with
+      | RT.S_unit v
+        when (not (Hashtbl.mem g.RT.ambiguous sp))
+             && List.exists (fun d -> span_within sp d) !Fn_value.naming_decls -> (
+        match value_form v with
+        | Some (f, ar) when refl.(f) && not (Hashtbl.mem generic_units f) -> Hashtbl.replace fn_values sp (f, ar)
+        | Some (f, _) -> Hashtbl.replace Reflect_state.fn_value_refused sp (unit_ f).RT.u_name
+        | None -> Hashtbl.replace Reflect_state.fn_value_refused sp (unit_ v).RT.u_name)
+      | _ -> ())
+    g.RT.pred_sites;
   Array.iter
     (fun (u : RT.unit_) ->
       let i = u.RT.u_id in
@@ -1599,12 +1680,14 @@ let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (
         in
         (* A lemma that takes a function may pass it on to a function defined
            for any function. *)
-        let fn_lemma = is_lemma i && takes_fn u in
+        let names_fn = is_lemma i && List.exists named_value local_all.(i) in
+        let fn_lemma = is_lemma i && (takes_fn u || names_fn) in
         let l2 =
           List.filter
             (fun e ->
               List.mem e.ev_rule [ 3; 4; 5; 7 ] && e.ev_text <> "has a runtime `assert`"
-              && not (fn_lemma && e.ev_rule = 7 && String.starts_with ~prefix:"passes " e.ev_text))
+              && (not (fn_lemma && e.ev_rule = 7 && String.starts_with ~prefix:"passes " e.ev_text))
+              && not (is_lemma i && named_value e))
             local_all.(i)
           @ partial_calls
         in
@@ -2035,6 +2118,38 @@ let decided_arm (st : facts) (cases : (Smt.term list * Smt.term) list) : (Smt.te
   in
   go cases
 
+(* A named function as a value ([Reflect_state.fn_consts]): the saturated
+   applications of one in [t], each with the call it is,
+   [apply(apply(c, a), b)] and [f(a, b)].  Ground applications only, as every
+   unfolding is: nothing under a quantifier's binder. *)
+let fn_value_apps (t : Smt.term) : (Smt.term * (string * Smt.term list)) list =
+  let rec chain (t : Smt.term) acc =
+    match t with
+    | Smt.App (f, [ h; a ]) when f = RS.apply_sym -> chain h (a :: acc)
+    | Smt.App (k, []) -> (
+      match Hashtbl.find_opt RS.fn_consts k with
+      | Some (flat, arity, _) when List.length acc = arity -> Some (flat, acc)
+      | _ -> None)
+    | _ -> None
+  in
+  let rec collect bound acc (t : Smt.term) =
+    match t with
+    | Smt.Quant (_, name, _, guard, body) ->
+      let bound = name :: bound in
+      collect bound (collect bound acc guard) body
+    | t ->
+      let acc =
+        match chain t [] with
+        | Some (flat, args)
+          when bound = []
+               || not (List.exists (fun a -> List.exists (fun n -> List.mem n bound) (Smt.free_names a)) args) ->
+          (t, (flat, args)) :: acc
+        | _ -> acc
+      in
+      List.fold_left (collect bound) acc (Smt.children t)
+  in
+  if Hashtbl.length RS.fn_consts = 0 then [] else List.rev (collect [] [] t)
+
 (* §3.6-§3.8: unfold the query's reflected calls.  Depth 0 is every call of
    the query (the goal, then the assumptions in order), each with all its
    guarded equations, as phase 1 has it (D12).  A call an unfolding produces
@@ -2071,6 +2186,31 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
      are, since a chain of guards need never unfold anything. *)
   let asked = ref 0 in
   let lits = ref [] and facts = ref [] in
+  (* A named function as a value: each of its saturated applications in
+     [ts] IS a call of the function ([fn_value_apps]).  The equation is
+     asserted once per application, and the call is returned to be unfolded
+     like any other the query mentions.  It holds whatever the query is: the
+     constant has no other meaning than these equations. *)
+  let linked = ref [] in
+  let link (ts : Smt.term list) : (string * Smt.term list) list =
+    List.concat_map
+      (fun t ->
+        List.filter_map
+          (fun (app, (flat, args)) ->
+            if List.mem app !linked then None
+            else begin
+              linked := app :: !linked;
+              facts := Smt.Eq (app, Smt.App (flat, args)) :: !facts;
+              if Hashtbl.mem templates flat then Some (flat, args) else None
+            end)
+          (fn_value_apps t))
+      ts
+  in
+  let frontier =
+    let extra = List.filter (fun k -> not (List.mem k !seen)) (List.sort_uniq compare (link (goal :: assumptions))) in
+    seen := extra @ !seen;
+    frontier @ extra
+  in
   (* Unfold [f(args)] with [cases] (all of them at depth 0, the decided arm
      deeper); returns the reflected calls its equations mention. *)
   let emit (f, args) cases =
@@ -2085,6 +2225,7 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
         (fun (conds, res) ->
           let res = subst env res and conds = List.map (subst env) conds in
           produced := List.fold_left reflected_apps !produced (res :: conds);
+          produced := List.rev_append (link (res :: conds)) !produced;
           let g = pre @ conds in
           let eq = Smt.Eq (lhs, res) in
           if g = [] then eq else Smt.Implies (conj g, eq))
@@ -2669,7 +2810,12 @@ let rec tr_val (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : Smt.te
   | A.ELit (A.LitFloat f, _) -> (match Refine_scope.float_lit_term f with Some t -> t | None -> raise Decline)
   | A.ELit (A.LitString s, _) -> Smt.App (RS.str_lit_sym s, [])
   | A.EVar x -> (
-    match List.assoc_opt x.A.txt env with Some t when not (is_sentinel t) -> t | _ -> raise Decline)
+    match List.assoc_opt x.A.txt env with
+    | Some t when not (is_sentinel t) -> t
+    | Some _ -> raise Decline
+    | None -> (
+      (* A function named as a value in a lemma ([fn_values]). *)
+      match !RS.fn_value_term x.A.span with Some t -> t | None -> raise Decline))
   | A.EAnnot (x, _, _) -> v x
   | A.EBlock ([ x ], _) -> v x
   | A.EBlock (_ :: _, _) | A.EMatch _ -> (
@@ -3519,6 +3665,26 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
     (fun (u : RT.unit_) ->
       if reveals && Hashtbl.mem revealable u.RT.u_span then Hashtbl.replace hidden_units u.RT.u_id ())
     g.RT.units;
+  (* A function named as a value in a lemma ([fn_values]): the constant, with
+     the sort of a function from the parameters of the function it stands
+     for to its result.  A polymorphic function has no one sort and is
+     declined (the lemma's obligation is then skipped, never assumed). *)
+  Hashtbl.reset RS.fn_consts;
+  (RS.fn_value_term :=
+     fun sp ->
+       match Hashtbl.find_opt fn_values sp with
+       | None -> None
+       | Some (f, arity) -> (
+         match sym_of.(f) with
+         | None -> None
+         | Some flat -> (
+           match Hashtbl.find_opt RS.syms flat with
+           | Some { RS.fs_params; fs_ret; fs_nvars = 0; _ } when List.length fs_params = arity ->
+             let sort = List.fold_right (fun p r -> Smt.SData (RE.fn_adt (), [ p; r ])) fs_params fs_ret in
+             let k = RS.fn_const_sym flat in
+             Hashtbl.replace RS.fn_consts k (flat, arity, sort);
+             Some (Smt.App (k, []))
+           | _ -> None)));
   Array.iter
     (fun (u : RT.unit_) ->
       if Hashtbl.mem refl_spans u.RT.u_span || Hashtbl.mem hidden_units u.RT.u_id

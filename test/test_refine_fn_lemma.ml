@@ -189,6 +189,112 @@ end
 
 let soundness_out = lazy (run soundness)
 
+(* 2027-01-01: a named function as a value. *)
+let named =
+  {|mod V do
+  fn lt(a : Int, b : Int) : Bool do a < b end
+  fn gt(a : Int, b : Int) : Bool do a > b end
+  fn icmp(a : Int) : Int -> Bool do fn b -> lt(a, b) end
+  fn gcmp(a : Int) : Int -> Bool do fn b -> gt(a, b) end
+  fn inc(n : Int) : Int do n + 1 end
+  fn dec(n : Int) : Int do n - 1 end
+  fn noisy(a : Int, b : Int) : Bool do
+    println("cmp")
+    a < b
+  end
+  fn ncmp(a : Int) : Int -> Bool do fn b -> noisy(a, b) end
+  fn loud(n : Int) : Int do
+    println("called")
+    n + 1
+  end
+  fn spin(a : Int, b : Int) : Bool do if a == b do false else spin(b, a) end end
+  fn scmp(a : Int) : Int -> Bool do fn b -> spin(a, b) end
+  @[opaque]
+  fn hidden(a : Int, b : Int) : Bool do a < b end
+  fn hcmp(a : Int) : Int -> Bool do fn b -> hidden(a, b) end
+  @[opaque]
+  fn oinc(n : Int) : Int do n + 1 end
+  @[assume]
+  fn assumed(a : Int, b : Int) : {Bool | _ == (a < b)} do a < b end
+  fn acmp(a : Int) : Int -> Bool do fn b -> assumed(a, b) end
+  fn swapped(a : Int) : Int -> Bool do fn b -> lt(b, a) end
+  fn shifted(a : Int) : Int -> Bool do fn b -> lt(a, b + 1) end
+  fn twice(f : Int -> Int, x : Int) : Int do f(f(x)) end
+  fn app2(f : Int -> Int -> Bool, a : Int, b : Int) : Bool do
+    let l = f(a)
+    l(b)
+  end
+  ghost fn irreflexive_at(f : Int -> Int -> Bool, a : Int) : Bool do !app2(f, a, a) end
+  @[lemma]
+  fn ok_curried(a : Int, b : Int) : {Unit | app2(icmp, a, b) == (a < b)} do () end
+  @[lemma]
+  fn ok_one(x : Int) : {Unit | twice(inc, x) == x + 2} do () end
+  @[lemma]
+  fn any_fn(f : Int -> Int -> Bool, a : Int, b : Int) : {Unit | app2(f, a, b) == f(a, b)} do () end
+  @[lemma]
+  fn in_body(a : Int, b : Int) : {Unit | app2(icmp, a, b) == lt(a, b)} do any_fn(icmp, a, b) end
+  -- an induction for every comparator, applied to one; without the call it needs the induction
+  fn insert_by(x : a, xs : List(a), cmp : a -> a -> Bool) : List(a) do
+    match xs do
+    Nil -> Cons(x, Nil)
+    Cons(h, t) ->
+      let f = cmp(x)
+      if f(h) do Cons(x, xs) else Cons(h, insert_by(x, t, cmp)) end
+    end
+  end
+  @[lemma]
+  fn insert_len(x : a, xs : List(a), cmp : a -> a -> Bool) : {Unit | len(insert_by(x, xs, cmp)) == len(xs) + 1} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> insert_len(x, t, cmp)
+    end
+  end
+  @[lemma]
+  fn insert_len_lt(x : Int, xs : List(Int)) : {Unit | len(insert_by(x, xs, icmp)) == len(xs) + 1} do
+    insert_len(x, xs, icmp)
+  end
+  @[lemma]
+  fn insert_len_no_call(x : Int, xs : List(Int)) : {Unit | len(insert_by(x, xs, icmp)) == len(xs) + 1} do () end
+  -- false, or not known: a law about one function is not a law about another
+  @[lemma]
+  fn other_one(x : Int) : {Unit | twice(dec, x) == x + 2} do ok_one(x) end
+  @[lemma]
+  fn other_fn(a : Int, b : Int) : {Unit | app2(gcmp, a, b) == (a < b)} do ok_curried(a, b) end
+  @[lemma]
+  fn cross(a : Int, b : Int) : {Unit | app2(gcmp, a, b) == lt(a, b)} do any_fn(icmp, a, b) end
+  @[lemma]
+  fn two_names(a : Int, b : Int) : {Unit | app2(icmp, a, b) == app2(gcmp, a, b)} do () end
+  @[lemma]
+  fn not_all(a : Int) : {Unit | irreflexive_at(gcmp, a) && app2(gcmp, a, a + 1)} do () end
+  -- true of the code, but the function may not be called in a predicate
+  @[lemma]
+  fn with_effect(a : Int, b : Int) : {Unit | app2(ncmp, a, b) == (a < b)} do () end
+  @[lemma]
+  fn no_certificate(a : Int, b : Int) : {Unit | app2(scmp, a, a) == false} do () end
+  @[lemma]
+  fn opaque_fn(a : Int, b : Int) : {Unit | app2(hcmp, a, b) == (a < b)} do () end
+  @[lemma]
+  fn opaque_one(x : Int) : {Unit | twice(oinc, x) == x + 2} do () end
+  @[lemma]
+  fn assumed_fn(a : Int, b : Int) : {Unit | app2(acmp, a, b) == (a < b)} do () end
+  -- true, but not a function that only curries another: a lambda that computes
+  @[lemma]
+  fn swapped_args(a : Int, b : Int) : {Unit | app2(swapped, a, b) == (b < a)} do () end
+  @[lemma]
+  fn not_a_wrapper(a : Int, b : Int) : {Unit | app2(shifted, a, b) == (a < b + 1)} do () end
+  @[lemma]
+  fn capture(a : Int, b : Int, c : Int) : {Unit | app2(fn x -> fn y -> x < y + c, a, b) == (a < b + c)} do () end
+  @[lemma]
+  fn plain_lambda(a : Int, b : Int) : {Unit | app2(fn x -> fn y -> x < y, a, b) == (a < b)} do () end
+  @[lemma]
+  fn body_effect(x : Int) : {Unit | twice(inc, x) == x + 2} do
+    ok_one(twice(loud, x))
+  end
+end
+|}
+
+let named_out = lazy (run named)
+
 let tests =
   [ gated "a comparator called in two steps: lengths, order and the assumption that it is total" (fun () ->
         let out = run sorting in
@@ -237,7 +343,10 @@ end
     gated "nothing but congruence is known of a function parameter" (fun () ->
         let out = Lazy.force soundness_out in
         lemma_ok out "ap1_same";
-        List.iter (lemma_refused out) [ "mixed_up"; "injective"; "all_equal"; "symmetric"; "named_value" ]);
+        List.iter (lemma_refused out) [ "mixed_up"; "injective"; "all_equal"; "symmetric" ];
+        (* 2027-01-01: `h` is a reflected function, so its name may stand for
+           it (the cases below).  Until then this lemma was refused. *)
+        lemma_ok out "named_value");
     gated "a call `cmp(x, y)` and the two steps `cmp(x)`, then `(y)` are the same application" (fun () ->
         let out =
           run
@@ -252,6 +361,37 @@ end
         in
         lemma_ok out "same";
         lemma_refused out "swapped");
+    (* 2027-01-01: a function's name as a value in a lemma.  The name is a
+       constant whose applications are the function's own calls; nothing else
+       is known of it.  `icmp` only curries `lt`, so it stands for `lt`. *)
+    gated "a reflected function's name stands for the function in a lemma" (fun () ->
+        let out = Lazy.force named_out in
+        List.iter (lemma_ok out) [ "ok_curried"; "ok_one"; "any_fn"; "in_body"; "insert_len"; "insert_len_lt" ];
+        (* The fact came from the law that was called, not from the name. *)
+        lemma_refused out "insert_len_no_call";
+        (* A law about one function says nothing about another of its type,
+           whether the other is named in the theorem or the law is called. *)
+        List.iter (lemma_not_admitted out) [ "other_one"; "other_fn"; "cross"; "two_names"; "not_all" ];
+        (* The solver's numbering of functions is not part of a counterexample. *)
+        if U.contains out "fnval" || U.contains out "$mkfn" then
+          Alcotest.failf "a counterexample shows the function constant:\n%s" out);
+    gated "a name that may not be called may not be named: effect, no certificate, @[opaque], @[assume], a lambda" (fun () ->
+        let out = Lazy.force named_out in
+        List.iter (lemma_refused out)
+          [ "with_effect"; "no_certificate"; "opaque_fn"; "opaque_one"; "assumed_fn"; "swapped_args"; "not_a_wrapper";
+            "capture"; "plain_lambda" ];
+        (* In a lemma's body the name is a call site like any other (L3). *)
+        if not (List.exists (fun l -> U.contains l "`body_effect` is not a valid lemma") (U.lines out)) then
+          Alcotest.failf "expected `body_effect` to be an invalid lemma:\n%s" out;
+        (* Each refusal names the function that is not reflected, and why. *)
+        List.iter
+          (fun (f, why) ->
+            let want = Printf.sprintf "`%s` is not reflected, so this refinement is not checked: it %s" f why in
+            if not (U.contains out want) then Alcotest.failf "missing the reason %S:\n%s" want out)
+          [ ("noisy", "calls println"); ("hidden", "@[opaque]"); ("oinc", "@[opaque]"); ("assumed", "@[assume]");
+            ("swapped", "contains a lambda"); ("shifted", "contains a lambda") ];
+        if not (U.contains out "`spin` is not reflected, so this refinement is not checked") then
+          Alcotest.failf "missing the reason for `spin`:\n%s" out);
     (* 2026-12-31: a datatype that holds a list of itself (a trie node), at a
        concrete instance.  The instance's list field was declared at the
        `Elem` instance, z3 rejected every query that named it, and no lemma
