@@ -14,10 +14,9 @@ mod ForgeCmdAdd do
   type FaAsk = { name : String, want : Option(String), git : Option(String), tag : Option(String), branch : Option(String), rev : Option(String), path : Option(String),
                  dev : Bool, dev_only : Bool, tests : Bool, force : Bool, accept : Bool }
 
-  -- FaUnresolved: the line is in forge.toml, but `forge deps` failed; that was
-  -- said, and the command counts as done.  FaUndo: what the packages ask for
-  -- could not be worked out.
-  type FaOutcome = FaUnresolved | FaUndo(String) | FaChecked(List(String), ForgeGate.GtVerdict)
+  -- FaUndo: `forge deps` failed, or what the packages ask for could not be
+  -- worked out.  The caller puts the files back.
+  type FaOutcome = FaUndo(String) | FaChecked(List(String), ForgeGate.GtVerdict)
 
   pfn out(line : String) : Unit do
     Authority.ignore(println(line))
@@ -360,10 +359,7 @@ mod ForgeCmdAdd do
     out("resolving dependencies...")
     -- What it prints about the project's own manifest was printed.
     match ForgeCmdDeps.run_after(world, env.march_home, cwd, printed) do
-      (printed2, Err(e)) ->
-        Authority.ignore(IO.warn("warning: dep resolution failed: " ++ e))
-        out("the entry was added to forge.toml — run `forge deps` to retry.")
-        (printed2, Ok(FaUnresolved))
+      (printed2, Err(e)) -> (printed2, Ok(FaUndo(e ++ "\n`" ++ ask.name ++ "` was not added; forge.toml is as it was.")))
       (printed2, Ok(_)) -> resolved(world, env, cwd, ask, before, printed2)
     end
   end

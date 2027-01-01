@@ -4063,6 +4063,7 @@ let deps_trees t (main, tagged) =
     ("a copy of that layout with no commit", "p", all [ deps [ git "core" "branch" "main" ]; "mkdir -p " ^ cached "core/lib" ], "true", once);
     ("a reviewed set that covers all", "p", all [ deps [ "web = \"~> 0.3\"" ]; baseline [ ("a", [ "IO.Console" ]); ("web", []); ("core", []) ] ], "true", once @ [ "deps --accept-caps" ]);
     ("a reviewed set with less", "p", all [ deps [ "a = \"1.0.0\"" ]; baseline [ ("a", []) ]; check_file "p/forge.lock" "[manifest_hash]\nvalue = \"old\"\n" ], "true", once @ [ "deps --accept-caps" ]);
+    ("no version", "p", deps [ "a = { registry = \"forge\" }" ], "true", once);
     ("adding a package", "p", deps [ "b = \"2.0.0\"" ], "true", [ "add a"; "add core --git " ^ t ^ "/git/core --tag v1.0.0"; "add one --path ../one" ]) ]
 
 (* What `forge add` has to choose from: package, (version, retired). *)
@@ -4122,7 +4123,7 @@ let compare_deps trees least =
           List.iter (fun (what, text) -> if has text out || has text err then note what)
             [ ("installed", ": installed to "); ("cached", "already cached at"); ("replaced", "did not match the commit"); ("migrated", "migrated cached copy"); ("moved aside", "moved aside to"); ("used an archive", "using cached tarball");
               ("offline and whole", "offline: all "); ("offline and not", "not available locally"); ("corrupt", ": CORRUPT"); ("restored", "restored from the tarball"); ("unsolved", "NO VERSIONS FOUND"); ("refused", "does not grant it");
-              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("not looked at", "capabilities: not checked: one (the audit"); ("no baseline", "(no forge.caps.lock"); ("kept unresolved", "to retry."); ("held back", "is the newest release, but"); ("nothing fits", " fits "); ("a line of its own", "edit forge.toml yourself"); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
+              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("not looked at", "capabilities: not checked: one (the audit"); ("no baseline", "(no forge.caps.lock"); ("undone", "was not added; forge.toml is as it was."); ("no version", "does not say which version it needs; version = "); ("held back", "is the newest release, but"); ("nothing fits", " fits "); ("a line of its own", "edit forge.toml yourself"); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
         forms)
     (trees t commits);
   List.iter
@@ -4133,7 +4134,7 @@ let compare_deps trees least =
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
 let test_deps_agrees () = compare_deps deps_trees
-    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1) ]
+    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1); ("no version", 1) ]
 
 (* ── `forge add`, and the gate of both ────────────────────────────────── *)
 
@@ -4201,18 +4202,20 @@ let choice_trees t _ =
      [ "add odd"; "add zero"; "add pre"; "add gone"; "add none"; "add c"; "add c@1.0.1"; "add 'c@~> 1.0.0'"; "add 'c@>= 1.0, < 2.0'"; "add c@9.0.0"; "add c@banana"; "add c@"; "add pre@2.0.0-rc.1"; "add gone@1.0.0"; "add c@1.0.0 --path ../one"; "add @c";
        "add c --dev"; "--offline add c@1.0.0" ]);
     ("another section asks for it", "p", all [ toml "[test-deps]\nc = \"~> 1.0.0\"\n[dev-deps]\nodd = \"9.0.0\"\n[dev-only-deps]\nzero = \"nonsense\"\n"; choices ], "true", [ "add c"; "add odd"; "add zero"; "add c@2.0.0" ]);
-    ("an installed package asks for it", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\n"; choices; needing "user" "c = \"~> 1.0.0\"\nfar = { path = \"../far\" }\n"; needing "far" "c = \"< 1.0.1\"\nodd = { path = \"../x\" }\n" ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
+    ("a test asks for it", "p", all [ toml "[test-deps]\nc = \"~> 1.0.0\"\n"; choices ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
+    ("an installed package asks for it", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\n"; choices; needing "user" "c = \"~> 1.0.0\"\nfar = { path = \"../far\" }\n"; needing "far" "c = \"< 1.0.1\"\nodd = { path = \"../x\" }\n"; needing "x" "" ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
     ("two packages that do not agree", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\nfar = { path = \"../far\" }\n"; choices; needing "user" "c = \"2.0.0\"\n"; needing "far" "c = \"~> 1.0.0\"\n" ], "true", [ "add c" ]);
+    (* These install: a failed add is undone, and would not show the new line. *)
     ("an entry to replace", "p",
-     all [ toml "# top\n[deps]\nb = \"2.0.0\"\n  c = { registry = \"forge\", version = \"1.0.0\", grant = [\"IO.FileRead(\\\"/x\\\")\", \"IO.Clock\"] } # why\none = { path = \"../gone\" }\n[test-deps]\nc = \"~> 1.0.0\"\n[deps.zero]\nversion = \"0.1.0\"\n"; one; choices ], "true",
-     [ "add c --force"; "add c@2.0.0 --force"; "add one --path ../one --force"; "add b --path ../one --force"; "add c --test --force"; "add zero --force" ]);
+     all [ toml "# top\n[deps]\nodd = \"1.4.0\"\n  c = { registry = \"forge\", version = \"1.0.0\", grant = [\"IO.FileRead(\\\"/x\\\")\", \"IO.Clock\"] } # why\none = { path = \"../far\" }\n[test-deps]\nc = \"~> 1.0.0\"\n[deps.zero]\nversion = \"0.1.0\"\n"; one; choices; needing "far" "" ], "true",
+     [ "add c --force"; "add c@2.0.0 --force"; "add one --path ../one --force"; "add odd --path ../one --force"; "add c --test --force"; "add zero --force" ]);
     ("an entry on several lines", "p", all [ toml "[deps]\none = { path = \"../gone\", grant = [\n  \"IO.Clock\",\n] }\n"; one ], "true", [ "add one --path ../one --force" ]) ]
 
 let test_choice_agrees () = compare_deps choice_trees
     [ ("worked", 19); ("failed", 13); ("held back", 4); ("clash", 1); ("nothing fits", 3); ("a line of its own", 2) ]
 
 let test_add_agrees () = compare_deps add_trees
-    [ ("worked", 46); ("failed", 18); ("refused", 8); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("kept unresolved", 1); ("not analyzable", 2); ("there already", 2) ]
+    [ ("worked", 43); ("failed", 21); ("refused", 8); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("undone", 3); ("not analyzable", 2); ("there already", 2) ]
 
 (* ── Installing a toolchain ───────────────────────────────────────────── *)
 

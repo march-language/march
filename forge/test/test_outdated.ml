@@ -459,11 +459,123 @@ let test_deps_warning () =
   reject (ok (run case "deps")) [ "warning"; "nearest" ];
   if List.assoc "depot" (locked case) <> "0.9.1" then Alcotest.fail "depot should be back at 0.9.1"
 
+(* `forge add` installs through `forge deps`, so what it adds can clash too. *)
+let test_add_warning () =
+  let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
+  let case = installed [ ("depot", "~> 0.10") ] ~before:regs ~after:regs in
+  let library name asks =
+    mk (case ^ "/" ^ name) "forge.toml" (manifest name "0.3.0" asks);
+    mk (case ^ "/" ^ name) ("lib/" ^ name ^ ".march")
+      (Printf.sprintf "mod %s do\n  fn v() : Int do 1 end\nend\n" (String.capitalize_ascii name)) in
+  library "calm" [ ("depot", any "~> 0.10") ];
+  library "stuck" [ ("depot", any "0.9.1") ];
+  let add name = ok (run case (Printf.sprintf "add %s --path ../%s" name name)) in
+  (* An addition that the installed version suits says nothing. *)
+  let text = add "calm" in
+  expect text [ "added calm to [deps]"; "\ndone.\n" ];
+  reject text [ "warning"; "nearest" ];
+  (* This one asks for another depot: said once, and the addition is kept. *)
+  let text = add "stuck" in
+  expect text [ "added stuck to [deps]"; "\ndone.\n" ];
+  (match List.filter (String.starts_with ~prefix:"warning:") (String.split_on_char '\n' text) with
+   | [ l ] -> Alcotest.(check string) "the warning" "warning: depot 0.10.0 is installed, but stuck 0.3.0 asks for \"0.9.1\"" l
+   | ls -> Alcotest.failf "forge add should warn once, not %d times:\n%s" (List.length ls) text);
+  expect (read (case ^ "/shop/forge.toml")) [ "\nstuck = " ];
+  if List.assoc "depot" (locked case) <> "0.10.0" then Alcotest.fail "depot should stay at 0.10.0"
+
+let test_add_registry () =
+  let regs = [ ("web", [ rel "0.9.0" []; rel "0.10.0" [ ("depot", "0.9.1") ]; rel "0.11.0-rc.1" [] ]);
+               ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]);
+               ("early", [ rel "1.0.0-beta.1" []; rel "1.0.0-beta.2" [] ]);
+               ("solid", [ rel "1.4.2" []; { (rel "2.0.0" []) with retired = true } ]);
+               ("gone", [ { (rel "1.0.0" []) with retired = true } ]);
+               ("broken", [ rel "1.0.0" [ ("nowhere", "~> 1.0") ] ]) ] in
+  let case = installed [ ("web", "~> 0.9") ] ~before:regs ~after:regs in
+  let toml () = read (case ^ "/shop/forge.toml") and lock () = read (case ^ "/shop/forge.lock") in
+  let added name want version =
+    let text = ok (run case ("add " ^ name)) in
+    expect text [ Printf.sprintf "added %s to [deps]: { registry = \"forge\", version = \"%s\" }" name want; "\ndone.\n" ];
+    expect (toml ()) [ Printf.sprintf "\n%s = { registry = \"forge\", version = \"%s\" }" name want ];
+    let got = List.assoc_opt name (locked case) in
+    if got <> Some version then
+      Alcotest.failf "%s should be installed at %s, not %s" name version (Option.value ~default:"nothing" got);
+    text in
+  (* The newest release, up to the next breaking one. *)
+  reject (added "solid" "~> 1.4" "1.4.2") [ "warning" ];
+  ignore (added "depot" "~> 0.10" "0.10.0");
+  (* An add that cannot be done changes nothing and says so. *)
+  let refused name parts =
+    let before = (toml (), lock ()) in
+    let rc, text = run case ("add " ^ name) in
+    if rc = 0 then Alcotest.failf "forge add %s should fail:\n%s" name text;
+    expect text parts;
+    reject text [ "done." ];
+    if (toml (), lock ()) <> before then Alcotest.failf "forge add %s should change neither file:\n%s" name (toml ()) in
+  refused "nosuch" [ "nosuch: registry returned HTTP 4xx" ];
+  refused "early" [ "`early` has no stable release; name one, as in `forge add early@1.0.0-beta.2`" ];
+  refused "gone" [ "the registry lists no release of `gone`" ];
+  refused "broken" [ "nowhere"; "`broken` was not added; forge.toml is as it was." ];
+  refused "local --path ../missing" [ "`local` was not added; forge.toml is as it was." ];
+  refused "solid" [ "already exists" ];
+  ignore (ok (run case "deps"))
+
+(* `forge add --force` changes an entry on one line and leaves the other lines as
+   they were; any other entry is left to the author. *)
+let test_add_force () =
+  let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
+  let case = installed [ ("depot", "0.9.1") ] ~before:regs ~after:regs in
+  List.iter (fun name ->
+      mk (case ^ "/" ^ name) "forge.toml" (manifest "tool" "0.3.0" []);
+      mk (case ^ "/" ^ name) "lib/tool.march" "mod Tool do\n  fn v() : Int do 1 end\nend\n") [ "one"; "two" ];
+  let head = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\ntype = \"app\"\n\n" in
+  let forced what args before after =
+    mk (case ^ "/shop") "forge.toml" (head ^ before);
+    let text = ok (run case ("add " ^ args ^ " --force")) in
+    expect text [ "added "; "\ndone.\n" ];
+    Alcotest.(check string) what (head ^ after) (read (case ^ "/shop/forge.toml")) in
+  forced "from the registry" "depot"
+    "[deps]\ndepot = { registry = \"forge\", version = \"0.9.1\" }\n"
+    "[deps]\ndepot = { registry = \"forge\", version = \"~> 0.10\" }\n";
+  if List.assoc "depot" (locked case) <> "0.10.0" then Alcotest.fail "depot should now be at 0.10.0";
+  forced "the short form" "depot" "[deps]\ndepot = \"0.9.1\"\n"
+    "[deps]\ndepot = { registry = \"forge\", version = \"~> 0.10\" }\n";
+  forced "a grant and the lines around it" "tool --path ../two"
+    "[deps]\n# ours\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n"
+    "[deps]\n# ours\ntool = { path = \"../two\", grant = [\"IO.FileRead(\\\"/srv, a\\\")\", \"IO.Clock\"] }\ndepot = \"0.9.1\"\n\n[dev-only-deps]\ntool = { path = \"../one\", grant = ['IO.FileRead(\"/srv, a\")', \"IO.Clock\"] }\n";
+  expect (read (case ^ "/shop/forge.lock")) [ "path:../two" ];
+  (* A table is left alone. *)
+  let table = head ^ "[deps]\ndepot = \"0.9.1\"\n\n[deps.tool]\npath = \"../one\"\ngrant = [\"IO.Clock\"]\n" in
+  mk (case ^ "/shop") "forge.toml" table;
+  let rc, text = run case "add tool --path ../two --force" in
+  if rc = 0 then Alcotest.failf "a table should be refused:\n%s" text;
+  expect text [ "edit forge.toml yourself" ];
+  Alcotest.(check string) "the table" table (read (case ^ "/shop/forge.toml"));
+  (* With nothing to change it adds. *)
+  mk (case ^ "/shop") "forge.toml" (head ^ "[deps]\ndepot = \"0.9.1\"\n");
+  expect (ok (run case "add tool --path ../one --force")) [ "added tool to [deps]" ];
+  (* A failed one is undone. *)
+  let before = read (case ^ "/shop/forge.toml") in
+  let rc, _ = run case "add tool --path ../missing --force" in
+  if rc = 0 || read (case ^ "/shop/forge.toml") <> before then Alcotest.fail "a failed --force should change nothing"
+
+let test_no_version () =
+  let regs = [ ("depot", [ rel "0.9.1" []; rel "0.10.0" [] ]) ] in
+  let case = installed [ ("depot", "0.9.1") ] ~before:regs ~after:regs in
+  mk (case ^ "/shop") "forge.toml"
+    "[package]\nname = \"shop\"\nversion = \"0.1.0\"\ntype = \"app\"\n\n[deps]\ndepot = { registry = \"forge\" }\n";
+  let rc, text = run case "deps" in
+  if rc = 0 then Alcotest.failf "forge deps should fail:\n%s" text;
+  expect text [ "depot: the dependency does not say which version it needs; version = \"~> 0.10\" would take the newest release" ];
+  reject text [ "\"*\"" ]
+
 let () =
   let quick n f = Alcotest.test_case n `Quick f in
   Alcotest.run "forge outdated"
     [ ("generated", [ quick "against a reference and forge deps" test_generated ]);
       ("fixed", [ quick "the text, and without forge-march" test_text; quick "path dependencies" test_other_sources;
                   quick "nothing to say" test_quiet; quick "a package that is not installed" test_not_installed;
-                  quick "the warning of forge deps" test_deps_warning ]) ];
+                  quick "the warning of forge deps" test_deps_warning;
+                  quick "the warning of forge add" test_add_warning;
+                  quick "forge add from the registry" test_add_registry;
+                  quick "forge add --force" test_add_force; quick "no version" test_no_version ]) ];
   ()

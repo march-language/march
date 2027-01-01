@@ -410,6 +410,7 @@ git log is authoritative for exact commits.
 - **`forge release build` with a `[hot-reload] target` for another platform.** A bundle for this machine got the
   manifest of a build for that platform. It describes the program in the bundle now.
 - **The `compiler=` line of a release names the toolchain the project pins**, not the `march` on `PATH`.
+- A compiled program could rarely crash with a segmentation fault as it exited, after printing all its output (seen on Linux). The runtime signalled a scheduler thread that had already ended.
 - **`forge run` in a library with a topology.toml says that there is no program to run.** It built the
   library first and then failed with `No such file or directory`.
 - **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
@@ -421,6 +422,10 @@ git log is authoritative for exact commits.
   every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
   packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of
   your choice. When there is none, `forge.toml` is not changed and the exit status is 1.
+- **A failed `forge add` changes nothing and exits 1.** When a dependency from any source could not be installed, the
+  entry stayed in `forge.toml` and the exit status was 0. `forge.toml` and `forge.lock` are put back now.
+- **A registry dependency without a `version` gets a clear error.** `forge deps` complained about an invalid `"*"`; it
+  now says that the version is missing and what to write.
 - **`forge add --force` replaces the entry.** It added a second line for the same package, and forge went on using
   the first one. The entry's `grant` stays.
 - **`forge add --dev` no longer calls a package fine that it did not look at.** The capability gate reads `[deps]`
