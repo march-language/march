@@ -144,6 +144,24 @@ mod TestCrdt do
       assert (CRDT.LWWRegister.get(m) == "x")
     end
 
+    -- Two different clocks that the order's key once wrote as the same
+    -- string, "p:1,q:2,r:1,s:1": merge kept its first argument in each order.
+    test "merge keeps the same clock in both orders when actor names hold ':' and ','" do
+      let ca = VectorClock.advance(VectorClock.advance(VectorClock.advance(VectorClock.new(), "p:1,q", 2), "r", 1), "s", 1)
+      let cb = VectorClock.advance(VectorClock.advance(VectorClock.advance(VectorClock.new(), "p", 1), "q", 2), "r:1,s", 1)
+      let ra = CRDT.LWWRegister.new("same", ca)
+      let rb = CRDT.LWWRegister.new("same", cb)
+      assert (CRDT.LWWRegister.equal(CRDT.LWWRegister.merge(ra, rb), CRDT.LWWRegister.merge(rb, ra)))
+    end
+
+    test "merge keeps the same clock in both orders when actor names hold '%'" do
+      let ca = VectorClock.advance(VectorClock.advance(VectorClock.new(), "p%3A1%2Cq", 2), "z", 1)
+      let cb = VectorClock.advance(VectorClock.advance(VectorClock.new(), "p:1,q", 2), "z", 1)
+      let ra = CRDT.LWWRegister.new("same", ca)
+      let rb = CRDT.LWWRegister.new("same", cb)
+      assert (CRDT.LWWRegister.equal(CRDT.LWWRegister.merge(ra, rb), CRDT.LWWRegister.merge(rb, ra)))
+    end
+
   end
 
   describe "ORSet" do

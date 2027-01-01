@@ -4,8 +4,8 @@ Found while proving the merge laws (`specs/progress/2027-01-01-lww-register-laws
 `merge(a, b)` keeps `b` when `b` is later than `a` in the order (clock sum, clock key, `to_string`
 of the value), and `a` otherwise. When the three agree on two DIFFERENT registers, `merge(a, b)`
 is `a` and `merge(b, a)` is `b` (`LWWRegister.merge_by_tied` proves exactly this). The doc comment
-of `merge` says "`merge(a, b)` and `merge(b, a)` are the same register"; that is false in both
-cases below. Both run the same interpreted and compiled, and with the standard library as it was
+of `merge` says "`merge(a, b)` and `merge(b, a)` are the same register"; that is false in case 1
+below (and was false in case 2). Both ran the same interpreted and compiled, and with the standard library as it was
 before the laws were written.
 
 ## 1. Two values with the same `to_string`: `get` differs
@@ -28,35 +28,35 @@ also tie in clock sum and clock key: two registers made with `new` at the same c
 or two replicas that wrote under the same actor name. Two `set`s by different actors on top of
 one register do not tie (their keys differ).
 
-## 2. Two different clocks with the same sum and the same key: the clocks differ
+## 2. Two different clocks with the same key: FIXED
 
-`clock_key` joins `actor:count` with commas and does not escape the actor name, so an actor
-named `p:1,q` with count 2 prints as the two actors `p` with 1 and `q` with 2.
+The clock key did not escape actor names, so two different clocks could print as one key and
+`equal(merge(ra, rb), merge(rb, ra))` was false. Fixed on 2027-01-01
+(`specs/progress/2027-01-01-lww-clock-key-one-to-one.md`). Case 1 is what stays open.
 
-```march
-let ca = VectorClock.advance(VectorClock.advance(VectorClock.advance(VectorClock.new(), "p:1,q", 2), "r", 1), "s", 1)
-let cb = VectorClock.advance(VectorClock.advance(VectorClock.advance(VectorClock.new(), "p", 1), "q", 2), "r:1,s", 1)
--- VectorClock.compare(ca, cb)     Concurrent
--- sums                             4 and 4; both keys are "p:1,q:2,r:1,s:1"
-let ra = CRDT.LWWRegister.new("same", ca)
-let rb = CRDT.LWWRegister.new("same", cb)
-CRDT.LWWRegister.equal(CRDT.LWWRegister.merge(ra, rb), CRDT.LWWRegister.merge(rb, ra))
--- false: merge(ra, rb) keeps ca and merge(rb, ra) keeps cb
-```
+## The options for case 1
 
-`get` agrees here (the values are the same string), so this one needs actor names that contain
-`:` and `,` and shows only in `clock` and `equal`.
+After the fix of case 2, two registers tie only when their clocks have the same count for
+every actor AND their values print alike. Two different values at one clock come from two
+`new` at the same clock, or from two replicas that write under one actor name; two `set`s by
+different actors never tie.
+
+| Option | What it takes | What it breaks |
+|---|---|---|
+| A. `merge` requires `Ord` of the value and ties break on `compare` | a constraint on `merge` (and on what calls it) | every caller whose value type has no `Ord`: records and user types need `derive Ord`; an API change. `Float` has `Ord`, so the example above is fixed |
+| B. a structural order on any type | nothing in the API | there is none to use. `x < y` at a type variable typechecks with no constraint, but at a user type with no `Ord` the interpreter stops with "no `Ord` implementation for this type" and a compiled program answers `false` (they disagree; probe: `type C = A \| B(Int)`, `lt(B(1), A)` through `fn lt(x : a, y : a) do x < y end`). So this would need a new builtin first |
+| C. tie-break on a hash | `hash` is the `Hash` interface, so the same constraint as A | same callers as A, and two values with one hash still tie, so the law keeps its condition |
+| D. document it: the values of one register must print differently, and `merge_by` takes the caller's own `text` for a type where they do not | a doc change only (the doc of `merge` already says so since the laws landed) | nothing; the law keeps its condition `tied_by` |
+| E. D, plus a new `merge_ord(a, b)` with `Ord`, proved commutative with no condition | one new function, `merge` untouched | nothing; callers choose |
+
+Recommendation: E. `merge` keeps working for every type and every existing caller, the new
+function gives a merge that converges with no condition for the types that can be ordered, and
+the condition on `merge` is stated in its doc and in `merge_by_commutes`. A is the cleanest
+end state but breaks callers; it can follow E after a deprecation. The disagreement between
+the interpreter and compiled code under B is a separate bug and is not filed here.
 
 ## What a fix needs
 
-- For 2: a key that is one-to-one on clocks. Compare the sorted entry lists themselves
-  (actor by actor, then count) instead of one joined string, or escape the actor names.
-- For 1: an order on the values that is total on values, not on their text. `merge` takes any
-  type, so that is either an `Ord` constraint on `T(a)`'s operations (an API change) or a
-  documented requirement that `to_string` is one-to-one, with `merge_by` for the types where it
-  is not (a caller can pass its own `text`).
+- An order on the values that is total on values, not on their text (options above).
 - The laws are already stated so that a fix shows up as a stronger theorem: once ties imply
   equal registers, `merge_by_commutes` loses its condition.
-
-Not fixed here: both fixes change what `merge` returns for inputs that exist in the wild, and
-the second is an API decision.

@@ -1140,7 +1140,15 @@ mod CRDT do
     pfn clock_key(vc : VectorClock) : String do
       let es = List.filter(VectorClock.entries(vc), fn e -> match e do (_, n) -> n > 0 end)
       let sorted = List.sort_by(es, fn (p, q) -> match (p, q) do ((x, _), (y, _)) -> x < y end)
-      String.join(List.map(sorted, fn e -> match e do (k, n) -> k ++ ":" ++ int_to_string(n) end), ",")
+      String.join(List.map(sorted, fn e -> match e do (k, n) -> key_name(k) ++ ":" ++ int_to_string(n) end), ",")
+    end
+
+    -- An actor name as it stands in `clock_key`: `%`, `:` and `,` are written
+    -- `%25`, `%3A` and `%2C`, so the `:` and `,` of the key are never part of
+    -- a name and two different clocks never have the same key. A name with
+    -- none of the three is written as it is.
+    pfn key_name(k : String) : String do
+      String.replace_all(String.replace_all(String.replace_all(k, "%", "%25"), ":", "%3A"), ",", "%2C")
     end
 
     pfn text_of(v : x) : String do to_string(v) end
@@ -1189,8 +1197,8 @@ mod CRDT do
     sum, then the larger clock entries, then the larger `to_string` of the
     value. So `merge(a, b)` and `merge(b, a)` are the same register, unless
     the two agree in all three and still differ: two values that print alike
-    (two `Float`s can), or actor names that contain `:` or `,`. Then each
-    order keeps its first register. `merge_by` takes the three functions, for
+    (two `Float`s can) at clocks with the same counts. Then each order keeps
+    its first register. `merge_by` takes the three functions, for
     a type whose `to_string` is not enough.
 
     ## Examples

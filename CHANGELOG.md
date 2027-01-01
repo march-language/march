@@ -491,9 +491,9 @@ git log is authoritative for exact commits.
   `LWWRegister.merge_by(a, b, total, key, text)`, the merge for any three ranking functions
   (`merge_by_associative`, `merge_by_idempotent`, `merge_by_commutes`, `merge_by_tied`,
   `set_wins`); `merge` is `merge_by` with the clock's sum, its entries as a string and
-  `to_string`. Two cases where `merge(a, b)` and `merge(b, a)` differ were found and are open
-  (`specs/todos/2027-01-01-lww-register-ties.md`): two `Float`s that print alike at tied
-  clocks, and actor names that contain `:` or `,`.
+  `to_string`. Two cases where `merge(a, b)` and `merge(b, a)` differ were found: two `Float`s that
+  print alike at tied clocks (open, `specs/todos/2027-01-01-lww-register-ties.md`), and actor
+  names that contain `:` or `,` (fixed, see Fixed below).
 - `VectorClock.sum_after_increment`: an increment raises `sum` by one.
 - **`CRDT.ORSet.merge` is proved commutative in membership, and add wins.**
   `ORSet.tags_after_merge` says which tags a key has after a merge, `merge_commutes` that a key
@@ -509,6 +509,14 @@ git log is authoritative for exact commits.
   `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.
 
 ### Fixed
+
+- **`CRDT.LWWRegister.merge` keeps the same clock in both orders when actor names contain
+  `:` or `,`.** The order that decides between two concurrent writes compared the clocks as one
+  string, `actor:count,actor:count`, with the names written as they are, so an actor named
+  `p:1,q` with count 2 read as two actors. Two different clocks could then look equal, and
+  `merge(a, b)` kept `a`'s clock where `merge(b, a)` kept `b`'s. The names are now written with
+  `%`, `:` and `,` escaped. Clocks whose actor names contain none of the three compare as
+  before.
 
 - **Two types of one name in two modules can both be used in a theorem.** A function over
   `CRDT.GCounter.T`, or over a program's own `A.T` beside `B.T`, was refused in every
