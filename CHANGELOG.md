@@ -446,6 +446,16 @@ git log is authoritative for exact commits.
   maps are well formed. `CRDT.max_merge`, the join that `GCounter.merge` and `PNCounter.merge`
   apply to their maps, has the same three laws. They rest on new laws of `Map.merge_with` at
   String keys (`Map.str_get_after_merge_with`), which need no condition on the comparator.
+- **Every vector clock and counter map the API builds satisfies the conditions of the merge
+  laws.** `VectorClock.new`, `increment`, `advance` and `merge` keep the map well formed and the
+  counts non-negative (`new_well_formed`, `increment_keeps_well_formed`,
+  `increment_keeps_counts`, `advance_keeps_well_formed`, `advance_keeps_counts`), so
+  `merge_dominates` and the other laws hold of every clock made with them.
+  `value_after_increment`: an increment raises the actor's count by one and changes no other
+  slot. `value_after_advance`: the count becomes the larger of the old count and the timestamp.
+  The same for the step the counters apply to a count map (`CRDT.add_count_keeps_ok`,
+  `count_after_add`, `count_after_add_other`, `add_count_keeps_count_ok`).
+- `CRDT.add_count(m, actor, n)`: adds `n` to one actor's count in a count map.
 - `Math.max_of(a)`: `max_int` one argument at a time, the joining function the clocks and
   counters pass to `Map.merge_with`. `Map.int_lt` and `Map.str_lt`: the orders `Map.int_cmp` and
   `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.

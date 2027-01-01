@@ -1102,6 +1102,30 @@ either clock, when no stored count is negative (`VectorClock.counts_at`, which
 counters' `merge`, because the checker cannot yet tell apart the four types named `T` in
 `CRDT`.
 
+**Every clock and count map the API builds.** The laws above carry conditions
+(`VectorClock.well_formed`, `counts_at`). The functions that make a clock keep them:
+`VectorClock.new_well_formed` and `new_has_no_slot` for the empty clock, and for `increment`
+and `advance` the laws `increment_keeps_well_formed`, `increment_keeps_counts`,
+`advance_keeps_well_formed` and `advance_keeps_counts` (`merge_keeps_well_formed` and
+`merge_keeps_counts` for `merge`). So the conditions hold of every clock made with `new`,
+`increment`, `advance` and `merge`; only a clock written with the constructor around a map made
+elsewhere can fail them. The same laws say what the operations do:
+`value_after_increment` (the actor's count goes up by one), `value_after_advance` (it becomes
+the larger of the old count and the timestamp), `slot_after_increment_other` and
+`slot_after_advance_other` (no other actor's slot changes), and `get_reads_slot` (`get` is
+`value_at`). For the counters, `CRDT.add_count(m, actor, n)` is the step `GCounter.increment`,
+`GCounter.add` and the two `PNCounter` operations apply to a count map, with
+`add_count_keeps_ok`, `count_after_add`, `count_after_add_other` and
+`add_count_keeps_count_ok` (for an `n` that is not negative), `empty_counts` for the empty map
+and `max_merge_takes_larger` for the join.
+
+These functions call `Map.raw_empty`, `Map.raw_get_or` and `Map.raw_insert`, the code of
+`Map.empty`, `Map.get_or` and `Map.insert`, so that they have definitions in the logic.
+`Map.str_empty_well_formed`, `str_get_empty`, `str_insert_keeps_well_formed`,
+`str_get_after_insert` and `str_get_after_insert_other` are the laws of those three at String
+keys. `Map`'s own contracts about `keys` stay assumed: `get`'s contract holds only of a
+well-formed map, and a contract has no way yet to say that every `Map` a program holds is one.
+
 ## Which lemma to call: `--refine-infer`
 
 When a call is not verified and the hint says the proof may need more unfolding of a function,

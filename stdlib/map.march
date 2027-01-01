@@ -424,6 +424,21 @@ mod Map do
     end
   end
 
+  doc "The code of `empty`, without its assumed contract. Internal to the standard library."
+  @[stdlib_internal]
+  fn raw_empty() : Map(k, v) do
+    HamtMap(MapEmpty)
+  end
+
+  doc "The code of `get_or`, over `raw_get`. Internal to the standard library."
+  @[stdlib_internal]
+  fn raw_get_or(m : Map(k, v), key : k, default : v, cmp : k -> k -> Bool needs c) : v needs c when Hash(k) do
+    match raw_get(m, key, cmp) do
+    Some(v) -> v
+    None    -> default
+    end
+  end
+
   -- The value `merge_with` stores for a key of the second map: the new
   -- value, combined with the one already there when there is one.
   pfn merge_val(old, new_v, f) do
@@ -4666,5 +4681,57 @@ mod Map do
     : {Unit | !well_formed(a, str_cmp) || well_formed(merge_with(a, b, f, str_cmp), str_cmp)} do
     str_merge_steps(entries(b), a, "", f)
     merge_with_keeps_well_formed(a, b, "", f, str_cmp)
+  end
+
+  -- ── Building a map with String keys ──
+  --
+  -- `raw_empty`, `raw_insert` and `raw_get_or` are the code of `empty`,
+  -- `insert` and `get_or`. A module that builds its maps with them, from
+  -- the empty map on, only ever holds well-formed maps, and these laws say
+  -- what it then reads back.
+
+  @[lemma]
+  pfn raw_empty_is(m : Map(k, v)) : {Unit | m != raw_empty() || m == HamtMap(MapEmpty)} do () end
+
+  doc "The empty map is well formed."
+  @[lemma]
+  fn str_empty_well_formed(m : Map(String, v)) : {Unit | m != raw_empty() || well_formed(m, str_cmp)} do
+    raw_empty_is(m)
+    empty_well_formed(str_cmp, m)
+  end
+
+  doc "Nothing is found in the empty map."
+  @[lemma]
+  fn str_get_empty(m : Map(String, v), key : String) : {Unit | m != raw_empty() || raw_get(m, key, str_cmp) == None} do
+    raw_empty_is(m)
+    get_empty(key, str_cmp)
+  end
+
+  doc "`raw_insert` keeps a map with String keys well formed."
+  @[lemma]
+  fn str_insert_keeps_well_formed(m : Map(String, v), key : String, val : v)
+    : {Unit | !well_formed(m, str_cmp) || well_formed(raw_insert(m, key, val, str_cmp), str_cmp)} do
+    str_one_match(m, key)
+    insert_keeps_well_formed(m, key, val, str_cmp)
+  end
+
+  doc "Lookup of the inserted key finds the new value."
+  @[lemma]
+  fn str_get_after_insert(m : Map(String, v), key : String, val : v)
+    : {Unit | !well_formed(m, str_cmp) || raw_get(raw_insert(m, key, val, str_cmp), key, str_cmp) == Some(val)} do
+    str_same_eq(key, key)
+    well_formed_paths(m, str_cmp, key)
+    get_after_insert(m, key, val, str_cmp)
+  end
+
+  doc "`raw_insert` leaves the lookup of every other key alone."
+  @[lemma]
+  fn str_get_after_insert_other(m : Map(String, v), key : String, val : v, other : String)
+    : {Unit | !well_formed(m, str_cmp) || key == other
+              || raw_get(raw_insert(m, key, val, str_cmp), other, str_cmp) == raw_get(m, other, str_cmp)} do
+    well_formed_paths(m, str_cmp, key)
+    str_eq_same(key, other)
+    str_unbridged(m, key, other)
+    get_after_insert_other(m, key, val, other, str_cmp)
   end
 end

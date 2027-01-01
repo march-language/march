@@ -1096,6 +1096,81 @@ let impl_mutation_tests =
       ~module_file:"crdt.march" ~lemmas:[ "pointwise_max" ]
       ~target:"        GCounter(CRDT.max_merge(ma, mb))"
       ~replacement:"        GCounter(CRDT.max_merge(ma, ma))";
+    (* 2027-01-01: the clocks and count maps the API builds
+       (specs/progress/2027-01-01-clock-and-counter-construction-laws.md). *)
+    (* Under `<=` no string is equal to itself, so the inserted key is not
+       found; the other two laws stay true (no two keys are ever equal).
+       They break under an order that makes two different strings equal. *)
+    law_mutation "Map: a String order that is not strict loses the inserted key"
+      ~module_file:"map.march" ~lemmas:[ "str_get_after_insert" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "Map: a String order that takes two strings of one length as equal breaks the laws of building a map"
+      ~module_file:"map.march" ~lemmas:[ "str_eq_same"; "str_insert_keeps_well_formed"; "str_get_after_insert_other" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
+    law_mutation "Map: an empty map that is not the empty trie breaks its two laws"
+      ~module_file:"map.march" ~lemmas:[ "raw_empty_is"; "str_empty_well_formed"; "str_get_empty" ]
+      ~target:"  fn raw_empty() : Map(k, v) do"
+      ~replacement:"  fn raw_empty() : Map(k, v) do\n    let _ = 0\n    HamtMap(MapBranch(1, Nil))\n  end\n  pfn raw_empty_was() : Map(k, v) do";
+    law_mutation "VectorClock: a non-strict String order loses the count an increment or an advance wrote"
+      ~rows_file:"vector_clock.march" ~module_file:"map.march" ~lemmas:[ "value_after_increment"; "value_after_advance" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "VectorClock: an order that takes two actors as one breaks what increment and advance keep"
+      ~rows_file:"vector_clock.march" ~module_file:"map.march"
+      ~lemmas:[ "increment_keeps_well_formed"; "slot_after_increment_other"; "advance_keeps_well_formed";
+                "slot_after_advance_other" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
+    law_mutation "VectorClock: a new clock that already has a slot breaks new_has_no_slot"
+      ~module_file:"vector_clock.march" ~lemmas:[ "new_of_map"; "new_has_no_slot" ]
+      ~target:"    VectorClock(Map.raw_empty())"
+      ~replacement:"    VectorClock(Map.raw_insert(Map.raw_empty(), \"a\", -1, Map.str_cmp))";
+    law_mutation "VectorClock: a get that reads a missing slot as 1 is not value_at"
+      ~module_file:"vector_clock.march" ~lemmas:[ "get_of_map"; "get_reads_slot" ]
+      ~target:"    VectorClock(m) -> Map.raw_get_or(m, actor_id, 0, Map.str_cmp)"
+      ~replacement:"    VectorClock(m) -> Map.raw_get_or(m, actor_id, 1, Map.str_cmp)";
+    law_mutation "VectorClock: an increment that counts down breaks its value and the non-negative counts"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_increment"; "increment_keeps_counts" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, actor_id, current - 1, Map.str_cmp))";
+    law_mutation "VectorClock: an increment that writes another actor's slot breaks the frame law"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_increment"; "slot_after_increment_other" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, \"a\", current + 1, Map.str_cmp))";
+    law_mutation "VectorClock: an advance that lowers a slot breaks its value and the non-negative counts"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_advance"; "advance_keeps_counts" ]
+      ~target:"      if ts > current do"
+      ~replacement:"      if ts < current do";
+    law_mutation "VectorClock: an advance that writes another actor's slot breaks the frame law"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_advance"; "slot_after_advance_other" ]
+      ~target:"        VectorClock(Map.raw_insert(m, actor_id, ts, Map.str_cmp))"
+      ~replacement:"        VectorClock(Map.raw_insert(m, \"a\", ts, Map.str_cmp))";
+    law_mutation "CRDT: a non-strict String order loses the count add_count wrote" ~rows_file:"crdt.march"
+      ~module_file:"map.march" ~lemmas:[ "count_after_add" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "CRDT: an order that takes two actors as one breaks what add_count keeps" ~rows_file:"crdt.march"
+      ~module_file:"map.march" ~lemmas:[ "add_count_keeps_ok"; "count_after_add_other" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
+    law_mutation "CRDT: an add_count that subtracts breaks its value and the non-negative counts"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_add"; "add_count_keeps_count_ok" ]
+      ~target:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)"
+      ~replacement:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) - n, Map.str_cmp)";
+    law_mutation "CRDT: an add_count that forgets the other actors breaks the frame law"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_add_other" ]
+      ~target:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)"
+      ~replacement:"    Map.raw_insert(Map.raw_empty(), actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)";
+    law_mutation "CRDT: an empty map with a count in it breaks empty_counts" ~rows_file:"crdt.march"
+      ~module_file:"map.march" ~lemmas:[ "empty_counts" ]
+      ~target:"  fn raw_empty() : Map(k, v) do"
+      ~replacement:"  fn raw_empty() : Map(k, v) do\n    let _ = 0\n    HamtMap(MapBranch(1, Nil))\n  end\n  pfn raw_empty_was() : Map(k, v) do";
+    law_mutation "CRDT: a join that keeps the smaller count breaks max_merge_takes_larger" ~rows_file:"crdt.march"
+      ~module_file:"math.march" ~lemmas:[ "max_merge_takes_larger" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2282,14 +2357,22 @@ end
             "merge_opt_commutes"; "merge_opt_idempotent"; "merge_opt_associative"; "merge_with_commutes";
             "merge_with_idempotent"; "merge_with_associative"; "str_eq_same"; "str_same_eq"; "str_bucket_single";
             "str_single"; "str_one_match"; "str_no_bridge"; "str_bridge_path"; "str_unbridged"; "str_merge_steps";
-            "str_first_of_matching"; "str_first_key"; "str_get_after_merge_with"; "str_merge_with_keeps_well_formed" ];
+            "str_first_of_matching"; "str_first_key"; "str_get_after_merge_with"; "str_merge_with_keeps_well_formed" ;
+            "raw_empty_is"; "str_empty_well_formed"; "str_get_empty"; "str_insert_keeps_well_formed";
+            "str_get_after_insert"; "str_get_after_insert_other" ];
         check_file "vector_clock.march"
           [ "merge_keeps_well_formed"; "slot_after_merge"; "join_commutes"; "join_idempotent"; "join_associative";
             "merge_commutes"; "merge_idempotent"; "merge_associative"; "join_value"; "merge_takes_larger";
-            "merge_dominates"; "merge_keeps_counts" ];
+            "merge_dominates"; "merge_keeps_counts"; "slot_of_map"; "value_of_map"; "value_of_slot"; "get_of_map";
+            "increment_of_map"; "advance_of_map"; "counts_of_slot"; "new_of_map"; "none_counts"; "new_well_formed";
+            "new_has_no_slot"; "get_reads_slot"; "increment_keeps_well_formed"; "value_after_increment";
+            "slot_after_increment_other"; "increment_keeps_counts"; "counts_value"; "advance_keeps_well_formed";
+            "value_after_advance"; "slot_after_advance_other"; "advance_keeps_counts" ];
         check_file "crdt.march"
           [ "max_merge_keeps_ok"; "count_after_max_merge"; "max_merge_commutes"; "max_merge_idempotent";
-            "max_merge_associative" ];
+            "max_merge_associative"; "empty_counts"; "none_count"; "some_count"; "count_of_get_or";
+            "add_count_keeps_ok"; "count_after_add"; "count_after_add_other"; "add_count_keeps_count_ok";
+            "max_merge_takes_larger" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"
