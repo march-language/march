@@ -1,0 +1,4 @@
+mod AppKit do
+  fn go(n : Int) : Int do App.Router.go(n) + AppKit.up(n) end
+  fn up(n : Int) : Int do n + 1 end
+end

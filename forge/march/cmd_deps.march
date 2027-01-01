@@ -369,14 +369,44 @@ mod ForgeCmdDeps do
     end
   end
 
+  -- What to write for the newest release: it and the later ones that should
+  -- not break the project.  A pre-release is written in full, because an
+  -- ordinary requirement does not select one.
+  pfn newest_requirement(known : List(FdsKnown), name : String) : Option(String) do
+    match known do
+      Nil -> None
+      Cons(FdsKnown(n, vs), rest) ->
+        if n != name do newest_requirement(rest, name)
+        else
+          match Option.map(ForgeCmdOutdated.pick_latest(false, vs), fn latest -> ForgeVersion.parse(latest)) do
+            Some(Ok(v)) ->
+              if List.is_empty(v.pre) do Some("~> " ++ int_to_string(v.major) ++ "." ++ int_to_string(v.minor))
+              else Some("~> " ++ ForgeVersion.to_string(v)) end
+            _ -> None
+          end
+        end
+    end
+  end
+
+  -- An entry with no `version` is read as `*`.
+  pfn no_version(known : List(FdsKnown), name : String) : String do
+    let hint = match newest_requirement(known, name) do
+      Some(want) -> "; version = \"" ++ want ++ "\" would take the newest release"
+      None -> ""
+    end
+    name ++ ": the dependency does not say which version it needs" ++ hint
+  end
+
   -- The requirements, the last one first.
-  pfn requirements(reg : List((String, String)), acc : List((String, ForgeConstraint.FcConstraint))) : Result(List((String, ForgeConstraint.FcConstraint)), String) do
+  pfn requirements(known : List(FdsKnown), reg : List((String, String)), acc : List((String, ForgeConstraint.FcConstraint))) : Result(List((String, ForgeConstraint.FcConstraint)), String) do
     match reg do
       Nil -> Ok(acc)
       Cons((name, text), rest) ->
         match ForgeConstraint.parse(text) do
-          Ok(c) -> requirements(rest, Cons((name, c), acc))
-          Err(e) -> Err(name ++ ": invalid version constraint " ++ ForgeText.quoted(text) ++ ": " ++ e)
+          Ok(c) -> requirements(known, rest, Cons((name, c), acc))
+          Err(e) ->
+            if text == "*" do Err(no_version(known, name))
+            else Err(name ++ ": invalid version constraint " ++ ForgeText.quoted(text) ++ ": " ++ e) end
         end
     end
   end
@@ -445,7 +475,7 @@ mod ForgeCmdDeps do
       : Result(List(ForgeLockfile.FkEntry), String) do
     let found = ForgeRegistry.look_up_all(client, dir, ForgeAudit.sort_uniq(List.map(reg, fn r -> Tuple.first(r))))
     let? known = look_up(client, dir, found, reg)
-    let? root = requirements(reg, Nil)
+    let? root = requirements(known, reg, Nil)
     match ForgeSolver.solve(index_of(known, ForgeSolver.empty()), root, List.map(pinned, fn n -> (n, None))) do
       Err(e) -> Err(ForgeSolver.error_text(e))
       Ok(chosen) ->

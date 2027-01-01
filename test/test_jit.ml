@@ -1589,6 +1589,31 @@ end
            ["Some(4) true false"])
   end
 
+(* The same check of the stdlib also forgot what the program's own check had
+   recorded about its typed remote-message calls, so the first --jit run
+   panicked with "this call was not resolved by the compiler". *)
+let test_jit_file_cold_schema_of () =
+  if not (clang_available ()) then ()
+  else begin
+    let home = Filename.temp_file "march_jit_cold" "" in
+    Sys.remove home; Unix.mkdir home 0o755;
+    let src = {|mod ColdSchema do
+  needs IO.Console
+  type Ping = { n : Int }
+  derive Json for Ping
+  fn main() do
+    println(int_to_string(string_length(Node.schema_of(fn (_w : Ping) -> ()))))
+  end
+end
+|} in
+    Fun.protect ~finally:(fun () ->
+        ignore (Sys.command ("rm -rf " ^ Filename.quote home)))
+      (fun () ->
+         check_jit_file ~label:"cold --jit, Node.schema_of"
+           (run_jit_file ~home ~env_prefix:"MARCH_JIT_BACKEND=clang" src)
+           ["32"])
+  end
+
 (* A whole program's own `extern` fns under --jit.  [run_program] emitted
    the program's fragment without its `extern` declarations, so the first
    call was an internal compiler error (Unknown_callee "`id_raw` (called
@@ -3067,6 +3092,8 @@ let () =
         test_jit_file_later_import_wins;
       Alcotest.test_case "a user type keeps its identity on a cold cache under --jit" `Slow
         test_jit_file_cold_user_type;
+      Alcotest.test_case "Node.schema_of on a cold cache under --jit" `Slow
+        test_jit_file_cold_schema_of;
       Alcotest.test_case "`==` calls hand-written Eq impls, also in containers (ORC JIT)" `Slow
         test_jit_file_user_eq_dispatch;
       Alcotest.test_case "a program's own extern fns (clang backend)" `Slow

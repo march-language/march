@@ -1,0 +1,12 @@
+mod Own do
+  type Colour = Red | Blue
+  fn bump(n : Int) : Int do n + 5 end
+  fn code(c : Colour) : Int do
+    match c do
+      Red -> 1
+      Blue -> 2
+    end
+  end
+  fn code_of_red(_n : Int) : Int do code(Red) end
+  fn go(n : Int) : Int do bump(n) + code(Red) end
+end

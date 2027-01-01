@@ -3867,6 +3867,14 @@ static void sched_loop(march_scheduler *sched) {
  * fallback, like march_signal_drain below). */
 __attribute__((weak)) void march_alloc_thread_warm(void) { }
 
+/* Held by the preemption daemon from its look at a scheduler's [running] to
+ * the pthread_kill that follows, and taken once by a worker after its loop has
+ * cleared [running].  So a worker cannot exit between the two: march_sched_run
+ * joins the workers before it stops the daemon, and pthread_kill on a joined
+ * thread reads a freed descriptor (SIGSEGV at exit, on glibc once the thread's
+ * stack is unmapped).  Never taken by a signal handler. */
+static pthread_mutex_t g_preempt_kill_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static void *sched_thread_entry(void *arg) {
     march_scheduler *sched = (march_scheduler *)arg;
     /* On this thread's own (native, full-size) stack, before any green
@@ -3890,6 +3898,10 @@ static void *sched_thread_entry(void *arg) {
     sigemptyset(&block);
     sigaddset(&block, march_preempt_signal());
     pthread_sigmask(SIG_BLOCK, &block, NULL);
+    /* sched_loop cleared [running], so the daemon starts no new kill on this
+     * thread; wait out one it has already decided on. */
+    pthread_mutex_lock(&g_preempt_kill_mu);
+    pthread_mutex_unlock(&g_preempt_kill_mu);
     return NULL;
 }
 
@@ -7276,7 +7288,9 @@ static void *preempt_daemon(void *arg) {
         /* Signal every active scheduler thread that is running a green
          * thread.  An idle one has no quantum to end, and since
          * march_preempt_request is shared, its tick would preempt the busy
-         * schedulers instead (see march_scheduler.busy). */
+         * schedulers instead (see march_scheduler.busy).  Under the mutex, so
+         * a worker seen running is still there for the kill. */
+        pthread_mutex_lock(&g_preempt_kill_mu);
         for (int i = 0; i < g_num_scheds; i++) {
             if (atomic_load_explicit(&g_scheds[i].running, memory_order_acquire)
                     && atomic_load_explicit(&g_scheds[i].busy, memory_order_relaxed)
@@ -7290,10 +7304,17 @@ static void *preempt_daemon(void *arg) {
                  * flag and was chained to the host (Linux, under full-suite
                  * load). */
                 if (!atomic_exchange_explicit(&g_scheds[i].preempt_tick, 1,
-                                              memory_order_acq_rel))
+                                              memory_order_acq_rel)) {
+#ifdef MARCH_TEST_PREEMPT_KILL_DELAY_US
+                    /* test_scheduler_exit_kill.c: room for the worker to exit. */
+                    struct timespec gap = { 0, MARCH_TEST_PREEMPT_KILL_DELAY_US * 1000L };
+                    nanosleep(&gap, NULL);
+#endif
                     pthread_kill(g_scheds[i].thread, signo);
+                }
             }
         }
+        pthread_mutex_unlock(&g_preempt_kill_mu);
 
         timer_service(march_now_ms());
         fdwait_service();

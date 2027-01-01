@@ -1,0 +1,15 @@
+-- Another program that imports an app's main module: here `App` is an import,
+-- and `Helper` may refer to it.  `march --check app.march` refuses `Helper`.
+mod Tool do
+  needs IO.Console
+  import App
+  fn code(c : App.Colour) : Int do
+    match c do
+      App.Red -> 1
+      App.Shade(n) -> n
+    end
+  end
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(App.bump(1) + Helper.go(1) + code(App.Shade(5)))))
+  end
+end

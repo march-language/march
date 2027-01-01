@@ -1,0 +1,8 @@
+-- A library may call another module `App` for itself.
+mod App do
+  needs IO.Console
+  fn go(n : Int) : Int do n + 1000 end
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(Aliased.go(1) + go(1))))
+  end
+end

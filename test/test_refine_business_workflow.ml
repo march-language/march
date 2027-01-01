@@ -404,17 +404,17 @@ end
   fn same(n: Int) : {Int | _ == n} do n end
 end
 |};
-        (* 5000 ids are 165 KiB. *)
-        write "ids.txt" (String.concat "," (List.init 5000 (fun i -> Printf.sprintf "%032x" i)));
-        let from_file = U.run_in ~dir "--proof-trust-probe @ids.txt" "entry.march" in
+        (* 5000 ids are 165 KiB: more than one argument may hold (128 KiB on
+           Linux), so the probe takes the ids in a file, one per line. *)
+        write "ids.txt" (String.concat "\n" (List.init 5000 (fun i -> Printf.sprintf "%032x" i)));
+        let from_file = U.run_in ~dir "--proof-trust-probe ids.txt" "entry.march" in
         if not (U.contains from_file "\"proved\":[") then
           Alcotest.failf "the probe did not report:\n%s" from_file;
-        (* `@` names a file: one that is not there stops the probe.  (Read as
-           an id, as before the fix, it would be an id that matches nothing
-           and the probe would report.) *)
-        let missing = U.run_in ~dir "--proof-trust-probe @no-such-file.txt" "entry.march" in
+        (* The argument names a file: one that is not there stops the probe.
+           (Read as an id, it would match nothing and the probe would report.) *)
+        let missing = U.run_in ~dir "--proof-trust-probe no-such-file.txt" "entry.march" in
         if U.contains missing "\"proved\":[" then
-          Alcotest.failf "`@no-such-file.txt` was read as an id, not as a file:\n%s" missing));
+          Alcotest.failf "`no-such-file.txt` was read as an id, not as a file:\n%s" missing));
     U.gated "local delivery preserves the order and multiplicity of a symbolic batch" (fun () ->
       proved (U.run ordered_delivery_fixture) "deliver.delivery";
       expect_fragment (U.run ~args:"" ordered_delivery_fixture) "ordered batch received");

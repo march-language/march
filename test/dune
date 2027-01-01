@@ -490,6 +490,27 @@
  (action  (setenv MARCH_NUM_SCHEDULERS ""
            (run ./test_scheduler_churn_runner))))
 
+; The daemon does not signal a worker that has exited; the delay makes the
+; window wide enough to hit in every run (see the test's header).
+(rule
+ (targets test_scheduler_exit_kill_runner)
+ (deps    test_scheduler_exit_kill.c
+          ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_reclaim.h
+          ../runtime/march_scheduler.h
+          ../runtime/march_deque.h)
+ (action  (run %{cc} -std=gnu11 -Wall -Wextra -I../runtime
+               -DMARCH_NUM_SCHEDULERS=4
+               -DMARCH_TEST_PREEMPT_KILL_DELAY_US=5000
+               -o %{targets}
+               test_scheduler_exit_kill.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
+               -lpthread)))
+(rule
+ (alias   runtest)
+ (deps    (file test_scheduler_exit_kill_runner))
+ ; MARCH_NUM_SCHEDULERS="" — see test_scheduler_runner above.
+ (action  (setenv MARCH_NUM_SCHEDULERS ""
+           (run ./test_scheduler_exit_kill_runner))))
+
 ; ── C scheduler: a spawn before march_sched_init gets a whole stack ──────
 ; march_hcr_drain spawns its hard-deadline proc from the reload server's
 ; thread, and test_reload_activate4 never inits the scheduler: with the page
@@ -2952,33 +2973,32 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps native_lazy_lower_shadow_tests)
  (action (run ./native_lazy_lower_shadow_tests)))
 
-; A library module calls back into the entry module (`Entry.f`), and the entry
-; file writes `Entry.f` where the bare name is a local or a nested module's
-; own fn.  Interpreted and compiled output are held to one expected file.
+; `Entry.f` in the entry file, where the bare name is a local or a nested
+; module's own fn.  Interpreted and compiled output are held to one expected
+; file.  Another file may not refer to the entry: test/entry_module.
 (rule
- (targets native_library_calls_entry native_library_calls_entry.out
-          native_library_calls_entry.interp)
+ (targets native_entry_names_itself native_entry_names_itself.out
+          native_entry_names_itself.interp)
  (deps (file %{exe:../bin/main.exe})
        (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
-       (glob_files_rec native/library_calls_entry/*.march)
+       (file native/entry_names_itself.march)
        (source_tree ../stdlib))
  (action
-  (setenv MARCH_LIB_PATH native/library_calls_entry/lib
-   (progn
-    (run %{exe:../bin/main.exe} --compile -o native_library_calls_entry
-         native/library_calls_entry/entry.march)
-    (with-stdout-to native_library_calls_entry.out
-         (system "./native_library_calls_entry"))
-    (with-stdout-to native_library_calls_entry.interp
-         (run %{exe:../bin/main.exe} native/library_calls_entry/entry.march))))))
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_entry_names_itself
+        native/entry_names_itself.march)
+   (with-stdout-to native_entry_names_itself.out
+        (system "./native_entry_names_itself"))
+   (with-stdout-to native_entry_names_itself.interp
+        (run %{exe:../bin/main.exe} native/entry_names_itself.march)))))
 
 (rule
  (alias runtest)
- (action (diff native/library_calls_entry.expected native_library_calls_entry.out)))
+ (action (diff native/entry_names_itself.expected native_entry_names_itself.out)))
 
 (rule
  (alias runtest)
- (action (diff native/library_calls_entry.expected native_library_calls_entry.interp)))
+ (action (diff native/entry_names_itself.expected native_entry_names_itself.interp)))
 
 ; A program with no root: the prune fails open, so every deferred body must
 ; be lowered.  The IR is compared with eager lowering's (same file name, two
@@ -12985,6 +13005,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/erased_float_reuse_leak_probe.expected native_erased_float_reuse_leak_probe.out)))
 
+; ── Leak guard: a matched cell the arm REUSES after releasing the parent that
+; also held it. The arm asked twice whether the cell was shared and got two
+; answers; every object below the cell leaked. The kept legs are the
+; double-free witnesses.
+(rule
+ (targets native_reuse_parent_drop_leak_probe native_reuse_parent_drop_leak_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/reuse_parent_drop_leak_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_reuse_parent_drop_leak_probe
+        native/reuse_parent_drop_leak_probe.march)
+   (with-stdout-to native_reuse_parent_drop_leak_probe.out
+        (system "./native_reuse_parent_drop_leak_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/reuse_parent_drop_leak_probe.expected native_reuse_parent_drop_leak_probe.out)))
+
 ; ── Leak guard: a Float box behind a NESTED pattern (`Some(Some(f))`): the
 ; inner case's qualified tag missed poly_ctors, so the box was bound as a plain
 ; heap field and never released. The shared leg is the double-free witness.
@@ -20446,6 +20487,29 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff typecheck_order/expected.txt typecheck_order.out)))
+
+; ── Library modules that refer to the entry module ───────────────────────
+; test/entry_module/run.sh: refused in the same places by check, run, --jit,
+; native, JS and the REPL; look-alikes accepted and run by each.
+; specs/progress/2026-12-31-library-refers-to-entry-module.md
+(rule
+ (targets entry_module.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (glob_files ../runtime/*.mjs)
+       (source_tree ../stdlib)
+       (source_tree entry_module))
+ (action
+  (with-stdout-to entry_module.out
+   (run sh entry_module/run.sh %{exe:../bin/main.exe} entry_module))))
+
+(rule
+ (alias entry-module)
+ (action (diff entry_module/expected.txt entry_module.out)))
+
+(alias
+ (name runtest)
+ (deps (alias entry-module)))
 
 ; ── Handlers killed while parked, holding one of every kind of value: released,
 ; and nothing main shares with them released twice (lib/tir/unwind.ml).

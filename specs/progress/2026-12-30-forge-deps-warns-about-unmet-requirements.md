@@ -22,4 +22,5 @@ path has no version in forge.lock, so nothing is said about those.
 
 **Tests.** `forge/test/test_outdated.ml`: over its 40 generated registries, every `forge deps`
 must warn of exactly the clashes the reference finds; plus the text, offline, `[patch]`, a run
-without `forge-march`, and a project where everyone agrees.
+without `forge-march`, and a project where everyone agrees. `forge add` has its own case: quiet when
+the addition fits what is installed, one warning when it asks for another version.

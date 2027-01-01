@@ -175,13 +175,18 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
   (* The topology check runs before an interpreted or single-file run; the
      compiled project run goes through Cmd_build.build, which gates itself.
      A run outside any project (no forge.toml) has no topology to check. *)
-  let gated k =
+  let topology_checked, gate =
     match Project.load () with
-    | Ok proj -> (match Topology.gate ~proj () with Error m -> Error m | Ok () -> k ())
-    | Error _ -> k ()
+    | Ok proj ->
+      let checked = Topology.program_option ~root:proj.Project.root in
+      (* The March program does it, when there is one and it can. *)
+      if checked = [] && March_program.locate () <> None then ([], fun () -> Ok ())
+      else (checked, fun () -> Topology.gate ~proj ())
+    | Error _ -> ([], fun () -> Ok ())
   in
+  let gated k = Result.bind (gate ()) k in
   let through_program args k =
-    match March_program.run_checked (March_program.Unchecked { quiet = false }) args with
+    match March_program.run_checked (March_program.Unchecked { quiet = false }) (topology_checked @ args) with
     | Some 0 -> Ok ()
     | Some status -> exit status
     | None -> k ()

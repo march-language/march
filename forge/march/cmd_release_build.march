@@ -1,0 +1,309 @@
+-- ForgeCmdReleaseBuild: `forge release build`: the app and everything a host
+-- needs to run it, in .march/release/<app>-<version>-<target>/.
+--
+-- A port of `build_here` in forge/lib/cmd_release_build.ml (see
+-- forge/march/README.md), which says what is in the directory.
+-- forge/test/test_forge_march.ml holds the two equal.  The launcher is a shell
+-- script; forge passes the file with its text (forge/lib/release_launcher.ml).
+mod ForgeCmdReleaseBuild do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- `launcher`: a file with the launcher's text, "@APP@" where the name goes.
+  type RbAsk = { target : Option(String), profile : String, tar : Bool, launcher : String, build : ForgeCmdBuild.FbOptions }
+
+  -- What a hot-reload build of the same source says about the program.
+  type RbSidecars = { manifest : String, schemas : Option(String), cas_hash : String }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn after(s : String, n : Int) : String do string_slice(s, n, len(s) - n) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  pfn write(path : String, text : String) : Result((), String) do
+    match File.write(path, text) do
+      Ok(Ok(_)) -> Ok(())
+      _ -> Err("release build: cannot write " ++ path)
+    end
+  end
+
+  pfn output(command : String, args : List(String)) : String do
+    match Process.run(command, args) do
+      Ok(Ok(r)) -> ForgeCheck.trim(Process.stdout(r))
+      _ -> ""
+    end
+  end
+
+  -- ── Names ─────────────────────────────────────────────────────────────
+
+  pfn name_byte(c : Int) : Bool do
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45 || c == 46
+  end
+
+  pfn name_from(s : String, i : Int) : Bool do
+    i >= len(s) || (name_byte(string_byte_at(s, i)) && name_from(s, i + 1))
+  end
+
+  doc "Can the app's name be a file name, and stand in the launcher as it is?"
+  fn valid_app_name(s : String) : Bool do
+    s != "" && string_byte_at(s, 0) != 45 && string_byte_at(s, 0) != 46 && name_from(s, 0)
+  end
+
+  pfn known(s : String) : String do if s == "" do "unknown" else s end end
+
+  -- What the directory's name says about the platform.
+  pfn label_of(target : Option(String)) : String do
+    match target do
+      Some(t) -> ForgeCmdBuild.replace_all(t, "/", "-")
+      None ->
+        let arch = match ForgeCmdBuild.lower(output("uname", ["-m"])) do
+          "x86_64" -> "amd64"
+          "aarch64" -> "arm64"
+          a -> a
+        end
+        known(ForgeCmdBuild.lower(output("uname", ["-s"]))) ++ "-" ++ known(arch)
+    end
+  end
+
+  -- ── The files with text ───────────────────────────────────────────────
+
+  pfn seconds(ms : Int) : Int do
+    let s = (ms + 999) / 1000
+    if s < 1 do 1 else s end
+  end
+
+  doc "How long the launcher waits after SIGTERM: the topology's drain time, or 30 seconds."
+  fn stop_grace(t : Option(ForgeTopology.TpTopology)) : Int do
+    let drain = match t do
+      Some(topology) -> topology.drain
+      None -> None
+    end
+    match drain do
+      None -> 30
+      Some(d) ->
+        match (d.soft_ms, d.hard_ms) do
+          (Some(ms), _) -> seconds(ms)
+          (None, Some(ms)) -> seconds(ms)
+          (None, None) -> 30
+        end
+    end
+  end
+
+  pfn env_text(grace : Int, extra : String) : String do
+    let own = ["# Defaults the launcher applies to names the environment does not set.",
+               "# NAME=VALUE, one per line; no expansion except @ROOT@ (the release directory).",
+               "MARCH_DEPLOY_POLICY=@ROOT@/etc/policy",
+               "MARCH_DEBUG_POLICY=@ROOT@/etc/debug_policy",
+               "MARCH_SHELL_POLICY=@ROOT@/etc/shell_policy",
+               "MARCH_STOP_GRACE=" ++ int_to_string(grace)]
+    string_join(List.append(own, (if extra == "" do Nil else [ForgeCheck.trim(extra)] end)), "\n") ++ "\n"
+  end
+
+  pfn now() : String do
+    DateTime.format(DateTime.from_timestamp(Authority.must(DateTime.now())), "%Y-%m-%dT%H:%M:%SZ")
+  end
+
+  -- The version of the toolchain that built the program.
+  pfn compiler(march_home : Option(String), cwd : String) : String do
+    let said = output("sh", ["-c", ForgeBuildPaths.toolchain_prefix(march_home, cwd) ++ "march --version 2>/dev/null"])
+    match ForgeText.split_on(said, 10) do
+      Cons(line, _) -> known(line)
+      Nil -> "unknown"
+    end
+  end
+
+  pfn release_text(proj : ForgeProject.FpProject, label : String, profile : String, cas_hash : String, hot : Bool, by : String) : String do
+    string_join(["name=" ++ proj.name, "version=" ++ proj.version, "target=" ++ label, "profile=" ++ profile, "cas_hash=" ++ cas_hash,
+                 "hot_reload=" ++ (if hot do "true" else "false" end), "compiler=" ++ by, "built_at=" ++ now()], "\n") ++ "\n"
+  end
+
+  -- ── The hot-reload build ──────────────────────────────────────────────
+
+  pfn hash_in(lines : List(String), found : String) : String do
+    match lines do
+      Nil -> found
+      Cons(raw, rest) ->
+        let line = ForgeCheck.trim(raw)
+        if len(line) > 10 && string_starts_with(line, "# cas_hash") do hash_in(rest, ForgeCheck.trim(after(line, 10)))
+        else hash_in(rest, found) end
+    end
+  end
+
+  -- The program does not write its own manifest and schemas: a build of the
+  -- same source as a patch does.
+  pfn sidecars(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, printed : List(String), proj : ForgeProject.FpProject,
+               target : Option(String), label : String, prefix_flags : (String, String)) : Result(RbSidecars, String) do
+    let tmp = join(proj.root, join(".march", "release-tmp"))
+    Authority.ignore(Dir.mkdir_p(tmp))
+    let so = join(tmp, proj.name ++ "-" ++ label) ++ ".so"
+    let manifest = so ++ ".hcr_manifest"
+    match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, false, true, proj) do
+      (granted, loads) ->
+        let printed2 = ForgeWarn.loads(world, printed, loads)
+        let? prefix = granted
+        match ForgeFfi.patch_flags(world, cwd, printed2, target, ForgeBuildPaths.build_scope(false, proj), proj) do
+          (_, Err(e)) -> Err(e)
+          (_, Ok(ffi)) ->
+            let? entry = ForgeProject.entry(proj, false)
+            let platform = match target do
+              Some(t) -> " --target " ++ quoted(t)
+              None -> ""
+            end
+            let hot = " --hot-reload " ++ quoted(Tuple.first(prefix_flags)) ++ " --signing-pubkey " ++ quoted(Tuple.second(prefix_flags))
+            let rc = ForgeRun.status("sh", ["-c", prefix ++ "march --compile --compile-so" ++ platform ++ hot ++ " -o " ++ quoted(so) ++ ffi ++ " " ++ quoted(entry)])
+            if rc != 0 do Err("build failed (exit " ++ int_to_string(rc) ++ ")")
+            else
+              match read(manifest) do
+                None -> Err("no manifest at " ++ manifest ++ " — rebuild with a hot-reload enabled compiler")
+                Some(text) ->
+                  let hash = hash_in(ForgeText.split_on(text, 10), "")
+                  let schemas = so ++ ".schemas.json"
+                  if hash == "" do Err(manifest ++ ": missing # cas_hash line")
+                  else Ok({ manifest: manifest, schemas: (if exists(schemas) do Some(schemas) else None end), cas_hash: hash }) end
+              end
+            end
+        end
+    end
+  end
+
+  -- ── The directory ─────────────────────────────────────────────────────
+
+  pfn copy(mode : String, src : String, dst : String) : Result((), String) do
+    if ForgeRun.status("sh", ["-c", "cp " ++ quoted(src) ++ " " ++ quoted(dst) ++ " && chmod " ++ mode ++ " " ++ quoted(dst)]) != 0 do
+      Err("release build: cannot copy " ++ src)
+    else Ok(()) end
+  end
+
+  pfn write_all(files : List((String, String))) : Result((), String) do
+    match files do
+      Nil -> Ok(())
+      Cons(f, rest) ->
+        let? _ = write(Tuple.first(f), Tuple.second(f))
+        write_all(rest)
+    end
+  end
+
+  pfn copy_sidecars(s : Option(RbSidecars), program : String) : Result(String, String) do
+    match s do
+      None -> Ok("-")
+      Some(c) ->
+        let? _ = copy("644", c.manifest, program ++ ".hcr_manifest")
+        let? _ = match c.schemas do
+          Some(f) -> copy("644", f, program ++ ".schemas.json")
+          None -> Ok(())
+        end
+        Ok(c.cas_hash)
+    end
+  end
+
+  -- Everything in the directory but the program: the launcher and etc/.
+  pfn lay_out(dir : String, proj : ForgeProject.FpProject, launcher : String, topology : Option((ForgeTopology.TpTopology, String))) : Result((), String) do
+    let etc = join(dir, "etc")
+    let given = join(proj.root, join("release", "etc"))
+    let bin = join(join(dir, "bin"), proj.name)
+    let? _ = write(bin, ForgeCmdBuild.replace_all(launcher, "@APP@", proj.name))
+    let _ = ForgeRun.status("chmod", ["755", bin])
+    let? _ = write_all(List.map(["policy", "debug_policy", "shell_policy"], fn f -> (join(etc, f), Option.unwrap_or(read(join(given, f)), ""))))
+    let? _ = match topology do
+      Some((_, json)) -> write(join(etc, "topology.json"), json)
+      None -> Ok(())
+    end
+    let key = match proj.hot_reload do
+      Some(hr) -> hr.hr_public_key
+      None -> None
+    end
+    let? _ = match key do
+      Some(k) -> write(join(etc, "pubkey"), k ++ "\n")
+      None -> Ok(())
+    end
+    write(join(etc, "env"), env_text(stop_grace(Option.map(topology, fn t -> Tuple.first(t))), Option.unwrap_or(read(join(given, "env")), "")))
+  end
+
+  pfn is_release(profile : String) : Result(Bool, String) do
+    match profile do
+      "release" -> Ok(true)
+      "debug" -> Ok(false)
+      p -> Err("release build: unknown profile " ++ ForgeText.quoted(p) ++ " (release or debug)")
+    end
+  end
+
+  pfn usable(proj : ForgeProject.FpProject) : Result((), String) do
+    if proj.kind == "lib" do Err("release build: a library has no binary to release (type = \"app\" or \"tool\")")
+    else if !valid_app_name(proj.name) do
+      Err("release build: package name " ++ ForgeText.quoted(proj.name) ++ " is not usable as a file name (letters, digits, - _ .)")
+    else Ok(()) end end
+  end
+
+  doc """
+  `forge release build`: the release directory and, when it was asked for, the
+  tarball, in that order.
+  """
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : RbAsk) : Result(List(String), String) do
+    let? release = is_release(ask.profile)
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        let? proj = loaded
+        let? _ = usable(proj)
+        built({ world with warned: Cons(path, world.warned) }, env, cwd, ask, release, proj)
+    end
+  end
+
+  pfn built(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : RbAsk, release : Bool, proj : ForgeProject.FpProject) : Result(List(String), String) do
+    let label = label_of(ask.target)
+    let? checked = ForgeCmdTopology.exported({ world: world, env: env, cwd: cwd, path: "" }, proj)
+    let topology = Tuple.second(checked)
+    -- A host is patched with `forge deploy hot`: a debug bundle too is a
+    -- hot-reload build.
+    let base = ask.build
+    let o = { base with release: release, hot_reload: true, target: ask.target }
+    let? printed = ForgeCmdBuild.run_after(world, env, cwd, Tuple.first(checked), o)
+    let hot = ForgeCmdBuild.hot_reload_of(proj)
+    let? extra = match hot do
+      None -> Ok(None)
+      Some(keys) ->
+        let? s = sidecars(world, env, cwd, printed, proj, ask.target, label, keys)
+        Ok(Some(s))
+    end
+    let name = proj.name ++ "-" ++ proj.version ++ "-" ++ label
+    let all = join(proj.root, join(".march", "release"))
+    let dir = join(all, name)
+    if ForgeProject.basename(dir) != name do Err("release build: bad release directory name")
+    else
+      let _ = ForgeRun.status("rm", ["-rf", dir])
+      List.each(["bin", "lib/patches", "etc"], fn d -> Authority.ignore(Dir.mkdir_p(join(dir, d))))
+      let program = join(join(dir, "lib"), proj.name)
+      let? _ = copy("755", ForgeCmdBuild.output_of(proj, o), program)
+      let? cas_hash = copy_sidecars(extra, program)
+      match read(ask.launcher) do
+        None -> Err("release build: cannot read " ++ ask.launcher)
+        Some(launcher) ->
+          let? _ = lay_out(dir, proj, launcher, topology)
+          let? _ = write(join(dir, "RELEASE"), release_text(proj, label, ask.profile, cas_hash, Option.is_some(hot), compiler(env.march_home, cwd)))
+          if !ask.tar do Ok([dir])
+          else
+            let tarball = dir ++ ".tar.gz"
+            if ForgeRun.status("tar", ["-C", all, "-czf", tarball, name]) != 0 do Err("release build: tar failed")
+            else Ok([dir, tarball]) end
+          end
+      end
+    end
+  end
+end

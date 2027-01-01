@@ -1,0 +1,9 @@
+-- A library module imports the program's entry module, and names its type.
+-- DEP: helper deps/entry_module_reference_2/helper none
+mod App do
+  needs IO.Console
+  type Colour = Red | Blue
+  fn main() needs IO.Console do
+    println(int_to_string(Helper.code()))
+  end
+end

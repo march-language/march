@@ -71,6 +71,7 @@ let ctx_split (ctx : T.Llvm_ctx.ctx) : (string * string) list * Obj.t list =
         unwind_pad = _; cur_block = _; var_slot; local_names; emitted_wraps;
         static_clos; extra_fns; emitted_eq_fns; emitted_dispatch_fns;
         unknown_decls; hr_so_slots; var_llvm_ty; reuse_orphan_boxes;
+        settled_tokens;
         let_alias; atom_table_defined = _; rec_shape_globals; ctor_desc_globals = _;
         ctor_desc_ids; ctor_desc_insts; ctor_desc_inst_rows; atom_names;
         (* Inputs. *)
@@ -89,6 +90,7 @@ let ctx_split (ctx : T.Llvm_ctx.ctx) : (string * string) list * Obj.t list =
       Obj.repr local_names; Obj.repr emitted_wraps; Obj.repr static_clos; Obj.repr extra_fns;
       Obj.repr emitted_eq_fns; Obj.repr emitted_dispatch_fns; Obj.repr unknown_decls;
       Obj.repr hr_so_slots; Obj.repr var_llvm_ty; Obj.repr reuse_orphan_boxes;
+      Obj.repr settled_tokens;
       Obj.repr let_alias; Obj.repr rec_shape_globals; Obj.repr ctor_desc_ids;
       Obj.repr ctor_desc_insts; Obj.repr ctor_desc_inst_rows; Obj.repr atom_names ] in
   ([ "ctx.ctor_info", tbl ctor_info;

@@ -26,6 +26,16 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
+  layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
+  it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
+  the capability lattice has no cycle, `kind_subsumes` is a partial order, and the run-time check
+  agrees with the launch check on it.
+- **The refinement checker reads `string_starts_with` and a `match` on string literals.** A
+  function that tests a prefix can be used in a predicate. The checker knows four facts about
+  "starts with": a string starts with itself and with `""`, the relation is transitive, and a prefix
+  is no longer than the string. See "`string_starts_with` inside a reflected function" in the
+  refinement types reference.
 - **`Map`'s lookup laws are proved from its trie code.** `Map.get_after_insert`: the inserted key is
   found. `Map.get_after_insert_other`: every other key keeps its answer. `Map.get_empty`, and
   `Map.insert_keeps_paths`: insert keeps the trie well formed along the path of every key. They hold
@@ -63,6 +73,17 @@ git log is authoritative for exact commits.
   tested against it (`test/native/h_escape_proved_spec.march`). For a whole URL the
   specification proves that a value the scheme allowlist lets through has no scheme a browser
   would read other than `http`, `https`, `mailto`, `tel` or `ftp`.
+- **The JS and CSS escapers of `~H` have a proved specification.** `stdlib/html.march` now
+  specifies the other five escapers: JS string, JS expression, CSS value, CSS declaration list
+  and CSS `url(...)`. Proved of the specification: an escaped JS string holds no raw quote,
+  line terminator (U+2028 and U+2029 included), `<`, `>`, `&` or `=`, and reads back as the
+  input; a CSS value is kept only in a safe shape (plain bytes, and calls of 33 listed
+  functions with balanced parentheses) and is otherwise escaped to plain bytes and closed
+  `\HH ` escapes; a CSS URL holds no parenthesis, quote, backslash or space and names the same
+  URL as the input. All ten runtime escapers are tested against their specifications in both
+  runtimes, with no disagreement. `~H` output is unchanged. Specifying the CSS URL escaper
+  showed that it keeps `&`, which lets a character reference close the `url(` in a `style`
+  attribute; that is fixed too (see `~H` under Fixed).
 - **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
   byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
   and is -1 exactly outside the string
@@ -466,16 +487,48 @@ git log is authoritative for exact commits.
   obligation** once the standard library had more trusted lemmas than fit in one command-line
   argument (128 KiB on Linux): the recheck that finds the dependencies could not be started,
   and nothing said so. The list now goes in a file.
+- **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
+  library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
+  argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
+  `--recheck-proof` could not name them either.
+
 - **A lemma about a type that holds a list of itself can now be proved.** For
   `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
   types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
 - **A recursive stdlib lemma that calls a recursive lemma of another stdlib file is no longer refused**
   as `invalid_lemma` ("cannot prove the recursion terminates") when the file is checked on its own.
 
+- **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
+  `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released
+  first, everything under the cell leaked, on every call. The reuse now decides once who owns the cell.
+- **`forge release build` writes what each pool may do into `etc/topology.json` the first time too.** The
+  capabilities were missing (`"caps": null`) until the project's topology had been checked or built once.
+- **`forge release build` with a `[hot-reload] target` for another platform.** A bundle for this machine got the
+  manifest of a build for that platform. It describes the program in the bundle now.
+- **The `compiler=` line of a release names the toolchain the project pins**, not the `march` on `PATH`.
+- A compiled program could rarely crash with a segmentation fault as it exited, after printing all its output (seen on Linux). The runtime signalled a scheduler thread that had already ended.
+- **`forge run` in a library with a topology.toml says that there is no program to run.** It built the
+  library first and then failed with `No such file or directory`.
+- **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
+  listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
+- **`~H`: a value in `url(...)` inside a `style` attribute could write CSS.** The escaper kept `&`, and a
+  browser decodes an attribute's character references before it parses the CSS, so
+  `x&#41;;position:fixed` closed the `url(` and added a declaration. CSS injection from an untrusted
+  value; no script ran. A `url(...)` hole in a `style` attribute now writes `&` as `&amp;`
+  (`url(/a.png?v=2&x=1)` still works). A `<style>` body is unchanged
+  ([security notes](specs/security/README.md)).
+
+- **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
+  capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
+  derived capabilities are unavailable, as they do for a program that does not typecheck.
 - **`forge add NAME` works for a package from the registry.** It wrote the version `*`, which forge does not accept, so
   every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
   packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of
   your choice. When there is none, `forge.toml` is not changed and the exit status is 1.
+- **A failed `forge add` changes nothing and exits 1.** When a dependency from any source could not be installed, the
+  entry stayed in `forge.toml` and the exit status was 0. `forge.toml` and `forge.lock` are put back now.
+- **A registry dependency without a `version` gets a clear error.** `forge deps` complained about an invalid `"*"`; it
+  now says that the version is missing and what to write.
 - **`forge add --force` replaces the entry.** It added a second line for the same package, and forge went on using
   the first one. The entry's `grant` stays.
 - **`forge add --dev` no longer calls a package fine that it did not look at.** The capability gate reads `[deps]`
@@ -498,6 +551,9 @@ git log is authoritative for exact commits.
 - **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
   one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
   Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **`forge lint` is fast again on a project of many modules.** For each name it could not resolve it read the
+  whole standard library again to look for a similar one. Linting an 80-file library took minutes; it takes
+  6 seconds.
 - **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
   the machine could have changed the code before it was installed.
 - **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
@@ -510,12 +566,24 @@ git log is authoritative for exact commits.
 - **`forge deps` finds relative path dependencies from the project that declares them.** It looked from
   the current directory, so it failed in a subdirectory, and for a path dependency of a dependency.
 
+- **`forge lint` reads all the code in a file.** Its rules skipped lambdas, everything after a `let?` or `let*`,
+  the arms of a `match do`, local functions, record fields, match guards, default arguments, `impl` methods,
+  interface defaults, top-level `let`s and tests, so it can now report code it never mentioned before.
+- **`safety/partial-let-pattern` finds every `let` pattern that can fail**, not only a bare `Some`, `Ok` or `Err`:
+  nested patterns, literals, atoms, lists, `let?` and `let*`, and constructors of a type in the same file.
+- **`actors/annotate-state-fields` can fire.** It reports a state field whose type is a type variable (`n : a`),
+  which the compiler accepts.
+- **`forge lint` reports fewer wrong findings.** It no longer calls a private function unused when it is used
+  from a nested module, a match guard, a default argument or by its qualified name, no longer reports functions
+  the compiler generates, and no longer asks for a pipe where there is one, or in a long `++` chain. The rules
+  `style/de-morgan` and `actors/no-spawn-in-handler` never reported anything; they do now.
+- **An unused import is reported even when another module uses the same name.** A function called `helper` in one
+  module used to silence the "unused import" warning of an unrelated module that imports a `helper` and never uses
+  it. You may see new warnings; each names an import you can delete.
+- **`forge format` reports a misspelt `actor` after `@invariant(...)`.** It formatted a file with
+  `@invariant(n >= 0)` above `actr A do` as if the word were `actor`; the compiler always rejected it.
 - **`forge fix` could edit a neighbouring project.** In a project at `app`, it also applied fixes to files of a dependency
   at `app2` or `app-lib`: any directory beside it whose name starts with the project's. Now it stays inside the project.
-- **A library module can call the entry module's functions.** `Entry.f(x)` in another file
-  passed the typechecker, then failed when run ("unbound variable: Entry.f") and did not
-  compile. It now works directly, through `alias` and `use`, and as a value. Capability grants
-  and refinement contracts are checked through such a call.
 - **`Entry.f` in the entry file always means the entry's `f`.** In a nested module with its own
   `f` it silently called that one, and where a parameter was named `f` it was a type error.
 - **A local recursive function named like its nested module's own function calls itself.** It
@@ -662,9 +730,8 @@ git log is authoritative for exact commits.
 - **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
   `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
   native code added 1 to the string's address. The same went for a function used above its definition from an actor,
-  an `impl`, a test, a module-level `let`, a function above such a `let`, a nested module, or a library module that
-  calls into the program's entry module. The error is at the wrong
-  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, or a nested
+  module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
@@ -776,6 +843,8 @@ git log is authoritative for exact commits.
 - A compiled program that declares its own type named `CsvRow` no longer crashes in `Csv`'s
   readers. The user's type changed the layout compiled code expected of the stdlib's.
 
+- The first `march --jit` run after installing a new compiler no longer panics with "this call was not resolved by the
+  compiler" on `Node.schema_of`, `Node.send` and the other typed remote-message calls.
 - The first `march --jit` run after installing a new compiler no longer mistakes a user type
   named like a builtin (`type Option = ...`) for the builtin.
 
@@ -826,6 +895,24 @@ git log is authoritative for exact commits.
   abort with "RC underflow", crash, or free a value still in use. The interpreter stopped the
   same call with "arity mismatch: expected 1 args, got 0"; it now runs it too, with `()` for
   the parameter.
+- **A library module cannot refer to the program's entry module.** A module loaded by `app.march`
+  that called `App.bump(...)` passed `march --check`, then stopped with "unbound variable" or did not
+  compile. The reference is now a type error (`entry_module_reference`) in `march --check`,
+  `march check`, `forge`, the interpreter, `--jit`, every compile target and the REPL. This covers
+  functions, constants, types, constructors, interfaces, actors and nested modules, by any name
+  (`App.bump`, bare `bump`, `import App`, `alias App`). **Types and constructors of the entry worked in a library before and are now
+  refused too**: move them into a module that both import.
+- **Test files are ordinary modules.** `forge test` built them as one program that started from the first
+  file, which made that file special: another test file could not use its `let`s, or did not build. The program
+  now starts from an empty main module where it matters. One test file's `needs IO.FileRead` no longer has to be
+  repeated in the first file.
+- **`test/test_helpers.march` is the place for functions that tests share.** `forge test FILE` and `march test
+  FILE` load it. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a helper or another test file needed an
+  `import` before its module could be used. See [Testing](docs/tooling.md#functions-that-tests-share).
+- **Two test files with the same module name are an error** (`duplicate_test_module`). With `mod Tests` in three
+  files, one was skipped without a word. **Two such files could both run before and are now refused**, and so is
+  a test file with the name of a module in `lib/`: rename one. A test file named after a stdlib module that
+  cannot be replaced (`mod List`) is refused too, as in any other file; it was accepted in the first test file.
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.
@@ -1136,6 +1223,10 @@ git log is authoritative for exact commits.
   reversing it. Same entries, same order. The lemmas `Map.entries_in_fold_order` and
   `Map.to_list_in_fold_order`, which described the old code, are replaced by
   `Map.fold_over_entries`.
+- **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
+  OCaml linter still runs when that program is missing.
+- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
+  `forge build` and `forge run FILE` start with. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).
@@ -1156,6 +1247,9 @@ git log is authoritative for exact commits.
 - **`forge deps` writes `forge.lock` in a fixed order**: packages as they are found, then registry
   packages by name. The order used to be that of an internal table. The first run may move entries; what
   they say does not change.
+- **Typechecking is faster.** The capability check at the end of every typecheck now goes over the program once
+  instead of repeatedly. On a large application (forgepm) the typecheck takes 3.3 seconds instead of 3.7; on a
+  one-line program, 0.08 seconds instead of 0.15.
 - **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
@@ -1173,8 +1267,7 @@ git log is authoritative for exact commits.
   JavaScript build run in `forge-march` now, and preprocessors run in the order of the file names on every machine.
   Tools' tasks (`forge TOOL.TASK`), `forge doc` and `forge notebook` run there too.
 - **`forge search`, `forge refactor`, `forge refine` and all of `forge facts` run in March**, with the compiler of the toolchain your project pins.
-- **`forge lint` uses the rules of the toolchain your project pins**, through a new command, `march lint FILE...`,
-  and runs in March. A file that does not parse is reported at the place where the parser stopped, not at line 1.
+- **`forge lint` says where a file stops parsing.** A file that does not parse is reported at the place where the parser stopped, not at line 1.
 - **`forge watch`, `forge release tag` and `forge run --compiled` run in March**, except for an app with a
   topology.toml. Ctrl-C ends `forge watch` also while a test or a program runs.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the

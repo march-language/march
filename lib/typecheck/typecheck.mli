@@ -178,6 +178,7 @@ type import_index = {
   ie_prefix_index : (string, import_entry list) Hashtbl.t;
 }
 val make_import_index : unit -> import_index
+val copy_import_index : import_index -> import_index
 val import_index_add_exact : import_index -> string -> import_entry -> unit
 type proto_info = {
   pi_def : Ast.protocol_def;
@@ -502,6 +503,15 @@ val forget_module : string -> env -> env
 (** The env without a module's qualified names and exported constructors: a
     session (the REPL, the editor) where a user module takes a stdlib module's
     place. *)
+
+(** Whether [decls] mention the module [name], or something in it. *)
+val mentions_module : string -> March_ast.Ast.decl list -> bool
+
+(** The references from a program's library modules to the program itself, its
+    entry module: [check_module_core] refuses them ([Typecheck_entry]).  The
+    REPL asks before it loads a file.  [stdlib] has the builtins and the
+    standard library in scope. *)
+val entry_references : stdlib:env Lazy.t -> March_ast.Ast.module_ -> Typecheck_entry.reference list
 
 val check_module :
   ?errors:Err.ctx -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t

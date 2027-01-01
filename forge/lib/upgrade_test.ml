@@ -260,6 +260,7 @@ let run ~ref_ () : (string, string) result =
         |> Result.map List.rev
       in
       let log = { Procs.dir = work; follow = Some (fun line -> print_string line; flush stdout) } in
+      let* t_old = Result.map_error (fun ds -> String.concat "\n" (List.map Topology.render_diag ds)) (Topology.load ~root:old_root ()) in
       say "starting %s" ref_;
       let* started =
         with_cwd old_root (fun () ->
@@ -272,7 +273,7 @@ let run ~ref_ () : (string, string) result =
       Fun.protect
         ~finally:(fun () ->
             Procs.stop_all !test_procs ~grace_ms:2000;
-            Procs.stop_all app ~grace_ms:(Topology_run.drain_hard_ms started.topology + 2000);
+            Procs.stop_all app ~grace_ms:(started.plan.Topology_run.hard_ms + 2000);
             Reconcile.remove_state ~root:old_root)
         (fun () ->
            let sockets = List.filter_map (fun n -> n.Reconcile.socket) nodes in
@@ -305,9 +306,9 @@ let run ~ref_ () : (string, string) result =
                           (Procs.string_of_status (Option.get (Procs.status p))) (Procs.log_path p))
                | None ->
                  let deploys =
-                   if started.topology.Topology.control <> None then
+                   if started.plan.Topology_run.control then
                      [ ("the control plane",
-                        deploy_through_control ~t:started.topology ~nodes ~sk ~pubkey:pk_b64 ~manifest ~new_so
+                        deploy_through_control ~t:t_old ~nodes ~sk ~pubkey:pk_b64 ~manifest ~new_so
                           ~old_manifest ~old_schemas ~new_schemas
                           ~entry_path:(Result.value ~default:"" (Project.entry proj))) ]
                    else begin

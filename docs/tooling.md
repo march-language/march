@@ -733,6 +733,37 @@ forge test --release
 forge test --affected
 ```
 
+#### Functions that tests share
+
+Put them in `test/test_helpers.march`:
+
+```march
+mod TestHelpers do
+  let vat = 20
+  fn basket(prices : List(Int)) : Int do List.sum_int(prices) end
+end
+```
+
+Every test file can use the module, without an `import`:
+
+```march
+mod PriceTest do
+  test "a basket with tax" do
+    let total = TestHelpers.basket([100, 200])
+    assert total + total * TestHelpers.vat / 100 == 360
+  end
+end
+```
+
+The file needs no `main` and no tests, and nothing in it runs by itself. `march test FILE` finds it too,
+beside the file or in a directory above it, up to `test/`. Under `forge test`, any other file in `test/`
+that is not named like a test file is a helper as well.
+
+`forge test` loads all test files into one program with an empty main module, so test files can also use
+each other. To run some of them, `forge test test/price_test.march` loads that file and the helpers. That is
+why shared code belongs in a helper. Each file needs a module name of its own: two files with `mod Tests` are
+an error, because the tests of one would not run.
+
 #### Only the affected tests
 
 `forge test --affected` builds the test binary as usual, then runs only the tests whose
@@ -793,9 +824,11 @@ root. The [coding standards](coding-standards.md) name every rule:
 ```toml
 [rules]
 "naming/snake-case-functions"  = "error"
-"dead-code/unused-private-fn"  = "off"
-"style/doc-comment-public-fn"  = "warning"
+"dead-code/unused-private-fn"  = "warning"
+"style/doc-comment-public-fn"  = "off"
 ```
+
+The [coding standards](coding-standards.md#configuration) list every rule and its default.
 
 ### Watch Mode
 
@@ -1385,6 +1418,9 @@ forge add fs_helpers --path ../fs_helpers --accept-caps
 `forge.toml` and the packages you have installed ask of the same package, takes the newest stable
 release that suits all of them, and says so when that is not the newest one. When none does, it
 changes nothing.
+
+When the dependency cannot be installed, from any source, `forge add` puts `forge.toml` and
+`forge.lock` back as they were and exits 1.
 
 With a capability baseline (`forge.caps.lock`, see
 [Capability Audit](capability-audit.md)), `forge add` refuses a dependency

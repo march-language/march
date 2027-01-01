@@ -1,0 +1,6 @@
+mod Tests do
+  let base = 7
+  test "a" do
+    assert base == 7
+  end
+end

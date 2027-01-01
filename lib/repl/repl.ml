@@ -374,6 +374,7 @@ let maybe_precompile_stdlib ?content_hash jit_ctx ~stdlib_decls
       | Some h -> h
       | None -> stdlib_content_hash stdlib_decls in
     (* A cold cache checks the stdlib here, after the program's own check. *)
+    March_ast.Json_dispatch.isolated @@ fun () ->
     March_typecheck.Typecheck_nominal.isolated (fun () ->
         March_jit.Repl_jit.precompile_stdlib jit
           ~content_hash ~stdlib_decls ~type_map)
@@ -597,6 +598,16 @@ let report_stdlib_module_errors ~report errs =
   List.iter (fun e ->
       if March_resolver.Resolver.error_code e = March_errors.Code.stdlib_module_reserved then
         report (March_resolver.Resolver.diagnostic_of_error e)) errs
+
+(** A loaded file and the modules it loads, or [None] when one of them refers
+    to the file's module: it is the entry module, as for `march FILE`. *)
+let accept_loaded ~report ~stdlib ((m : March_ast.Ast.module_), extra_decls) =
+  match March_typecheck.Typecheck.entry_references ~stdlib:(Lazy.from_val stdlib)
+          { m with March_ast.Ast.mod_decls = extra_decls @ m.March_ast.Ast.mod_decls } with
+  | [] -> Some (m, extra_decls)
+  | refs ->
+    List.iter (fun r -> report (March_typecheck.Typecheck_entry.diagnostic r)) refs;
+    None
 
 (** [Desugar.desugar_prompt_decl] with lemmas blanked, as every declaration
     the REPL runs is. *)
@@ -930,7 +941,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
             Printf.eprintf "%s:%d: import error: %s\n%!"
               span.March_ast.Ast.file span.March_ast.Ast.start_line msg
         ) import_errs;
-        Some (link_loaded desugared extra_decls))
+        accept_loaded ~report:print_file_diag ~stdlib:tc0 (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in a DMod so names are qualified (e.g. DbTest.main). *)
@@ -1873,7 +1884,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
           March_resolver.Resolver.resolve_imports ~on_warning:add_file_diag
             ~source_file:path desugared in
         report_stdlib_module_errors ~report:add_file_diag errs;
-        Some (link_loaded desugared extra_decls))
+        accept_loaded ~report:add_file_diag ~stdlib:tc0 (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in DMod so names are qualified (e.g. DbTest.main). *)
@@ -2650,7 +2661,9 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                    March_resolver.Resolver.resolve_imports ~on_warning:add_file_diag
                      ~source_file:path desugared in
                  report_stdlib_module_errors ~report:add_file_diag errs;
-                 let (desugared, extra_decls) = link_loaded desugared extra_decls in
+                 match accept_loaded ~report:add_file_diag ~stdlib:tc0 (link_loaded desugared extra_decls) with
+                 | None -> ()
+                 | Some (desugared, extra_decls) ->
                  let file_mod =
                    March_ast.Ast.DMod (
                      desugared.March_ast.Ast.mod_name,

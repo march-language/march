@@ -308,11 +308,23 @@ let check_pins ?(units = "module") ~label ~flags pins () =
 
    Lowered the same day, when `Map`, `Set` and `HashMap` began to call
    `Hamt`'s bitmap and list helpers instead of private copies: fewer
-   functions in the program's unit. *)
+   functions in the program's unit.
+
+   Raised by three on 2026-12-31 (89 to 92, 84 to 87) when `Authority`'s
+   layered check was split into testing each layer (`layer_verdicts`) and
+   deciding from the verdicts (specs/progress/2026-12-31-authority-grant-laws.md).
+   The new top-level functions get ownership specializations
+   (`covering_mock$own0`, `is_mock$own0`, `is_mock_layer$own0`,
+   `layer_verdicts$own1_2_4` and its `$dps` twin; `mock_in$own0_1_3` is
+   gone), emitted in the program's unit as every `$own` copy is, where their
+   string constants renumber with the edit.  The stdlib's unit is still byte
+   for byte the base build's.  Same cause as the first raise above:
+   specs/todos/2026-12-24-own-specializations-in-program-unit.md. *)
 (* 2026-12-31: 89/84 and 26/63/65 before `Map`'s trie code lost its closures
    and inner loops (specs/progress/2026-12-31-map-lookup-laws.md): the
-   program's unit holds fewer of `Map`'s functions for an edit to renumber. *)
-(* 2027-01-01: raised by seven (79 to 86, 74 to 81) when `Map.node_fold`'s
+   program's unit holds fewer of `Map`'s functions for an edit to renumber.
+   Merged with `Authority`'s three above: 89 - 10 + 3 and 84 - 10 + 3. *)
+(* 2027-01-01: raised by seven (82 to 89, 77 to 84) when `Map.node_fold`'s
    two loops became the top-level `fold_pairs` and `fold_children`
    (specs/progress/2027-01-01-map-remove-entries-merge.md).  `fold_pairs`
    gets an ownership specialization (`$own1`) per instance, seven in this
@@ -320,7 +332,7 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    copy is (specs/todos/2026-12-24-own-specializations-in-program-unit.md).
    The stdlib's unit lost 45 functions (the closures of the old loops and of
    `entries`) and is still byte for byte the base build's. *)
-let provenance_dev_pins = [ "body", 1, 86; "string", 1, 81; "fn", 1, 4 ]
+let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 19; "string", 1, 62; "fn", 1, 64 ]
 
 let tests =

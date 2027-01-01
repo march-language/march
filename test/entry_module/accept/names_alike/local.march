@@ -1,0 +1,8 @@
+mod Local do
+  -- A parameter, a `let`, a prelude function.
+  fn go(bump : Int) : Int do
+    let limit = bump + 1
+    limit + head([5]) + twice(fn say -> say + 1, 1)
+  end
+  fn twice(f : Int -> Int, n : Int) : Int do f(f(n)) end
+end

@@ -1,5 +1,10 @@
 # A library's call into the entry module typechecked, then failed (fixed)
 
+> **Changed on 2026-12-31:** a library's reference to the entry module is now a type error
+> (`2026-12-31-library-refers-to-entry-module.md`). What is below still serves `Entry.f` inside the
+> entry file, and test files that call each other. `test/native/library_calls_entry` became
+> `test/native/entry_names_itself.march`.
+
 `Entry.f(x)` written in a module from another file passed the typechecker, then
 stopped the interpreter with "unbound variable: Entry.f" and did not compile
 ("`Entry.f` is not a function in scope").

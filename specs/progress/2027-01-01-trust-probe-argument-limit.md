@@ -33,3 +33,11 @@ the driver's plumbing: no rule of the checker changed.
 case, "a trust probe reads a list of ids too long for one argument from a file", does not
 depend on how many lemmas the library has: 5000 ids (165 KiB) in a file give a report, and
 `@no-such-file.txt` gives none. Both were run against the old driver and fail there.
+
+## After the merge with main (2027-01-01)
+
+`main` got its own fix for the same limit with the merge train (#1799): `--proof-trust-probe`
+always takes a file of ids, one per line. On the merge this branch took main's
+`bin/proof_diagnostics.ml` and `bin/main.ml` and dropped the `@FILE` form described above. The
+test case added here stays, adapted to main's flag.
+
