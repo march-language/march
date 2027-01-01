@@ -1210,6 +1210,7 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` run in March**, in `forge-march`.
 - **`forge observe REQUEST` (signed requests too), `forge top`, `forge status` and `forge diagnose` run in March**, in `forge-march`. What they
   print is the same. When a node's answer is not JSON, the end of the error message has other words.
 - **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
@@ -2081,9 +2082,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A new signing key is never readable by others.** `forge hot-reload keygen`, `keygen --rotate` and `use-key` wrote the
+  secret key first and closed the file to other users after that. Now the file is closed before the key is in it.
+- **`forge hot-reload init` lists modules with as many commits by name**, not in an arbitrary order.
 - **A damaged signing key no longer crashes forge.** With a character in `~/.march/ed25519_secret.key` that is not base64,
-  `forge observe --state` and `forge hot-reload show-pubkey` ended in `internal error, uncaught exception`. They now say that
-  the key file is corrupt.
+  `forge observe --state` and `forge hot-reload show-pubkey` ended in `internal error, uncaught exception`; so did an empty file. They now say
+  what is wrong with the key file.
 - **Compiled: a record's field as the value of a branch, in the argument of a call, was freed too early.**
   `say(if plain do r.text else "no" end)`, written as a statement, released the field that `r` still held. The
   program could abort with `local RC underflow` or read freed memory. The interpreter was right.
