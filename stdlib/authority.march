@@ -227,6 +227,9 @@ mod Authority do
   An unscoped request with `MARCH_GRANT` unset sets nothing, so the runtime
   keeps its fast path. A malformed `MARCH_GRANT`, or one granting what
   `main` does not request, prints one line to stderr and exits with status 2.
+  An accepted `MARCH_GRANT` is the launch layer, and a request that carries
+  a scope stays in force as a second launch layer under it: an operation
+  needs both.
   """
   @[stdlib_internal]
   fn launch_init(request : String, scoped : Bool) : () do
@@ -245,7 +248,15 @@ mod Authority do
             Some(s) ->
               launch_error("march: MARCH_GRANT grants " ++ scope_text(s)
                 ++ ", which main does not request (main requests: " ++ request ++ ")")
-            None -> cap_set_launch([Layer(ByLaunch, grant, g)])
+            -- The request stays in force under the grant: the test above
+            -- compares paths as written, and a check compares the paths the
+            -- filesystem reaches, so a grant written through a symbolic
+            -- link can read as inside the request and reach outside it.
+            -- With both layers a check asks both.  A request with no scope
+            -- cannot differ that way (`all_unscoped`), so it adds no layer.
+            None ->
+              if all_unscoped(req) do cap_set_launch([Layer(ByLaunch, grant, g)])
+              else cap_set_launch([Layer(ByLaunch, grant, g), Layer(ByLaunch, request, req)]) end
             end
           end
         end
@@ -1563,6 +1574,22 @@ mod Authority do
   pfn is_mock(limit : CapLimit) : Bool do
     match limit do
     ByMock(_) -> true
+    _ -> false
+    end
+  end
+
+  -- Whether no entry carries a scope (every one admits any target of its
+  -- capability).  `launch_init` asks it of `main`'s request.
+  pfn all_unscoped(scopes : List(CapEntry)) : Bool do
+    match scopes do
+    Nil -> true
+    Cons(CapEntry(_, arg), rest) -> is_any(arg) && all_unscoped(rest)
+    end
+  end
+
+  pfn is_any(arg : Arg) : Bool do
+    match arg do
+    Any -> true
     _ -> false
     end
   end

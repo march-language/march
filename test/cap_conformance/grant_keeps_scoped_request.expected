@@ -1,0 +1,4 @@
+allowed /srv/app/data/today.txt
+IO.FileRead("/srv/app/other.txt") refused by the launch grant (IO.Console, IO.FileRead("/srv/app/data/"))
+IO.FileRead("/etc/hosts") refused by the launch grant (IO.Console, IO.FileRead("/srv/app/data/"))
+exit 0

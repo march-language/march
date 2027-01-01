@@ -1275,7 +1275,27 @@ let with_vault_pin_frame (lvl : int) (f : (ty list -> unit) -> 'a) : 'a =
     an artifact built with [--test], or a library can ship its own mock. *)
 let test_build = ref false
 
-let lookup_var  name env = StrMap.find_opt name env.vars
+(** [known k] for the dotted name [name] as the module being checked sees it:
+    `A.x`, written inside `Outer.B`, is `Outer.B.A.x`, `Outer.A.x` or `A.x`.
+    Called when `A.x` itself is not known.  Pass 1 registers a module's
+    members under their full path only, and a module's own members join its
+    scope when it has been checked: `A.x` was unknown in [A]'s own submodules
+    and, for a constructor, above [A]. *)
+let lexical_lookup (known : string -> 'a option) (name : string) env : 'a option =
+  if env.cap_qual_prefix = "" || not (String.contains name '.') then None
+  else
+    let rec go prefix =
+      match known (prefix ^ "." ^ name) with
+      | Some _ as r -> r
+      | None -> match String.rindex_opt prefix '.' with
+        | Some i -> go (String.sub prefix 0 i)
+        | None -> None in
+    go env.cap_qual_prefix
+
+let lookup_var  name env =
+  match StrMap.find_opt name env.vars with
+  | Some _ as r -> r
+  | None -> lexical_lookup (fun k -> StrMap.find_opt k env.vars) name env
 let lookup_type name env = StrMap.find_opt name env.types
 
 (** [types] with the type declared as [name] registered at [arity]: under its
@@ -1472,8 +1492,9 @@ let resolves_always_affine name env =
     see the `ECon`/`PatCon` cross-module hard-error check). *)
 let lookup_ctor name env =
   match StrMap.find_opt name env.ctors with
-  | None -> None
-  | Some [] -> None
+  | None | Some [] ->
+    lexical_lookup (fun k -> match StrMap.find_opt k env.ctors with
+        | Some (ci :: _) -> Some ci | _ -> None) name env
   | Some (first :: _ as cis) ->
     let is_canonical_monitor_key =
       match name with
@@ -1583,6 +1604,9 @@ let lookup_ctor_in_type_unique name type_name env =
   | Some cis ->
     (match List.filter (fun (ci : ctor_info) -> ci.ci_type = type_name) cis with
      | [ci] -> Some ci
+     (* An identity names one declared type: these are one constructor,
+        registered under its module's short name and its full path. *)
+     | ci :: _ when Typecheck_nominal.is_identity type_name -> Some ci
      | _ -> None)
   | None -> None
 
@@ -2274,11 +2298,21 @@ let all_ctors_named (name : string) (env : env) : string list =
   | None -> []
   | Some cis ->
     let seen = Hashtbl.create 4 in
-    (* A top-level user type named like a base type shadows that type's
-       constructors in its own file, as it did while the two were one
-       [ci_type]: count the pair once ([Typecheck_nominal.display]). *)
+    (* A user type named like a base type shadows that type's constructors in
+       its own module, as it did while the two were one [ci_type]: count the
+       pair once.  The entry's own type displays as the bare name
+       ([Typecheck_nominal.display]); any other module's is told by its
+       path. *)
+    let key t =
+      let short = Typecheck_nominal.bare t in
+      let k = String.length t - String.length short - 1 in
+      if k > 0 && Typecheck_nominal.shadows_base t then
+        let path = String.sub t 0 k and here = env.cap_qual_prefix in
+        if here = path || String.starts_with ~prefix:(path ^ ".") here then short
+        else Typecheck_nominal.display t
+      else Typecheck_nominal.display t in
     List.filter_map (fun ci ->
-      let k = Typecheck_nominal.display ci.ci_type in
+      let k = key ci.ci_type in
       if Hashtbl.mem seen k then None
       else begin Hashtbl.add seen k (); Some ci.ci_type end
     ) cis
