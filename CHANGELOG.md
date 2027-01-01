@@ -433,6 +433,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A generic function that compares its arguments is checked where it is called.** `fn lt(x, y) do
+  x < y end` called with a type that has no `Ord` passed `--check`; the interpreter then stopped and
+  a compiled program answered `false`. The call is now an error that names the type and offers
+  `derive Ord`, the same as `<` written directly. Applies to `<`, `<=`, `>`, `>=` and `compare`.
+
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
