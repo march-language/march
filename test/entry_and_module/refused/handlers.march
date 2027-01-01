@@ -43,6 +43,30 @@ mod Handlers do
   fn reads_in_let() : String needs IO.Console do run(readers, "x") end
   fn reads_in_record() : String needs IO.Console do open_box({ f: reader }, "x") end
 
+  fn read_step() : Step do Step("a", reader) end
+  fn given(h : String -> String) : String needs IO.Console do run([Step("a", h)], "x") end
+  fn wrap(f : String -> String) : String -> String do fn p -> f(p) ++ "!" end
+  mod Tables do
+    needs IO.FileRead
+    fn load(p : String) : String do
+      match File.read(p) do
+      Ok(_) -> "read"
+      Err(_) -> "not read"
+      end
+    end
+    fn all() do [Step("a", load)] end
+  end
+  fn reads_from_helper() : String needs IO.Console do run([read_step()], "x") end
+  fn reads_as_argument() : String needs IO.Console do given(reader) end
+  fn reads_in_map() : String needs IO.Console do
+    run(List.map(["a", "b"], fn n -> Step(n, reader)), "x")
+  end
+  fn reads_in_if(b : Bool) : String needs IO.Console do
+    run(if b do [Step("a", reader)] else [] end, "x")
+  end
+  fn reads_when_wrapped() : String needs IO.Console do run([Step("a", wrap(reader))], "x") end
+  fn reads_in_module_table() : String needs IO.Console do run(Tables.all(), "x") end
+
   -- The function was made by whoever made the value.
   fn from_record(b : Box) : String needs IO.Console do open_box(b, "x") end
   fn from_field(b : Box) : String needs IO.Console do

@@ -798,7 +798,9 @@ git log is authoritative for exact commits.
 - **Test files are ordinary modules.** `forge test` built them as one program that started from the first
   file, which made that file special: another test file could not use its `let`s, or did not build. The program
   now always starts from an empty main module. One test file's `needs IO.FileRead` no longer has to be
-  repeated in the first file.
+  repeated in the first file. **A test file that relied on another test file's `needs` is now refused**: add the
+  missing `needs` line to the file that uses the capability. Property tests are the likely case, because
+  `Check.all` needs `IO.Clock` and `IO.Process`.
 - **`test/test_helpers.march` is the place for functions that tests share.** `forge test FILE` and `march test
   FILE` load it. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a helper or another test file needed an
   `import` before its module could be used. See [Testing](docs/tooling.md#functions-that-tests-share).

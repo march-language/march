@@ -362,6 +362,25 @@ let test_traced_invocation () =
     "its capabilities still count", {|  fn g() : Int needs () do run([Step("a", shout)], 1) end|};
     "in a module-level let", {|  let steps = [Step("a", shout)]
   fn g() : Int needs () do run(steps, 1) end|};
+    "from a helper", {|  fn step() : Step do Step("a", shout) end
+  fn g() : Int needs () do run([step()], 1) end|};
+    "as an argument", {|  fn given(h : Int -> Int) : Int needs () do run([Step("a", h)], 1) end
+  fn g() : Int needs () do given(shout) end|};
+    "through List.map", {|  fn g() : Int needs () do run(List.map(["a"], fn n -> Step(n, shout)), 1) end|};
+    "in one branch of an if", {|  fn g(b : Bool) : Int needs () do
+    run(if b do [Step("a", shout)] else [] end, 1)
+  end|};
+    "inside a closure", {|  fn wrap(f : Int -> Int) : Int -> Int do fn n -> f(n) + 1 end
+  fn g() : Int needs () do run([Step("a", wrap(shout))], 1) end|};
+    "from another module's table", {|  mod Tables do
+    needs IO.Console
+    fn loud(n : Int) : Int do
+      println("x")
+      n
+    end
+    fn all() do [Step("a", loud)] end
+  end
+  fn g() : Int needs () do run(Tables.all(), 1) end|};
     "in a parameter's field", {|  fn g(b : Box) : Int needs () do pass(b) end|};
     "in a parameter's list", {|  fn g(steps) needs () do run(steps, 1) end|};
     "one of two", {|  fn g(b : Box) : Int needs () do run([Step("a", inc), Step("b", b.f)], 1) end|};
