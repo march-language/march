@@ -120,7 +120,7 @@ let rec as_declared_in ctx (owner : string) (ty : Tir.ty) : Tir.ty =
       List.exists (function
           | Tir.TDVariant (d, _) | Tir.TDRecord (d, _) -> String.equal d q
           | Tir.TDClosure _ -> false) ctx.Llvm_ctx.type_defs
-      && (match Hashtbl.find_opt Lower_types.type_params q with
+      && (match Hashtbl.find_opt ctx.Llvm_ctx.type_params q with
           | Some ps -> List.length ps = List.length args | None -> true) in
     let rec outwards = function
       | None -> n

@@ -91,6 +91,9 @@ Computing it once per program is still open: [todo](../todos/2026-12-26-compound
 - A library type that shares its short name and a constructor's name with another module's type (a second `Tree` with a
   `Node` beside `OrderedMap`'s) is freed without what it holds, so a dropped value leaks. The entry's own type does
   not have this. `Drop.colliding_union` does it on purpose: the tag of such a cell does not say which type it is.
+- A module that declares its own `type Option(a) = Some(a) | None` and also matches a standard `Option` with a bare
+  `Some(x)` stops with "no pattern matched", compiled and interpreted; in the entry it works. A constructor is tagged by
+  the module that writes it, and here the type has to decide.
 - A type's name on the wire (`@[remote]` messages, RPC hashes) has its module path, so it is longer in a library.
 - `from_json` whose target nothing determines: the interpreter runs the last derive, compiled code refuses it.
 
