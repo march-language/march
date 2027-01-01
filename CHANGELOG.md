@@ -36,6 +36,16 @@ git log is authoritative for exact commits.
   "starts with": a string starts with itself and with `""`, the relation is transitive, and a prefix
   is no longer than the string. See "`string_starts_with` inside a reflected function" in the
   refinement types reference.
+- **`Map`'s lookup laws are proved from its trie code.** `Map.get_after_insert`: the inserted key is
+  found. `Map.get_after_insert_other`: every other key keeps its answer. `Map.get_empty`, and
+  `Map.insert_keeps_paths`: insert keeps the trie well formed along the path of every key. They hold
+  for any key type and any comparator, and say in their condition what they need of the key (for
+  example, that it is equal to itself). Removal is proved for one bucket and one leaf, not yet for a
+  whole trie. The laws are about `Map.raw_get` and `Map.raw_insert`, the code `Map.get` and
+  `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
+- **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
+  the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
+  out of the logic by that clause.
 - **`Html.escape` is proved.** For every string, its result has no `<`, `>`, `"` or `'`, is
   plain text plus the references `&amp;` `&lt;` `&gt;` `&quot;` `&#39;`, and decodes back to
   the input. `escape` now checks each result against its input before returning it, and the
@@ -423,6 +433,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A lemma about a type that holds a list of itself can now be proved.** For
+  `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
+  types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
+- **A recursive stdlib lemma that calls a recursive lemma of another stdlib file is no longer refused**
+  as `invalid_lemma` ("cannot prove the recursion terminates") when the file is checked on its own.
 
 - **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
   `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released

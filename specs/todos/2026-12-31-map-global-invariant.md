@@ -1,0 +1,32 @@
+`[P2]` `Map`: an invariant over the whole trie (2026-12-31)
+
+After `specs/progress/2026-12-31-map-lookup-laws.md`. The insert laws are proved with
+`path_ok`, which is about the path of one hash. What that cannot give:
+
+1. **`remove` in a whole trie.** `node_remove` pulls a lone leaf or bucket up one level when
+   its sibling goes. The lookup laws for that case need the pulled-up node's hash to belong
+   under the slot it was in, and "remove keeps the trie well formed" needs it to agree with
+   the path at every level above. Both are facts about children off the removed key's path.
+   Proved so far: one bucket, one leaf (`remove_leaf_get`, `remove_bucket_hit`, ...).
+2. **`entries`, `fold`, `keys`, `to_list` against `get`.** "A key is in `entries(m)` exactly
+   when `get` finds it" needs every leaf to be where its hash puts it, the stored hash to be
+   the key's hash, and no key twice in a bucket. `Map.merge_with` walks `entries(b)`, so its
+   lookup law for two maps waits on this.
+3. **`get`, `insert`, `remove` themselves.** They carry `@[assume]` contracts about `keys`,
+   and rule R9 keeps such a function out of the logic. The laws name `raw_get`, `raw_insert`,
+   `raw_remove`. Either R9 lets the body of an assumed function be used where its contract is
+   not, or the key-set contracts are proved from the invariant (the todo
+   `2026-11-06-prove-map-set-contracts.md`).
+
+What the invariant has to say: a predicate over a node and the list of slots that lead to it,
+true of a leaf when its hash has those slots, of a branch when its bitmap and child list
+agree and each child satisfies it with its own slot added. The child for a slot is found by
+rank, so the predicate either walks the 32 slots beside the child list (recursion on the slot
+number inside recursion on the tree: the checker has no lexicographic metric, a single `Int`
+metric over level and slot works) or needs a "slot of the i-th child" function with its laws
+against `bitmap_rank`. Then: `path_ok` follows from it for every hash on the path; insert and
+remove keep it.
+
+Also open: the same laws for `Set`, `HashMap` and `Hamt.hamt_insert` (same trie, own copies of
+the code), and a way to say "equality is transitive" once instead of per pair of keys
+(`unbridged`).

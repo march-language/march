@@ -357,7 +357,9 @@ let test_runtime_built_type_keeps_tags_beside_collision () =
 let known_stdlib_variant_collisions = [
   "Error", [ "Compress.Error"; "Config.Error" ];
   "Event", [ "Js.Dom.Event"; "JsonStream.Event"; "SwimDriver.Event" ];
-  "HEntry", [ "Hamt.HEntry"; "HashMap.HEntry"; "Map.HEntry" ];
+  (* `Map`'s node type left this group on 2026-12-31: it is `Map.MapNode` now
+     (specs/progress/2026-12-31-map-lookup-laws.md). *)
+  "HEntry", [ "Hamt.HEntry"; "HashMap.HEntry" ];
   "Level", [ "Compress.Brotli.Level"; "Compress.Gzip.Level"; "Compress.Zstd.Level"; "Logger.Level" ];
   "T", [ "CRDT.GCounter.T"; "CRDT.LWWRegister.T"; "CRDT.ORSet.T"; "CRDT.PNCounter.T" ];
   "Value", [ "Config.Value"; "DataFrame.Value"; "Msgpack.Value" ];

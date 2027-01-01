@@ -148,6 +148,35 @@ let instances : (string, Smt.sort list * Smt.sort) Hashtbl.t = Hashtbl.create 64
     with signature [(T0, T0) -> Bool]. *)
 let eq_sym = "|r:eq|"
 
+(** `hash(x)` (2026-12-31): one uninterpreted symbol, at each argument sort
+    an instance, Int-valued.  A proof gets congruence (the same value has the
+    same hash) and nothing else: no range, no relation between the hashes of
+    two values, none between a hash and `==` of a hand-written `Eq`.
+
+    Why "the same value, the same hash" is true of the program.  The logic's
+    values are the program's values up to structure, and in each runtime
+    `hash` is a function of that structure alone:
+    - the interpreter's `hash` builtin is [Eval_builtins.hash_value], a walk
+      of the value (splitmix64 of an Int, FNV-1a of a String's bytes,
+      `acc * 31 + h` over the parts of a container), with no state;
+    - a compiled program calls `march_hash_int` / `march_hash_float` /
+      `march_hash_string` (runtime/march_runtime.c), the same functions bit
+      for bit, and the prelude's or a derived `impl Hash` for a container or
+      a declared type, which combine the hashes of the parts and read nothing
+      else;
+    - `--target js` (runtime/march_runtime.mjs) computes the same and folds
+      the result into the JS Int range: another function than the native
+      one, and still a function of the value.  The logic never compares the
+      hashes of two engines.
+    A hand-written `impl Hash` cannot read a clock, a random source or any
+    other state: the `Hash` interface is bounded by `needs ()`, and an impl
+    whose `hash` reaches a capability is the error `cap_bound`
+    (test: `reflect-fn-lemma`, "a Hash impl with an effect is rejected").
+    An impl that panics or does not return gives no second value either.
+    Nothing is assumed of what an impl computes: `hash(P(n))` stays unknown
+    even when the program's `impl Hash(P)` is in sight. *)
+let hash_sym = "|r:hash|"
+
 (** Function values in lemmas ([Fn_value]): the datatype of a function and the
     symbol that applies one.  [apply(f, x)] is uninterpreted: a proof gets
     congruence and nothing else. *)
@@ -564,7 +593,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = prefix_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = prefix_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = hash_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -590,6 +619,8 @@ let sig_of (f : string) : fsig option =
     Some { fs_sym = f; fs_name = f; fs_params = List.init (List.assoc f bit_syms) (fun _ -> Smt.SInt); fs_ret = Smt.SInt; fs_nvars = 0 }
   else if f = eq_sym then
     Some { fs_sym = eq_sym; fs_name = "=="; fs_params = [ Smt.SParam 0; Smt.SParam 0 ]; fs_ret = Smt.SBool; fs_nvars = 1 }
+  else if f = hash_sym then
+    Some { fs_sym = hash_sym; fs_name = "hash"; fs_params = [ Smt.SParam 0 ]; fs_ret = Smt.SInt; fs_nvars = 1 }
   else if f = apply_sym then
     Some
       { fs_sym = f; fs_name = "a function"; fs_params = [ Smt.SData (fn_adt_name, [ Smt.SParam 0; Smt.SParam 1 ]); Smt.SParam 0 ];

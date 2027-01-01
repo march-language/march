@@ -320,8 +320,12 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    string constants renumber with the edit.  The stdlib's unit is still byte
    for byte the base build's.  Same cause as the first raise above:
    specs/todos/2026-12-24-own-specializations-in-program-unit.md. *)
-let provenance_dev_pins = [ "body", 1, 92; "string", 1, 87; "fn", 1, 4 ]
-let provenance_hot_reload_pins = [ "body", 1, 26; "string", 1, 63; "fn", 1, 65 ]
+(* 2026-12-31: 89/84 and 26/63/65 before `Map`'s trie code lost its closures
+   and inner loops (specs/progress/2026-12-31-map-lookup-laws.md): the
+   program's unit holds fewer of `Map`'s functions for an edit to renumber.
+   Merged with `Authority`'s three above: 89 - 10 + 3 and 84 - 10 + 3. *)
+let provenance_dev_pins = [ "body", 1, 82; "string", 1, 77; "fn", 1, 4 ]
+let provenance_hot_reload_pins = [ "body", 1, 19; "string", 1, 62; "fn", 1, 64 ]
 
 let tests =
   [ Alcotest.test_case "provenance, dev build: only the program's unit changes" `Slow
