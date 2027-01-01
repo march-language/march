@@ -60,6 +60,8 @@ attribute changes only for values that hold `&`.
   url-token or a string. A control shows the body form in an attribute lets `)` through. The
   template test now expects `css_url_attr` in an attribute and `css_url` in a `<style>` body.
 - `test/native/h_escape_ctx_builtin.march`: ids 8 and 11, compiled against interpreted.
+- `test/native/h_css_url_context.expected`: the query string of a URL in a `style` attribute is
+  now written with `&amp;`.
 - By hand in Chromium, compiled and interpreted output: with the fix the three elements are
   `position: static` and their background is the one URL; a URL with `?v=2&x=1` arrives intact.
 
