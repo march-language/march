@@ -1171,6 +1171,94 @@ let impl_mutation_tests =
       ~module_file:"math.march" ~lemmas:[ "max_merge_takes_larger" ]
       ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
       ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    (* 2027-01-01: the counters' own laws, over `GCounter.T` and `PNCounter.T`,
+       and the sum of a count map (specs/progress/2027-01-01-counter-laws.md). *)
+    law_mutation "GCounter: a merge that ignores its second counter breaks its laws"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_counts"; "merge_commutes"; "merge_takes_larger" ]
+      ~target:"        GCounter(CRDT.max_merge(ma, mb))"
+      ~replacement:"        GCounter(CRDT.max_merge(ma, ma))";
+    law_mutation "GCounter: an increment by two breaks its count and its value"
+      ~module_file:"crdt.march"
+      ~lemmas:[ "increment_counts"; "count_after_increment"; "value_after_increment"; "increment_commutes_with_merge" ]
+      ~target:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 1))"
+      ~replacement:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 2))";
+    law_mutation "GCounter: an increment that counts nothing is lost in a merge"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_increment"; "increment_survives_merge" ]
+      ~target:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 1))"
+      ~replacement:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 0))";
+    law_mutation "GCounter: an add that takes a negative amount breaks the non-negative counts"
+      ~module_file:"crdt.march" ~lemmas:[ "add_counts"; "add_keeps_count_ok"; "steps_keep_non_negative"; "value_after_add" ]
+      ~target:"      if n < 0 do c"
+      ~replacement:"      if n < 0 - 5 do c";
+    law_mutation "GCounter: a new counter that already counts breaks new_is_empty and value_of_new"
+      ~module_file:"crdt.march" ~lemmas:[ "new_counts"; "new_is_empty"; "value_of_new" ]
+      ~target:"      GCounter(Map.raw_empty())"
+      ~replacement:"      GCounter(Map.raw_insert(Map.raw_empty(), \"a\", 1, Map.str_cmp))";
+    law_mutation "GCounter: a value that starts at one is not the sum of the counts"
+      ~module_file:"crdt.march" ~lemmas:[ "value_is_total"; "value_of_new" ]
+      ~target:"      GCounter(m) -> Map.fold(m, 0, Map.add_value)"
+      ~replacement:"      GCounter(m) -> Map.fold(m, 1, Map.add_value)";
+    law_mutation "PNCounter: a merge that joins the decrements with the other increments breaks its laws"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_parts"; "merge_takes_larger" ]
+      ~target:"        PNCounter(CRDT.max_merge(pa, pb), CRDT.max_merge(na, nb))"
+      ~replacement:"        PNCounter(CRDT.max_merge(pa, pb), CRDT.max_merge(na, pb))";
+    law_mutation "PNCounter: a decrement that counts up breaks its parts and its value"
+      ~module_file:"crdt.march" ~lemmas:[ "decrement_parts"; "decrement_keeps"; "count_after_decrement"; "value_after_step" ]
+      ~target:"      PNCounter(pm, nm) -> PNCounter(pm, CRDT.add_count(nm, actor_id, 1))"
+      ~replacement:"      PNCounter(pm, nm) -> PNCounter(CRDT.add_count(pm, actor_id, 1), nm)";
+    law_mutation "PNCounter: a new counter with a decrement in it breaks new_is_empty and value_of_new"
+      ~module_file:"crdt.march" ~lemmas:[ "new_parts"; "new_is_empty"; "value_of_new" ]
+      ~target:"      PNCounter(Map.raw_empty(), Map.raw_empty())"
+      ~replacement:"      PNCounter(Map.raw_empty(), Map.raw_insert(Map.raw_empty(), \"a\", 1, Map.str_cmp))";
+    law_mutation "PNCounter: a value that adds the decrements is not the difference of the sums"
+      ~module_file:"crdt.march" ~lemmas:[ "value_is_total"; "value_after_step" ]
+      ~target:"      PNCounter(pm, nm) -> map_sum(pm) - map_sum(nm)"
+      ~replacement:"      PNCounter(pm, nm) -> map_sum(pm) + map_sum(nm)";
+    law_mutation "CRDT: an add_count that subtracts breaks the sum and the non-negative counts"
+      ~module_file:"crdt.march" ~lemmas:[ "total_after_add"; "add_count_keeps_nonneg" ]
+      ~target:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)"
+      ~replacement:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) - n, Map.str_cmp)";
+    law_mutation "Map: a join that keeps the smaller value can lower the sum"
+      ~rows_file:"map.march" ~module_file:"math.march" ~lemmas:[ "max_val"; "max_merge_go"; "max_merge_total" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    law_mutation "CRDT: a join that keeps the smaller count breaks max_merge_total" ~rows_file:"crdt.march"
+      ~module_file:"math.march" ~lemmas:[ "max_merge_total"; "value_after_merge" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    law_mutation "Map: a fold step that adds one more is not the sum of the values"
+      ~module_file:"map.march" ~lemmas:[ "fold_pairs_total"; "fold_node_total"; "fold_add_value" ]
+      ~target:"    sum + val"
+      ~replacement:"    sum + val + 1";
+    law_mutation "Map: a bucket insert that keeps the old entry breaks the sum after insert"
+      ~module_file:"map.march" ~lemmas:[ "pairs_total_insert"; "insert_total"; "total_after_insert" ]
+      ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Cons((key, val), Cons(pair, rest))";
+    law_mutation "Map: a merge that overwrites can lower the sum"
+      ~module_file:"map.march" ~lemmas:[ "max_merge_go"; "max_merge_total" ]
+      ~target:"      let new_val = merge_val(raw_get(acc, k, cmp), v, f)"
+      ~replacement:"      let new_val = v";
+    law_mutation "Map: a sum that skips a bucket's values is not what fold computes"
+      ~module_file:"map.march" ~lemmas:[ "pairs_total_cons"; "fold_pairs_total"; "pairs_total_insert" ]
+      ~target:"      val + pairs_total(rest)"
+      ~replacement:"      pairs_total(rest)";
+    law_mutation "Map: a bucket check that lets minus one through does not bound what a lookup finds"
+      ~module_file:"map.march" ~lemmas:[ "pairs_nonneg_cons"; "find_nonneg"; "get_values_nonneg" ]
+      ~target:"      val >= 0 && pairs_nonneg(rest)"
+      ~replacement:"      val >= 0 - 1 && pairs_nonneg(rest)";
+    law_mutation "Hamt: a replace that keeps the old element breaks the sum over the list"
+      ~module_file:"hamt.march" ~lemmas:[ "total_replace_at_go"; "total_replace_at" ]
+      ~target:"      if i == 0 do rev_onto(acc, Cons(elem, t))"
+      ~replacement:"      if i == 0 do rev_onto(acc, Cons(elem, Cons(h, t)))";
+    law_mutation "Hamt: an insert that drops the element breaks the sum over the list"
+      ~module_file:"hamt.march" ~lemmas:[ "total_insert_at_go"; "total_insert_at" ]
+      ~target:"    if i == 0 do rev_onto(acc, Cons(elem, xs))"
+      ~replacement:"    if i == 0 do rev_onto(acc, xs)";
+    law_mutation "Hamt: a reversal that drops elements breaks the sum and the all-elements laws"
+      ~module_file:"hamt.march"
+      ~lemmas:[ "total_rev_onto"; "all_rev_onto"; "all_replace_at_go"; "all_replace_at"; "all_insert_at_go"; "all_insert_at" ]
+      ~target:"    Cons(h, t) -> rev_onto(t, Cons(h, ys))"
+      ~replacement:"    Cons(h, t) -> rev_onto(t, ys)";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2651,7 +2739,9 @@ end
             "str_single"; "str_one_match"; "str_no_bridge"; "str_bridge_path"; "str_unbridged"; "str_merge_steps";
             "str_first_of_matching"; "str_first_key"; "str_get_after_merge_with"; "str_merge_with_keeps_well_formed" ;
             "raw_empty_is"; "str_empty_well_formed"; "str_get_empty"; "str_insert_keeps_well_formed";
-            "str_get_after_insert"; "str_get_after_insert_other" ];
+            "str_get_after_insert"; "str_get_after_insert_other"; "pairs_total_insert"; "split_total"; "insert_total";
+            "total_after_insert"; "total_empty"; "fold_add_value"; "str_total_after_insert"; "get_values_nonneg";
+            "insert_keeps_values_nonneg"; "entries_nonneg"; "max_merge_go"; "max_merge_total" ];
         check_file "vector_clock.march"
           [ "merge_keeps_well_formed"; "slot_after_merge"; "join_commutes"; "join_idempotent"; "join_associative";
             "merge_commutes"; "merge_idempotent"; "merge_associative"; "join_value"; "merge_takes_larger";
@@ -2664,7 +2754,10 @@ end
           [ "max_merge_keeps_ok"; "count_after_max_merge"; "max_merge_commutes"; "max_merge_idempotent";
             "max_merge_associative"; "empty_counts"; "none_count"; "some_count"; "count_of_get_or";
             "add_count_keeps_ok"; "count_after_add"; "count_after_add_other"; "add_count_keeps_count_ok";
-            "max_merge_takes_larger" ];
+            "max_merge_takes_larger"; "total_after_add"; "add_count_keeps_nonneg"; "nonneg_count_ok"; "max_merge_total";
+            "merge_counts"; "merge_commutes"; "merge_idempotent"; "merge_associative"; "merge_takes_larger";
+            "increment_survives_merge"; "increment_commutes_with_merge"; "value_is_total"; "value_after_increment";
+            "value_after_add"; "value_after_merge"; "merge_parts"; "value_after_step" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"

@@ -228,6 +228,58 @@ mod CRDT do
     VectorClock.join_value(count_at(a, id), count_at(b, id))
   end
 
+  -- ── The sum of a count map ──
+  --
+  -- A counter's `value` is the sum of a count map (`Map.total`). `add_count`
+  -- raises it by `n`, and `max_merge` does not lower the sum of its first
+  -- map when the second holds no negative count (`Map.values_nonneg`, which
+  -- the empty map satisfies and both steps keep).
+
+  @[lemma]
+  pfn found_is_count(g : Option(Int))
+    : {Unit | Map.found_total(g) == VectorClock.slot_value(g) && Map.found_nonneg(g) == VectorClock.slot_counts(g)} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  doc "`add_count` raises the sum of the map by `n`."
+  @[lemma]
+  fn total_after_add(m : Map(String, Int), actor_id : String, n : Int)
+    : {Unit | !counts_ok(m) || Map.total(add_count(m, actor_id, n)) == Map.total(m) + n} do
+    found_is_count(count_at(m, actor_id))
+    count_of_get_or(count_at(m, actor_id), m, actor_id)
+    Map.str_total_after_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n)
+  end
+
+  doc "`add_count` of an `n` that is not negative keeps the map free of negative counts."
+  @[lemma]
+  fn add_count_keeps_nonneg(m : Map(String, Int), actor_id : String, n : Int)
+    : {Unit | !Map.values_nonneg(m) || n < 0 || Map.values_nonneg(add_count(m, actor_id, n))} do
+    Map.get_values_nonneg(m, actor_id, Map.str_cmp)
+    found_is_count(count_at(m, actor_id))
+    count_of_get_or(count_at(m, actor_id), m, actor_id)
+    VectorClock.join_value(count_at(m, actor_id), None)
+    Map.insert_keeps_values_nonneg(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)
+  end
+
+  doc "In a map with no negative count, no actor's count is negative."
+  @[lemma]
+  fn nonneg_count_ok(m : Map(String, Int), id : String) : {Unit | !Map.values_nonneg(m) || count_ok(m, id)} do
+    Map.get_values_nonneg(m, id, Map.str_cmp)
+    found_is_count(count_at(m, id))
+  end
+
+  doc "`max_merge` does not lower the sum of its first map, and keeps a map free of negative counts."
+  @[lemma]
+  fn max_merge_total(a : Map(String, Int), b : Map(String, Int))
+    : {Unit | !counts_ok(a) || !Map.values_nonneg(b)
+              || (Map.total(max_merge(a, b)) >= Map.total(a)
+                  && (!Map.values_nonneg(a) || Map.values_nonneg(max_merge(a, b))))} do
+    Map.max_merge_total(a, b)
+  end
+
   -- ── GCounter ──────────────────────────────────────────────────────────────
   -- Grow-only counter. Each actor has its own slot; value = sum of all slots.
 
@@ -292,7 +344,7 @@ mod CRDT do
     """
     fn value(c : T) : Int do
       match c do
-      GCounter(m) -> Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
+      GCounter(m) -> Map.fold(m, 0, Map.add_value)
       end
     end
 
@@ -357,6 +409,291 @@ mod CRDT do
     end
 
 
+    -- ── Laws ──
+    --
+    -- One actor at a time, as for `CRDT.max_merge`: two counters with the
+    -- same counts can differ as tries. `well_formed` and `count_ok` hold of
+    -- every counter made with `new`, `increment`, `add` and `merge`.
+
+    doc "The map inside the counter."
+    ghost fn counts(c : T) : Map(String, Int) do
+      match c do
+      GCounter(m) -> m
+      end
+    end
+
+    doc "The count stored for `id`: `None` when the counter has no entry for it."
+    ghost fn slot(c : T, id : String) : Option(Int) do CRDT.count_at(counts(c), id) end
+
+    doc "The count of `id`: 0 when the counter has no entry for it."
+    ghost fn count(c : T, id : String) : Int do CRDT.count_of(counts(c), id) end
+
+    doc "The map inside the counter satisfies `Map.well_formed`."
+    ghost fn well_formed(c : T) : Bool do CRDT.counts_ok(counts(c)) end
+
+    doc "The count stored for `id`, if any, is not negative."
+    ghost fn count_ok(c : T, id : String) : Bool do CRDT.count_ok(counts(c), id) end
+
+    @[lemma]
+    pfn new_counts() : {Unit | counts(new()) == Map.raw_empty()} do () end
+
+    @[lemma]
+    pfn increment_counts(c : T, actor_id : String)
+      : {Unit | counts(increment(c, actor_id)) == CRDT.add_count(counts(c), actor_id, 1)} do
+      match c do
+      GCounter(_) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn add_counts(c : T, actor_id : String, n : Int)
+      : {Unit | counts(add(c, actor_id, n)) == (if n < 0 do counts(c) else CRDT.add_count(counts(c), actor_id, n) end)} do
+      match c do
+      GCounter(_) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn merge_counts(a : T, b : T) : {Unit | counts(merge(a, b)) == CRDT.max_merge(counts(a), counts(b))} do
+      match a do
+      GCounter(_) ->
+        match b do
+        GCounter(_) -> ()
+        end
+      end
+    end
+
+    doc "The new counter is well formed and every count is 0."
+    @[lemma]
+    fn new_is_empty(id : String) : {Unit | well_formed(new()) && count(new(), id) == 0 && count_ok(new(), id)} do
+      new_counts()
+      CRDT.empty_counts(counts(new()), id)
+    end
+
+    doc "`increment` keeps the counter well formed."
+    @[lemma]
+    fn increment_keeps_well_formed(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || well_formed(increment(c, actor_id))} do
+      increment_counts(c, actor_id)
+      CRDT.add_count_keeps_ok(counts(c), actor_id, 1)
+    end
+
+    doc "`increment` raises the count of its actor by one."
+    @[lemma]
+    fn count_after_increment(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || count(increment(c, actor_id), actor_id) == count(c, actor_id) + 1} do
+      increment_counts(c, actor_id)
+      CRDT.count_after_add(counts(c), actor_id, 1)
+    end
+
+    doc "`increment` leaves the count of every other actor alone."
+    @[lemma]
+    fn slot_after_increment_other(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || id == actor_id || slot(increment(c, actor_id), id) == slot(c, id)} do
+      increment_counts(c, actor_id)
+      CRDT.count_after_add_other(counts(c), actor_id, 1, id)
+    end
+
+    doc "`increment` keeps counts non-negative."
+    @[lemma]
+    fn increment_keeps_count_ok(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || !count_ok(c, id) || count_ok(increment(c, actor_id), id)} do
+      increment_counts(c, actor_id)
+      CRDT.add_count_keeps_count_ok(counts(c), actor_id, 1, id)
+    end
+
+    doc "`add` keeps the counter well formed."
+    @[lemma]
+    fn add_keeps_well_formed(c : T, actor_id : String, n : Int)
+      : {Unit | !well_formed(c) || well_formed(add(c, actor_id, n))} do
+      add_counts(c, actor_id, n)
+      CRDT.add_count_keeps_ok(counts(c), actor_id, n)
+    end
+
+    doc "`add` raises the count of its actor by `n`, and ignores a negative `n`."
+    @[lemma]
+    fn count_after_add(c : T, actor_id : String, n : Int)
+      : {Unit | !well_formed(c)
+                || count(add(c, actor_id, n), actor_id) == count(c, actor_id) + (if n < 0 do 0 else n end)} do
+      add_counts(c, actor_id, n)
+      CRDT.count_after_add(counts(c), actor_id, n)
+    end
+
+    doc "`add` leaves the count of every other actor alone."
+    @[lemma]
+    fn slot_after_add_other(c : T, actor_id : String, n : Int, id : String)
+      : {Unit | !well_formed(c) || id == actor_id || slot(add(c, actor_id, n), id) == slot(c, id)} do
+      add_counts(c, actor_id, n)
+      CRDT.count_after_add_other(counts(c), actor_id, n, id)
+    end
+
+    doc "`add` keeps counts non-negative."
+    @[lemma]
+    fn add_keeps_count_ok(c : T, actor_id : String, n : Int, id : String)
+      : {Unit | !well_formed(c) || !count_ok(c, id) || count_ok(add(c, actor_id, n), id)} do
+      add_counts(c, actor_id, n)
+      CRDT.add_count_keeps_count_ok(counts(c), actor_id, n, id)
+    end
+
+    doc "`merge` keeps the counter well formed."
+    @[lemma]
+    fn merge_keeps_well_formed(a : T, b : T) : {Unit | !well_formed(a) || well_formed(merge(a, b))} do
+      merge_counts(a, b)
+      CRDT.max_merge_keeps_ok(counts(a), counts(b))
+    end
+
+    doc "`merge` is commutative, actor by actor."
+    @[lemma]
+    fn merge_commutes(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || slot(merge(a, b), id) == slot(merge(b, a), id)} do
+      merge_counts(a, b)
+      merge_counts(b, a)
+      CRDT.max_merge_commutes(counts(a), counts(b), id)
+    end
+
+    doc "`merge` is idempotent, actor by actor."
+    @[lemma]
+    fn merge_idempotent(a : T, id : String) : {Unit | !well_formed(a) || slot(merge(a, a), id) == slot(a, id)} do
+      merge_counts(a, a)
+      CRDT.max_merge_idempotent(counts(a), id)
+    end
+
+    doc "`merge` is associative, actor by actor."
+    @[lemma]
+    fn merge_associative(a : T, b : T, c : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !well_formed(c)
+                || slot(merge(merge(a, b), c), id) == slot(merge(a, merge(b, c)), id)} do
+      merge_counts(a, b)
+      merge_counts(b, c)
+      merge_counts(merge(a, b), c)
+      merge_counts(a, merge(b, c))
+      CRDT.max_merge_associative(counts(a), counts(b), counts(c), id)
+    end
+
+    doc "After `merge`, the count of an actor is the larger of its two counts, so not lower than either."
+    @[lemma]
+    fn merge_takes_larger(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, id) || !count_ok(b, id)
+                || (count_ok(merge(a, b), id)
+                    && count(merge(a, b), id) == Math.max_int(count(a, id), count(b, id))
+                    && count(merge(a, b), id) >= count(a, id) && count(merge(a, b), id) >= count(b, id))} do
+      merge_counts(a, b)
+      CRDT.max_merge_takes_larger(counts(a), counts(b), id)
+    end
+
+    doc """
+    An increment on either side of a merge is not lost: the actor's count
+    after the merge is at least its count after the increment. Increments of
+    the same actor on two replicas do not add up (the merge keeps the larger
+    count), which is why each replica must count under its own actor name.
+    """
+    @[lemma]
+    fn increment_survives_merge(a : T, b : T, actor_id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, actor_id) || !count_ok(b, actor_id)
+                || count(merge(increment(a, actor_id), b), actor_id) >= count(a, actor_id) + 1} do
+      increment_keeps_well_formed(a, actor_id)
+      increment_keeps_count_ok(a, actor_id, actor_id)
+      count_after_increment(a, actor_id)
+      merge_takes_larger(increment(a, actor_id), b, actor_id)
+    end
+
+    doc """
+    `increment` commutes with `merge` for an actor the other replica has not
+    counted past: incrementing then merging gives that actor the same count
+    as merging then incrementing, when `b`'s count for the actor is not above
+    `a`'s. It is false without that condition (see `increment_survives_merge`).
+    """
+    @[lemma]
+    fn increment_commutes_with_merge(a : T, b : T, actor_id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, actor_id) || !count_ok(b, actor_id)
+                || count(b, actor_id) > count(a, actor_id)
+                || count(merge(increment(a, actor_id), b), actor_id)
+                   == count(increment(merge(a, b), actor_id), actor_id)} do
+      increment_keeps_well_formed(a, actor_id)
+      increment_keeps_count_ok(a, actor_id, actor_id)
+      count_after_increment(a, actor_id)
+      merge_takes_larger(increment(a, actor_id), b, actor_id)
+      merge_keeps_well_formed(a, b)
+      merge_takes_larger(a, b, actor_id)
+      count_after_increment(merge(a, b), actor_id)
+    end
+
+    -- ── `value` ──
+    --
+    -- `non_negative(c)`: no stored count is negative. It holds of `new()`
+    -- and `increment`, `add` and `merge` keep it, so it holds of every
+    -- counter the API builds; it gives `count_ok` for every actor.
+
+    doc "No count stored in the counter is negative."
+    ghost fn non_negative(c : T) : Bool do Map.values_nonneg(counts(c)) end
+
+    doc "`value` is the sum of the stored counts."
+    @[lemma]
+    fn value_is_total(c : T) : {Unit | value(c) == Map.total(counts(c))} do
+      match c do
+      GCounter(m) -> Map.fold_add_value(m, 0)
+      end
+    end
+
+    doc "The new counter has value 0 and no negative count."
+    @[lemma]
+    fn value_of_new() : {Unit | value(new()) == 0 && non_negative(new())} do
+      new_counts()
+      value_is_total(new())
+      Map.total_empty(counts(new()))
+      Map.empty_values_nonneg(counts(new()))
+    end
+
+    doc "A counter with no negative count has none for any actor."
+    @[lemma]
+    fn non_negative_count_ok(c : T, id : String) : {Unit | !non_negative(c) || count_ok(c, id)} do
+      CRDT.nonneg_count_ok(counts(c), id)
+    end
+
+    doc "`increment` raises `value` by one."
+    @[lemma]
+    fn value_after_increment(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || value(increment(c, actor_id)) == value(c) + 1} do
+      increment_counts(c, actor_id)
+      value_is_total(c)
+      value_is_total(increment(c, actor_id))
+      CRDT.total_after_add(counts(c), actor_id, 1)
+    end
+
+    doc "`add` raises `value` by `n`, and by nothing for a negative `n`."
+    @[lemma]
+    fn value_after_add(c : T, actor_id : String, n : Int)
+      : {Unit | !well_formed(c) || value(add(c, actor_id, n)) == value(c) + (if n < 0 do 0 else n end)} do
+      add_counts(c, actor_id, n)
+      value_is_total(c)
+      value_is_total(add(c, actor_id, n))
+      CRDT.total_after_add(counts(c), actor_id, n)
+    end
+
+    doc "`increment` and `add` keep the counter free of negative counts."
+    @[lemma]
+    fn steps_keep_non_negative(c : T, actor_id : String, n : Int)
+      : {Unit | !non_negative(c) || (non_negative(increment(c, actor_id)) && non_negative(add(c, actor_id, n)))} do
+      increment_counts(c, actor_id)
+      add_counts(c, actor_id, n)
+      CRDT.add_count_keeps_nonneg(counts(c), actor_id, 1)
+      CRDT.add_count_keeps_nonneg(counts(c), actor_id, n)
+    end
+
+    doc """
+    A merge does not lower the value: `value(merge(a, b)) >= value(a)`,
+    when `b` holds no negative count. It also keeps `non_negative`.
+    """
+    @[lemma]
+    fn value_after_merge(a : T, b : T)
+      : {Unit | !well_formed(a) || !non_negative(b)
+                || (value(merge(a, b)) >= value(a) && (!non_negative(a) || non_negative(merge(a, b))))} do
+      merge_counts(a, b)
+      value_is_total(a)
+      value_is_total(merge(a, b))
+      CRDT.max_merge_total(counts(a), counts(b))
+    end
+
     -- The entries are those of the map, in the map's own order
     -- (`Map.fold_over_entries` says what that order is).
     @[lemma]
@@ -370,7 +707,7 @@ mod CRDT do
     @[symbolic]
     fn sum_of_components(c : T, reply : Int)
       : {Unit | on_result(value(c),
-                  Map.fold(match c do GCounter(m) -> m end, 0, fn (total, key, count) -> total + count), reply,
+                  Map.fold(match c do GCounter(m) -> m end, 0, Map.add_value), reply,
                   reply)} do () end
 
     @[lemma]
@@ -398,7 +735,7 @@ mod CRDT do
     end
 
     pfn map_sum(m : Map(String, Int)) : Int do
-      Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
+      Map.fold(m, 0, Map.add_value)
     end
 
     doc """
@@ -491,6 +828,219 @@ mod CRDT do
       end
     end
 
+
+    -- ── Laws ──
+    --
+    -- As for `GCounter`, one actor at a time, for the increments (`ups`)
+    -- and the decrements (`downs`). `well_formed` and `count_ok` hold of
+    -- every counter made with `new`, `increment`, `decrement` and `merge`.
+
+    doc "The map of increments."
+    ghost fn ups(c : T) : Map(String, Int) do
+      match c do
+      PNCounter(p, _) -> p
+      end
+    end
+
+    doc "The map of decrements."
+    ghost fn downs(c : T) : Map(String, Int) do
+      match c do
+      PNCounter(_, n) -> n
+      end
+    end
+
+    doc "The increments stored for `id`: `None` when there is no entry."
+    ghost fn up_slot(c : T, id : String) : Option(Int) do CRDT.count_at(ups(c), id) end
+
+    doc "The decrements stored for `id`: `None` when there is no entry."
+    ghost fn down_slot(c : T, id : String) : Option(Int) do CRDT.count_at(downs(c), id) end
+
+    doc "The increments counted for `id`."
+    ghost fn up_count(c : T, id : String) : Int do CRDT.count_of(ups(c), id) end
+
+    doc "The decrements counted for `id`."
+    ghost fn down_count(c : T, id : String) : Int do CRDT.count_of(downs(c), id) end
+
+    doc "Both maps satisfy `Map.well_formed`."
+    ghost fn well_formed(c : T) : Bool do CRDT.counts_ok(ups(c)) && CRDT.counts_ok(downs(c)) end
+
+    doc "Neither count stored for `id` is negative."
+    ghost fn count_ok(c : T, id : String) : Bool do CRDT.count_ok(ups(c), id) && CRDT.count_ok(downs(c), id) end
+
+    @[lemma]
+    pfn new_parts() : {Unit | ups(new()) == Map.raw_empty() && downs(new()) == Map.raw_empty()} do () end
+
+    @[lemma]
+    pfn increment_parts(c : T, actor_id : String)
+      : {Unit | ups(increment(c, actor_id)) == CRDT.add_count(ups(c), actor_id, 1)
+                && downs(increment(c, actor_id)) == downs(c)} do
+      match c do
+      PNCounter(_, _) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn decrement_parts(c : T, actor_id : String)
+      : {Unit | downs(decrement(c, actor_id)) == CRDT.add_count(downs(c), actor_id, 1)
+                && ups(decrement(c, actor_id)) == ups(c)} do
+      match c do
+      PNCounter(_, _) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn merge_parts(a : T, b : T)
+      : {Unit | ups(merge(a, b)) == CRDT.max_merge(ups(a), ups(b))
+                && downs(merge(a, b)) == CRDT.max_merge(downs(a), downs(b))} do
+      match a do
+      PNCounter(_, _) ->
+        match b do
+        PNCounter(_, _) -> ()
+        end
+      end
+    end
+
+    doc "The new counter is well formed and every count is 0."
+    @[lemma]
+    fn new_is_empty(id : String)
+      : {Unit | well_formed(new()) && up_count(new(), id) == 0 && down_count(new(), id) == 0 && count_ok(new(), id)} do
+      new_parts()
+      CRDT.empty_counts(ups(new()), id)
+      CRDT.empty_counts(downs(new()), id)
+    end
+
+    doc "`increment` keeps the counter well formed and its counts non-negative."
+    @[lemma]
+    fn increment_keeps(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || (well_formed(increment(c, actor_id))
+                                    && (!count_ok(c, id) || count_ok(increment(c, actor_id), id)))} do
+      increment_parts(c, actor_id)
+      CRDT.add_count_keeps_ok(ups(c), actor_id, 1)
+      CRDT.add_count_keeps_count_ok(ups(c), actor_id, 1, id)
+    end
+
+    doc "`increment` raises its actor's increments by one and leaves the decrements alone."
+    @[lemma]
+    fn count_after_increment(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c)
+                || (up_count(increment(c, actor_id), actor_id) == up_count(c, actor_id) + 1
+                    && down_slot(increment(c, actor_id), id) == down_slot(c, id)
+                    && (id == actor_id || up_slot(increment(c, actor_id), id) == up_slot(c, id)))} do
+      increment_parts(c, actor_id)
+      CRDT.count_after_add(ups(c), actor_id, 1)
+      CRDT.count_after_add_other(ups(c), actor_id, 1, id)
+    end
+
+    doc "`decrement` keeps the counter well formed and its counts non-negative."
+    @[lemma]
+    fn decrement_keeps(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || (well_formed(decrement(c, actor_id))
+                                    && (!count_ok(c, id) || count_ok(decrement(c, actor_id), id)))} do
+      decrement_parts(c, actor_id)
+      CRDT.add_count_keeps_ok(downs(c), actor_id, 1)
+      CRDT.add_count_keeps_count_ok(downs(c), actor_id, 1, id)
+    end
+
+    doc "`decrement` raises its actor's decrements by one and leaves the increments alone."
+    @[lemma]
+    fn count_after_decrement(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c)
+                || (down_count(decrement(c, actor_id), actor_id) == down_count(c, actor_id) + 1
+                    && up_slot(decrement(c, actor_id), id) == up_slot(c, id)
+                    && (id == actor_id || down_slot(decrement(c, actor_id), id) == down_slot(c, id)))} do
+      decrement_parts(c, actor_id)
+      CRDT.count_after_add(downs(c), actor_id, 1)
+      CRDT.count_after_add_other(downs(c), actor_id, 1, id)
+    end
+
+    doc "`merge` keeps the counter well formed."
+    @[lemma]
+    fn merge_keeps_well_formed(a : T, b : T) : {Unit | !well_formed(a) || well_formed(merge(a, b))} do
+      merge_parts(a, b)
+      CRDT.max_merge_keeps_ok(ups(a), ups(b))
+      CRDT.max_merge_keeps_ok(downs(a), downs(b))
+    end
+
+    doc "`merge` is commutative, actor by actor."
+    @[lemma]
+    fn merge_commutes(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || (up_slot(merge(a, b), id) == up_slot(merge(b, a), id)
+                    && down_slot(merge(a, b), id) == down_slot(merge(b, a), id))} do
+      merge_parts(a, b)
+      merge_parts(b, a)
+      CRDT.max_merge_commutes(ups(a), ups(b), id)
+      CRDT.max_merge_commutes(downs(a), downs(b), id)
+    end
+
+    doc "`merge` is idempotent, actor by actor."
+    @[lemma]
+    fn merge_idempotent(a : T, id : String)
+      : {Unit | !well_formed(a)
+                || (up_slot(merge(a, a), id) == up_slot(a, id) && down_slot(merge(a, a), id) == down_slot(a, id))} do
+      merge_parts(a, a)
+      CRDT.max_merge_idempotent(ups(a), id)
+      CRDT.max_merge_idempotent(downs(a), id)
+    end
+
+    doc "`merge` is associative, actor by actor."
+    @[lemma]
+    fn merge_associative(a : T, b : T, c : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !well_formed(c)
+                || (up_slot(merge(merge(a, b), c), id) == up_slot(merge(a, merge(b, c)), id)
+                    && down_slot(merge(merge(a, b), c), id) == down_slot(merge(a, merge(b, c)), id))} do
+      merge_parts(a, b)
+      merge_parts(b, c)
+      merge_parts(merge(a, b), c)
+      merge_parts(a, merge(b, c))
+      CRDT.max_merge_associative(ups(a), ups(b), ups(c), id)
+      CRDT.max_merge_associative(downs(a), downs(b), downs(c), id)
+    end
+
+    doc "After `merge`, each of an actor's two counts is the larger of the two sides'."
+    @[lemma]
+    fn merge_takes_larger(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, id) || !count_ok(b, id)
+                || (count_ok(merge(a, b), id)
+                    && up_count(merge(a, b), id) == Math.max_int(up_count(a, id), up_count(b, id))
+                    && down_count(merge(a, b), id) == Math.max_int(down_count(a, id), down_count(b, id)))} do
+      merge_parts(a, b)
+      CRDT.max_merge_takes_larger(ups(a), ups(b), id)
+      CRDT.max_merge_takes_larger(downs(a), downs(b), id)
+    end
+
+    doc "`value` is the sum of the increments less the sum of the decrements."
+    @[lemma]
+    fn value_is_total(c : T) : {Unit | value(c) == Map.total(ups(c)) - Map.total(downs(c))} do
+      match c do
+      PNCounter(p, n) ->
+        Map.fold_add_value(p, 0)
+        Map.fold_add_value(n, 0)
+      end
+    end
+
+    doc "The new counter has value 0."
+    @[lemma]
+    fn value_of_new() : {Unit | value(new()) == 0} do
+      new_parts()
+      value_is_total(new())
+      Map.total_empty(ups(new()))
+      Map.total_empty(downs(new()))
+    end
+
+    doc "`increment` raises `value` by one and `decrement` lowers it by one."
+    @[lemma]
+    fn value_after_step(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || (value(increment(c, actor_id)) == value(c) + 1
+                                    && value(decrement(c, actor_id)) == value(c) - 1)} do
+      increment_parts(c, actor_id)
+      decrement_parts(c, actor_id)
+      value_is_total(c)
+      value_is_total(increment(c, actor_id))
+      value_is_total(decrement(c, actor_id))
+      CRDT.total_after_add(ups(c), actor_id, 1)
+      CRDT.total_after_add(downs(c), actor_id, 1)
+    end
 
     @[lemma]
     @[symbolic]

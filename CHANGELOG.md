@@ -477,11 +477,30 @@ git log is authoritative for exact commits.
   The same for the step the counters apply to a count map (`CRDT.add_count_keeps_ok`,
   `count_after_add`, `count_after_add_other`, `add_count_keeps_count_ok`).
 - `CRDT.add_count(m, actor, n)`: adds `n` to one actor's count in a count map.
+- **`CRDT.GCounter` and `CRDT.PNCounter` are proved to converge, and `value` to count.**
+  `merge` is commutative, associative and idempotent for each actor's count
+  (`GCounter.merge_commutes`, `merge_associative`, `merge_idempotent`, and the same for
+  `PNCounter`), and never lowers a count (`merge_takes_larger`). `increment` raises `value` by
+  one (`value_after_increment`; `PNCounter.value_after_step` for increment and decrement), and
+  `value(merge(a, b)) >= value(a)` (`GCounter.value_after_merge`). An increment commutes with a
+  merge when the other replica counts no more for that actor
+  (`increment_commutes_with_merge`); without that condition it does not, and
+  `increment_survives_merge` says what holds.
+- `Map.total(m)`: the sum of the values of a map from String to `Int`, with its laws
+  (`Map.str_total_after_insert`, `Map.fold_add_value`, `Map.max_merge_total`).
+  `Map.add_value`: the step of a `fold` that sums a map's values.
 - `Math.max_of(a)`: `max_int` one argument at a time, the joining function the clocks and
   counters pass to `Map.merge_with`. `Map.int_lt` and `Map.str_lt`: the orders `Map.int_cmp` and
   `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.
 
 ### Fixed
+
+- **Two types of one name in two modules can both be used in a theorem.** A function over
+  `CRDT.GCounter.T`, or over a program's own `A.T` beside `B.T`, was refused in every
+  refinement predicate ("the checker cannot tell them apart. Rename your type."). The checker
+  now reads each written type name as the declaration the typechecker resolved it to, so a
+  law about one of the types is checked against that type and says nothing about the other. A
+  type at the top level of the entry module that shares its name still needs the rename.
 
 - **`march --check --proof-diagnostics-json` gave `"trusted_dependencies": null` for every
   obligation** once the standard library had more trusted lemmas than fit in one command-line

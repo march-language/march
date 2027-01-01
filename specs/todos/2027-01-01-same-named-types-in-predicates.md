@@ -16,3 +16,13 @@ ties `GCounter.merge` to it. `PNCounter.merge` is tied by reading its two lines.
 
 What is needed: sorts keyed by the type's full path (as reflected function symbols already are),
 or the four types renamed (an API change for every user of `CRDT`).
+
+## 2027-01-01: done for types declared inside a module
+
+`specs/progress/2027-01-01-same-named-types-resolved.md`. The four `T`s of `CRDT`, and two user
+types of one name in two modules, are told apart by the identity the typechecker resolved each
+written name to. Still refused, as before: a type of the same short name at the top level of
+the entry module, and a short name one of whose declarants is declared once in the standard
+library (`OrderedMap.Tree` beside a user's `Tree(k, v)`): the typechecker gives those no
+identity of their own to resolve by.
+

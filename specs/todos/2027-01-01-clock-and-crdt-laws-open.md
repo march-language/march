@@ -15,4 +15,6 @@ After `specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`.
    is set equality of tag lists. Not attempted.
 4. **Int keys.** `Map.int_cmp` is typed and curries `Map.int_lt`, but the `str_*` laws have no
    `int_*` twins. The proofs are the same with `a == b` read from `!(a < b) && !(b < a)` on Int.
-5. **The counters' own `merge`**: see `specs/todos/2027-01-01-same-named-types-in-predicates.md`.
+5. ~~The counters' own `merge`~~: done 2027-01-01
+   (`specs/progress/2027-01-01-counter-laws.md`). Open from it: `value(merge(a, b)) >= value(b)`
+   (it needs "the sum of a map depends only on its lookups") and `value(c) >= 0`.

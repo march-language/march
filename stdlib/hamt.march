@@ -1207,4 +1207,122 @@ mod Hamt do
       list_insert_at_after(children, bitmap_rank(bitmap, slot), leaf, bitmap_rank(bitmap, other))
     end
   end
+  -- ── A sum over the dense list ──
+  --
+  -- `total_by(xs, w)` adds up `w` of every element. Replacing one element
+  -- changes the sum by the difference of the two weights, and inserting one
+  -- adds its weight, wherever it goes: what `Map` needs to say how the sum
+  -- of a trie's values moves when a child is replaced or added.
+
+  doc "The sum of `w(x)` over the elements of `xs`."
+  ghost fn total_by(xs : List(a), w : a -> Int) : Int do
+    match xs do
+    Nil -> 0
+    Cons(h, t) -> w(h) + total_by(t, w)
+    end
+  end
+
+  @[lemma]
+  pfn total_rev_onto(acc : List(a), ys : List(a), w : a -> Int)
+    : {Unit | total_by(rev_onto(acc, ys), w) == total_by(acc, w) + total_by(ys, w)} do
+    match acc do
+    Nil -> ()
+    Cons(h, t) -> total_rev_onto(t, Cons(h, ys), w)
+    end
+  end
+
+  @[lemma]
+  pfn total_replace_at_go(xs : List(a), i : Int, acc : List(a), elem : a, old : a, w : a -> Int)
+    : {Unit | List.nth_opt(xs, i) != Some(old)
+              || total_by(replace_at_go(xs, i, acc, elem), w) == total_by(acc, w) + total_by(xs, w) - w(old) + w(elem)} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      if i == 0 do total_rev_onto(acc, Cons(elem, t), w)
+      else total_replace_at_go(t, i - 1, Cons(h, acc), elem, old, w) end
+    end
+  end
+
+  doc "Replacing the element at `i`, which was `old`, moves the sum by `w(elem) - w(old)`."
+  @[lemma]
+  fn total_replace_at(xs : List(a), i : Int, elem : a, old : a, w : a -> Int)
+    : {Unit | List.nth_opt(xs, i) != Some(old)
+              || total_by(list_replace_at(xs, i, elem), w) == total_by(xs, w) - w(old) + w(elem)} do
+    total_replace_at_go(xs, i, Nil, elem, old, w)
+  end
+
+  @[lemma]
+  pfn total_insert_at_go(xs : List(a), i : Int, acc : List(a), elem : a, w : a -> Int)
+    : {Unit | total_by(insert_at_go(xs, i, acc, elem), w) == total_by(acc, w) + total_by(xs, w) + w(elem)} do
+    if i == 0 do total_rev_onto(acc, Cons(elem, xs), w)
+    else
+      match xs do
+      Nil -> total_rev_onto(acc, Cons(elem, Nil), w)
+      Cons(h, t) -> total_insert_at_go(t, i - 1, Cons(h, acc), elem, w)
+      end
+    end
+  end
+
+  doc "Inserting an element adds its weight to the sum, at any index."
+  @[lemma]
+  fn total_insert_at(xs : List(a), i : Int, elem : a, w : a -> Int)
+    : {Unit | total_by(list_insert_at(xs, i, elem), w) == total_by(xs, w) + w(elem)} do
+    total_insert_at_go(xs, i, Nil, elem, w)
+  end
+
+  -- ── A predicate over the dense list ──
+
+  doc "`p` holds of every element of `xs`."
+  ghost fn all_by(xs : List(a), p : a -> Bool) : Bool do
+    match xs do
+    Nil -> true
+    Cons(h, t) -> p(h) && all_by(t, p)
+    end
+  end
+
+  @[lemma]
+  pfn all_rev_onto(acc : List(a), ys : List(a), p : a -> Bool)
+    : {Unit | all_by(rev_onto(acc, ys), p) == (all_by(acc, p) && all_by(ys, p))} do
+    match acc do
+    Nil -> ()
+    Cons(h, t) -> all_rev_onto(t, Cons(h, ys), p)
+    end
+  end
+
+  @[lemma]
+  pfn all_replace_at_go(xs : List(a), i : Int, acc : List(a), elem : a, p : a -> Bool)
+    : {Unit | !all_by(xs, p) || !all_by(acc, p) || !all_by(Cons(elem, Nil), p) || all_by(replace_at_go(xs, i, acc, elem), p)} do
+    match xs do
+    Nil -> all_rev_onto(acc, Nil, p)
+    Cons(h, t) ->
+      if i == 0 do all_rev_onto(acc, Cons(elem, t), p)
+      else all_replace_at_go(t, i - 1, Cons(h, acc), elem, p) end
+    end
+  end
+
+  doc "Replacing an element by one `p` holds of keeps `p` holding of every element."
+  @[lemma]
+  fn all_replace_at(xs : List(a), i : Int, elem : a, p : a -> Bool)
+    : {Unit | !all_by(xs, p) || !all_by(Cons(elem, Nil), p) || all_by(list_replace_at(xs, i, elem), p)} do
+    all_replace_at_go(xs, i, Nil, elem, p)
+  end
+
+  @[lemma]
+  pfn all_insert_at_go(xs : List(a), i : Int, acc : List(a), elem : a, p : a -> Bool)
+    : {Unit | !all_by(xs, p) || !all_by(acc, p) || !all_by(Cons(elem, Nil), p) || all_by(insert_at_go(xs, i, acc, elem), p)} do
+    if i == 0 do all_rev_onto(acc, Cons(elem, xs), p)
+    else
+      match xs do
+      Nil -> all_rev_onto(acc, Cons(elem, Nil), p)
+      Cons(h, t) -> all_insert_at_go(t, i - 1, Cons(h, acc), elem, p)
+      end
+    end
+  end
+
+  doc "Inserting an element `p` holds of keeps `p` holding of every element."
+  @[lemma]
+  fn all_insert_at(xs : List(a), i : Int, elem : a, p : a -> Bool)
+    : {Unit | !all_by(xs, p) || !all_by(Cons(elem, Nil), p) || all_by(list_insert_at(xs, i, elem), p)} do
+    all_insert_at_go(xs, i, Nil, elem, p)
+  end
 end

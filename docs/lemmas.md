@@ -1098,9 +1098,28 @@ after a merge no actor's count (`VectorClock.value_at`, what `get` answers) is l
 either clock, when no stored count is negative (`VectorClock.counts_at`, which
 `merge_keeps_counts` says `merge` keeps). `CRDT.max_merge`, the join `GCounter.merge` and
 `PNCounter.merge` apply to their maps, has the same three laws (`CRDT.max_merge_commutes`,
-`max_merge_associative`, `max_merge_idempotent`). They are stated of `max_merge` and not of the
-counters' `merge`, because the checker cannot yet tell apart the four types named `T` in
-`CRDT`.
+`max_merge_associative`, `max_merge_idempotent`).
+
+**The counters.** `CRDT.GCounter` and `CRDT.PNCounter` state the same laws of their own `merge`,
+one actor at a time: `GCounter.merge_commutes`, `merge_associative`, `merge_idempotent` (about
+`GCounter.slot(c, id)`, the count stored for an actor), `merge_takes_larger` (after a merge an
+actor's count is the larger of the two, so not lower than either), and the same four for
+`PNCounter` about its increments and decrements (`up_slot`, `down_slot`). For `value`:
+`GCounter.value_after_increment` (`value` goes up by one), `value_after_add`, and
+`value_after_merge`: `value(merge(a, b)) >= value(a)` when `b` holds no negative count
+(`GCounter.non_negative`, which `new` establishes and `increment`, `add` and `merge` keep).
+`PNCounter.value_after_step`: an increment raises `value` by one and a decrement lowers it by
+one. An increment does not commute with `merge` in general: `merge(increment(a, id), b)` keeps
+the larger count for `id`, so an increment is absorbed when `b` already counts more for `id`
+than `a`. `GCounter.increment_commutes_with_merge` is the law with its condition (`b` counts no
+more for `id` than `a`, which holds when only one replica counts under each actor name), and
+`increment_survives_merge` says the count after the merge is at least the incremented one.
+
+Under `value` is `Map.total(m)`, the sum of the values of a map from String to `Int`:
+`Map.str_total_after_insert` (an insert moves the sum by the new value less the one it
+replaced), `Map.fold_add_value` (`fold(m, acc, Map.add_value)` is `acc + total(m)`), and
+`Map.max_merge_total` (a merge that keeps the larger value does not lower the sum of the first
+map, when the second holds no negative value: `Map.values_nonneg`).
 
 **Every clock and count map the API builds.** The laws above carry conditions
 (`VectorClock.well_formed`, `counts_at`). The functions that make a clock keep them:
@@ -1414,9 +1433,13 @@ build checks it, so a reviewer doesn't have to.
   `need(cnt(l), cnt_nn(l))`, the fact from `cnt_nn(l)` reaches the statements after this one,
   not `need`'s own precondition: the checker reads a call's precondition before its
   arguments. Call the lemma on the line before.
-- **A user type named like a stdlib type can't be used in a theorem.** A user `type Tree`
-  shares its short name with `OrderedMap.Tree`, and the checker cannot yet tell the two
-  apart, so a function over it isn't used in a theorem (the warning says so). Rename the type.
+- **A user type named like a stdlib type can't always be used in a theorem.** A user
+  `type Tree` shares its short name with `OrderedMap.Tree`, and the checker cannot yet tell the
+  two apart, so a function over it isn't used in a theorem (the warning says so). Rename the
+  type. Two types of one name that are each declared inside a module of their own (`A.T` and
+  `B.T`, or yours beside the library's `CRDT.GCounter.T`) ARE told apart, when every type of
+  that name is: a type at the top level of the entry module, or one the library declares only
+  once, still needs the rename.
   A user function or constructor named like a stdlib one (`fn unwrap`, a `Reply`
   constructor) is fine: the call resolves to your own.
 - **`String` and `Bytes` theorems are limited, and `Float` ones need a NaN hypothesis.** The
