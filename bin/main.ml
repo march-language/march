@@ -7810,6 +7810,22 @@ let () =
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
   end;
+  (* `march lint-types LIST`: the types the lint rules need, for the forge
+     written in March (lib/lint/lint.ml, [types_text]).  LIST is a file with
+     one path per line: a large project's files do not fit on a command line. *)
+  if Array.length argv >= 2 && argv.(1) = "lint-types" then begin
+    match Array.to_list (Array.sub argv 2 (Array.length argv - 2)) with
+    | [ list ] ->
+      let files =
+        In_channel.with_open_bin list In_channel.input_all
+        |> String.split_on_char '\n' |> List.filter (fun f -> f <> "")
+      in
+      print_string (March_lint.Lint.types_text files);
+      exit 0
+    | _ ->
+      prerr_endline "usage: march lint-types LIST";
+      exit 2
+  end;
   (* `march facts <files...>`: what the typechecker knows about the program,
      one fact per line (lib/typecheck/typecheck_facts.ml).  Loaded as
      `march caps` loads, so sibling and dependency imports resolve. *)
@@ -7849,28 +7865,6 @@ let () =
       | files -> files in
     print_string (March_caps.Cap_scan.text files);
     exit 0
-  end;
-  (* `march lint [--rule RULE=SEVERITY]... FILE...`: the coding-standard rules
-     over some files, one finding per line, for `forge lint` in March
-     (lib/lint/lint.ml, [findings_text]). *)
-  if Array.length argv >= 2 && argv.(1) = "lint" then begin
-    let bad msg = prerr_endline msg; exit 2 in
-    let rec read rules files = function
-      | [] -> (List.rev rules, List.rev files)
-      | "--rule" :: r :: rest ->
-        (match String.index_opt r '=' with
-         | None -> bad "usage: march lint [--rule RULE=SEVERITY]... FILE..."
-         | Some i ->
-           let severity = String.sub r (i + 1) (String.length r - i - 1) in
-           match March_lint.Lint.rule_severity_of_string severity with
-           | Some s -> read ((String.sub r 0 i, s) :: rules) files rest
-           | None -> bad (Printf.sprintf "march lint: unknown severity %S" severity))
-      | f :: rest -> read rules (f :: files) rest
-    in
-    let rules, files = read [] [] (Array.to_list (Array.sub argv 2 (Array.length argv - 2))) in
-    match March_lint.Lint.findings_text ~rules files with
-    | text -> print_string text; exit 0
-    | exception Sys_error msg -> bad ("march lint: " ^ msg)
   end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in

@@ -556,6 +556,17 @@ git log is authoritative for exact commits.
 - **`forge deps` finds relative path dependencies from the project that declares them.** It looked from
   the current directory, so it failed in a subdirectory, and for a path dependency of a dependency.
 
+- **`forge lint` reads all the code in a file.** Its rules skipped lambdas, everything after a `let?` or `let*`,
+  the arms of a `match do`, local functions, record fields, match guards, default arguments, `impl` methods,
+  interface defaults, top-level `let`s and tests, so it can now report code it never mentioned before.
+- **`safety/partial-let-pattern` finds every `let` pattern that can fail**, not only a bare `Some`, `Ok` or `Err`:
+  nested patterns, literals, atoms, lists, `let?` and `let*`, and constructors of a type in the same file.
+- **`actors/annotate-state-fields` can fire.** It reports a state field whose type is a type variable (`n : a`),
+  which the compiler accepts.
+- **`forge lint` reports fewer wrong findings.** It no longer calls a private function unused when it is used
+  from a nested module, a match guard, a default argument or by its qualified name, no longer reports functions
+  the compiler generates, and no longer asks for a pipe where there is one, or in a long `++` chain. The rules
+  `style/de-morgan` and `actors/no-spawn-in-handler` never reported anything; they do now.
 - **An unused import is reported even when another module uses the same name.** A function called `helper` in one
   module used to silence the "unused import" warning of an unrelated module that imports a `helper` and never uses
   it. You may see new warnings; each names an import you can delete.
@@ -1187,6 +1198,8 @@ git log is authoritative for exact commits.
   reversing it. Same entries, same order. The lemmas `Map.entries_in_fold_order` and
   `Map.to_list_in_fold_order`, which described the old code, are replaced by
   `Map.fold_over_entries`.
+- **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
+  OCaml linter still runs when that program is missing.
 - **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
   `forge build` and `forge run FILE` start with. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
@@ -1229,8 +1242,7 @@ git log is authoritative for exact commits.
   JavaScript build run in `forge-march` now, and preprocessors run in the order of the file names on every machine.
   Tools' tasks (`forge TOOL.TASK`), `forge doc` and `forge notebook` run there too.
 - **`forge search`, `forge refactor`, `forge refine` and all of `forge facts` run in March**, with the compiler of the toolchain your project pins.
-- **`forge lint` uses the rules of the toolchain your project pins**, through a new command, `march lint FILE...`,
-  and runs in March. A file that does not parse is reported at the place where the parser stopped, not at line 1.
+- **`forge lint` says where a file stops parsing.** A file that does not parse is reported at the place where the parser stopped, not at line 1.
 - **`forge watch`, `forge release tag` and `forge run --compiled` run in March**, except for an app with a
   topology.toml. Ctrl-C ends `forge watch` also while a test or a program runs.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
