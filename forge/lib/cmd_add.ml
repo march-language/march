@@ -7,7 +7,8 @@
       forge add <name>@<requirement>            (registry: a release of your choice)
 
     Textually appends to the [deps] (or [dev-deps]) section, preserving
-    existing comments and formatting.  Then runs `forge deps` to resolve, and
+    existing comments and formatting.  Then runs `forge deps` to resolve (when
+    that fails, forge.toml and forge.lock are put back and the add fails), and
     checks what the change asks for against forge.caps.lock
     ([Cmd_audit.gate_dependency_change]): a dependency that arrives or changes
     asking for capabilities the baseline does not grant is refused, and
@@ -275,7 +276,7 @@ let run ?(accept_caps = false) ?want ~name ~git ~tag ~branch ~rev ~path ~dev ~de
         let toml_path = Filename.concat proj.Project.root "forge.toml" in
         let lock_path = Filename.concat proj.Project.root "forge.lock" in
         let text = Project.read_file toml_path in
-        (* Kept so a refused capability change can be undone exactly. *)
+        (* Kept so an add that fails or is refused can be undone exactly. *)
         let old_lock =
           if Sys.file_exists lock_path then Some (Project.read_file lock_path) else None in
         let lock_entries () =
@@ -288,6 +289,12 @@ let run ?(accept_caps = false) ?want ~name ~git ~tag ~branch ~rev ~path ~dev ~de
           let oc = open_out_bin path in
           output_string oc contents;
           close_out oc
+        in
+        let undo () =
+          write toml_path text;
+          match old_lock with
+          | Some l -> write lock_path l
+          | None -> (try Sys.remove lock_path with Sys_error _ -> ())
         in
         let* text' =
           if exists then replace_entry text ~section ~name ~dep else Ok (insert_dep_line text ~section ~name ~dep) in
@@ -313,13 +320,9 @@ let run ?(accept_caps = false) ?want ~name ~git ~tag ~branch ~rev ~path ~dev ~de
              Printf.printf "done.\n%!";
              Ok ()
            | Error msg ->
-             write toml_path text;
-             (match old_lock with
-              | Some l -> write lock_path l
-              | None -> (try Sys.remove lock_path with Sys_error _ -> ()));
+             undo ();
              Error msg)
         | Error msg ->
-          Printf.eprintf "warning: dep resolution failed: %s\n%!" msg;
-          Printf.printf "the entry was added to forge.toml — run `forge deps` to retry.\n%!";
-          Ok ()
+          undo ();
+          Error (Printf.sprintf "%s\n`%s` was not added; forge.toml is as it was." msg name)
       end

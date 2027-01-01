@@ -12,6 +12,10 @@
 
 open March_forge
 
+(* The forge written in March, which does the work as it does for `forge`
+   itself.  dune passes its path: it is not next to this test. *)
+let forge_march = Option.map Unix.realpath (Sys.getenv_opt "MARCH_TEST_FORGE_MARCH")
+
 let setup_hermetic_toolchain () =
   let resolve env_var =
     match Sys.getenv_opt env_var with
@@ -41,6 +45,7 @@ let setup_hermetic_toolchain () =
   Unix.putenv "HOME" (Filename.temp_dir "march_hermetic_userhome_" "");
   Unix.putenv "MARCH_RUNTIME_DIR" runtime_dir_abs;
   Unix.putenv "MARCH_STDLIB" stdlib_dir_abs;
+  Option.iter (Unix.putenv "FORGE_MARCH_BIN") forge_march;
   forge_abs
 
 let forge_exe = lazy (setup_hermetic_toolchain ())
@@ -274,10 +279,19 @@ let test_hot_reload_sidecars () =
       let pub = String.trim (read_file (Filename.concat dir "etc/pubkey")) in
       Alcotest.(check string) "pubkey" "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" pub)
 
+(* The first build of a project says what its pools may do, as later ones do. *)
+let test_first_topology_has_caps () =
+  with_project (fun root ->
+      write_file (Filename.concat root "src/relapp.march")
+        "mod Relapp do\n  needs IO\n  needs IO.Console\n  needs ClusterNode.Live\n  fn start(_node : Cap(ClusterNode.Live)) : Int do\n    println(\"ready\")\n    0\n  end\nend\n";
+      write_file (Filename.concat root "topology.toml") "[pool.core]\nstart = \"Relapp.start\"\n";
+      let dir = build_ok () in
+      let topology = read_file (Filename.concat dir "etc/topology.json") in
+      Alcotest.(check bool) ("the compiler's answer: " ^ topology) true
+        (contains topology "\"source\": \"compiler\"" && contains topology "IO.Console"))
+
 (* Only a hot-reload build carries the hot-reload ABI string, which the server
-   compares with a patch's.  Both forges are asked: the
-   March one (dune passes its path) and the OCaml one. *)
-let forge_march = Option.map Unix.realpath (Sys.getenv_opt "MARCH_TEST_FORGE_MARCH")
+   compares with a patch's.  Both forges are asked. *)
 
 let test_only_deployable_builds_hot_reload () =
   let abi = "march-hcr-v" in
@@ -330,6 +344,7 @@ let tests = [
   Alcotest.test_case "build, daemon, ping, version, stop (real binary)" `Slow test_build_and_run;
   Alcotest.test_case "stop escalates to SIGKILL after the grace" `Slow test_stop_escalates_to_sigkill;
   Alcotest.test_case "hot-reload sidecars" `Slow test_hot_reload_sidecars;
+  Alcotest.test_case "a first build derives the capabilities of the pools" `Slow test_first_topology_has_caps;
   Alcotest.test_case "only deployable builds are hot-reload builds" `Slow test_only_deployable_builds_hot_reload;
   Alcotest.test_case "cross build linux/amd64" `Slow test_cross_linux_amd64;
 ]

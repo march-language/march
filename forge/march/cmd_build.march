@@ -66,7 +66,8 @@ mod ForgeCmdBuild do
     end
   end
 
-  pfn lower(s : String) : String do string_join(List.reverse(lower_from(s, 0, Nil)), "") end
+  doc "`s` with its letters A to Z in lower case."
+  fn lower(s : String) : String do string_join(List.reverse(lower_from(s, 0, Nil)), "") end
 
   doc "True for a target that runs in a browser."
   fn is_browser_target(target : Option(String)) : Bool do

@@ -4063,6 +4063,7 @@ let deps_trees t (main, tagged) =
     ("a copy of that layout with no commit", "p", all [ deps [ git "core" "branch" "main" ]; "mkdir -p " ^ cached "core/lib" ], "true", once);
     ("a reviewed set that covers all", "p", all [ deps [ "web = \"~> 0.3\"" ]; baseline [ ("a", [ "IO.Console" ]); ("web", []); ("core", []) ] ], "true", once @ [ "deps --accept-caps" ]);
     ("a reviewed set with less", "p", all [ deps [ "a = \"1.0.0\"" ]; baseline [ ("a", []) ]; check_file "p/forge.lock" "[manifest_hash]\nvalue = \"old\"\n" ], "true", once @ [ "deps --accept-caps" ]);
+    ("no version", "p", deps [ "a = { registry = \"forge\" }" ], "true", once);
     ("adding a package", "p", deps [ "b = \"2.0.0\"" ], "true", [ "add a"; "add core --git " ^ t ^ "/git/core --tag v1.0.0"; "add one --path ../one" ]) ]
 
 (* What `forge add` has to choose from: package, (version, retired). *)
@@ -4122,7 +4123,7 @@ let compare_deps trees least =
           List.iter (fun (what, text) -> if has text out || has text err then note what)
             [ ("installed", ": installed to "); ("cached", "already cached at"); ("replaced", "did not match the commit"); ("migrated", "migrated cached copy"); ("moved aside", "moved aside to"); ("used an archive", "using cached tarball");
               ("offline and whole", "offline: all "); ("offline and not", "not available locally"); ("corrupt", ": CORRUPT"); ("restored", "restored from the tarball"); ("unsolved", "NO VERSIONS FOUND"); ("refused", "does not grant it");
-              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("not looked at", "capabilities: not checked: one (the audit"); ("no baseline", "(no forge.caps.lock"); ("kept unresolved", "to retry."); ("held back", "is the newest release, but"); ("nothing fits", " fits "); ("a line of its own", "edit forge.toml yourself"); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
+              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("not looked at", "capabilities: not checked: one (the audit"); ("no baseline", "(no forge.caps.lock"); ("undone", "was not added; forge.toml is as it was."); ("no version", "does not say which version it needs; version = "); ("held back", "is the newest release, but"); ("nothing fits", " fits "); ("a line of its own", "edit forge.toml yourself"); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
         forms)
     (trees t commits);
   List.iter
@@ -4133,7 +4134,7 @@ let compare_deps trees least =
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
 let test_deps_agrees () = compare_deps deps_trees
-    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1) ]
+    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1); ("no version", 1) ]
 
 (* ── `forge add`, and the gate of both ────────────────────────────────── *)
 
@@ -4201,18 +4202,20 @@ let choice_trees t _ =
      [ "add odd"; "add zero"; "add pre"; "add gone"; "add none"; "add c"; "add c@1.0.1"; "add 'c@~> 1.0.0'"; "add 'c@>= 1.0, < 2.0'"; "add c@9.0.0"; "add c@banana"; "add c@"; "add pre@2.0.0-rc.1"; "add gone@1.0.0"; "add c@1.0.0 --path ../one"; "add @c";
        "add c --dev"; "--offline add c@1.0.0" ]);
     ("another section asks for it", "p", all [ toml "[test-deps]\nc = \"~> 1.0.0\"\n[dev-deps]\nodd = \"9.0.0\"\n[dev-only-deps]\nzero = \"nonsense\"\n"; choices ], "true", [ "add c"; "add odd"; "add zero"; "add c@2.0.0" ]);
-    ("an installed package asks for it", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\n"; choices; needing "user" "c = \"~> 1.0.0\"\nfar = { path = \"../far\" }\n"; needing "far" "c = \"< 1.0.1\"\nodd = { path = \"../x\" }\n" ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
+    ("a test asks for it", "p", all [ toml "[test-deps]\nc = \"~> 1.0.0\"\n"; choices ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
+    ("an installed package asks for it", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\n"; choices; needing "user" "c = \"~> 1.0.0\"\nfar = { path = \"../far\" }\n"; needing "far" "c = \"< 1.0.1\"\nodd = { path = \"../x\" }\n"; needing "x" "" ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
     ("two packages that do not agree", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\nfar = { path = \"../far\" }\n"; choices; needing "user" "c = \"2.0.0\"\n"; needing "far" "c = \"~> 1.0.0\"\n" ], "true", [ "add c" ]);
+    (* These install: a failed add is undone, and would not show the new line. *)
     ("an entry to replace", "p",
-     all [ toml "# top\n[deps]\nb = \"2.0.0\"\n  c = { registry = \"forge\", version = \"1.0.0\", grant = [\"IO.FileRead(\\\"/x\\\")\", \"IO.Clock\"] } # why\none = { path = \"../gone\" }\n[test-deps]\nc = \"~> 1.0.0\"\n[deps.zero]\nversion = \"0.1.0\"\n"; one; choices ], "true",
-     [ "add c --force"; "add c@2.0.0 --force"; "add one --path ../one --force"; "add b --path ../one --force"; "add c --test --force"; "add zero --force" ]);
+     all [ toml "# top\n[deps]\nodd = \"1.4.0\"\n  c = { registry = \"forge\", version = \"1.0.0\", grant = [\"IO.FileRead(\\\"/x\\\")\", \"IO.Clock\"] } # why\none = { path = \"../far\" }\n[test-deps]\nc = \"~> 1.0.0\"\n[deps.zero]\nversion = \"0.1.0\"\n"; one; choices; needing "far" "" ], "true",
+     [ "add c --force"; "add c@2.0.0 --force"; "add one --path ../one --force"; "add odd --path ../one --force"; "add c --test --force"; "add zero --force" ]);
     ("an entry on several lines", "p", all [ toml "[deps]\none = { path = \"../gone\", grant = [\n  \"IO.Clock\",\n] }\n"; one ], "true", [ "add one --path ../one --force" ]) ]
 
 let test_choice_agrees () = compare_deps choice_trees
     [ ("worked", 19); ("failed", 13); ("held back", 4); ("clash", 1); ("nothing fits", 3); ("a line of its own", 2) ]
 
 let test_add_agrees () = compare_deps add_trees
-    [ ("worked", 46); ("failed", 18); ("refused", 8); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("kept unresolved", 1); ("not analyzable", 2); ("there already", 2) ]
+    [ ("worked", 43); ("failed", 21); ("refused", 8); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("undone", 3); ("not analyzable", 2); ("there already", 2) ]
 
 (* ── Installing a toolchain ───────────────────────────────────────────── *)
 
@@ -5736,6 +5739,75 @@ let test_topology_run_agrees () =
   List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
+(* ── `forge release build` ────────────────────────────────────────────── *)
+
+(* A `march` that makes the program and, for a patch, its manifest and
+   schemas.  It says what a pool may do only when the digest it is given is
+   there, as the real one does, and which toolchain it belongs to. *)
+let release_march =
+  march_script
+    [ "[ \"$1\" != --version ] || { echo \"march of $(basename \"$(dirname \"$(dirname \"$0\")\")\")\"; echo more; exit 0; }"; "top=$(dirname \"$0\")/..";
+      "[ \"$1\" != --topology ] || { [ -f \"$2\" ] || exit 4; [ \"$3\" = --topology-derived ] && printf 'march-topology-derived 1\\nderived\\npool\\tcore\\ncap\\tIO.Console\\n' || printf '{\"module\":null,\"topology\":{\"version\":1,\"pools\":{\"core\":{\"caps\":[\"IO.Console\"],\"initiates\":[]}}}}'; exit 0; }";
+      "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; [ \"$1\" = --compile ] && compile=1; [ \"$1\" = --compile-so ] && so=1; shift; done"; "[ -n \"$compile\" ] || exit 0";
+      "[ ! -f \"$top/fails\" ] || { echo 'made up' >&2; exit 3; }"; "echo \"program\" > \"$out\"; [ -n \"$so\" ] || exit 0";
+      "[ ! -f \"$top/no_so\" ] || { echo 'no patch' >&2; exit 5; }"; "[ -f \"$top/no_manifest\" ] || printf '# march-hcr-manifest v2\\n%s\\nf a b\\n' \"$(cat \"$top/hash\" 2>/dev/null || echo '# cas_hash  abc123 ')\" > \"$out.hcr_manifest\"";
+      "[ ! -f \"$top/schemas\" ] || echo '{}' > \"$out.schemas.json\"" ]
+
+let release_trees =
+  let all = String.concat " && " in
+  let app ?(name = "p") ?(rest = "") ?(more = "") () = all [ check_file "p/forge.toml" (Printf.sprintf "[package]\nname = \"%s\"\nversion = \"0.3.0\"\n%s%s" name rest more); check_file (Printf.sprintf "p/lib/%s.march" name) (good "P") ] in
+  let hot ?(more = "") () = app ~more:("[hot-reload]\nmodule_prefix = \"P q\"\npublic_key = \"a+b/c=\"\n" ^ more) () in
+  let etc = all [ check_file "p/release/etc/policy" "allow all\n"; check_file "p/release/etc/shell_policy" "x"; check_file "p/release/etc/env" "\n A=1 \nB=@ROOT@/x\n\n" ] in
+  let shop ?(more = "") ?(toml = "") () =
+    all [ check_file "p/forge.toml" ("[package]\nname = \"shop\"\nversion = \"1.0.0\"\n" ^ more); check_file "p/lib/shop.march" topology_source;
+          check_file "p/topology.toml" ("[roles]\n\"Sale.Till\" = { body = \"Shop.Till.serve\", capacity = 8 }\n\n[pool.core]\nserves = \"*\"\n\n[pool.idle]\n" ^ toml) ] in
+  let dep = all [ check_file "d/forge.toml" "[package]\nname = \"d\"\nhue = 1\n"; check_file "d/lib/d.march" (good "D") ] and on_d = "[deps]\nd = { path = \"../d\" }\n" in
+  let once = [ "$F release build" ] in
+  let pinned = "mkdir -p mh/versions/v1.3.0/bin && cp bin/march mh/versions/v1.3.0/bin/march && echo v1.3.0 > p/.march-version" in
+  [ ("an app", app ~rest:"colour = 1\n" (), [ "$F release build"; "$F release build --tar"; "$F release build --profile debug"; "$F release build --profile 'x\"y'"; "$F release build --target linux/amd64"; "$F release build --target linux/x86_64 --tar"; "$F release build --target linux-arm64"; "cd lib && $F release build"; "$F release build && touch \"$(echo .march/release/*/bin)/old\" && $F release build" ]);
+    ("files of its own", all [ app (); etc ], once); ("an empty env", all [ app (); check_file "p/release/etc/env" "" ], once); ("an env of blanks", all [ app (); check_file "p/release/etc/env" " \n" ], once);
+    ("a library", app ~rest:"type = \"lib\"\n" (), once); ("a tool", app ~rest:"type = \"tool\"\n" (), once); ("a name with a blank", app ~name:"a b" (), once); ("a name with a dash first", app ~name:"-a" (), once); ("dots in the name", app ~name:"a.b_c-D9" (), once);
+    ("no project", "true", once); ("a build that fails", all [ "touch fails"; app () ], once); ("no entry file", all [ app (); "mv p/lib/p.march p/lib/q.march" ], once);
+    ("hot reload", hot (), [ "$F release build"; "$F release build --profile debug --tar"; "$F release build --target linux/amd64" ]); ("hot reload with schemas", all [ "touch schemas"; hot () ], once); ("hot reload for another platform", hot ~more:"target = \"linux/amd64\"\n" (), once);
+    ("a key and no module", app ~more:"[hot-reload]\npublic_key = \"k\"\n" (), once); ("hot reload and C code", all [ hot ~more:"[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n" (); check_file "p/shim.c" "int x;\n" ], once);
+    ("hot reload and a dependency", all [ hot ~more:on_d (); dep ], once); ("a patch that fails", all [ "touch no_so"; hot () ], once); ("no manifest", all [ "touch no_manifest"; hot () ], once); ("a manifest without a hash", all [ "echo '# cas_hash' > hash"; hot () ], once); ("a manifest with two", all [ "printf '# cas_hash one\\n  # cas_hash two\\n' > hash"; hot () ], once);
+    ("a topology", shop (), [ "$F release build"; "$F release build && $F release build" ]); ("a topology that drains", shop ~toml:"[drain]\nsoft_ms = 1001\nhard_ms = 9000\n" (), once); ("one that has to stop", shop ~toml:"[drain]\nhard_ms = 120000\n" (), once);
+    ("a topology and a dependency", all [ shop ~more:on_d (); dep ], once); ("a topology and an old compiler", all [ "touch old"; shop () ], once); ("a topology that is wrong", shop ~toml:"[pool.x]\nstart = \"Shop.gone\"\n" (), once); ("one that cannot be read", shop ~toml:"[pool.x]\nreplicas = 0\nzz = 1\n" (), once);
+    ("a pinned toolchain", all [ app (); pinned ], once) ]
+
+let test_release_build_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_release" "" in
+  let c = Filename.concat t "c" and q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let env = Printf.sprintf "F=%s TMPDIR=%s MARCH_HOME=%s PATH=%s:\"$PATH\"" forge (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "bin")) in
+  let masked = "sed -E 's/compile\\.[0-9]+/compile.N/g; s/^built_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/built_at=NOW/; s/forge_launcher[0-9a-z]+/LAUNCHER/g'" in
+  let inspect =
+    Printf.sprintf "ls tmp; { cat calls.log mh/versions/*/calls.log; find p/.march/release p/.march/release-tmp -type f ! -name '*.tar.gz' | sort | while read -r f; do echo \"== $(stat -c %%a \"$f\") $f\"; cat \"$f\"; done; for f in p/.march/release/*.tar.gz; do tar tzf \"$f\" | sort; done; } 2>&1 | grep -v '^march topology-index\\|--topology-derived\\|--emit-core-ast' | %s; find . -path ./mh -prune -o -print | sort" masked in
+  let outcome ~tree ~form bin =
+    fresh_outcome t ~setup:("mkdir -p tmp mh p && " ^ release_march ^ " && printf '#!/bin/sh\\n' > bin/zig && chmod +x bin/zig && " ^ tree) ~inspect ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ env)
+      ("sh -c " ^ q (Printf.sprintf "( %s ) > ../said.txt; s=$?; sed -E 's/[0-9]+\\.[0-9]+s$/T s/' ../said.txt; rm ../said.txt; exit $s" form)) in
+  let seen =
+    List.map (fun w -> (w, ref 0))
+      [ ".tar.gz"; "target=linux-amd64"; "target=linux-arm64"; "profile=debug"; "MARCH_STOP_GRACE=30"; "MARCH_STOP_GRACE=2"; "MARCH_STOP_GRACE=120"; "\nA=1 \nB=@ROOT@/x\n"; "allow all"; "cas_hash=abc123"; "cas_hash=two"; "cas_hash=-"; "== 755 p/.march/release/"; "compiler=march of v1.3.0"; "compiler=march of c";
+        "\"source\": \"compiler\""; "unknown profile \"x\\\"y\""; "a library has no binary"; "\"a b\" is not usable"; "build failed (exit 5)"; "no manifest at"; "missing # cas_hash line"; "topology check failed:"; "--ffi-c"; ".schemas.json"; "APP='a.b_c-D9'" ] in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `%s`" name form in
+          let ((status, out, err, left) as ocaml) = outcome ~tree ~form "off" in
+          check_same_outcome where ocaml (outcome ~tree ~form march_forge);
+          (* The first build of a topology asks the compiler as the second does. *)
+          if status = 0 && has "topology.json" left && not (has "\"source\": \"compiler\"" left) then Alcotest.failf "%s: the compiler's answer is missing" where;
+          (* A program for this machine has a manifest for this machine. *)
+          if name = "hot reload for another platform" && has "--target" left then Alcotest.failf "%s: the manifest is for another platform" where;
+          List.iter (fun (w, n) -> if List.exists (has w) [ out; err; left ] then incr n) seen)
+        forms)
+    release_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
    hour on a CI machine. *)
@@ -5791,5 +5863,6 @@ let () =
           Alcotest.test_case "forge add chooses a release, and replaces an entry, the same from both" `Slow test_choice_agrees;
           Alcotest.test_case "a topology is checked, digested, exported and generated the same by both" `Slow test_topology_logic_agrees;
           Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree;
-          Alcotest.test_case "forge run builds, starts and reports a topology app the same from both" `Slow test_topology_run_agrees ] in
+          Alcotest.test_case "forge run builds, starts and reports a topology app the same from both" `Slow test_topology_run_agrees;
+          Alcotest.test_case "forge release build lays out the same directory from both" `Slow test_release_build_agrees ] in
   Alcotest.run name [ ("port", cases) ]

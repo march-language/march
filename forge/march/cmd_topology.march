@@ -164,19 +164,57 @@ mod ForgeCmdTopology do
     ForgeTopologyCheck.derived_of_text(status, text)
   end
 
-  pfn derived_caps(w : CtWorld, c : CtChecked) : Result(List(ForgeTopologyCheck.TcDerived), String) do
-    let? entry = ForgeProject.entry(c.proj, false)
-    match ForgeBuildPaths.lib_path_env(w.world, w.env.march_home, w.cwd, false, true, c.proj) do
-      (granted, loads) ->
-        let _ = ForgeWarn.loads(w.world, Nil, loads)
-        let? prefix = granted
-        ask(w, prefix, entry, c.digest)
+  -- With the manifest warnings printed on the way.
+  pfn derived_caps(w : CtWorld, c : CtChecked) : (List(String), Result(List(ForgeTopologyCheck.TcDerived), String)) do
+    match ForgeProject.entry(c.proj, false) do
+      Err(e) -> (Nil, Err(e))
+      Ok(entry) ->
+        match ForgeBuildPaths.lib_path_env(w.world, w.env.march_home, w.cwd, false, true, c.proj) do
+          (granted, loads) ->
+            let printed = ForgeWarn.loads(w.world, Nil, loads)
+            match granted do
+              Err(e) -> (printed, Err(e))
+              Ok(prefix) -> (printed, ask(w, prefix, entry, c.digest))
+            end
+        end
+    end
+  end
+
+  pfn refused(lines : List(String)) : Result(a, String) do Err("topology check failed:\n" ++ string_join(lines, "\n")) end
+
+  doc """
+  For a release: the project's topology and the text of its export, or None
+  without a topology.toml, after the manifest warnings printed on the way.
+  What is wrong is in the error.  The build that follows prints the warnings.
+  """
+  fn exported(w : CtWorld, proj : ForgeProject.FpProject) : Result((List(String), Option((ForgeTopology.TpTopology, String))), String) do
+    if !exists(join(proj.root, "topology.toml")) do Ok((Nil, None))
+    else
+      match load(proj.root, None) do
+        Err(ds) -> refused(List.map(ds, fn d -> ForgeTopology.render(d)))
+        Ok(t) ->
+          match ForgeTopologyCheck.index(w.env.march_home, w.cwd, proj.root) do
+            None -> Err("the compiler could not list what the project declares (march topology-index)")
+            Some(index) ->
+              let ds = ForgeTopologyCheck.check(index, t)
+              if List.any(ds, fn d -> d.error) do refused(List.map(ds, fn d -> ForgeTopologyCheck.render(d)))
+              else
+                -- The compiler reads the digest.
+                let? digest = ForgeTopologyCheck.write_digest(proj.root, t)
+                match derived_caps(w, { proj: proj, t: t, index: index, digest: digest }) do
+                  (printed, derived) ->
+                    let json = ForgeTopologyCheck.export_json(index, t, Result.unwrap_or(derived, Nil))
+                    Ok((printed, Some((t, ForgeJsonText.pretty(json)))))
+                end
+              end
+          end
+      end
     end
   end
 
   -- Without the compiler's answer the export says `"caps": null`.
   pfn export_of(w : CtWorld, c : CtChecked) : ForgeJsonText.FjValue do
-    let derived = match derived_caps(w, c) do
+    let derived = match Tuple.second(derived_caps(w, c)) do
       Ok(ds) -> ds
       Err(m) ->
         Authority.ignore(IO.warn("warning: derived caps unavailable: " ++ m))
