@@ -5426,4 +5426,29 @@ mod Map do
     entries_nonneg(b)
     max_merge_go(entries(b), a)
   end
+
+  -- ── The entries of a map with String keys ──
+  --
+  -- `matching(es, q, str_cmp)` is the values of the entries whose key is
+  -- `q`. In the entries of a well-formed map that is the value `get` finds,
+  -- or nothing: what a loop over `entries(m)` needs to say which step sets
+  -- the answer for `q`.
+
+  doc "An entry matches the key `q` exactly when its key is `q`."
+  @[lemma]
+  fn str_matching_cons(k1 : String, v1 : v, rest : List((String, v)), q : String)
+    : {Unit | (k1 != q || matching(Cons((k1, v1), rest), q, str_cmp) == Cons(v1, matching(rest, q, str_cmp)))
+              && (k1 == q || matching(Cons((k1, v1), rest), q, str_cmp) == matching(rest, q, str_cmp))} do
+    matching_cons(k1, v1, rest, q, str_cmp)
+    str_eq_same(k1, q)
+    str_same_eq(k1, q)
+  end
+
+  doc "The entries of a well-formed map that match `q`: the value `get` finds, or none."
+  @[lemma]
+  fn str_entries_match_get(m : Map(String, v), q : String)
+    : {Unit | !well_formed(m, str_cmp) || matching(entries(m), q, str_cmp) == opt_cons(raw_get(m, q, str_cmp), Nil)} do
+    str_one_match(m, q)
+    entries_match_get(m, q, str_cmp)
+  end
 end

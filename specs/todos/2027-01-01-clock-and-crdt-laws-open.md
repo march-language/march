@@ -11,9 +11,10 @@ After `specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`.
    (`specs/progress/2027-01-01-lww-register-laws.md`): associative and idempotent, commutative
    unless the order ties the two writes, and two cases where it does
    (`specs/todos/2027-01-01-lww-register-ties.md`).
-3. **`CRDT.ORSet.merge`**: joins tag lists with a lambda that appends and removes duplicates,
-   then filters dead tags in a fold over `Map.to_list` with `Map.insert`. Equality of the result
-   is set equality of tag lists. Not attempted.
+3. **`CRDT.ORSet`**: the merge laws in membership and the laws of `add`, `remove` and
+   `contains` for a key are done 2027-01-01 (`specs/progress/2027-01-01-orset-merge-laws.md`).
+   Open: associativity of `merge`, `elements`, `size`, `equal`, and the two findings in
+   `specs/todos/2027-01-01-orset-reused-tags.md`.
 4. **Int keys.** `Map.int_cmp` is typed and curries `Map.int_lt`, but the `str_*` laws have no
    `int_*` twins. The proofs are the same with `a == b` read from `!(a < b) && !(b < a)` on Int.
 5. ~~The counters' own `merge`~~: done 2027-01-01

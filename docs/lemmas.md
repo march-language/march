@@ -1129,6 +1129,22 @@ register it was given first. So the two orders always give a value with the same
 `get(merge(a, b))` and `get(merge(b, a))` differ. `set_wins`: a write made on top of a
 register wins a merge with it, in either order.
 
+**The set.** `CRDT.ORSet.merge` is described one key at a time. `ORSet.tags_at(s, k)` is the
+list of live tags stored for a key, `holds(s, k)` says it is not empty (what `contains` answers
+for an element with that key), and `buried(s, t)` that a tag is tombstoned.
+`tags_after_merge`: the tags of a key after a merge are the tags of both sets, without
+duplicates and without any tag tombstoned in either. `buried_after_merge`: a tag is tombstoned
+in the merge exactly when it is in one of the sets. From these: `merge_commutes` (a key is in
+`merge(a, b)` exactly when it is in `merge(b, a)`), `unseen_tag_survives` (add wins: a tag that
+neither set has tombstoned keeps its key in the merge), `buried_after_remove` with
+`remove_spares_unseen_add` (a remove tombstones exactly the tags its key held, so an add it had
+not seen survives the merge), `gone_after_remove`, `holds_after_add`, and `merge_self`: `merge(s, s)` holds exactly the keys that have a tag that is
+not tombstoned. That is every key of `s` unless a tombstoned tag is still stored, which
+happens when one tag was given to two elements and one of them was removed; for a set whose
+adds used a tag of their own, `merge_idempotent`. The laws are about membership, not about
+`elements`: when the two sets hold different elements under one key, `merge(a, b)` keeps the
+element of `a` and `merge(b, a)` that of `b`.
+
 Under `value` is `Map.total(m)`, the sum of the values of a map from String to `Int`:
 `Map.str_total_after_insert` (an insert moves the sum by the new value less the one it
 replaced), `Map.fold_add_value` (`fold(m, acc, Map.add_value)` is `acc + total(m)`), and

@@ -4,7 +4,7 @@ Actor.list(_c) => $0=@actor_pid_indices(); $1=@List.map($0,fn(n)[$1=@pid_of_int(
 
 Array.to_list(v) => $0=@fold_left(v,Nil,fn(acc,x)[Cons(x,acc)]); $1=@lst_rev($0); $1
 
-CRDT.GCounter.value(c) => case c [GCounter(m) -> $0=@Map.fold(m,0,fn(acc,_k,v)[$0=@+(acc,v); $0]); $0]
+CRDT.GCounter.value(c) => case c [GCounter(m) -> $0=@Map.fold(m,0,@Map.add_value); $0]
 
 Cluster.from_list(pairs) => $0=@List.map(pairs,fn(pair)[case pair [(h,p) -> {host=h,port=p}]]); $0
 
@@ -116,4 +116,4 @@ Topology.actor_role(name,place,mk,open) => $0=@offer_actor_role(name,place,0,mk,
 
 Vault.clear(table) => $0=@vault_keys(table); $1=@List.each($0,fn(k)[$1=@drop(table,k); $1]); $1
 
-VectorClock.sum(vc) => case vc [VectorClock(m) -> $0=@Map.fold(m,0,fn(acc,_k,v)[$0=@+(acc,v); $0]); $0]
+VectorClock.sum(vc) => case vc [VectorClock(m) -> $0=@Map.fold(m,0,@Map.add_value); $0]

@@ -495,6 +495,12 @@ git log is authoritative for exact commits.
   (`specs/todos/2027-01-01-lww-register-ties.md`): two `Float`s that print alike at tied
   clocks, and actor names that contain `:` or `,`.
 - `VectorClock.sum_after_increment`: an increment raises `sum` by one.
+- **`CRDT.ORSet.merge` is proved commutative in membership, and add wins.**
+  `ORSet.tags_after_merge` says which tags a key has after a merge, `merge_commutes` that a key
+  is in `merge(a, b)` exactly when it is in `merge(b, a)`, and `unseen_tag_survives` that a tag
+  neither side has tombstoned keeps its key. `merge_self` says what `merge(s, s)` holds; two
+  cases where the documented laws do not hold were found and are open
+  (`specs/todos/2027-01-01-orset-reused-tags.md`).
 - `Map.total(m)`: the sum of the values of a map from String to `Int`, with its laws
   (`Map.str_total_after_insert`, `Map.fold_add_value`, `Map.max_merge_total`).
   `Map.add_value`: the step of a `fold` that sums a map's values.
@@ -1241,6 +1247,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- `CRDT.ORSet` stores each element with its tags in a private constructor where it used a
+  pair, and its loops are named functions where they were closures. Nothing a program can
+  observe changes (same results, same order of `elements`).
 
 - **`Map.int_cmp` and `Map.str_cmp` have parameter types.** They were untyped and compared through
   `Ord`, so `Map.str_cmp` also accepted keys of another type. `int_cmp` now takes `Int` and

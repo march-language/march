@@ -81,6 +81,12 @@ mod CRDT do
     Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)
   end
 
+  doc "The first of two flags: the joining function `ORSet.merge` passes for its tombstones."
+  fn first_of(x : Bool, _y : Bool) : Bool do x end
+
+  doc "`first_of`, one argument at a time."
+  fn keep_first(x : Bool) : Bool -> Bool do fn y -> first_of(x, y) end
+
   doc "The count stored for `id`: `None` when the map has no entry for it."
   ghost fn count_at(m : Map(String, Int), id : String) : Option(Int) do Map.raw_get(m, id, Map.str_cmp) end
 
@@ -1427,9 +1433,12 @@ mod CRDT do
 
   mod ORSet do
 
-    -- Internal: map from to_key(elem) to (elem, live tags), and the set of
-    -- tombstoned tags (as map keys).
-    ptype T(a) = ORSet(Map(String, (a, List(String))), Map(String, Bool))
+    -- An element with its live tags.
+    ptype Kept(a) = Kept(a, List(String))
+
+    -- Internal: map from to_key(elem) to the element with its live tags, and
+    -- the set of tombstoned tags (as map keys).
+    ptype T(a) = ORSet(Map(String, Kept(a)), Map(String, Bool))
 
     doc """
     An empty set.
@@ -1440,21 +1449,144 @@ mod CRDT do
         []
     """
     fn new() : T(a) do
-      ORSet(Map.empty(), Map.empty())
+      ORSet(Map.raw_empty(), Map.raw_empty())
+    end
+
+    -- The loops below are functions of their own (not closures), over the
+    -- code of `Map.get` and `Map.insert`, so that the laws at the end of
+    -- this module can name them. Each takes the comparator as an argument
+    -- (always `Map.str_cmp`): the checker reads a loop that is handed its
+    -- comparator, and does not read one that names it.
+
+    -- Whether `t` is a key of a set of tags.
+    pfn has_tag(m : Map(String, Bool), t : String, cmp : String -> String -> Bool) : Bool do
+      match Map.raw_get(m, t, cmp) do
+      None    -> false
+      Some(_) -> true
+      end
+    end
+
+    -- The loop of `live_tags`: `seen` holds the tags already in `acc`.
+    pfn live_go(ts : List(String), seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String),
+                cmp : String -> String -> Bool) : List(String) do
+      match ts do
+      Nil -> List.reverse(acc)
+      Cons(t, rest) ->
+        if has_tag(seen, t, cmp) || has_tag(dead, t, cmp) do
+          live_go(rest, seen, dead, acc, cmp)
+        else live_go(rest, Map.raw_insert(seen, t, true, cmp), dead, Cons(t, acc), cmp) end
+      end
     end
 
     -- `tags` without duplicates and without any tombstoned tag.
-    pfn live_tags(tags : List(String), dead : Map(String, Bool)) : List(String) do
-      fn go(ts : List(String), seen : Map(String, Bool), acc : List(String)) : List(String) do
-        match ts do
-        Nil -> List.reverse(acc)
-        Cons(t, rest) ->
-          if Map.contains_key(seen, t, Map.str_cmp) || Map.contains_key(dead, t, Map.str_cmp) do
-            go(rest, seen, acc)
-          else go(rest, Map.insert(seen, t, true, Map.str_cmp), Cons(t, acc)) end
+    pfn live_tags(tags : List(String), dead : Map(String, Bool), cmp : String -> String -> Bool) : List(String) do
+      live_go(tags, Map.raw_empty(), dead, Nil, cmp)
+    end
+
+    -- `dead` with every tag of `ts` added.
+    pfn bury(ts : List(String), dead : Map(String, Bool), cmp : String -> String -> Bool) : Map(String, Bool) do
+      match ts do
+      Nil -> dead
+      Cons(t, rest) -> bury(rest, Map.raw_insert(dead, t, true, cmp), cmp)
+      end
+    end
+
+    -- The entry `merge` stores for a key both sides hold: the first side's
+    -- element, with the tags of both.
+    pfn join_entry(va : Kept(a), vb : Kept(a)) : Kept(a) do
+      match (va, vb) do
+      (Kept(elem, ta), Kept(_, tb)) -> Kept(elem, List.append(ta, tb))
+      end
+    end
+
+    -- The entry `merge` stores for a key of the second side: joined with the
+    -- one the first side has for it, when it has one.
+    pfn join_found(g : Option(Kept(a)), vb : Kept(a)) : Kept(a) do
+      match g do
+      None     -> vb
+      Some(va) -> join_entry(va, vb)
+      end
+    end
+
+    -- The element and the tags of an entry.
+    pfn entry_elem(entry : Kept(a)) : a do
+      match entry do
+      Kept(elem, _) -> elem
+      end
+    end
+
+    pfn entry_tags(entry : Kept(a)) : List(String) do
+      match entry do
+      Kept(_, tags) -> tags
+      end
+    end
+
+    -- Put each entry of the list in `acc`, joined with the entry `acc`
+    -- already has for its key.
+    pfn join_go(es : List((String, Kept(a))), acc : Map(String, Kept(a)),
+                cmp : String -> String -> Bool) : Map(String, Kept(a)) do
+      match es do
+      Nil -> acc
+      Cons(pair, rest) -> do
+        let (k, vb) = pair
+        join_go(rest, Map.raw_insert(acc, k, join_found(Map.raw_get(acc, k, cmp), vb), cmp), cmp)
+      end
+      end
+    end
+
+    -- Put each entry of the list in `acc` with its live tags, and leave out
+    -- an entry that has none.
+    pfn rebuild(es : List((String, Kept(a))), acc : Map(String, Kept(a)), dead : Map(String, Bool),
+                cmp : String -> String -> Bool) : Map(String, Kept(a)) do
+      match es do
+      Nil -> acc
+      Cons(pair, rest) -> do
+        let (k, entry) = pair
+        let ts = live_tags(entry_tags(entry), dead, cmp)
+        if List.is_empty(ts) do rebuild(rest, acc, dead, cmp)
+        else rebuild(rest, Map.raw_insert(acc, k, Kept(entry_elem(entry), ts), cmp), dead, cmp) end
+      end
+      end
+    end
+
+    -- `add`, `remove` and `contains` for a key that is in hand. The three
+    -- public functions compute the key and call these: the laws are about
+    -- these, since a law cannot call a function that takes `to_key`.
+
+    -- The tags of what a lookup found: none when it found nothing.
+    pfn found_tags(g : Option(Kept(a))) : List(String) do
+      match g do
+      None        -> Nil
+      Some(entry) -> entry_tags(entry)
+      end
+    end
+
+    pfn add_at(s : T(a), k : String, elem : a, tag : String) : T(a) do
+      match s do
+      ORSet(m, dead) ->
+        let tags = live_tags(Cons(tag, found_tags(Map.raw_get(m, k, Map.str_cmp))), dead, Map.str_cmp)
+        if List.is_empty(tags) do s
+        else ORSet(Map.raw_insert(m, k, Kept(elem, tags), Map.str_cmp), dead) end
+      end
+    end
+
+    pfn remove_at(s : T(a), k : String) : T(a) do
+      match s do
+      ORSet(m, dead) ->
+        match Map.raw_get(m, k, Map.str_cmp) do
+        None -> s
+        -- `entry_tags(entry)`, not the pattern `Some(Kept(_, ts))`: compiled,
+        -- that pattern here left the tag list with one reference too many
+        -- (specs/todos/2027-01-01-nested-pattern-field-leak.md).
+        Some(entry) -> ORSet(Map.raw_remove(m, k, Map.str_cmp), bury(entry_tags(entry), dead, Map.str_cmp))
         end
       end
-      go(tags, Map.empty(), Nil)
+    end
+
+    pfn holds_key(s : T(a), k : String) : Bool do
+      match s do
+      ORSet(m, _) -> not(List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp))))
+      end
     end
 
     doc """
@@ -1469,17 +1601,7 @@ mod CRDT do
         [1]
     """
     fn add(s : T(a), elem : a, to_key : a -> String needs c, tag : String) : T(a) needs c do
-      match s do
-      ORSet(m, dead) ->
-        let k = to_key(elem)
-        let existing_tags = match Map.get(m, k, Map.str_cmp) do
-          None         -> Nil
-          Some((_, ts)) -> ts
-          end
-        let tags = live_tags(Cons(tag, existing_tags), dead)
-        if List.is_empty(tags) do s
-        else ORSet(Map.insert(m, k, (elem, tags), Map.str_cmp), dead) end
-      end
+      add_at(s, to_key(elem), elem, tag)
     end
 
     doc """
@@ -1496,18 +1618,7 @@ mod CRDT do
         0
     """
     fn remove(s : T(a), elem : a, to_key : a -> String needs c) : T(a) needs c do
-      match s do
-      ORSet(m, dead) -> do
-        let k = to_key(elem)
-        match Map.get(m, k, Map.str_cmp) do
-        None -> s
-        Some((_, ts)) -> do
-          let dead2 = List.fold_left(ts, dead, fn (d, t) -> Map.insert(d, t, true, Map.str_cmp))
-          ORSet(Map.remove(m, k, Map.str_cmp), dead2)
-        end
-        end
-      end
-      end
+      remove_at(s, to_key(elem))
     end
 
     doc """
@@ -1522,13 +1633,7 @@ mod CRDT do
         CRDT.ORSet.contains(s, 1, int_to_string)   -- true
     """
     fn contains(s : T(a), elem : a, to_key : a -> String needs c) : Bool needs c do
-      match s do
-      ORSet(m, _) ->
-        match Map.get(m, to_key(elem), Map.str_cmp) do
-        None         -> false
-        Some((_, ts)) -> not(List.is_empty(ts))
-        end
-      end
+      holds_key(s, to_key(elem))
     end
 
     doc """
@@ -1545,7 +1650,7 @@ mod CRDT do
       ORSet(m, _) ->
         List.filter_map(Map.to_list(m), fn pair ->
           match pair do
-          (_, (elem, tags)) ->
+          (_, Kept(elem, tags)) ->
             if List.is_empty(tags) do None
             else Some(elem)
             end
@@ -1572,19 +1677,9 @@ mod CRDT do
     fn merge(a : T(x), b : T(x)) : T(x) do
       match (a, b) do
       (ORSet(ma, da), ORSet(mb, db)) -> do
-        let dead = Map.merge_with(da, db, fn x -> fn _ -> x, Map.str_cmp)
-        let joined = Map.merge_with(ma, mb, fn va -> fn vb ->
-          match (va, vb) do
-          ((elem, ta), (_, tb)) -> (elem, List.append(ta, tb))
-          end, Map.str_cmp)
-        let live = List.fold_left(Map.to_list(joined), Map.empty(), fn (acc, pair) ->
-          match pair do
-          (k, (elem, tags)) -> do
-            let ts = live_tags(tags, dead)
-            if List.is_empty(ts) do acc else Map.insert(acc, k, (elem, ts), Map.str_cmp) end
-          end
-          end)
-        ORSet(live, dead)
+        let dead = Map.merge_with(da, db, CRDT.keep_first, Map.str_cmp)
+        let joined = join_go(Map.entries(mb), ma, Map.str_cmp)
+        ORSet(rebuild(Map.entries(joined), Map.raw_empty(), dead, Map.str_cmp), dead)
       end
       end
     end
@@ -1617,7 +1712,7 @@ mod CRDT do
       (ORSet(ma, da), ORSet(mb, db)) -> do
         let tags_of = fn (m, k) -> match Map.get(m, k, Map.str_cmp) do
           None -> Nil
-          Some((_, ts)) -> ts
+          Some(Kept(_, ts)) -> ts
           end
         same_keys(da, db)
           && List.all(Map.keys(ma), fn k -> Map.contains_key(mb, k, Map.str_cmp))
@@ -1639,6 +1734,837 @@ mod CRDT do
       List.length(elements(s))
     end
 
+
+    -- ── Laws ──
+    --
+    -- About one key at a time (`tags_at(s, k)`: the live tags stored for
+    -- `k`, none when the set has no entry for it), never about whole sets:
+    -- two maps with the same entries can differ as tries.
+
+    doc "Some tag of `ts` is not tombstoned in `dead`."
+    ghost fn any_alive(ts : List(String), dead : Map(String, Bool), cmp : String -> String -> Bool) : Bool do
+      match ts do
+      Nil -> false
+      Cons(t, rest) -> !has_tag(dead, t, cmp) || any_alive(rest, dead, cmp)
+      end
+    end
+
+    @[lemma]
+    pfn live_go_nil(seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String), none : List(String))
+      : {Unit | none != Nil || live_go(none, seen, dead, acc, Map.str_cmp) == List.reverse(acc)} do () end
+
+    @[lemma]
+    pfn live_go_cons(t : String, rest : List(String), seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String))
+      : {Unit | live_go(Cons(t, rest), seen, dead, acc, Map.str_cmp)
+                == (if has_tag(seen, t, Map.str_cmp) || has_tag(dead, t, Map.str_cmp) do
+                      live_go(rest, seen, dead, acc, Map.str_cmp)
+                    else live_go(rest, Map.raw_insert(seen, t, true, Map.str_cmp), dead, Cons(t, acc), Map.str_cmp) end)} do () end
+
+    @[lemma]
+    pfn any_alive_cons(t : String, rest : List(String), dead : Map(String, Bool))
+      : {Unit | any_alive(Cons(t, rest), dead, Map.str_cmp)
+                == (!has_tag(dead, t, Map.str_cmp) || any_alive(rest, dead, Map.str_cmp))} do () end
+
+    @[lemma]
+    pfn empty_has_no_tag(seen : Map(String, Bool), t : String)
+      : {Unit | seen != Map.raw_empty() || !has_tag(seen, t, Map.str_cmp)} do
+      Map.str_get_empty(seen, t)
+    end
+
+    @[lemma]
+    pfn reverse_empty(acc : List(String)) : {Unit | List.is_empty(List.reverse(acc)) == List.is_empty(acc)} do
+      List.len_reverse(acc)
+      List.is_empty_len(acc)
+      List.is_empty_len(List.reverse(acc))
+    end
+
+    -- The loop ends with no tag exactly when it started with none and no
+    -- tag of the list is alive. `seen` is empty while `acc` is.
+    @[lemma]
+    pfn live_go_empty(ts : List(String), seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String))
+      : {Unit | (List.is_empty(acc) && seen != Map.raw_empty())
+                || List.is_empty(live_go(ts, seen, dead, acc, Map.str_cmp))
+                   == (List.is_empty(acc) && !any_alive(ts, dead, Map.str_cmp))} do
+      match ts do
+      Nil ->
+        live_go_nil(seen, dead, acc, ts)
+        reverse_empty(acc)
+      Cons(t, rest) ->
+        live_go_cons(t, rest, seen, dead, acc)
+        any_alive_cons(t, rest, dead)
+        empty_has_no_tag(seen, t)
+        if has_tag(seen, t, Map.str_cmp) || has_tag(dead, t, Map.str_cmp) do
+          live_go_empty(rest, seen, dead, acc)
+        else
+          live_go_empty(rest, Map.raw_insert(seen, t, true, Map.str_cmp), dead, Cons(t, acc))
+        end
+      end
+    end
+
+    doc "The live tags of a list are none exactly when no tag of it is alive."
+    @[lemma]
+    fn live_tags_empty(tags : List(String), dead : Map(String, Bool))
+      : {Unit | List.is_empty(live_tags(tags, dead, Map.str_cmp)) == !any_alive(tags, dead, Map.str_cmp)} do
+      live_go_empty(tags, Map.raw_empty(), dead, Nil)
+    end
+
+    doc "A tag of either list is alive exactly when a tag of the two together is."
+    @[lemma]
+    fn any_alive_append(xs : List(String), ys : List(String), dead : Map(String, Bool))
+      : {Unit | any_alive(List.append(xs, ys), dead, Map.str_cmp)
+                == (any_alive(xs, dead, Map.str_cmp) || any_alive(ys, dead, Map.str_cmp))} do
+      match xs do
+      Nil -> ()
+      Cons(t, rest) ->
+        any_alive_cons(t, rest, dead)
+        any_alive_cons(t, List.append(rest, ys), dead)
+        any_alive_append(rest, ys, dead)
+      end
+    end
+
+    doc "The tags of an entry a lookup found: none when it found nothing."
+    ghost fn tags_of(g : Option(Kept(a))) : List(String) do
+      match g do
+      None -> Nil
+      Some(entry) -> entry_tags(entry)
+      end
+    end
+
+    @[lemma]
+    pfn tags_of_entry(elem : a, ts : List(String)) : {Unit | tags_of(Some(Kept(elem, ts))) == ts} do () end
+
+    @[lemma]
+    pfn entry_parts(entry : Kept(a)) : {Unit | entry == Kept(entry_elem(entry), tags_of(Some(entry)))} do
+      match entry do
+      Kept(_, _) -> ()
+      end
+    end
+
+    ghost pfn pair_key(pair : (String, Kept(a))) : String do
+      let (k, _) = pair
+      k
+    end
+
+    ghost pfn pair_entry(pair : (String, Kept(a))) : Kept(a) do
+      let (_, entry) = pair
+      entry
+    end
+
+    @[lemma]
+    pfn pair_parts(pair : (String, Kept(a))) : {Unit | pair == (pair_key(pair), pair_entry(pair))} do () end
+
+    -- ── `rebuild` ──
+
+    @[lemma]
+    pfn rebuild_cons(k1 : String, e1 : Kept(a), rest : List((String, Kept(a))),
+                     acc : Map(String, Kept(a)), dead : Map(String, Bool))
+      : {Unit | rebuild(Cons((k1, e1), rest), acc, dead, Map.str_cmp)
+                == (if List.is_empty(live_tags(tags_of(Some(e1)), dead, Map.str_cmp)) do rebuild(rest, acc, dead, Map.str_cmp)
+                    else rebuild(rest, Map.raw_insert(acc, k1, Kept(entry_elem(e1), live_tags(tags_of(Some(e1)), dead, Map.str_cmp)),
+                                                      Map.str_cmp), dead, Map.str_cmp) end)} do () end
+
+    @[lemma]
+    pfn rebuild_keeps_well_formed(es : List((String, Kept(a))), acc : Map(String, Kept(a)),
+                                  dead : Map(String, Bool))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.well_formed(rebuild(es, acc, dead, Map.str_cmp), Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        rebuild_cons(pair_key(pair), pair_entry(pair), rest, acc, dead)
+        if List.is_empty(live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)) do
+          rebuild_keeps_well_formed(rest, acc, dead)
+        else
+          Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+          rebuild_keeps_well_formed(rest,
+            Map.raw_insert(acc, pair_key(pair),
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+            dead)
+        end
+      end
+    end
+
+    -- A key no entry of the list has keeps the answer it had.
+    @[lemma]
+    pfn rebuild_miss(es : List((String, Kept(a))), acc : Map(String, Kept(a)), dead : Map(String, Bool),
+                     q : String)
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Nil
+                || Map.raw_get(rebuild(es, acc, dead, Map.str_cmp), q, Map.str_cmp) == Map.raw_get(acc, q, Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        rebuild_cons(pair_key(pair), pair_entry(pair), rest, acc, dead)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        if List.is_empty(live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)) do
+          rebuild_miss(rest, acc, dead, q)
+        else
+          Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+          Map.str_get_after_insert_other(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), q)
+          rebuild_miss(rest,
+            Map.raw_insert(acc, pair_key(pair),
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+            dead, q)
+        end
+      end
+    end
+
+    -- The one entry of the list with the key `q` decides its answer: its
+    -- live tags, or the answer from before when it has none.
+    @[lemma]
+    pfn rebuild_hit(es : List((String, Kept(a))), acc : Map(String, Kept(a)), dead : Map(String, Bool),
+                    q : String, entry : Kept(a))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Cons(entry, Nil)
+                || tags_of(Map.raw_get(rebuild(es, acc, dead, Map.str_cmp), q, Map.str_cmp))
+                   == (if List.is_empty(live_tags(tags_of(Some(entry)), dead, Map.str_cmp)) do
+                         tags_of(Map.raw_get(acc, q, Map.str_cmp))
+                       else live_tags(tags_of(Some(entry)), dead, Map.str_cmp) end)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        rebuild_cons(pair_key(pair), pair_entry(pair), rest, acc, dead)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        if List.is_empty(live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)) do
+          if pair_key(pair) == q do rebuild_miss(rest, acc, dead, q)
+          else rebuild_hit(rest, acc, dead, q, entry) end
+        else
+          Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+          if pair_key(pair) == q do
+            Map.str_get_after_insert(acc, q,
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+            tags_of_entry(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp))
+            rebuild_miss(rest,
+              Map.raw_insert(acc, pair_key(pair),
+                Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+              dead, q)
+          else
+            Map.str_get_after_insert_other(acc, pair_key(pair),
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), q)
+            rebuild_hit(rest,
+              Map.raw_insert(acc, pair_key(pair),
+                Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+              dead, q, entry)
+          end
+        end
+      end
+    end
+
+    -- ── `join_go` ──
+
+    @[lemma]
+    pfn join_cons(k1 : String, e1 : Kept(a), rest : List((String, Kept(a))), acc : Map(String, Kept(a)))
+      : {Unit | join_go(Cons((k1, e1), rest), acc, Map.str_cmp)
+                == join_go(rest, Map.raw_insert(acc, k1, join_found(Map.raw_get(acc, k1, Map.str_cmp), e1), Map.str_cmp),
+                           Map.str_cmp)} do () end
+
+    @[lemma]
+    pfn join_entry_kept(ea : a, ta : List(String), eb : a, tb : List(String))
+      : {Unit | join_entry(Kept(ea, ta), Kept(eb, tb)) == Kept(ea, List.append(ta, tb))} do () end
+
+    @[lemma]
+    pfn join_found_some(va : Kept(a), vb : Kept(a)) : {Unit | join_found(Some(va), vb) == join_entry(va, vb)} do () end
+
+    @[lemma]
+    pfn join_found_none(vb : Kept(a), none : Option(Kept(a))) : {Unit | none != None || join_found(none, vb) == vb} do () end
+
+    -- The joined entry has the tags of both, those already there first.
+    @[lemma]
+    pfn join_found_tags(g : Option(Kept(a)), vb : Kept(a))
+      : {Unit | tags_of(Some(join_found(g, vb))) == List.append(tags_of(g), tags_of(Some(vb)))} do
+      match g do
+      None -> join_found_none(vb, g)
+      Some(va) ->
+        join_found_some(va, vb)
+        match va do
+        Kept(ea, ta) ->
+          match vb do
+          Kept(eb, tb) ->
+            join_entry_kept(ea, ta, eb, tb)
+            tags_of_entry(ea, List.append(ta, tb))
+            tags_of_entry(ea, ta)
+            tags_of_entry(eb, tb)
+          end
+        end
+      end
+    end
+
+    @[lemma]
+    pfn join_keeps_well_formed(es : List((String, Kept(a))), acc : Map(String, Kept(a)))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.well_formed(join_go(es, acc, Map.str_cmp), Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        join_cons(pair_key(pair), pair_entry(pair), rest, acc)
+        Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)))
+        join_keeps_well_formed(rest,
+          Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                         Map.str_cmp))
+      end
+    end
+
+    @[lemma]
+    pfn join_miss(es : List((String, Kept(a))), acc : Map(String, Kept(a)), q : String)
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Nil
+                || Map.raw_get(join_go(es, acc, Map.str_cmp), q, Map.str_cmp) == Map.raw_get(acc, q, Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        join_cons(pair_key(pair), pair_entry(pair), rest, acc)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)))
+        Map.str_get_after_insert_other(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)), q)
+        join_miss(rest,
+          Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                         Map.str_cmp), q)
+      end
+    end
+
+    -- The one entry of the list with the key `q` adds its tags to those
+    -- `acc` has for `q`.
+    @[lemma]
+    pfn join_hit(es : List((String, Kept(a))), acc : Map(String, Kept(a)), q : String, entry : Kept(a))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Cons(entry, Nil)
+                || tags_of(Map.raw_get(join_go(es, acc, Map.str_cmp), q, Map.str_cmp))
+                   == List.append(tags_of(Map.raw_get(acc, q, Map.str_cmp)), tags_of(Some(entry)))} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        join_cons(pair_key(pair), pair_entry(pair), rest, acc)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)))
+        if pair_key(pair) == q do
+          Map.str_get_after_insert(acc, q, join_found(Map.raw_get(acc, q, Map.str_cmp), pair_entry(pair)))
+          join_found_tags(Map.raw_get(acc, q, Map.str_cmp), pair_entry(pair))
+          join_miss(rest,
+            Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                           Map.str_cmp), q)
+        else
+          Map.str_get_after_insert_other(acc, pair_key(pair),
+            join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)), q)
+          join_hit(rest,
+            Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                           Map.str_cmp), q, entry)
+        end
+      end
+    end
+
+    -- ── The set, one key and one tag at a time ──
+
+    doc "The map from key to element and live tags."
+    ghost fn kept(s : T(a)) : Map(String, Kept(a)) do
+      match s do
+      ORSet(m, _) -> m
+      end
+    end
+
+    doc "The tombstoned tags."
+    ghost fn tombs(s : T(a)) : Map(String, Bool) do
+      match s do
+      ORSet(_, dead) -> dead
+      end
+    end
+
+    doc "The live tags stored for the key `k`: none when the set has no entry for it."
+    ghost fn tags_at(s : T(a), k : String) : List(String) do tags_of(Map.raw_get(kept(s), k, Map.str_cmp)) end
+
+    doc "The key `k` is in the set: it has a live tag. What `contains` answers for an element with that key."
+    ghost fn holds(s : T(a), k : String) : Bool do !List.is_empty(tags_at(s, k)) end
+
+    doc "The tag `t` is tombstoned."
+    ghost fn buried(s : T(a), t : String) : Bool do has_tag(tombs(s), t, Map.str_cmp) end
+
+    doc "Both maps of the set satisfy `Map.well_formed`. True of `new()`, and kept by every operation."
+    ghost fn well_formed(s : T(a)) : Bool do
+      Map.well_formed(kept(s), Map.str_cmp) && Map.well_formed(tombs(s), Map.str_cmp)
+    end
+
+    @[lemma]
+    pfn merge_parts(a : T(x), b : T(x))
+      : {Unit | tombs(merge(a, b)) == Map.merge_with(tombs(a), tombs(b), CRDT.keep_first, Map.str_cmp)
+                && kept(merge(a, b))
+                   == rebuild(Map.entries(join_go(Map.entries(kept(b)), kept(a), Map.str_cmp)), Map.raw_empty(),
+                              Map.merge_with(tombs(a), tombs(b), CRDT.keep_first, Map.str_cmp), Map.str_cmp)} do
+      match a do
+      ORSet(_, _) ->
+        match b do
+        ORSet(_, _) -> ()
+        end
+      end
+    end
+
+    doc "`merge` gives a well-formed set."
+    @[lemma]
+    fn merge_keeps_well_formed(a : T(x), b : T(x)) : {Unit | !well_formed(a) || well_formed(merge(a, b))} do
+      merge_parts(a, b)
+      Map.str_merge_with_keeps_well_formed(tombs(a), tombs(b), CRDT.keep_first)
+      Map.str_empty_well_formed(Map.raw_empty())
+      rebuild_keeps_well_formed(Map.entries(join_go(Map.entries(kept(b)), kept(a), Map.str_cmp)), Map.raw_empty(),
+                                Map.merge_with(tombs(a), tombs(b), CRDT.keep_first, Map.str_cmp))
+    end
+
+    @[lemma]
+    pfn has_tag_of_get(g : Option(Bool), m : Map(String, Bool), t : String)
+      : {Unit | g != Map.raw_get(m, t, Map.str_cmp) || has_tag(m, t, Map.str_cmp) == Option.is_some(g)} do
+      match g do
+      None -> ()
+      Some(_) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn first_kept(ga : Option(Bool), gb : Option(Bool))
+      : {Unit | Option.is_some(Map.merge_opt(ga, gb, CRDT.keep_first)) == (Option.is_some(ga) || Option.is_some(gb))} do
+      match ga do
+      None ->
+        match gb do
+        None -> ()
+        Some(_) -> ()
+        end
+      Some(_) ->
+        match gb do
+        None -> ()
+        Some(_) -> ()
+        end
+      end
+    end
+
+    doc "A tag is tombstoned in the merge exactly when it is in one of the two sets."
+    @[lemma]
+    fn buried_after_merge(a : T(x), b : T(x), t : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || buried(merge(a, b), t) == (buried(a, t) || buried(b, t))} do
+      merge_parts(a, b)
+      Map.str_get_after_merge_with(tombs(a), tombs(b), t, CRDT.keep_first)
+      first_kept(Map.raw_get(tombs(a), t, Map.str_cmp), Map.raw_get(tombs(b), t, Map.str_cmp))
+      has_tag_of_get(Map.raw_get(tombs(a), t, Map.str_cmp), tombs(a), t)
+      has_tag_of_get(Map.raw_get(tombs(b), t, Map.str_cmp), tombs(b), t)
+      has_tag_of_get(Map.raw_get(tombs(merge(a, b)), t, Map.str_cmp), tombs(merge(a, b)), t)
+    end
+
+    @[lemma]
+    pfn live_tags_is_go(tags : List(String), dead : Map(String, Bool))
+      : {Unit | live_tags(tags, dead, Map.str_cmp) == live_go(tags, Map.raw_empty(), dead, Nil, Map.str_cmp)} do () end
+
+    @[lemma]
+    pfn reverse_nil(none : List(String)) : {Unit | none != Nil || List.reverse(none) == Nil} do
+      List.len_reverse(none)
+      List.is_empty_len(List.reverse(none))
+      empty_is_nil(List.reverse(none))
+    end
+
+    @[lemma]
+    pfn live_tags_nil(dead : Map(String, Bool), none : List(String))
+      : {Unit | none != Nil || live_tags(none, dead, Map.str_cmp) == Nil} do
+      live_tags_is_go(none, dead)
+      live_go_nil(Map.raw_empty(), dead, none, none)
+      reverse_nil(none)
+    end
+
+    @[lemma]
+    pfn empty_is_nil(ts : List(String)) : {Unit | !List.is_empty(ts) || ts == Nil} do
+      match ts do
+      Nil -> ()
+      Cons(_, _) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn tags_of_none(none : Option(Kept(a))) : {Unit | none != None || tags_of(none) == Nil} do () end
+
+    -- What the join of the two maps holds for `q`: the tags of both.
+    @[lemma]
+    pfn tags_in_join_at(ma : Map(String, Kept(a)), mb : Map(String, Kept(a)), q : String, g : Option(Kept(a)))
+      : {Unit | !Map.well_formed(ma, Map.str_cmp) || !Map.well_formed(mb, Map.str_cmp) || g != Map.raw_get(mb, q, Map.str_cmp)
+                || tags_of(Map.raw_get(join_go(Map.entries(mb), ma, Map.str_cmp), q, Map.str_cmp))
+                   == List.append(tags_of(Map.raw_get(ma, q, Map.str_cmp)), tags_of(g))} do
+      Map.str_entries_match_get(mb, q)
+      match g do
+      None ->
+        join_miss(Map.entries(mb), ma, q)
+        tags_of_none(g)
+        List.append_nil(tags_of(Map.raw_get(ma, q, Map.str_cmp)))
+      Some(entry) -> join_hit(Map.entries(mb), ma, q, entry)
+      end
+    end
+
+    @[lemma]
+    pfn tags_in_join(ma : Map(String, Kept(a)), mb : Map(String, Kept(a)), q : String)
+      : {Unit | !Map.well_formed(ma, Map.str_cmp) || !Map.well_formed(mb, Map.str_cmp)
+                || tags_of(Map.raw_get(join_go(Map.entries(mb), ma, Map.str_cmp), q, Map.str_cmp))
+                   == List.append(tags_of(Map.raw_get(ma, q, Map.str_cmp)), tags_of(Map.raw_get(mb, q, Map.str_cmp)))} do
+      tags_in_join_at(ma, mb, q, Map.raw_get(mb, q, Map.str_cmp))
+    end
+
+    -- What the rebuilt map holds for `q`: the live tags of what `m` holds.
+    @[lemma]
+    pfn tags_in_rebuild_at(m : Map(String, Kept(a)), dead : Map(String, Bool), q : String, g : Option(Kept(a)))
+      : {Unit | !Map.well_formed(m, Map.str_cmp) || g != Map.raw_get(m, q, Map.str_cmp)
+                || tags_of(Map.raw_get(rebuild(Map.entries(m), Map.raw_empty(), dead, Map.str_cmp), q, Map.str_cmp))
+                   == live_tags(tags_of(g), dead, Map.str_cmp)} do
+      Map.str_entries_match_get(m, q)
+      Map.str_empty_well_formed(Map.raw_empty())
+      Map.str_get_empty(Map.raw_empty(), q)
+      tags_of_none(Map.raw_get(Map.raw_empty(), q, Map.str_cmp))
+      match g do
+      None ->
+        rebuild_miss(Map.entries(m), Map.raw_empty(), dead, q)
+        tags_of_none(g)
+        live_tags_nil(dead, tags_of(g))
+      Some(entry) ->
+        rebuild_hit(Map.entries(m), Map.raw_empty(), dead, q, entry)
+        empty_is_nil(live_tags(tags_of(Some(entry)), dead, Map.str_cmp))
+      end
+    end
+
+    @[lemma]
+    pfn tags_in_rebuild(m : Map(String, Kept(a)), dead : Map(String, Bool), q : String)
+      : {Unit | !Map.well_formed(m, Map.str_cmp)
+                || tags_of(Map.raw_get(rebuild(Map.entries(m), Map.raw_empty(), dead, Map.str_cmp), q, Map.str_cmp))
+                   == live_tags(tags_of(Map.raw_get(m, q, Map.str_cmp)), dead, Map.str_cmp)} do
+      tags_in_rebuild_at(m, dead, q, Map.raw_get(m, q, Map.str_cmp))
+    end
+
+    doc """
+    The live tags of a key after `merge`: the tags the two sets hold for it,
+    those of `a` first, without duplicates and without any tag tombstoned in
+    either set.
+    """
+    @[lemma]
+    fn tags_after_merge(a : T(x), b : T(x), q : String)
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || tags_at(merge(a, b), q)
+                   == live_tags(List.append(tags_at(a, q), tags_at(b, q)), tombs(merge(a, b)), Map.str_cmp)} do
+      merge_parts(a, b)
+      join_keeps_well_formed(Map.entries(kept(b)), kept(a))
+      tags_in_join(kept(a), kept(b), q)
+      tags_in_rebuild(join_go(Map.entries(kept(b)), kept(a), Map.str_cmp), tombs(merge(a, b)), q)
+    end
+
+    doc "A key is in the merge exactly when one of its tags, from either set, is tombstoned in neither."
+    @[lemma]
+    fn holds_after_merge(a : T(x), b : T(x), q : String)
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || holds(merge(a, b), q)
+                   == (any_alive(tags_at(a, q), tombs(merge(a, b)), Map.str_cmp)
+                       || any_alive(tags_at(b, q), tombs(merge(a, b)), Map.str_cmp))} do
+      tags_after_merge(a, b, q)
+      live_tags_empty(List.append(tags_at(a, q), tags_at(b, q)), tombs(merge(a, b)))
+      any_alive_append(tags_at(a, q), tags_at(b, q), tombs(merge(a, b)))
+    end
+
+    -- A list has an alive tag under the tombstones of `merge(a, b)` exactly
+    -- when it has one under those of `merge(b, a)`.
+    @[lemma]
+    pfn alive_either_order(ts : List(String), a : T(x), b : T(x))
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || any_alive(ts, tombs(merge(a, b)), Map.str_cmp) == any_alive(ts, tombs(merge(b, a)), Map.str_cmp)} do
+      match ts do
+      Nil -> ()
+      Cons(t, rest) ->
+        any_alive_cons(t, rest, tombs(merge(a, b)))
+        any_alive_cons(t, rest, tombs(merge(b, a)))
+        buried_after_merge(a, b, t)
+        buried_after_merge(b, a, t)
+        alive_either_order(rest, a, b)
+      end
+    end
+
+    doc "`merge` is commutative in membership: a key is in `merge(a, b)` exactly when it is in `merge(b, a)`."
+    @[lemma]
+    fn merge_commutes(a : T(x), b : T(x), q : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || holds(merge(a, b), q) == holds(merge(b, a), q)} do
+      holds_after_merge(a, b, q)
+      holds_after_merge(b, a, q)
+      alive_either_order(tags_at(a, q), a, b)
+      alive_either_order(tags_at(b, q), a, b)
+    end
+
+    doc "The tag `t` is one of `ts`."
+    ghost fn in_tags(ts : List(String), t : String) : Bool do
+      match ts do
+      Nil -> false
+      Cons(h, rest) -> h == t || in_tags(rest, t)
+      end
+    end
+
+    @[lemma]
+    pfn alive_tag(ts : List(String), dead : Map(String, Bool), t : String)
+      : {Unit | !in_tags(ts, t) || has_tag(dead, t, Map.str_cmp) || any_alive(ts, dead, Map.str_cmp)} do
+      match ts do
+      Nil -> ()
+      Cons(h, rest) ->
+        any_alive_cons(h, rest, dead)
+        if h == t do () else alive_tag(rest, dead, t) end
+      end
+    end
+
+    doc """
+    Add wins: a tag that neither set has tombstoned keeps its key in the
+    merge, whichever of the two sets holds it. A remove tombstones only the
+    tags its replica held, so an add it had not seen survives the merge.
+    """
+    @[lemma]
+    fn unseen_tag_survives(a : T(x), b : T(x), q : String, t : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || buried(a, t) || buried(b, t)
+                || !(in_tags(tags_at(a, q), t) || in_tags(tags_at(b, q), t))
+                || holds(merge(a, b), q)} do
+      holds_after_merge(a, b, q)
+      buried_after_merge(a, b, t)
+      alive_tag(tags_at(a, q), tombs(merge(a, b)), t)
+      alive_tag(tags_at(b, q), tombs(merge(a, b)), t)
+    end
+
+    doc "The key `k` has a tag that is not tombstoned. The same as `holds` unless a tombstoned tag is still stored."
+    ghost fn live_at(s : T(a), k : String) : Bool do any_alive(tags_at(s, k), tombs(s), Map.str_cmp) end
+
+    @[lemma]
+    pfn alive_in_self_merge(ts : List(String), a : T(x))
+      : {Unit | !well_formed(a)
+                || any_alive(ts, tombs(merge(a, a)), Map.str_cmp) == any_alive(ts, tombs(a), Map.str_cmp)} do
+      match ts do
+      Nil -> ()
+      Cons(t, rest) ->
+        any_alive_cons(t, rest, tombs(merge(a, a)))
+        any_alive_cons(t, rest, tombs(a))
+        buried_after_merge(a, a, t)
+        alive_in_self_merge(rest, a)
+      end
+    end
+
+    doc """
+    Merging a set with itself keeps exactly the keys that have a tag that
+    is not tombstoned (`live_at`). That is every key the set holds, unless
+    a tombstoned tag is still stored under a key: see
+    specs/todos/2027-01-01-orset-reused-tags.md for how one tag given to
+    two elements does that.
+    """
+    @[lemma]
+    fn merge_self(a : T(x), q : String) : {Unit | !well_formed(a) || holds(merge(a, a), q) == live_at(a, q)} do
+      holds_after_merge(a, a, q)
+      alive_in_self_merge(tags_at(a, q), a)
+    end
+
+    doc "`merge` is idempotent in membership, for a key none of whose stored tags is tombstoned."
+    @[lemma]
+    fn merge_idempotent(a : T(x), q : String)
+      : {Unit | !well_formed(a) || live_at(a, q) != holds(a, q) || holds(merge(a, a), q) == holds(a, q)} do
+      merge_self(a, q)
+    end
+
+    @[lemma]
+    pfn new_parts(s : T(x)) : {Unit | s != new() || (kept(s) == Map.raw_empty() && tombs(s) == Map.raw_empty())} do () end
+
+    doc "The new set is well formed, holds nothing and has no tombstone."
+    @[lemma]
+    fn new_is_empty(s : T(x), k : String, t : String)
+      : {Unit | s != new() || (well_formed(s) && !holds(s, k) && !buried(s, t))} do
+      new_parts(s)
+      Map.str_empty_well_formed(kept(s))
+      Map.str_empty_well_formed(tombs(s))
+      Map.str_get_empty(kept(s), k)
+      Map.str_get_empty(tombs(s), t)
+      tags_of_none(Map.raw_get(kept(s), k, Map.str_cmp))
+      empty_has_no_tag(tombs(s), t)
+      nil_is_empty(tags_at(s, k))
+    end
+
+    @[lemma]
+    pfn nil_is_empty(ts : List(String)) : {Unit | ts != Nil || List.is_empty(ts)} do () end
+
+    -- ── `add`, `remove` and `contains`, for a key ──
+    --
+    -- `add(s, e, to_key, tag)` is `add_at(s, to_key(e), e, tag)`,
+    -- `remove(s, e, to_key)` is `remove_at(s, to_key(e))` and
+    -- `contains(s, e, to_key)` is `holds_key(s, to_key(e))`: one line each.
+
+    @[lemma]
+    pfn found_is_tags_of(g : Option(Kept(a))) : {Unit | found_tags(g) == tags_of(g)} do
+      match g do
+      None -> ()
+      Some(_) -> ()
+      end
+    end
+
+    doc "`contains` answers `holds` of the element's key."
+    @[lemma]
+    fn holds_key_is_holds(s : T(x), k : String) : {Unit | holds_key(s, k) == holds(s, k)} do
+      match s do
+      ORSet(m, dead) ->
+        found_is_tags_of(Map.raw_get(m, k, Map.str_cmp))
+        holds_key_of(m, dead, k)
+        holds_of(m, dead, k)
+      end
+    end
+
+    @[lemma]
+    pfn holds_key_of(m : Map(String, Kept(x)), dead : Map(String, Bool), k : String)
+      : {Unit | holds_key(ORSet(m, dead), k) == !List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp)))} do () end
+
+    @[lemma]
+    pfn holds_of(m : Map(String, Kept(x)), dead : Map(String, Bool), k : String)
+      : {Unit | holds(ORSet(m, dead), k) == !List.is_empty(tags_of(Map.raw_get(m, k, Map.str_cmp)))} do
+      tags_at_of(m, dead, k)
+    end
+
+    @[lemma]
+    pfn tags_at_of(m : Map(String, Kept(x)), dead : Map(String, Bool), k : String)
+      : {Unit | tags_at(ORSet(m, dead), k) == tags_of(Map.raw_get(m, k, Map.str_cmp))} do () end
+
+    @[lemma]
+    pfn bury_cons(t : String, rest : List(String), dead : Map(String, Bool))
+      : {Unit | bury(Cons(t, rest), dead, Map.str_cmp) == bury(rest, Map.raw_insert(dead, t, true, Map.str_cmp), Map.str_cmp)} do () end
+
+    -- After `bury`, a tag is tombstoned exactly when it was, or is one of the list.
+    @[lemma]
+    pfn bury_has(ts : List(String), dead : Map(String, Bool), t : String)
+      : {Unit | !Map.well_formed(dead, Map.str_cmp)
+                || (Map.well_formed(bury(ts, dead, Map.str_cmp), Map.str_cmp)
+                    && has_tag(bury(ts, dead, Map.str_cmp), t, Map.str_cmp)
+                       == (has_tag(dead, t, Map.str_cmp) || in_tags(ts, t)))} do
+      match ts do
+      Nil -> ()
+      Cons(h, rest) ->
+        bury_cons(h, rest, dead)
+        Map.str_insert_keeps_well_formed(dead, h, true)
+        Map.str_get_after_insert(dead, h, true)
+        Map.str_get_after_insert_other(dead, h, true, t)
+        has_tag_of_get(Map.raw_get(dead, t, Map.str_cmp), dead, t)
+        has_tag_of_get(Map.raw_get(Map.raw_insert(dead, h, true, Map.str_cmp), t, Map.str_cmp),
+                       Map.raw_insert(dead, h, true, Map.str_cmp), t)
+        bury_has(rest, Map.raw_insert(dead, h, true, Map.str_cmp), t)
+      end
+    end
+
+    @[lemma]
+    pfn remove_parts(s : T(x), k : String, g : Option(Kept(x)))
+      : {Unit | g != Map.raw_get(kept(s), k, Map.str_cmp)
+                || (kept(remove_at(s, k)) == (if Option.is_some(g) do Map.raw_remove(kept(s), k, Map.str_cmp) else kept(s) end)
+                    && tombs(remove_at(s, k)) == bury(tags_of(g), tombs(s), Map.str_cmp))} do
+      match s do
+      ORSet(_, dead) ->
+        match g do
+        None -> ()
+        Some(_) -> ()
+        end
+      end
+    end
+
+    doc "`remove` keeps the set well formed."
+    @[lemma]
+    fn remove_keeps_well_formed(s : T(x), k : String) : {Unit | !well_formed(s) || well_formed(remove_at(s, k))} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      Map.remove_keeps_well_formed(kept(s), k, Map.str_cmp)
+      bury_has(tags_at(s, k), tombs(s), k)
+    end
+
+    doc "After `remove`, the key is not in the set."
+    @[lemma]
+    fn gone_after_remove(s : T(x), k : String) : {Unit | !well_formed(s) || !holds(remove_at(s, k), k)} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      Map.str_one_match(kept(s), k)
+      Map.get_after_remove(kept(s), k, Map.str_cmp)
+      gone_at(Map.raw_get(kept(s), k, Map.str_cmp), Map.raw_get(kept(remove_at(s, k)), k, Map.str_cmp), s, k)
+    end
+
+    @[lemma]
+    pfn gone_at(before : Option(Kept(x)), after : Option(Kept(x)), s : T(x), k : String)
+      : {Unit | before != Map.raw_get(kept(s), k, Map.str_cmp) || after != Map.raw_get(kept(remove_at(s, k)), k, Map.str_cmp)
+                || (Option.is_some(before) && Option.is_some(after)) || !holds(remove_at(s, k), k)
+                || (!Option.is_some(before) && kept(remove_at(s, k)) != kept(s))} do
+      match before do
+      None ->
+        tags_of_none(before)
+        nil_is_empty(tags_at(s, k))
+      Some(_) ->
+        match after do
+        None ->
+          tags_of_none(after)
+          nil_is_empty(tags_at(remove_at(s, k), k))
+        Some(_) -> ()
+        end
+      end
+    end
+
+    doc "`remove` leaves every other key as it was."
+    @[lemma]
+    fn tags_after_remove_other(s : T(x), k : String, q : String)
+      : {Unit | !well_formed(s) || q == k || tags_at(remove_at(s, k), q) == tags_at(s, q)} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      Map.str_unbridged(kept(s), k, q)
+      Map.get_after_remove_other(kept(s), k, q, Map.str_cmp)
+    end
+
+    doc """
+    `remove` tombstones exactly the tags its key held: after it a tag is
+    tombstoned when it was before, or was one of the key's tags.
+    """
+    @[lemma]
+    fn buried_after_remove(s : T(x), k : String, t : String)
+      : {Unit | !well_formed(s) || buried(remove_at(s, k), t) == (buried(s, t) || in_tags(tags_at(s, k), t))} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      bury_has(tags_at(s, k), tombs(s), t)
+    end
+
+    doc """
+    A remove only removes what it has seen: after `a` removes the key `k`
+    and merges with `b`, `k` is in the set when `b` holds a tag for it that
+    `a` did not hold when it removed and that neither has tombstoned.
+    """
+    @[lemma]
+    fn remove_spares_unseen_add(a : T(x), b : T(x), k : String, t : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !in_tags(tags_at(b, k), t)
+                || in_tags(tags_at(a, k), t) || buried(a, t) || buried(b, t)
+                || holds(merge(remove_at(a, k), b), k)} do
+      remove_keeps_well_formed(a, k)
+      buried_after_remove(a, k, t)
+      unseen_tag_survives(remove_at(a, k), b, k, t)
+    end
+
+    @[lemma]
+    pfn add_parts(s : T(x), k : String, elem : x, tag : String)
+      : {Unit | tombs(add_at(s, k, elem, tag)) == tombs(s)
+                && kept(add_at(s, k, elem, tag))
+                   == (if List.is_empty(live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)) do kept(s)
+                       else Map.raw_insert(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)),
+                                           Map.str_cmp) end)} do
+      match s do
+      ORSet(m, _) -> found_is_tags_of(Map.raw_get(m, k, Map.str_cmp))
+      end
+    end
+
+    doc "`add` keeps the set well formed and tombstones nothing."
+    @[lemma]
+    fn add_keeps_well_formed(s : T(x), k : String, elem : x, tag : String, t : String)
+      : {Unit | !well_formed(s)
+                || (well_formed(add_at(s, k, elem, tag)) && buried(add_at(s, k, elem, tag), t) == buried(s, t))} do
+      add_parts(s, k, elem, tag)
+      Map.str_insert_keeps_well_formed(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)))
+    end
+
+    doc "After `add` with a tag that is not tombstoned, the key is in the set; every other key is as it was."
+    @[lemma]
+    fn holds_after_add(s : T(x), k : String, elem : x, tag : String, q : String)
+      : {Unit | !well_formed(s)
+                || ((buried(s, tag) || holds(add_at(s, k, elem, tag), k))
+                    && (q == k || tags_at(add_at(s, k, elem, tag), q) == tags_at(s, q)))} do
+      add_parts(s, k, elem, tag)
+      live_tags_empty(Cons(tag, tags_at(s, k)), tombs(s))
+      any_alive_cons(tag, tags_at(s, k), tombs(s))
+      Map.str_get_after_insert(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)))
+      Map.str_get_after_insert_other(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)), q)
+      tags_of_entry(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp))
+    end
 
     @[lemma]
     @[symbolic]

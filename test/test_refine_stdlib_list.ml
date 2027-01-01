@@ -1296,6 +1296,60 @@ let impl_mutation_tests =
       ~module_file:"vector_clock.march" ~lemmas:[ "set_wins" ]
       ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
       ~replacement:"      VectorClock(Map.raw_insert(m, actor_id, current - 1, Map.str_cmp))";
+    (* 2027-01-01: `ORSet.merge`, one key at a time
+       (specs/progress/2027-01-01-orset-merge-laws.md). *)
+    law_mutation "ORSet: live tags that keep a tombstoned tag break the live-tag laws"
+      ~module_file:"crdt.march" ~lemmas:[ "live_go_cons"; "live_go_empty"; "live_tags_empty" ]
+      ~target:"        if has_tag(seen, t, cmp) || has_tag(dead, t, cmp) do"
+      ~replacement:"        if has_tag(seen, t, cmp) do";
+    law_mutation "ORSet: a join that drops the second side's tags loses an add in the merge"
+      ~module_file:"crdt.march" ~lemmas:[ "join_entry_kept"; "join_found_tags"; "tags_after_merge"; "unseen_tag_survives" ]
+      ~target:"      (Kept(elem, ta), Kept(_, tb)) -> Kept(elem, List.append(ta, tb))"
+      ~replacement:"      (Kept(elem, ta), Kept(_, _)) -> Kept(elem, ta)";
+    law_mutation "ORSet: a merge that keeps only the first side's tombstones does not commute"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_parts"; "buried_after_merge"; "merge_commutes" ]
+      ~target:"        let dead = Map.merge_with(da, db, CRDT.keep_first, Map.str_cmp)"
+      ~replacement:"        let dead = da";
+    law_mutation "ORSet: a rebuild that stores an entry with no live tag is not the loop the laws read"
+      ~module_file:"crdt.march" ~lemmas:[ "rebuild_cons"; "rebuild_hit" ]
+      ~target:"        if List.is_empty(ts) do rebuild(rest, acc, dead, cmp)"
+      ~replacement:"        if false do rebuild(rest, acc, dead, cmp)";
+    law_mutation "ORSet: a join loop that overwrites instead of joining loses the first side's tags"
+      ~module_file:"crdt.march" ~lemmas:[ "join_cons"; "join_hit"; "tags_after_merge" ]
+      ~target:"        join_go(rest, Map.raw_insert(acc, k, join_found(Map.raw_get(acc, k, cmp), vb), cmp), cmp)"
+      ~replacement:"        join_go(rest, Map.raw_insert(acc, k, vb, cmp), cmp)";
+    law_mutation "ORSet: a new set with a tombstone in it is not empty"
+      ~module_file:"crdt.march" ~lemmas:[ "new_parts"; "new_is_empty" ]
+      ~target:"      ORSet(Map.raw_empty(), Map.raw_empty())"
+      ~replacement:"      ORSet(Map.raw_empty(), Map.raw_insert(Map.raw_empty(), \"t\", true, Map.str_cmp))";
+    law_mutation "ORSet: a merge that keeps only the second side's tombstones does not commute"
+      ~module_file:"crdt.march" ~lemmas:[ "alive_either_order"; "merge_commutes" ]
+      ~target:"        let dead = Map.merge_with(da, db, CRDT.keep_first, Map.str_cmp)"
+      ~replacement:"        let dead = db";
+    law_mutation "ORSet: a remove that tombstones nothing breaks what it buries"
+      ~module_file:"crdt.march" ~lemmas:[ "bury_cons"; "bury_has"; "buried_after_remove" ]
+      ~target:"      Cons(t, rest) -> bury(rest, Map.raw_insert(dead, t, true, cmp), cmp)"
+      ~replacement:"      Cons(_, rest) -> bury(rest, dead, cmp)";
+    law_mutation "ORSet: a remove that leaves the key in the map does not remove it"
+      ~module_file:"crdt.march" ~lemmas:[ "remove_parts"; "gone_after_remove" ]
+      ~target:"        Some(entry) -> ORSet(Map.raw_remove(m, k, Map.str_cmp), bury(entry_tags(entry), dead, Map.str_cmp))"
+      ~replacement:"        Some(entry) -> ORSet(m, bury(entry_tags(entry), dead, Map.str_cmp))";
+    law_mutation "ORSet: an add that drops its tag does not put the key in the set"
+      ~module_file:"crdt.march" ~lemmas:[ "add_parts"; "holds_after_add" ]
+      ~target:"        let tags = live_tags(Cons(tag, found_tags(Map.raw_get(m, k, Map.str_cmp))), dead, Map.str_cmp)"
+      ~replacement:"        let tags = live_tags(found_tags(Map.raw_get(m, k, Map.str_cmp)), dead, Map.str_cmp)";
+    law_mutation "ORSet: a contains that answers the opposite is not holds"
+      ~module_file:"crdt.march" ~lemmas:[ "holds_key_of"; "holds_key_is_holds" ]
+      ~target:"      ORSet(m, _) -> not(List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp))))"
+      ~replacement:"      ORSet(m, _) -> List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp)))";
+    law_mutation "Map: a String order that is not strict breaks what an entry matches"
+      ~module_file:"map.march" ~lemmas:[ "str_matching_cons" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "Map: an order that takes two strings of one length as equal breaks the entries a key matches"
+      ~module_file:"map.march" ~lemmas:[ "str_matching_cons"; "str_entries_match_get" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2778,7 +2832,8 @@ end
             "raw_empty_is"; "str_empty_well_formed"; "str_get_empty"; "str_insert_keeps_well_formed";
             "str_get_after_insert"; "str_get_after_insert_other"; "pairs_total_insert"; "split_total"; "insert_total";
             "total_after_insert"; "total_empty"; "fold_add_value"; "str_total_after_insert"; "get_values_nonneg";
-            "insert_keeps_values_nonneg"; "entries_nonneg"; "max_merge_go"; "max_merge_total" ];
+            "insert_keeps_values_nonneg"; "entries_nonneg"; "max_merge_go"; "max_merge_total"; "str_matching_cons";
+            "str_entries_match_get" ];
         check_file "vector_clock.march"
           [ "merge_keeps_well_formed"; "slot_after_merge"; "join_commutes"; "join_idempotent"; "join_associative";
             "merge_commutes"; "merge_idempotent"; "merge_associative"; "join_value"; "merge_takes_larger";
@@ -2798,7 +2853,11 @@ end
             "value_after_add"; "value_after_merge"; "merge_parts"; "value_after_step"; "later_asymmetric";
             "later_transitive"; "later_or_tied"; "tied_same_rank"; "merge_by_picks"; "merge_by_idempotent";
             "merge_by_commutes"; "merge_by_tied"; "merge_by_commutes_in_text"; "merge_by_associative"; "set_wins";
-            "merge_is_merge_by" ];
+            "merge_is_merge_by"; "live_tags_empty"; "any_alive_append"; "rebuild_hit"; "rebuild_miss"; "join_hit";
+            "join_miss"; "tags_after_merge"; "buried_after_merge"; "holds_after_merge"; "unseen_tag_survives";
+            "merge_self"; "new_is_empty"; "holds_key_is_holds"; "bury_has"; "gone_after_remove";
+            "tags_after_remove_other"; "buried_after_remove"; "remove_spares_unseen_add"; "add_keeps_well_formed";
+            "holds_after_add" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"
