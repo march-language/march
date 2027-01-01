@@ -129,6 +129,26 @@ let compile_with ~flags src_text =
    default); [test_no_cap_strict_opts_out] covers the opt-out. *)
 let compile_strict src_text = compile_with ~flags:"" src_text
 
+(* Every program carries the stdlib's functions, so one stdlib reference the
+   one-pass capability solve cannot handle turns it off for all of them, and
+   nothing but the time shows it.  [MARCH_CAP_MEMO_VERIFY] names the solver
+   that answered, and compares the two. *)
+let test_stdlib_solved_in_one_pass () =
+  let src = Filename.temp_file "cap_ceiling" ".march" in
+  Out_channel.with_open_bin src (fun oc ->
+    output_string oc "mod OnePass do\n  needs IO.Console\n  fn main() do println(\"x\") end\nend\n");
+  let out = Filename.temp_file "cap_ceiling" ".out" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "MARCH_CAP_MEMO_VERIFY=1 %s --check %s > %s 2>&1"
+         (Filename.quote compiler_exe) (Filename.quote src) (Filename.quote out)) in
+  let s = In_channel.with_open_bin out In_channel.input_all in
+  List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ src; out ];
+  if rc <> 0 then Alcotest.failf "march --check exited %d:\n%s" rc s;
+  let solvers = List.filter (String.starts_with ~prefix:"[cap-solve] ") (String.split_on_char '\n' s) in
+  if solvers = [] || List.exists (( <> ) "[cap-solve] one pass") solvers then
+    Alcotest.failf "the program's capabilities were not solved in one pass:\n%s" s
+
 let rejects name src =
   let rc, out = compile_strict src in
   if rc = 0 then
@@ -1257,4 +1277,6 @@ let tests =
         test_user_nodequeue_start_local_narrow_grant_compiles;
       Alcotest.test_case "NodeQueue without IO.NetConnect grant: socket writes are uses" `Slow
         test_nodequeue_without_netconnect_grant_compiles;
+      Alcotest.test_case "stdlib capabilities solved in one pass" `Slow
+        test_stdlib_solved_in_one_pass;
     ]

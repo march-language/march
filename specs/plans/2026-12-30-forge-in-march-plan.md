@@ -146,24 +146,24 @@ program's environment. It goes to the client on stdin today. Test that.
 | 4a | `lint` (**done**, `specs/progress/2026-12-30-forge-lint-in-march.md`) | `march lint`: run the rules over files, one finding per line |
 | 4b | `refactor` (`rename`, `move`, `replace`, `fix`, `bundle`; **done**, `specs/progress/2026-12-30-forge-search-and-refactor-in-march.md`) | `march refactor`: change the files, one line for each |
 | 4c | `search` (**done**, same note) | `march search`: answer the query, over the directories forge names |
-| 4d | `refine` (**done**, `specs/progress/2026-12-30-forge-refine-in-march.md`), `ffi gen-c`, `ffi add-rust` | `march refine-edit`: write a proposal into a file; D1 for `gen-c` |
+| 4d | `refine` (**done**, `specs/progress/2026-12-30-forge-refine-in-march.md`), `ffi add-rust` (**done**, `specs/progress/2026-12-30-forge-ffi-add-rust-in-march.md`), `ffi gen-c` | `march refine-edit`: write a proposal into a file; D1 for `gen-c` |
 
 The FFI build step (native sources and Rust crates) moved out of
 `cmd_build.ml` early (**done**, `specs/progress/2026-12-30-forge-ffi-step-in-march.md`),
 which finished `run`, `test`, `interactive`, `bench` and `query` for projects
 with an FFI section. `build` followed (**done**,
 `specs/progress/2026-12-30-forge-build-starts-in-march.md`): only the search for
-zig and the topology check (5b) come before the March program.
+zig comes before the March program.
 
 ### Phase 5: capabilities, topology, release bundles (4,265 lines, 5 rounds)
 
 | Round | Moves |
 |---|---|
-| 5a | `cap query`, `cap coverage`, `cap inspect`, `cap run` |
-| 5b | reading and checking `topology.toml` (1,524 lines, mostly pure) |
-| 5c | `topology check`, `export`, `gen` |
-| 5d | running a topology's processes (`run --compiled` is **done**) |
-| 5e | `release build` |
+| 5a | `cap query`, `cap coverage` (**done**, `specs/progress/2026-12-30-forge-cap-query-and-coverage-in-march.md`), `cap inspect`, `cap run` (not started: one is a security gate, the other a sandbox) |
+| 5b | reading and checking `topology.toml` (1,524 lines, mostly pure). Reading is **done** (`specs/progress/2026-12-30-forge-topology-reader-in-march.md`). The check is **done** too, with 5c, and so is the one that a build and a run start with (`specs/progress/2026-12-31-forge-build-checks-the-topology-in-march.md`) |
+| 5c | `topology check`, `export`, `gen` (**done**, `specs/progress/2026-12-31-forge-topology-commands-in-march.md`) |
+| 5d | running a topology app: what to build and start is **done** (`specs/progress/2026-12-31-forge-run-plans-a-topology-app-in-march.md`). Starting, watching and stopping the processes needs process groups and signals, which March does not have, and stays in OCaml (`run --compiled` is **done**) |
+| 5e | `release build` (**done**, `specs/progress/2026-12-31-forge-release-build-in-march.md`) |
 
 **Done when** every command a developer runs on their own machine is March.
 This is the natural place to stop and look at D2.

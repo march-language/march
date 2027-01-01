@@ -14,9 +14,12 @@
 --   forge-march audit [--record] [--inferred] [--allow-unanalyzable]
 --   forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 --   forge-march audit-why [--explain] FACTS_FILE
---   forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
+--   forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE
 --   forge-march outdated FACTS_FILE
 --   forge-march deps-clashes
+--   forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]
+--   forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
+--   forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
@@ -43,6 +46,9 @@
 -- program again with `--client PATH`, or `--no-client WHY` when it could not.
 -- `--quiet`: what is said about downloads goes to stderr.
 --
+-- `--topology-checked` in front of build, run or run-compiled: forge has checked
+-- topology.toml and written its digest.  Without it the program does.
+--
 -- It reads $HOME, FORGE_OFFLINE, and FORGE_MARCH_WARNED: the manifests, joined
 -- by `:`, whose unknown-key warnings OCaml forge has already printed.
 --
@@ -58,9 +64,6 @@ mod ForgeMain do
   needs IO.Process
 
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
-  -- Where to write an error, the warnings printed, and what is to be done
-  -- about the packages a change brought in.
-  type FmFiles = { error : String, printed : String, verdict : String }
 
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
@@ -71,7 +74,7 @@ mod ForgeMain do
                  | FmFormat(Bool) | FmFormatStdin(String)
                  | FmCheck | FmOutdated
                  -- FmDeps(the file for an error, for the warnings printed), FmUpdate(package; none: all)
-                 | FmDeps(String, String) | FmDepsGated(Bool, FmFiles) | FmAdd(ForgeCmdAdd.FaAsk, FmFiles) | FmUpdate(Option(String), String, String)
+                 | FmDeps(String, String) | FmDepsGated(Bool) | FmAdd(ForgeCmdAdd.FaAsk) | FmUpdate(Option(String), String, String)
                  -- FmFix(options, the paths; none: the project)
                  | FmFix(ForgeCmdFix.FiOptions, List(String))
                  | FmAsk(ForgeCmdQuery.FqOptions, List(String))
@@ -83,6 +86,8 @@ mod ForgeMain do
                  | FmWatch(String, Int, Bool, Option(String))
                  | FmRelease(String)
                  | FmLint(Bool, Bool, String)
+                 | FmCap(Bool, Option(String))
+                 | FmAddRust(String, String, String)
                  | FmSearch(List(String))
                  | FmProjectFacts(ForgeProjectFacts.PfAsk)
                  | FmRefine(ForgeCmdRefine.RnOptions, String)
@@ -96,14 +101,20 @@ mod ForgeMain do
                  | FmRun(Bool, Option(String), List(String))
                  | FmAuditWhy(Bool, String) | FmAuditNarrow(Bool)
                  -- FmAuditPaths(record, gate, only, facts)
-                 | FmAuditPaths(Bool, Bool, List(String), String)
-                 | FmImpact(ForgeImpact.FiAsk, String, String, String)
+                 | FmAuditPaths(Bool, Bool, List(String), String) | FmAuditReport
+                 | FmImpact(ForgeCmdImpact.ImAsk)
                  | FmHeldBack(String) | FmClashes
+                  -- FmTopology(command, old file, env, out, release dir, target)
+                  | FmTopology(String, String, Option(String), Option(String), Option(String), String)
+                 -- FmReleaseBuild(what to build, the file for the paths of what was made, for an error)
+                 | FmReleaseBuild(ForgeCmdReleaseBuild.RbAsk, String, String)
+                 -- FmPlan(what to run, the file for the plan, for an error)
+                 | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
 
-  -- build [--release] [--hot-reload] [--dump-phases] [--target T] [--suffix S] [--flags FLAGS] --started MS --error-file FILE
+  -- build [--release] [--hot-reload] [--dump-phases] [--target T] [--suffix S] [--topology-env NAME] [--topology-pools POOLS] --started MS --error-file FILE
   -- facts [--explain] [--all] [--from FN] --why-cap CAPABILITY
   pfn facts_args(args : List(String), explain : Bool, all : Bool, from : Option(String)) : FmCommand do
     match args do
@@ -148,12 +159,39 @@ mod ForgeMain do
 
   pfn plain_build() : ForgeCmdBuild.FbOptions do
     { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
-      pmap_threshold: None, js_int_check: None }
+      pmap_threshold: None, js_int_check: None, overlay: None, pools: None }
   end
 
   pfn plain_test() : ForgeCmdTest.FtOptions do
     { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
       flags: "", files: Nil, interpreter: false, grant: "", affected: None }
+  end
+
+  -- release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
+  pfn bundle_args(args : List(String), ask : ForgeCmdReleaseBuild.RbAsk, file : String) : FmCommand do
+    match args do
+      Cons("--profile", Cons(p, rest)) -> bundle_args(rest, { ask with profile: p }, file)
+      Cons("--target", Cons(t, rest)) -> bundle_args(rest, { ask with target: Some(t) }, file)
+      Cons("--tar", rest) -> bundle_args(rest, { ask with tar: true }, file)
+      Cons("--launcher", Cons(f, rest)) -> bundle_args(rest, { ask with launcher: f }, file)
+      Cons("--result-file", Cons(f, rest)) -> bundle_args(rest, ask, f)
+      Cons("--error-file", Cons(f, Nil)) -> if file == "" do FmUsage else FmReleaseBuild(ask, file, f) end
+      _ -> FmUsage
+    end
+  end
+
+  -- topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
+  pfn plan_args(args : List(String), ask : ForgeTopologyRun.TrAsk, file : String) : FmCommand do
+    let o = ask.build
+    match args do
+      Cons("--processes", rest) -> plan_args(rest, { ask with processes: true }, file)
+      Cons("--env", Cons(e, rest)) -> plan_args(rest, { ask with overlay: Some(e) }, file)
+      Cons("--dump-phases", rest) -> plan_args(rest, { ask with build: { o with dump_phases: true } }, file)
+      Cons("--after-flags", Cons(f, rest)) -> plan_args(rest, { ask with build: { o with after: f } }, file)
+      Cons("--plan-file", Cons(f, rest)) -> plan_args(rest, ask, f)
+      Cons("--error-file", Cons(f, Nil)) -> if file == "" do FmUsage else FmPlan(ask, file, f) end
+      _ -> FmUsage
+    end
   end
 
   -- run-compiled [--dump-phases] [--target T] [--file FILE] -- ARGS...
@@ -189,7 +227,8 @@ mod ForgeMain do
       Cons("--dump-phases", rest) -> build_args(rest, { o with dump_phases: true }, error_file)
       Cons("--target", Cons(t, rest)) -> build_args(rest, { o with target: Some(t) }, error_file)
       Cons("--suffix", Cons(s, rest)) -> build_args(rest, { o with suffix: s }, error_file)
-      Cons("--flags", Cons(f, rest)) -> build_args(rest, { o with flags: f }, error_file)
+      Cons("--topology-env", Cons(e, rest)) -> build_args(rest, { o with overlay: Some(e) }, error_file)
+      Cons("--topology-pools", Cons(ps, rest)) -> build_args(rest, { o with pools: Some(ps) }, error_file)
       Cons("--after-flags", Cons(f, rest)) -> build_args(rest, { o with after: f }, error_file)
       Cons("--protocol-flags", Cons(f, rest)) -> build_args(rest, { o with protocols: Some(f) }, error_file)
       Cons("--frozen", rest) -> build_args(rest, { o with frozen: true }, error_file)
@@ -284,23 +323,6 @@ mod ForgeMain do
     end
   end
 
-  -- The first line of the verdict file says what is to be done, the others
-  -- name the packages looked at (forge/lib/dep_change.ml reads it).
-  pfn finish_gated(files : FmFiles, printed : List(String), word : String, names : List(String), r : Result((), String)) : Unit do
-    Authority.ignore(File.write(files.verdict, string_join(Cons(word, names), "\n")))
-    finish_deps(files.error, files.printed, (printed, r))
-  end
-
-  pfn finish_verdict(files : FmFiles, printed : List(String), names : List(String), v : ForgeGate.GtVerdict) : Unit do
-    match v do
-      ForgeGate.GtKept -> finish_gated(files, printed, "kept", names, Ok(()))
-      ForgeGate.GtAccepted -> finish_gated(files, printed, "accepted", names, Ok(()))
-      ForgeGate.GtOld -> finish_gated(files, printed, "old", names, Ok(()))
-      ForgeGate.GtRefused(true, e) -> finish_gated(files, printed, "refused", names, Err(e))
-      ForgeGate.GtRefused(false, e) -> finish_gated(files, printed, "undo", names, Err(e))
-    end
-  end
-
   pfn build_env(o : ForgeCmdBuild.FbOptions) : ForgeCmdBuild.FbOptions do
     { o with pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: Authority.must(Process.env("MARCH_JS_INT_CHECK")) }
   end
@@ -378,6 +400,7 @@ mod ForgeMain do
       Cons("--record", rest) -> paths_args(rest, true, gate, picked)
       Cons("--gate", rest) -> paths_args(rest, record, true, picked)
       Cons("--only", Cons(p, rest)) -> paths_args(rest, record, gate, Cons(p, picked))
+      Cons("--project", Nil) -> FmAuditReport
       Cons(file, Nil) -> if string_starts_with(file, "-") do FmUsage else FmAuditPaths(record, gate, picked, file) end
       _ -> FmUsage
     end
@@ -507,17 +530,29 @@ mod ForgeMain do
     end
   end
 
-  doc "Read the arguments after the program name."
-  -- impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
-  pfn impact_args(args : List(String), all : Bool) : FmCommand do
+  -- impact [--all] [--to VERSION] [--path DIR] -- NAME
+  pfn impact_args(args : List(String), ask : ForgeCmdImpact.ImAsk) : FmCommand do
     match args do
-      Cons("--all", rest) -> impact_args(rest, true)
-      [name, was, now, project, root, was_facts, now_facts] ->
-        FmImpact({ name: name, was: was, now: now, root: root, all: all }, project, was_facts, now_facts)
+      Cons("--all", rest) -> impact_args(rest, { ask with all: true })
+      Cons("--to", Cons(v, rest)) -> impact_args(rest, { ask with wanted: Some(v) })
+      Cons("--path", Cons(dir, rest)) -> impact_args(rest, { ask with path: Some(dir) })
+      Cons("--", Cons(name, Nil)) -> FmImpact({ ask with name: name })
       _ -> FmUsage
     end
   end
 
+  pfn topology_args(args : List(String), what : String, old : String, overlay : Option(String), dir : Option(String), release : Option(String)) : FmCommand do
+    match args do
+      Cons("--env", Cons(v, rest)) -> topology_args(rest, what, old, Some(v), dir, release)
+      Cons("--out", Cons(v, rest)) -> topology_args(rest, what, old, overlay, Some(v), release)
+      Cons("--release-dir", Cons(v, rest)) -> topology_args(rest, what, old, overlay, dir, Some(v))
+      Cons("--", Cons(target, Nil)) -> if what == "gen" do FmTopology(what, old, overlay, dir, release, target) else FmUsage end
+      Nil -> if what == "check" || what == "export" do FmTopology(what, old, overlay, dir, release, "") else FmUsage end
+      _ -> FmUsage
+    end
+  end
+
+  doc "Read the arguments after the program name."
   fn command(args : List(String)) : FmCommand do
     match args do
       Cons("tree", rest) -> tree_args(rest, false)
@@ -530,9 +565,12 @@ mod ForgeMain do
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
       Cons("audit-narrow", Nil) -> FmAuditNarrow(false)
       Cons("audit-narrow", Cons("--apply", Nil)) -> FmAuditNarrow(true)
-      Cons("impact", rest) -> impact_args(rest, false)
+      Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("deps-clashes", Nil) -> FmClashes
+      Cons("release-build", rest) -> bundle_args(rest, { target: None, profile: "release", tar: false, launcher: "", build: plain_build() }, "")
+      Cons("topology-plan", rest) -> plan_args(rest, { overlay: None, processes: false, build: plain_build() }, "")
+      Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
@@ -558,10 +596,10 @@ mod ForgeMain do
       Cons("check", Nil) -> FmCheck
       Cons("outdated", Nil) -> FmOutdated
       Cons("deps", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmDeps(error, printed)
-      Cons("deps", Cons("--accept-caps", rest)) -> with_files(rest, fn f -> FmDepsGated(true, f))
-      Cons("deps", Cons("--gate", rest)) -> with_files(rest, fn f -> FmDepsGated(false, f))
+      Cons("deps", Cons("--accept-caps", rest)) -> if List.is_empty(rest) do FmDepsGated(true) else FmUsage end
+      Cons("deps", Cons("--gate", rest)) -> if List.is_empty(rest) do FmDepsGated(false) else FmUsage end
       Cons("add", rest) ->
-        add_args(rest, { name: "", git: None, tag: None, branch: None, rev: None, path: None, dev: false, dev_only: false, tests: false, force: false, accept: false })
+        add_args(rest, { name: "", want: None, git: None, tag: None, branch: None, rev: None, path: None, dev: false, dev_only: false, tests: false, force: false, accept: false })
       Cons("deps-update", Cons("--name", Cons(name, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))))) -> FmUpdate(Some(name), error, printed)
       Cons("deps-update", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmUpdate(None, error, printed)
       Cons("fix", rest) -> fix_args(rest, { dry_run: false, contracts: false, codes: Nil, march_bin: None })
@@ -592,6 +630,11 @@ mod ForgeMain do
       Cons("doc", Cons("--", rest)) -> FmDoc(rest)
       Cons("notebook-render", Cons(renderer, Cons("--output", Cons(o, Cons("--", Cons(input, Nil)))))) -> FmRender(renderer, Some(o), input)
       Cons("notebook-render", Cons(renderer, Cons("--", Cons(input, Nil)))) -> FmRender(renderer, None, input)
+      ["ffi-add-rust", "--dir", dir, "--march-path", march_path, "--", name] -> FmAddRust(name, dir, march_path)
+      Cons("cap-query", Nil) -> FmCap(false, None)
+      Cons("cap-query", Cons("--dir", Cons(dir, Nil))) -> FmCap(false, Some(dir))
+      Cons("cap-coverage", Nil) -> FmCap(true, None)
+      Cons("cap-coverage", Cons("--dir", Cons(dir, Nil))) -> FmCap(true, Some(dir))
       Cons("notebook-serve", Cons("--port", Cons(port, rest))) ->
         match (ForgeText.int_of_string(port), rest) do
           (Some(n), Nil) -> FmServe(n, false, None)
@@ -607,17 +650,10 @@ mod ForgeMain do
     end
   end
 
-  pfn with_files(args : List(String), f : FmFiles -> FmCommand) : FmCommand do
-    match args do
-      Cons("--verdict-file", Cons(verdict, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil)))))) ->
-        f({ error: error, printed: printed, verdict: verdict })
-      _ -> FmUsage
-    end
-  end
-
   -- add [--git URL] [--tag T] [--branch B] [--rev R] [--path P] [--dev | --dev-only | --test] [--force] [--accept-caps] --name NAME FILES
   pfn add_args(args : List(String), a : ForgeCmdAdd.FaAsk) : FmCommand do
     match args do
+      Cons("--want", Cons(v, rest)) -> add_args(rest, { a with want: Some(v) })
       Cons("--git", Cons(v, rest)) -> add_args(rest, { a with git: Some(v) })
       Cons("--tag", Cons(v, rest)) -> add_args(rest, { a with tag: Some(v) })
       Cons("--branch", Cons(v, rest)) -> add_args(rest, { a with branch: Some(v) })
@@ -628,8 +664,17 @@ mod ForgeMain do
       Cons("--test", rest) -> add_args(rest, { a with tests: true })
       Cons("--force", rest) -> add_args(rest, { a with force: true })
       Cons("--accept-caps", rest) -> add_args(rest, { a with accept: true })
-      Cons("--name", Cons(name, rest)) -> with_files(rest, fn f -> FmAdd({ a with name: name }, f))
+      Cons("--name", Cons(name, rest)) -> if List.is_empty(rest) do FmAdd({ a with name: name }) else FmUsage end
       _ -> FmUsage
+    end
+  end
+
+  -- Ok(false): the toolchain cannot answer.  forge takes over then.
+  pfn finish_or_old(r : Result(Bool, String)) : Unit do
+    match r do
+      Ok(true) -> ()
+      Ok(false) -> Authority.ignore(Process.exit(3))
+      Err(m) -> finish(Err(m))
     end
   end
 
@@ -655,6 +700,7 @@ mod ForgeMain do
   pfn before_command(args : List(String), w : ForgeProject.FpWorld) : (ForgeProject.FpWorld, List(String)) do
     match args do
       Cons("--check-deps", rest) -> before_command(rest, { w with check_deps: true })
+      Cons("--topology-checked", rest) -> before_command(rest, { w with topology_checked: true })
       Cons("--client", Cons(path, rest)) -> before_command(rest, { w with client: ForgeProject.FpClient(path) })
       Cons("--quiet", rest) -> before_command(rest, { w with quiet: true })
       _ -> (w, args)
@@ -670,8 +716,8 @@ mod ForgeMain do
       Some(forge) -> ForgeProject.FpForge(forge)
       None -> ForgeProject.FpNoClient
     end
-    let start = { home: Authority.must(Process.env("HOME")), offline: false, warned: Nil, check_deps: false, client: client,
-                  registry: "https://forgepm.org", quiet: false }
+    let start = { home: Authority.must(Process.env("HOME")), offline: false, warned: Nil, check_deps: false, topology_checked: false, client: client,
+                  registry: "https://forgepm.org", quiet: false, swap: None }
     let split = before_command(args, start)
     let given = Tuple.first(split)
     let rest = Tuple.second(split)
@@ -701,7 +747,7 @@ mod ForgeMain do
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
       FmAudit(record, inferred, allow) ->
         match ForgeAudit.run(world, outside(), cwd, record, inferred, allow) do
-          Ok(ForgeAudit.FuDone(0)) -> ()
+          Ok(ForgeAudit.FuDone(0)) -> if record do ForgeDepChange.record(world, outside(), cwd, None, Nil) else () end
           Ok(ForgeAudit.FuDone(code)) -> Authority.ignore(Process.exit(code))
           Ok(ForgeAudit.FuOld) -> Authority.ignore(Process.exit(3))
           Err(m) -> finish(Err(m))
@@ -723,19 +769,8 @@ mod ForgeMain do
       FmDeps(error, printed) ->
         let env = outside()
         finish_deps(error, printed, ForgeCmdDeps.run(world, env.march_home, cwd))
-      FmDepsGated(accept, files) ->
-        match ForgeCmdDeps.run_gated(world, outside(), cwd, accept) do
-          (printed, Err(e)) -> finish_gated(files, printed, "unresolved", Nil, Err(e))
-          (printed, Ok((names, Err(e)))) -> finish_gated(files, printed, "undo", names, Err(e))
-          (printed, Ok((names, Ok(v)))) -> finish_verdict(files, printed, names, v)
-        end
-      FmAdd(ask, files) ->
-        match ForgeCmdAdd.run(world, outside(), cwd, ask) do
-          (printed, Err(e)) -> finish_gated(files, printed, "stopped", Nil, Err(e))
-          (printed, Ok(ForgeCmdAdd.FaUnresolved)) -> finish_gated(files, printed, "unresolved", Nil, Ok(()))
-          (printed, Ok(ForgeCmdAdd.FaUndo(e))) -> finish_gated(files, printed, "undo", Nil, Err(e))
-          (printed, Ok(ForgeCmdAdd.FaChecked(names, v))) -> finish_verdict(files, printed, names, v)
-        end
+      FmDepsGated(accept) -> finish_or_old(ForgeDepChange.deps(world, outside(), cwd, accept))
+      FmAdd(ask) -> finish_or_old(ForgeDepChange.add(world, outside(), cwd, ask))
       FmUpdate(name, error, printed) -> finish_deps(error, printed, ForgeCmdDeps.run_update(world, cwd, name))
       FmOutdated ->
         match ForgeCmdOutdated.run(world, outside(), cwd) do
@@ -783,7 +818,7 @@ mod ForgeMain do
         finish_to(error_file, ForgeCmdInteractive.run(world, env.march_home, grant, cwd))
       FmBench(json, pattern, error_file) ->
         let o = { release: true, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
-                  pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None }
+                  pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None, overlay: None, pools: None }
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
       FmRefine(o, name) ->
@@ -797,6 +832,10 @@ mod ForgeMain do
         let env = outside()
         let status = ForgeCmdSearch.run(world, env.march_home, cwd, rest)
         if status == 0 do () else Authority.ignore(Process.exit(status)) end
+      FmAddRust(name, dir, march_path) -> finish(ForgeCmdFfi.add_rust(name, dir, march_path))
+      FmCap(coverage, dir) ->
+        let env = outside()
+        finish_or_old(if coverage do ForgeCmdCap.coverage(world, env.march_home, cwd, dir) else ForgeCmdCap.query(world, env.march_home, cwd, dir) end)
       FmRefactor(dry_run, rest) ->
         let env = outside()
         match ForgeCmdRefactor.run(world, env.march_home, cwd, dry_run, rest) do
@@ -831,17 +870,40 @@ mod ForgeMain do
       FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
       FmAuditNarrow(false) -> finish(ForgeNarrow.run(world, outside(), cwd))
       FmAuditNarrow(true) -> finish(ForgeNarrow.apply(world, outside(), cwd))
+      FmAuditReport -> finish(ForgeDepChange.report(world, outside(), cwd))
       FmAuditPaths(true, _, picked, file) -> finish(ForgePaths.record(cwd, file, picked))
       FmAuditPaths(false, gate, picked, file) -> finish(ForgePaths.run(cwd, file, gate, picked))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
-      FmImpact(ask, project, was, now) ->
-        match ForgeImpact.run(ask, project, was, now) do
+      FmImpact(ask) ->
+        let env = outside()
+        match ForgeCmdImpact.run(world, env.march_home, cwd, ask) do
           Ok(false) -> ()
           Ok(true) -> Authority.ignore(Process.exit(1))
           Err(m) -> finish(Err(m))
         end
       FmHeldBack(facts) -> finish(ForgeOutdated.run(world, cwd, facts))
       FmClashes -> finish(ForgeOutdated.warn_clashes(world, cwd))
+      FmTopology(what, old, overlay, dir, release, target) ->
+        let w = { world: world, env: outside(), cwd: cwd, path: Option.unwrap_or(Authority.must(Process.env("PATH")), "") }
+        let r = match what do
+          "check" -> ForgeCmdTopology.run_check(w, overlay)
+          "export" -> ForgeCmdTopology.run_export(w, overlay)
+          _ -> ForgeCmdTopology.run_gen(w, overlay, { target: target, out: dir, release_dir: release })
+        end
+        match r do
+          Ok(Some(0)) -> ()
+          Ok(Some(status)) -> Authority.ignore(Process.exit(status))
+          Ok(None) -> Authority.ignore(File.write(old, "old"))
+          Err(m) -> finish(Err(m))
+        end
+      FmReleaseBuild(ask, file, error_file) ->
+        let full = { ask with build: build_env({ plain_build() with started: Authority.must(System.now_ms()) }) }
+        match ForgeCmdReleaseBuild.run(world, outside(), cwd, full) do
+          Ok(made) -> Authority.ignore(File.write(file, string_join(made, "\n")))
+          Err(m) -> finish_to(error_file, Err(m))
+        end
+      FmPlan(ask, file, error_file) ->
+        finish_to(error_file, ForgeTopologyRun.run(world, outside(), cwd, { ask with build: build_env(ask.build) }, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -859,8 +921,8 @@ mod ForgeMain do
         IO.warn("       forge-march compile -- FILE")
         IO.warn("       forge-march --client PATH outdated")
         IO.warn("       forge-march deps --printed-file FILE --error-file FILE")
-        IO.warn("       forge-march deps (--gate | --accept-caps) --verdict-file FILE --printed-file FILE --error-file FILE")
-        IO.warn("       forge-march add [OPTIONS] --name NAME --verdict-file FILE --printed-file FILE --error-file FILE")
+        IO.warn("       forge-march deps (--gate | --accept-caps)")
+        IO.warn("       forge-march add [OPTIONS] --name NAME")
         IO.warn("       forge-march deps-update [--name PACKAGE] --printed-file FILE --error-file FILE")
         IO.warn("       forge-march fix [--dry-run] [--contracts] [--only CODE]... -- PATH...")
         IO.warn("       forge-march [--check-deps] query [--release] [--target T] [--at PASS] [--json] -- ARGS...")
@@ -874,8 +936,11 @@ mod ForgeMain do
         IO.warn("       forge-march refine [OPTIONS] [-- FUNCTION]")
         IO.warn("       forge-march --check-deps facts [--obligations | --actors | [--explain] --rules FILE -- GOAL]")
         IO.warn("       forge-march --check-deps facts [--explain] [--all] [--from FN] --why-cap CAPABILITY")
+        IO.warn("       forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE")
         IO.warn("       forge-march search SEARCH-OPTIONS")
         IO.warn("       forge-march refactor [--dry-run] rename | move | replace | fix | bundle ...")
+        IO.warn("       forge-march ffi-add-rust --dir DIR --march-path PATH -- NAME")
+        IO.warn("       forge-march (cap-query | cap-coverage) [--dir DIR]")
         IO.warn("       forge-march lint [--strict] [--all] --error-file FILE")
         IO.warn("       forge-march task TOOL.TASK -- ARGS...")
         IO.warn("       forge-march doc -- ARGS...")
@@ -888,11 +953,14 @@ mod ForgeMain do
         IO.warn("       forge-march uninstall -- NAME | archives | update [-- NAME] | verify [-- NAME]")
         IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")
         IO.warn("       forge-march audit-narrow [--apply]")
+        IO.warn("       forge-march audit-paths --project")
         IO.warn("       forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
-        IO.warn("       forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS")
         IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march deps-clashes")
+        IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
+        IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
+        IO.warn("       forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

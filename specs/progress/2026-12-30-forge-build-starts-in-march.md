@@ -26,7 +26,7 @@ newer than the result. `File.mtime` counts whole seconds, so for two files of th
 same second the program asks `find -newer`, which compares the finer times.
 Without that, an edit right after a build is missed.
 
-Filed while reading the code: `specs/todos/2026-12-30-js-deps-overwrite-package-json.md`.
+Filed while reading the code: `specs/progress/2026-12-30-js-deps-overwrite-package-json.md`.
 
 Test: `forge/test/test_forge_march.ml`, "what a build needs before its compile is
 prepared the same from both".

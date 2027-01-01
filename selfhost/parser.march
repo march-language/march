@@ -3044,7 +3044,9 @@ mod MarchParser do
 
   @[no_warn_recursion]
   pfn actor_decl(p : ParseState) do
-    let? (name, p1) = upper_name(advance(p))
+    -- `expect`, not `advance`: after `@invariant(..)` no caller has looked.
+    let? p0 = expect(p, "ACTOR")
+    let? (name, p1) = upper_name(p0)
     let? p2 = expect(p1, "DO")
     let? p3 = expect(p2, "STATE")
     let? p4 = expect(p3, "LBRACE")

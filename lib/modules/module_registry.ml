@@ -46,6 +46,7 @@ let _stdlib_dir : string option ref = ref None
     match the real file — e.g. all-caps acronym module names like `RRB`
     (declared in `rrb_vec.march`), which the guess mangles to `r_r_b.march`. *)
 let _stdlib_index : (string, string) Hashtbl.t option ref = ref None
+let _stdlib_module_names : (string * string list) option ref = ref None
 
 (* ---- Public API ---- *)
 
@@ -65,7 +66,8 @@ let reset () =
   Hashtbl.clear registry;
   Hashtbl.clear loading;
   _stdlib_dir := None;
-  _stdlib_index := None
+  _stdlib_index := None;
+  _stdlib_module_names := None
 
 (* ---- Stdlib file discovery ---- *)
 
@@ -174,6 +176,25 @@ let stdlib_index dir =
 
 let declared_module_of_file path =
   try top_level_mod_name_of_source (read_file path) with Sys_error _ -> None
+
+let stdlib_module_names () =
+  match find_stdlib_dir (), !_stdlib_module_names with
+  | None, _ -> []
+  | Some dir, Some (d, names) when d = dir -> names
+  | Some dir, _ ->
+    let entries = try Sys.readdir dir with Sys_error _ -> [||] in
+    Array.sort compare entries;
+    let name entry =
+      if not (Filename.check_suffix entry ".march") then None
+      else match declared_module_of_file (Filename.concat dir entry) with
+        | Some _ as m -> m
+        | None ->
+          let parts = String.split_on_char '_' (Filename.chop_suffix entry ".march") in
+          Some (String.concat "" (List.map String.capitalize_ascii parts))
+    in
+    let names = List.filter_map name (Array.to_list entries) in
+    _stdlib_module_names := Some (dir, names);
+    names
 
 let find_stdlib_file mod_name =
   match find_stdlib_dir () with

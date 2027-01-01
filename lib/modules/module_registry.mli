@@ -76,3 +76,8 @@ val find_stdlib_file : string -> string option
 
 (** The module name a stdlib file declares (its first top-level `mod`). *)
 val declared_module_of_file : string -> string option
+
+(** The module name of every file in the stdlib directory, in file order: the
+    one it declares, else the CamelCase of its filename.  Read from disk once
+    per stdlib directory (see [reset]). *)
+val stdlib_module_names : unit -> string list

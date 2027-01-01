@@ -10535,9 +10535,48 @@ let ih_prepare ~root ?type_map (term : Refine_term.t Lazy.t) defs (decls : A.dec
     (* "May diverge" is inferred upward: an uncertified recursive SCC, or any
        SCC (recursive or not) calling a name the graph could not resolve
        ([Refine_term.calls_unresolved]: review fixes, fail closed). *)
-    let may_diverge r =
-      (recursive r && not (certified r)) || RT.calls_unresolved g r || RT.scc_diverges g r
+    (* A cycle of stdlib lemmas the manifest vouches for was certified when
+       the manifest was written, with the files it reaches as they are now
+       (that is what its digest covers).  This run does not walk such a
+       lemma, so it has no certificate for it here; without this rule a
+       recursive lemma of one stdlib file could not use its induction
+       hypothesis once it called a recursive lemma of another (`Map`'s laws
+       over `Hamt`'s, 2026-12-31). *)
+    let vouched r =
+      match g.RT.sccs.(r) with
+      | [] -> false
+      | us ->
+        List.for_all
+          (fun u ->
+            let un = g.RT.units.(u) in
+            List.mem "lemma" un.RT.u_attrs && Hashtbl.mem lemma_manifest_ok un.RT.u_span)
+          us
     in
+    let may_diverge r =
+      (recursive r && not (certified r) && not (vouched r)) || RT.calls_unresolved g r || RT.scc_diverges g r
+    in
+    (* MARCH_REFLECT_DEBUG=ih: why a recursive lemma or function may not use
+       its induction hypothesis. *)
+    if Sys.getenv_opt "MARCH_REFLECT_DEBUG" = Some "ih" then
+      List.iter
+        (fun (si, rs) ->
+          let name r = match g.RT.sccs.(r) with u :: _ -> g.RT.units.(u).RT.u_name | [] -> "?" in
+          let why =
+            (if certified si then [] else [ "its own recursion has no certificate (" ^ certs.(si) ^ ")" ])
+            @ (if RT.calls_unresolved g si then [ "it calls a name that does not resolve" ] else [])
+            @ List.filter_map
+                (fun r ->
+                  if not (may_diverge r) then None
+                  else
+                    Some
+                      (Printf.sprintf "it reaches `%s`, which %s" (name r)
+                         (if RT.calls_unresolved g r then "calls a name that does not resolve"
+                          else if RT.scc_diverges g r then "is marked as diverging"
+                          else "has no termination certificate (" ^ certs.(r) ^ ")")))
+                rs
+          in
+          Printf.eprintf "reflect-ih: %s: %s\n%!" (name si) (if why = [] then "eligible" else String.concat "; " why))
+        reach;
     List.filter_map
       (fun (si, rs) ->
         if certified si && (not (RT.calls_unresolved g si)) && not (List.exists may_diverge rs) then begin
@@ -10708,13 +10747,24 @@ let early_state = ref Early_untried
 (* Cycles certified early since the process started (read by tests). *)
 let early_certified = ref 0
 
+(* The functions the current module's early pass certified. *)
+let early_spans : A.span list ref = ref []
+
 (* The metric search after the walk found a metric in a pass that had early
    certificates.  The late route searches with fewer functions reflected, so
    it could fail there, or settle on another candidate, and it does not search
    a cycle twice.  So that the answer cannot depend on the route,
    [check_module] starts again without early certificates.  A search that
    finds nothing needs no restart: the late route's has a subset of its
-   facts, so it finds nothing either. *)
+   facts, so it finds nothing either.
+
+   Nor does a search that no early certificate can reach.  A searched cycle
+   is one a predicate or a proof of the program reaches, and its scratch walk
+   reads that cycle, what it calls and what their signatures call.  When no
+   early-certified function is in that set, the walk has the same equations
+   on both routes, so it finds the same metric.  The stdlib's own written
+   metrics are the case that matters: they come with every program, and a
+   program that reasons about none of them must not pay a pass for them. *)
 exception Early_certs_abandoned
 
 (* [MARCH_REFINE_EARLY_CERTS=0] turns it off (an A/B switch for the tests and
@@ -11177,6 +11227,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   if !early_state = Early_untried && early_certs_on () && has_decreases m.A.mod_decls then begin
     let certified = early_metric_certs ~root ?type_map (Lazy.force term) m.A.mod_decls in
     List.iter (fun sp -> Hashtbl.replace Refine_reflect.seed_certs sp "metric") certified;
+    early_spans := certified;
     let n = List.length certified in
     early_certified := !early_certified + n;
     early_state := Early_done n;
@@ -11812,6 +11863,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
       else if is_assumed fd && not (List.mem "lemma" fd.A.fn_attrs) then
         Proof_trust.allow Proof_trust.Assumed_return name span
       else true)
+    ~settled:(fun (fd : A.fn_def) -> Hashtbl.mem lemma_manifest_ok fd.A.fn_name.A.span)
     ~ih:(fun pending ->
       let groups = ih_prepare ~root ?type_map term defs m.A.mod_decls pending in
       List.iter
@@ -12222,11 +12274,25 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
               ([Reflect_state.used_logic_hash_of_name]). *)
            let frontier = Hashtbl.copy Reflect_state.check_frontier and uses = Hashtbl.copy Obligation.uses_tbl in
            let found = search () in
-           if List.exists (fun (_, (c, _, _)) -> c <> None) found then raise_notrace Early_certs_abandoned;
-           let put_back tbl saved = Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) saved in
-           put_back Reflect_state.check_frontier frontier;
-           put_back Obligation.uses_tbl uses;
-           found
+           if List.exists (fun (_, (c, _, _)) -> c <> None) found then begin
+             let needed = Lazy.force needed in
+             let reached =
+               Array.exists
+                 (fun (u : RT.unit_) -> needed.(u.RT.u_id) && List.mem u.RT.u_span !early_spans)
+                 g.RT.units
+             in
+             if reached then raise_notrace Early_certs_abandoned;
+             if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
+               Printf.eprintf "reflect-early: kept (the search reaches no early certificate)\n%!";
+             (* A found metric is a late certificate: the pass after this one
+                starts both tables afresh, as on the late route. *)
+             found
+           end else begin
+             let put_back tbl saved = Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) saved in
+             put_back Reflect_state.check_frontier frontier;
+             put_back Obligation.uses_tbl uses;
+             found
+           end
          | _ -> search ()
        in
        List.iter
@@ -12561,6 +12627,7 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   Hashtbl.reset reflect_metrics;
   reflect_rerun := false;
   early_state := Early_untried;
+  early_spans := [];
   (* The whole-pass skip needs every condition the stdlib-body skip does
      ([final_hidden]; the driver decides the rest: no report, audit or debug
      switch reads what the walk produced, z3 is healthy, no hot reload);
@@ -12595,6 +12662,7 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
       if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
         Printf.eprintf "reflect-early: abandoned (a metric search succeeded)\n%!";
       early_state := Early_off;
+      early_spans := [];
       Hashtbl.reset Refine_reflect.seed_certs;
       Hashtbl.reset reflect_searched;
       Hashtbl.reset reflect_metrics;

@@ -118,9 +118,11 @@ mod ForgeScaffold do
     "# " ++ capitalize(name) ++ "\n"
   end
 
-  -- What the system says for a failed file operation, the way OCaml's
-  -- `Sys_error` and `Unix.error_message` word it.
-  pfn reason(e : File.FileError) : String do
+  doc """
+  What the system says for a failed file operation, the way OCaml's
+  `Sys_error` and `Unix.error_message` word it.
+  """
+  fn reason(e : File.FileError) : String do
     match e do
       File.NotFound(_) -> "No such file or directory"
       File.Permission(_) -> "Permission denied"
@@ -133,7 +135,8 @@ mod ForgeScaffold do
     end
   end
 
-  pfn write(path : String, text : String) : Result((), String) do
+  doc "Write a file; the error names it."
+  fn write(path : String, text : String) : Result((), String) do
     match File.write(path, text) do
       Ok(Ok(_)) -> Ok(())
       Ok(Err(e)) -> Err(path ++ ": " ++ reason(e))

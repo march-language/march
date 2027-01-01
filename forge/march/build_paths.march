@@ -224,22 +224,29 @@ mod ForgeBuildPaths do
   end
 
   -- Pass A of one depth: every dependency not seen yet, in declared order.
-  pfn claim(level : List((String, List((String, ForgeProject.FpDep)))), seen : List(String), acc : List(FbDep)) : (List(String), List(FbDep)) do
+  pfn claim(world : ForgeProject.FpWorld, level : List((String, List((String, ForgeProject.FpDep)))), seen : List(String), acc : List(FbDep)) : (List(String), List(FbDep)) do
     match level do
       Nil -> (seen, List.reverse(acc))
       Cons((root, deps), rest) ->
-        match claim_deps(root, deps, seen, acc) do
-          (seen2, acc2) -> claim(rest, seen2, acc2)
+        match claim_deps(world, root, deps, seen, acc) do
+          (seen2, acc2) -> claim(world, rest, seen2, acc2)
         end
     end
   end
 
-  pfn claim_deps(root : String, deps : List((String, ForgeProject.FpDep)), seen : List(String), acc : List(FbDep)) : (List(String), List(FbDep)) do
+  pfn claim_deps(world : ForgeProject.FpWorld, root : String, deps : List((String, ForgeProject.FpDep)), seen : List(String), acc : List(FbDep)) : (List(String), List(FbDep)) do
     match deps do
       Nil -> (seen, acc)
       Cons((name, dep), rest) ->
-        if List.any(seen, fn s -> s == name) do claim_deps(root, rest, seen, acc)
-        else claim_deps(root, rest, Cons(name, seen), Cons(FbDep(root, name, dep), acc)) end
+        if List.any(seen, fn s -> s == name) do claim_deps(world, root, rest, seen, acc)
+        else claim_deps(world, root, rest, Cons(name, seen), Cons(FbDep(root, name, swapped(world, name, dep)), acc)) end
+    end
+  end
+
+  pfn swapped(world : ForgeProject.FpWorld, name : String, dep : ForgeProject.FpDep) : ForgeProject.FpDep do
+    match world.swap do
+      Some((n, dir)) -> if n == name do ForgeProject.FpPath(dir) else dep end
+      None -> dep
     end
   end
 
@@ -268,7 +275,7 @@ mod ForgeBuildPaths do
     match frontier do
       Nil -> (out, List.reverse(loads))
       _ ->
-        match claim(frontier, seen, Nil) do
+        match claim(world, frontier, seen, Nil) do
           (seen2, entries) ->
             match descend(world, coords, entries, Nil, loads) do
               (next, loads2) -> levels(world, coords, next, seen2, List.append(out, entries), loads2)

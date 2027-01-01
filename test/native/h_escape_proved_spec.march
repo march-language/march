@@ -1,0 +1,321 @@
+-- compile-flags: --stdlib-source (calls the @[stdlib_internal] Html.escape_spec_accepts; test/dune passes it, test_ir_verify.ml reads it)
+-- The escapers of the ~H sigil against the proved specification.
+--
+-- stdlib/html.march proves what escaped text is (`esc_bytes`, `pct_bytes`,
+-- `js_bytes`, `css_bytes`, `cu_bytes`) and that the `Html.*_spec_accepts`
+-- functions are true only of that escape of `s`. The escaper a `~H` hole
+-- really runs is not March: it is runtime/march_ctx_escape.c in a compiled
+-- program and lib/ctxesc/escape.ml in the interpreter, and no proof reaches
+-- either. This program holds both to the specification by test, for all ten
+-- escapers: ids 0 (element content), 1 (attribute value), 2 (URL component),
+-- 3 (whole URL), 10 (URL path segment), 4 (CSS value), 7 (CSS declaration
+-- list), 8 (CSS `url(...)`), 5 (JS string) and 9 (JS expression). The inputs
+-- are every one-byte string, every two-byte string that starts with a byte an
+-- escaper treats specially, pseudo-random longer ones drawn mostly from the
+-- bytes that matter, and lists of hard cases for each context.
+--
+-- The .expected file is the interpreter's output and the dune rule diffs the
+-- compiled binary against it, so both escapers are held to the same lines.
+-- Every count of disagreements must be 0.
+mod HEscapeProvedSpec do
+  needs IO.Console
+
+  -- 1 when the runtime's escaper `id` disagrees with the specification on `s`.
+  fn disagrees(id : Int, attr : Bool, s : String) : Int do
+    if Html.escape_spec_accepts(attr, s, html_escape_ctx(id, s)) do 0 else 1 end
+  end
+
+  -- 1 when `Html.escape` is not the element-content escaper on `s`.
+  fn escape_differs(s : String) : Int do
+    if Html.escape(s) == html_escape_ctx(0, s) do 0 else 1 end
+  end
+
+  -- 1 when the runtime's URL escaper `id` disagrees with the specification on `s`.
+  fn url_disagrees(id : Int, path : Bool, s : String) : Int do
+    if Html.url_spec_accepts(path, s, html_escape_ctx(id, s)) do 0 else 1 end
+  end
+
+  -- 1 when the runtime's whole-URL escaper disagrees with the specification on `s`.
+  fn whole_url_disagrees(s : String) : Int do
+    if Html.url_whole_spec_accepts(s, html_escape_ctx(3, s)) do 0 else 1 end
+  end
+
+  -- 1 when the runtime's JS escaper `id` disagrees with the specification on `s`.
+  fn js_disagrees(id : Int, expr : Bool, s : String) : Int do
+    if Html.js_spec_accepts(expr, s, html_escape_ctx(id, s)) do 0 else 1 end
+  end
+
+  -- 1 when the runtime's CSS escaper `id` disagrees with the specification on `s`.
+  fn css_disagrees(id : Int, decl : Bool, s : String) : Int do
+    if Html.css_spec_accepts(decl, s, html_escape_ctx(id, s)) do 0 else 1 end
+  end
+
+  -- 1 when the runtime's CSS URL escaper disagrees with the specification on `s`.
+  fn css_url_disagrees(s : String) : Int do
+    if Html.css_url_spec_accepts(s, html_escape_ctx(8, s)) do 0 else 1 end
+  end
+
+  fn all_checks(s : String) : Int do
+    disagrees(0, false, s) + disagrees(1, true, s) + escape_differs(s)
+    + url_disagrees(2, false, s) + url_disagrees(10, true, s) + whole_url_disagrees(s)
+    + js_disagrees(5, false, s) + js_disagrees(9, true, s)
+    + css_disagrees(4, false, s) + css_disagrees(7, true, s) + css_url_disagrees(s)
+  end
+
+  fn check_each(urls : List(String), bad : Int) : Int do
+    match urls do
+    Nil -> bad
+    Cons(u, rest) -> check_each(rest, bad + all_checks(u))
+    end
+  end
+
+  -- URLs with a scheme on the list, off it, hidden behind bytes a browser
+  -- drops, and with none.
+  fn urls() : List(String) do
+    let tab = byte_to_char(9)
+    let nl = byte_to_char(10)
+    let ctl = byte_to_char(1)
+    let del = byte_to_char(127)
+    ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "  javascript:alert(1)", "java" ++ tab ++ "script:alert(1)",
+     "java" ++ nl ++ "script:alert(1)", ctl ++ "javascript:alert(1)", "java" ++ del ++ "script:x",
+     "data:text/html,<b>", "vbscript:x", "http://example.com/a?b=c&d=e", "HTTPS://Example.com/\"q\"",
+     "mailto:a@example.com", "tel:+15550100", "ftp://example.com/f", "/a/b:c", "a:b", ":x", "?q=a:b", "#a:b",
+     "aaaaaaaaaaaaaaaa:x", "aaaaaaaaaaaaaaa/x", "httpx://a", "1http:x", "x-y+z.w:1"]
+  end
+
+  -- JS: line separators whole, cut short and overlapping, the bytes that end
+  -- a string, a script element or an attribute, and text that already looks
+  -- escaped.
+  fn js_cases() : List(String) do
+    let e2 = byte_to_char(226)
+    let x80 = byte_to_char(128)
+    let a8 = byte_to_char(168)
+    let a9 = byte_to_char(169)
+    let aa = byte_to_char(170)
+    let bs = byte_to_char(92)
+    [e2 ++ x80 ++ a8, e2 ++ x80 ++ a9, e2 ++ x80 ++ aa, e2 ++ x80, e2, x80 ++ a8, a8,
+     e2 ++ e2 ++ x80 ++ a8, e2 ++ x80 ++ e2 ++ x80 ++ a9, "a" ++ e2 ++ x80 ++ a8 ++ "b" ++ e2 ++ x80 ++ a9,
+     e2 ++ x80 ++ a8 ++ e2 ++ x80 ++ a8, e2 ++ x80 ++ bs ++ a8, e2 ++ "<" ++ x80 ++ a8, e2 ++ x80 ++ "'" ++ a9,
+     "</script><script>alert(1)</script>", "<!--", "-->", "]]>", "';alert(1)//", "\";alert(1)//",
+     bs, bs ++ bs, bs ++ "n", bs ++ "u2028", bs ++ "u0027", bs ++ "'", "a" ++ bs, "x=1", "a&amp;b", "a&#39;b",
+     byte_to_char(10) ++ byte_to_char(13) ++ byte_to_char(9), byte_to_char(0) ++ byte_to_char(11) ++ byte_to_char(31),
+     byte_to_char(127) ++ byte_to_char(128) ++ byte_to_char(255), "alert(document.cookie)", "1 < 2 && 3 > 2",
+     "`a`", "plain text 123"]
+  end
+
+  -- CSS: the shapes around a function call, names on and off the list, and
+  -- bytes that are plain in a declaration list only.
+  fn css_cases() : List(String) do
+    ["red", "#fff", "1px solid #fff", "100%", "a b,c.d", "color:red", "color:red;background:blue", ";", ":",
+     "var(--a)", "VAR(--a)", "Var(--A)", "calc(100% - 10px)", "calc(min(1,2))", "rgb(1,2,3)", "rgba(1,2,3,.5)",
+     "var(", ")", "(", "()", "var()", "var(()", "var())", "rgb(1,2,3", "rgb(1,2,3))", "var(--a)var(--b)",
+     "var (1)", "va(1)", "varr(1)", "xvar(1)", "-var(1)", "var-(1)", "_var(1)", "1var(1)", "v ar(1)", "var.x(1)",
+     "url(x)", "URL(x)", "expression(1)", "image-set(x)", "attr(x)", "element(x)", "env(x)", "counter(x)",
+     "var(--a);url(x)", "color:var(--a);width:calc(1px)", "red;background:url(javascript:alert(1))",
+     "repeating-linear-gradient(red,blue)", "repeating-linear-gradientx(red)", "repeating-linear-gradien(red)",
+     "repeating-radial-gradient-repeating-radial(1)", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(1)",
+     "cubic-bezier(.1,.2,.3,.4)", "translate3d(1,2,3)", "matrix3d(1)", "steps(2)", "a/*b*/c", "a\\b", "a\"b'c",
+     "</style>", "a{b}", "@import x", "!important", "a=b", "x&y", byte_to_char(195) ++ byte_to_char(169),
+     byte_to_char(0), "a" ++ byte_to_char(10) ++ "b", "A-Z_09", "\\28 ", "var(--a) var(--b)", "min(1,max(2,3))"]
+  end
+
+  -- The 33 allowed function names (css_fn_allow in runtime/march_ctx_escape.c).
+  fn css_names() : List(String) do
+    ["var", "calc", "min", "max", "clamp", "rgb", "rgba", "hsl", "hsla",
+     "translate", "translatex", "translatey", "translate3d",
+     "scale", "scalex", "scaley", "rotate", "rotatex", "rotatey", "rotatez",
+     "skew", "skewx", "skewy", "matrix", "matrix3d", "perspective",
+     "cubic-bezier", "steps", "linear-gradient", "radial-gradient", "conic-gradient",
+     "repeating-linear-gradient", "repeating-radial-gradient"]
+  end
+
+  -- Each name as a call, in upper case, with a byte added in front or behind,
+  -- with its last byte missing, and unclosed.
+  fn name_checks(names : List(String), bad : Int) : Int do
+    match names do
+    Nil -> bad
+    Cons(n, rest) ->
+      let short = string_slice(n, 0, string_byte_length(n) - 1)
+      name_checks(rest, bad + all_checks(n ++ "(1)") + all_checks(string_to_uppercase(n) ++ "(1,2)")
+                        + all_checks("x" ++ n ++ "(1)") + all_checks(n ++ "x(1)") + all_checks(n ++ "-(1)")
+                        + all_checks(short ++ "(1)") + all_checks(n ++ "(") + all_checks(n)
+                        + all_checks("a:" ++ n ++ "(1);b:" ++ n ++ "(" ++ n ++ "(2))"))
+    end
+  end
+
+  -- 1 when the CSS escaper `id` does not keep `s` as it is.
+  fn css_changes(id : Int, s : String) : Int do
+    if html_escape_ctx(id, s) == s do 0 else 1 end
+  end
+
+  -- How many of the names, as a call, the two CSS escapers do not keep.
+  fn names_not_kept(names : List(String), bad : Int) : Int do
+    match names do
+    Nil -> bad
+    Cons(n, rest) -> names_not_kept(rest, bad + css_changes(4, n ++ "(1)") + css_changes(7, string_to_uppercase(n) ++ "(1)"))
+    end
+  end
+
+  -- URLs for a CSS `url(...)`: bytes that close it, character references, and
+  -- text that is already percent-encoded.
+  fn css_url_cases() : List(String) do
+    ["/img/logo.png", "/img/a b.png", "a(b)c", ") ;background:red;a:url(", "a\"b'c", "a\\b", "x</style>", "a`b",
+     "x&#41;;position:fixed", "javascript&#58;alert(1)", "x&quot;y", "%28", "%", "%4", "%zz", "%25", "a%2Fb%2fc",
+     "//example.com/x?a=1&b=2#f", "data:image/png;base64,AAAA", "HTTPS://a/[b]@c!$*+,;=", "a" ++ byte_to_char(10) ++ "b",
+     byte_to_char(195) ++ byte_to_char(169) ++ ".png", byte_to_char(0), byte_to_char(127)]
+  end
+
+  fn second_byte(first : String, b : Int, bad : Int) : Int do
+    if b > 255 do bad else second_byte(first, b + 1, bad + all_checks(first ++ byte_to_char(b))) end
+  end
+
+  -- Every one-byte string, and every two-byte string that starts with one of
+  -- `firsts`.
+  fn one_byte(a : Int, bad : Int) : Int do
+    if a > 255 do bad else one_byte(a + 1, bad + all_checks(byte_to_char(a))) end
+  end
+
+  fn two_bytes(firsts : List(Int), bad : Int) : Int do
+    match firsts do
+    Nil -> bad
+    Cons(a, rest) -> two_bytes(rest, second_byte(byte_to_char(a), 0, bad))
+    end
+  end
+
+  -- A small generator (a 31-bit linear congruential one), so the strings are
+  -- the same in every runtime.
+  fn next(seed : Int) : Int do int_mod(seed * 1103515245 + 12345, 2147483648) end
+
+  -- Three draws in four are one of the bytes an escaper treats specially, a
+  -- byte of a character reference or a dot; the fourth is any byte.
+  fn pick(seed : Int) : Int do
+    let r = int_mod(int_div(seed, 65536), 64)
+    if r == 0 do 38 else if r == 1 do 60 else if r == 2 do 62 else if r == 3 do 34
+    else if r == 4 do 39 else if r == 5 do 96 else if r == 6 do 59 else if r == 7 do 35
+    else if r == 8 do 97 else if r == 9 do 109 else if r == 10 do 112 else if r == 11 do 0
+    else if r < 20 do 46 else if r == 20 do 47 else if r == 21 do 37 else if r == 22 do 32
+    else if r < 48 do 38 + int_mod(r, 26)
+    else int_mod(int_div(seed, 256), 256) end end end end end end end end end end end end end end end end end
+  end
+
+  fn random_string(seed : Int, n : Int, acc : String) : String do
+    if n == 0 do acc else random_string(next(seed), n - 1, acc ++ byte_to_char(pick(seed))) end
+  end
+
+  fn random_strings(seed : Int, k : Int, bad : Int) : Int do
+    if k == 0 do bad
+    else
+      let len = 3 + int_mod(int_div(seed, 4096), 62)
+      random_strings(next(next(seed) + k), k - 1, bad + all_checks(random_string(next(seed), len, "")))
+    end
+  end
+
+  -- The second generator: three draws in four are a byte the JS or the CSS
+  -- escapers treat specially, a piece of a line separator, or a piece of a
+  -- function call.
+  fn pick2(seed : Int) : Int do
+    let r = int_mod(int_div(seed, 65536), 64)
+    if r < 3 do 226 else if r < 6 do 128 else if r == 6 do 168 else if r == 7 do 169
+    else if r < 10 do 92 else if r == 10 do 34 else if r == 11 do 39 else if r == 12 do 10
+    else if r == 13 do 13 else if r == 14 do 9 else if r == 15 do 60 else if r == 16 do 62
+    else if r == 17 do 38 else if r == 18 do 61 else if r < 22 do 40 else if r < 25 do 41
+    else if r == 25 do 118 else if r == 26 do 97 else if r == 27 do 114 else if r == 28 do 45
+    else if r == 29 do 58 else if r == 30 do 59 else if r == 31 do 37 else if r == 32 do 32
+    else if r == 33 do 35 else if r == 34 do 44 else if r == 35 do 46 else if r == 36 do 47
+    else if r == 37 do 86 else if r == 38 do 65 else if r == 39 do 82 else if r == 40 do 1
+    else if r < 48 do 48 + int_mod(r, 10)
+    else int_mod(int_div(seed, 256), 256) end end end end end end end end end end end end end end end end
+    end end end end end end end end end end end end end end end end end
+  end
+
+  fn random_string2(seed : Int, n : Int, acc : String) : String do
+    if n == 0 do acc else random_string2(next(seed), n - 1, acc ++ byte_to_char(pick2(seed))) end
+  end
+
+  fn random_strings2(seed : Int, k : Int, bad : Int) : Int do
+    if k == 0 do bad
+    else
+      let len = 1 + int_mod(int_div(seed, 4096), 40)
+      random_strings2(next(next(seed) + k), k - 1, bad + all_checks(random_string2(next(seed), len, "")))
+    end
+  end
+
+  fn yes_no(b : Bool) : String do if b do "accepted" else "refused" end end
+
+  fn main() : Unit needs IO.Console do
+    println("the empty string and every one-byte string, disagreements: " ++ int_to_string(all_checks("") + one_byte(0, 0)))
+    -- & < > " ' ` and the bytes of the references, a letter, NUL and two bytes above 127.
+    let firsts = [38, 60, 62, 34, 39, 96, 59, 35, 97, 108, 113, 51, 57, 0, 226, 255]
+    println("4096 two-byte strings, disagreements: " ++ int_to_string(two_bytes(firsts, 0)))
+    -- \ ( ) % : = line feed, a continuation byte, and the last bytes of a line separator.
+    let more_firsts = [92, 40, 41, 37, 58, 61, 10, 128, 168, 169]
+    println("2560 more two-byte strings, disagreements: " ++ int_to_string(two_bytes(more_firsts, 0)))
+    println("2000 random strings, disagreements: " ++ int_to_string(random_strings(20261231, 2000, 0)))
+    println("2000 random strings of JS and CSS bytes, disagreements: " ++ int_to_string(random_strings2(20270101, 2000, 0)))
+    println("24 URLs, disagreements: " ++ int_to_string(check_each(urls(), 0)))
+    println("runs of dots, disagreements: " ++ int_to_string(all_checks(".") + all_checks("..") + all_checks("...") + all_checks(".a") + all_checks("a..") + all_checks("%2e%2e")))
+    println(int_to_string(List.length(js_cases())) ++ " JS cases, disagreements: " ++ int_to_string(check_each(js_cases(), 0)))
+    println(int_to_string(List.length(css_cases())) ++ " CSS cases, disagreements: " ++ int_to_string(check_each(css_cases(), 0)))
+    println("33 function names, 9 forms of each, disagreements: " ++ int_to_string(name_checks(css_names(), 0)))
+    println("33 function names not kept as a call: " ++ int_to_string(names_not_kept(css_names(), 0)))
+    println(int_to_string(List.length(css_url_cases())) ++ " CSS URLs, disagreements: " ++ int_to_string(check_each(css_url_cases(), 0)))
+    -- The specification must refuse a wrong answer, or the counts above mean nothing.
+    println("unescaped `<`: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a<b")))
+    println("wrong entity: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a&gt;b")))
+    println("extra output: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a&lt;b<script>")))
+    println("missing output: " ++ yes_no(Html.escape_spec_accepts(false, "a<b", "a&lt;")))
+    println("backtick as content: " ++ yes_no(Html.escape_spec_accepts(false, "a`b", "a`b")))
+    println("backtick in an attribute: " ++ yes_no(Html.escape_spec_accepts(true, "a`b", "a`b")))
+    println("backtick escaped in an attribute: " ++ yes_no(Html.escape_spec_accepts(true, "a`b", "a&#96;b")))
+    println("the right answer: " ++ yes_no(Html.escape_spec_accepts(false, "a<b & \"c\"", "a&lt;b &amp; &quot;c&quot;")))
+    println("whole url: `javascript:` kept: " ++ yes_no(Html.url_whole_spec_accepts("javascript:alert(1)", "javascript:alert(1)")))
+    println("whole url: `javascript:` replaced: " ++ yes_no(Html.url_whole_spec_accepts("javascript:alert(1)", "about:invalid#zSoyz")))
+    println("whole url: a tab inside the scheme, kept: " ++ yes_no(Html.url_whole_spec_accepts("java" ++ byte_to_char(9) ++ "script:x", "java" ++ byte_to_char(9) ++ "script:x")))
+    println("whole url: `https:` with its `&` escaped: " ++ yes_no(Html.url_whole_spec_accepts("https://a/?x=1&y=2", "https://a/?x=1&amp;y=2")))
+    println("whole url: `https:` replaced: " ++ yes_no(Html.url_whole_spec_accepts("https://a/", "about:invalid#zSoyz")))
+    println("whole url: a relative path with a colon: " ++ yes_no(Html.url_whole_spec_accepts("/a/b:c", "/a/b:c")))
+    println("url: a raw space: " ++ yes_no(Html.url_spec_accepts(false, "a b", "a b")))
+    println("url: lower-case hex: " ++ yes_no(Html.url_spec_accepts(false, "a/b", "a%2fb")))
+    println("url: the right answer: " ++ yes_no(Html.url_spec_accepts(false, "a/b c", "a%2Fb%20c")))
+    println("path: `..` kept: " ++ yes_no(Html.url_spec_accepts(true, "..", "..")))
+    println("path: `..` encoded: " ++ yes_no(Html.url_spec_accepts(true, "..", "%2E%2E")))
+    println("path: `..` replaced: " ++ yes_no(Html.url_spec_accepts(true, "..", "zSoyz")))
+    println("path: `..` as a component: " ++ yes_no(Html.url_spec_accepts(false, "..", "..")))
+    println("path: a version number: " ++ yes_no(Html.url_spec_accepts(true, "0.2.3", "0.2.3")))
+    let ls = byte_to_char(226) ++ byte_to_char(128) ++ byte_to_char(168)
+    let bs = byte_to_char(92)
+    println("js: a raw apostrophe: " ++ yes_no(Html.js_spec_accepts(false, "a'b", "a'b")))
+    println("js: a backslash apostrophe: " ++ yes_no(Html.js_spec_accepts(false, "a'b", "a" ++ bs ++ "'b")))
+    println("js: the apostrophe as \\u0027: " ++ yes_no(Html.js_spec_accepts(false, "a'b", "a" ++ bs ++ "u0027b")))
+    println("js: a raw line separator: " ++ yes_no(Html.js_spec_accepts(false, ls, ls)))
+    println("js: the line separator as \\u2028: " ++ yes_no(Html.js_spec_accepts(false, ls, bs ++ "u2028")))
+    println("js: the line separator as \\u2029: " ++ yes_no(Html.js_spec_accepts(false, ls, bs ++ "u2029")))
+    println("js: `<` as upper-case \\u003C: " ++ yes_no(Html.js_spec_accepts(false, "<", bs ++ "u003C")))
+    println("js: `<` as \\u003c: " ++ yes_no(Html.js_spec_accepts(false, "<", bs ++ "u003c")))
+    println("js: a lone backslash kept: " ++ yes_no(Html.js_spec_accepts(false, bs, bs)))
+    println("js expression: no quotes: " ++ yes_no(Html.js_spec_accepts(true, "ab", "ab")))
+    println("js expression: no closing quote: " ++ yes_no(Html.js_spec_accepts(true, "ab", "'ab")))
+    println("js expression: double quotes: " ++ yes_no(Html.js_spec_accepts(true, "ab", "\"ab\"")))
+    println("js expression: text after the closing quote: " ++ yes_no(Html.js_spec_accepts(true, "ab", "'ab';x")))
+    println("js expression: the right answer: " ++ yes_no(Html.js_spec_accepts(true, "a'b", "'a" ++ bs ++ "u0027b'")))
+    println("css: `url(x)` kept: " ++ yes_no(Html.css_spec_accepts(false, "url(x)", "url(x)")))
+    println("css: `url(x)` escaped: " ++ yes_no(Html.css_spec_accepts(false, "url(x)", "url" ++ bs ++ "28 x" ++ bs ++ "29 ")))
+    println("css: `var(--a)` kept: " ++ yes_no(Html.css_spec_accepts(false, "var(--a)", "var(--a)")))
+    println("css: `var(--a)` escaped: " ++ yes_no(Html.css_spec_accepts(false, "var(--a)", "var" ++ bs ++ "28 --a" ++ bs ++ "29 ")))
+    println("css: an unclosed `var(` kept: " ++ yes_no(Html.css_spec_accepts(false, "var(--a", "var(--a")))
+    println("css: an escape with no closing space: " ++ yes_no(Html.css_spec_accepts(false, "a/b", "a" ++ bs ++ "2Fb")))
+    println("css: an escape in lower-case hex: " ++ yes_no(Html.css_spec_accepts(false, "a/b", "a" ++ bs ++ "2f b")))
+    println("css: the right escape: " ++ yes_no(Html.css_spec_accepts(false, "a/b", "a" ++ bs ++ "2F b")))
+    println("css value: a colon kept: " ++ yes_no(Html.css_spec_accepts(false, "a:b", "a:b")))
+    println("css declaration list: a colon kept: " ++ yes_no(Html.css_spec_accepts(true, "a:b", "a:b")))
+    println("css url: `)` kept: " ++ yes_no(Html.css_url_spec_accepts("a)b", "a)b")))
+    println("css url: `)` encoded: " ++ yes_no(Html.css_url_spec_accepts("a)b", "a%29b")))
+    println("css url: `/` encoded: " ++ yes_no(Html.css_url_spec_accepts("a/b", "a%2Fb")))
+    println("css url: `javascript:` kept: " ++ yes_no(Html.css_url_spec_accepts("javascript:x", "javascript:x")))
+    println("css url: `javascript:` replaced: " ++ yes_no(Html.css_url_spec_accepts("javascript:x", "about:invalid#zSoyz")))
+    -- Not a disagreement: id 8 is for a `<style>` element, where `&` starts no
+    -- character reference. A `style` attribute uses id 11, which escapes `&`.
+    println("css url: `x&#41;` is written as: " ++ html_escape_ctx(8, "x&#41;"))
+    ()
+  end
+end

@@ -50,9 +50,12 @@ mod ForgeProject do
   -- manifests whose warnings the caller has already printed.
   -- `check_deps`: compare the dependencies with forge.lock before the
   -- command.  `registry` is the registry's address.  With `quiet`, what is said about downloads goes to
-  -- stderr.
-  type FpWorld = { home : Option(String), offline : Bool, warned : List(String), check_deps : Bool, client : FpClient,
-                   registry : String, quiet : Bool }
+  -- stderr.  `swap`: take this package from this directory, whatever version is
+  -- installed (`forge impact`).
+  -- `topology_checked`: forge has checked topology.toml, because the toolchain
+  -- in use cannot say what the sources declare.
+  type FpWorld = { home : Option(String), offline : Bool, warned : List(String), check_deps : Bool, topology_checked : Bool, client : FpClient,
+                   registry : String, quiet : Bool, swap : Option((String, String)) }
 
   -- The registry client: none can be had, where it is, why there is none, or
   -- the forge to run to have it compiled (ForgeRegistry.client_path).

@@ -901,6 +901,57 @@ let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env
 
 (* A March string literal.  March reads `${` as the start of an interpolation,
    so `$` is escaped too. *)
+(* ── topology.toml ────────────────────────────────────────────────────── *)
+
+(* (name, text) for each file, the base first. *)
+let topology_files : (string * string) list list =
+  let base = "[roles]\n\"Shop.Till\" = { actor = \"Shop.Till\", place = { on = \"db\", count = 2 }, set = true }\n\"Shop.Buyer\" = { body = \"Shop.buy\", capacity = 0x10 }\n\n"
+             ^ "[pool.edge]\nstart = \"Shop.start\"\nserves = [\"Shop.Buyer\"]\ninitiates = [\"Shop.Till\"]\ncaps = [\"IO.Console\"]\npublic = [80, 443]\nmain = \"Shop.main\"\n"
+             ^ "hosts = [\"a@one\", { host = \"b@two\", labels = [\"db\", \"lead\"] }]\n\n[pool.core]\nserves = \"*\"\nisolate = true\nreplicas = 3\n\n"
+             ^ "[drain]\nsoft_ms = 100\nhard_ms = 2_000\n\n[backend]\nkind = \"ssh\"\nport = 7000\n\n[control]\ncandidates = \"lead\"\nport = 7100\n" in
+  let values =
+    [ "\"s\""; "\"\""; "\"*\""; "true"; "3"; "\" 4 \""; "0"; "-1"; "65535"; "65536"; "word"; "99999999999999999999"; "[]"; "[\"a\", \"b\"]"; "[1, true, \"0x1F\", \"70000\", { a = 1 }]"; "{ }"; "{ on = \"x\" }";
+      "{ count = 2, z = 1 }"; "{ on = 3 }"; "{ count = \"none\" }"; "{ body = \"M.f\" }"; "{ body = \"M.f\", place = { count = 0 } }"; "{ body = \"M.f\", place = { count = 2 } }"; "{ actor = \"M.f\", place = { on = \"x\", at = 1 } }"; "{ body = 3, set = true }"; "[0, 65535, 65536]"; "{ body = \"M.f\", actor = \"M.A\", q = 1 }"; "{ actor = \"M.A\", capacity = 0, place = 3, set = 1 }"; "{ actor = \"M.A\", place = { }, set = false }";
+      "[\"u@h\", { host = \"v@h\", labels = [\"l\", 3], port = 1 }, { labels = [\"l\"] }, 3, { host = 5 }]" ] in
+  let key section k = List.map (fun v -> [ ("topology.toml", Printf.sprintf "[roles]\n\"A.B\" = { body = \"M.f\" }\n%s%s = %s\n" (if section = "roles" then "" else "[" ^ section ^ "]\n") k v) ]) values in
+  let keyed =
+    List.concat_map (key "pool.p") [ "start"; "serves"; "initiates"; "caps"; "isolate"; "public"; "main"; "hosts"; "replicas"; "colour" ]
+    @ List.concat_map (key "roles") [ "\"C.D\""; "\"C\""; "\"C.D.E\""; "\".D\""; "\"C.\""; "\"A.B\"" ] @ List.concat_map (key "drain") [ "soft_ms"; "hard_ms"; "x" ]
+    @ List.concat_map (key "backend") [ "kind"; "port"; "x" ] @ List.concat_map (key "control") [ "candidates"; "port"; "x" ] @ List.concat_map (key "pool.a.b") [ "start" ] @ List.concat_map (key "other") [ "start" ] in
+  let whole t = [ ("dir/topology.toml", t) ] in
+  let plain =
+    List.map whole
+      [ base; ""; "x = 1\ny = 2\n[roles]\n"; "[pool.]\n"; "[pool]\nstart = \"M.s\"\n"; "[drain]\nsoft_ms = 5\nhard_ms = 4\n"; "[drain]\nsoft_ms = 5\nhard_ms = 5\n"; "[control]\n"; "[control]\ncandidates = \"db\"\nport = 0\n";
+        "[control]\ncandidates = \"db\"\n[pool.p]\nhosts = [\"a@b\"]\n"; "[control]\ncandidates = \"db\"\n[pool.p]\nhosts = [{ host = \"a@b\", labels = [\"db\"] }]\n[pool.q]\nhosts = [\"c@d\"]\n";
+        "[pool.p]\nstart = 1\nstart = \"M.s\"\n"; "[pool.p]\nstart = \"M.s\"\n[pool.p]\nmain = \"M.m\"\n"; "[roles]\n\"A.B\" = { body = \"M.f\" }\n[roles]\n\"C.D\" = { body = \"M.g\" }\n"; "[pool.p]\nserves = \"*\"\n[roles]\n\"A.B\" = { body = \"M.f\" }\n\"A.C\" = 3\n";
+        "[pool.p]\nmain = true\ncaps = 1\ninitiates = 1\nstart = 1\nhosts = 1\nreplicas = {}\npublic = 1\nisolate = 1\nserves = 1\nzz = 1\n"; "[roles\n"; "[roles]\n\"A.B\" = {\n" ] in
+  let over t = [ ("topology.toml", base); ("topology.prod.toml", t) ] in
+  let overlays =
+    List.map over
+      [ ""; "[roles]\n\"Shop.Till\" = { place = { count = 5 } }\n"; "[roles]\n\"Shop.Till\" = { body = \"Shop.x\", place = { x = 5 } }\n\"New.Role\" = { body = \"N.r\" }\n"; "[roles]\n\"Shop.Till\" = \"no\"\n";
+        "[pool.edge]\nhosts = [\"z@prod\"]\nserves = \"*\"\nreplicas = 0\n"; "[pool.new]\nstart = \"N.s\"\n[drain]\nsoft_ms = 9000\n"; "[backend]\nport = 9\n[control]\ncandidates = \"nobody\"\n"; "top = 1\n[strange]\nx = 1\n"; "[pool.edge\n" ]
+    @ [ [ ("topology.toml", base); ("b.toml", "[drain]\nsoft_ms = 1\n"); ("c.toml", "[drain]\nhard_ms = 0\n[pool.c]\nstart = \"C.c\"\n") ]; [] ] in
+  let damaged = List.init 150 (fun _ -> [ ("topology.toml", damage base) ]) in
+  plain @ overlays @ keyed @ damaged
+
+let expected_topology files =
+  let opt_int = function Some n -> string_of_int n | None -> "none" in
+  let opt_strs = function Some xs -> strs xs | None -> "none" in
+  let at (l : Topology.loc) = Printf.sprintf "%s:%d" (esc l.file) l.line in
+  let head = Printf.sprintf "topology [%s]" (String.concat "|" (List.map (fun (f, t) -> esc f ^ "=" ^ esc t) files)) in
+  match Topology.of_strings files with
+  | Error ds -> head :: List.map (fun d -> "  wrong " ^ esc (Topology.render_diag d)) ds
+  | Ok t ->
+    (head :: List.map (fun (r : Topology.role) ->
+         Printf.sprintf "  role %s %s %s body %s actor %s capacity %s place %s set %b at %s" (esc r.role_name) (esc r.protocol) (esc r.role) (opt r.body) (opt r.actor) (opt_int r.capacity)
+           (match r.place with Some p -> opt p.on ^ "/" ^ opt_int p.count | None -> "none") r.set (at r.role_loc)) t.roles)
+    @ List.map (fun (p : Topology.pool) ->
+        Printf.sprintf "  pool %s start %s serves %s %b initiates %s caps %s isolate %b public [%s] main %s replicas %s hosts [%s] at %s keys [%s]" (esc p.pool_name) (opt p.start) (strs p.serves) p.serves_all
+          (opt_strs p.initiates) (opt_strs p.caps) p.isolate (String.concat "|" (List.map string_of_int p.public)) (opt p.main) (opt_int p.replicas)
+          (String.concat "|" (List.map (fun (h : Topology.host) -> esc h.host ^ strs h.labels) p.hosts)) (at p.pool_loc) (String.concat "|" (List.map (fun (k, l) -> esc k ^ "@" ^ at l) p.key_locs))) t.pools
+    @ [ Printf.sprintf "  drain %s backend %s control %s sources %s" (match t.drain with Some d -> opt_int d.soft_ms ^ "/" ^ opt_int d.hard_ms | None -> "none")
+          (match t.backend with Some b -> opt b.kind ^ "/" ^ opt_int b.port | None -> "none") (match t.control with Some c -> esc c.candidates ^ "/" ^ string_of_int c.control_port | None -> "none") (strs t.sources) ]
+
 let march_string s =
   let b = Buffer.create (String.length s + 2) in
   Buffer.add_char b '"';
@@ -1141,7 +1192,7 @@ let driver =
     match names do
       Nil -> ()
       Cons(name, rest) ->
-        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: false, topology_checked: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
         out("cache [" ++ show_pairs(coords) ++ "] offline " ++ yes(offline) ++ " strict " ++ yes(strict) ++ " " ++ name ++ ": "
             ++ opt(ForgeProject.cache_dir(world, coords, strict, name)))
         cache_case(home, coords, offline, strict, rest)
@@ -1209,6 +1260,64 @@ let driver =
       None -> "none"
     end
     out("int [" ++ esc(s) ++ "]: " ++ shown)
+  end
+
+  fn opt_strs(o : Option(List(String))) : String do
+    match o do
+      Some(xs) -> strs(xs)
+      None -> "none"
+    end
+  end
+
+  fn at_loc(l : ForgeTopology.TpLoc) : String do esc(l.file) ++ ":" ++ int_to_string(l.line) end
+
+  fn show_place(p : Option(ForgeTopology.TpPlace)) : String do
+    match p do
+      Some(q) -> opt(q.label) ++ "/" ++ opt_int(q.count)
+      None -> "none"
+    end
+  end
+
+  fn show_role(r : ForgeTopology.TpRole) : String do
+    "  role " ++ esc(r.name) ++ " " ++ esc(r.proto) ++ " " ++ esc(r.role) ++ " body " ++ opt(r.body) ++ " actor " ++ opt(r.actor_name) ++ " capacity " ++ opt_int(r.capacity)
+      ++ " place " ++ show_place(r.place) ++ " set " ++ yes(r.set) ++ " at " ++ at_loc(r.loc)
+  end
+
+  fn show_host(h : ForgeTopology.TpHost) : String do esc(h.host) ++ strs(h.labels) end
+
+  fn show_key(k : (String, ForgeTopology.TpLoc)) : String do esc(Tuple.first(k)) ++ "@" ++ at_loc(Tuple.second(k)) end
+
+  fn show_pool(p : ForgeTopology.TpPool) : String do
+    "  pool " ++ esc(p.name) ++ " start " ++ opt(p.start) ++ " serves " ++ strs(p.serves) ++ " " ++ yes(p.serves_all) ++ " initiates " ++ opt_strs(p.initiates) ++ " caps " ++ opt_strs(p.caps)
+      ++ " isolate " ++ yes(p.isolate) ++ " public [" ++ string_join(List.map(p.public, fn n -> int_to_string(n)), "|") ++ "] main " ++ opt(p.main) ++ " replicas " ++ opt_int(p.replicas)
+      ++ " hosts [" ++ string_join(List.map(p.hosts, fn h -> show_host(h)), "|") ++ "] at " ++ at_loc(p.loc) ++ " keys [" ++ string_join(List.map(p.keys, fn k -> show_key(k)), "|") ++ "]"
+  end
+
+  fn show_ends(t : ForgeTopology.TpTopology) : String do
+    let drain = match t.drain do
+      Some(d) -> opt_int(d.soft_ms) ++ "/" ++ opt_int(d.hard_ms)
+      None -> "none"
+    end
+    let backend = match t.backend do
+      Some(b) -> opt(b.kind) ++ "/" ++ opt_int(b.port)
+      None -> "none"
+    end
+    let control = match t.control do
+      Some(c) -> esc(c.candidates) ++ "/" ++ int_to_string(c.port)
+      None -> "none"
+    end
+    "  drain " ++ drain ++ " backend " ++ backend ++ " control " ++ control ++ " sources " ++ strs(t.sources)
+  end
+
+  fn topology_case(files : List((String, String))) : Unit do
+    out("topology [" ++ string_join(List.map(files, fn f -> esc(Tuple.first(f)) ++ "=" ++ esc(Tuple.second(f))), "|") ++ "]")
+    match ForgeTopology.of_strings(files) do
+      Err(ds) -> List.each(ds, fn d -> out("  wrong " ++ esc(ForgeTopology.render(d))))
+      Ok(t) ->
+        List.each(t.roles, fn r -> out(show_role(r)))
+        List.each(t.pools, fn p -> out(show_pool(p)))
+        out(show_ends(t))
+    end
   end
 
   fn sign(c : Int) : String do
@@ -1437,7 +1546,7 @@ let driver =
   end
 
   fn bp_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, topology_checked: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("bp " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -1474,7 +1583,7 @@ let driver =
   end
 
   fn key_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, topology_checked: false, client: ForgeProject.FpNoClient, registry: "", quiet: false, swap: None }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("key " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -1533,6 +1642,7 @@ let calls =
   @ List.map rows_call row_sets
   @ List.map (fun p -> Printf.sprintf "    path_case(%s)" (march_string p)) paths
   @ List.map (fun s -> Printf.sprintf "    int_case(%s)" (march_string s)) int_texts
+  @ List.map (fun fs -> Printf.sprintf "    topology_case(%s)" (march_list (fun (f, t) -> Printf.sprintf "(%s, %s)" (march_string f) (march_string t)) fs)) topology_files
   @ [ Printf.sprintf "    versions_case(%s)" (march_list march_string version_texts) ]
   @ List.concat_map (fun cur -> List.map (fun spec -> Printf.sprintf "    resolve_case(%s, %s)" (march_string cur) (march_string spec)) bump_specs) bump_currents
   @ List.map (fun t -> Printf.sprintf "    rewrite_case(%s, %s)" (march_string t) (march_list march_string rewrite_versions)) rewrite_texts
@@ -1578,7 +1688,7 @@ let calls =
       interp_cases
   @ List.map
       (fun (target, release, dump, pin, pmap, int_check, hcr, flags) ->
-        Printf.sprintf "    flags_case({ release: %b, hot_reload: false, dump_phases: %b, target: %s, suffix: \"\", flags: %s, after: \"\", protocols: None, frozen: false, started: 0, pmap_threshold: %s, js_int_check: %s }, %b, %s)" release dump
+        Printf.sprintf "    flags_case({ release: %b, hot_reload: false, dump_phases: %b, target: %s, suffix: \"\", flags: %s, after: \"\", protocols: None, frozen: false, started: 0, pmap_threshold: %s, js_int_check: %s, overlay: None, pools: None }, %b, %s)" release dump
           (march_option target) (march_string flags) (march_option pmap) (march_option int_check) pin
           (match hcr with None -> "None" | Some (a, b) -> Printf.sprintf "Some((%s, %s))" (march_string a) (march_string b)))
       flag_cases
@@ -1599,7 +1709,7 @@ let expected_all () =
   List.concat_map expected graphs
   @ List.concat_map expected_manifest all_manifests
   @ List.concat_map expected_rows row_sets
-  @ List.map expected_path paths @ List.map expected_int int_texts @ List.concat_map expected_version version_texts
+  @ List.map expected_path paths @ List.map expected_int int_texts @ List.concat_map expected_topology topology_files @ List.concat_map expected_version version_texts
   @ List.concat_map (fun cur -> List.map (expected_resolve cur) bump_specs) bump_currents
   @ List.concat_map expected_rewrite rewrite_texts
   @ List.concat_map expected_constraint constraint_texts @ List.map expected_tag tag_texts @ List.map expected_pin pin_texts
@@ -3036,9 +3146,16 @@ let starts_with prefix s = String.length s >= String.length prefix && String.sub
 (* A `march` made of [lines], which first writes down its call.  As for
    `forge check`, what is compared is forge's part, and a real run costs
    seconds: only the trees named "the real ..." use the compiler. *)
+(* What the sources declare for a topology.toml is always the real compiler's
+   answer, and not in the log: OCaml forge parses them itself.  With a file
+   `old` beside bin/ the compiler is too old to know. *)
+let sources_line () =
+  Printf.sprintf "case \"$1\" in topology-index) [ ! -f \"$(dirname \"$0\")/../old\" ] || { echo \"march: $1: no such file\" >&2; exit 1; }; exec %s \"$@\";; esac"
+    (Filename.quote (resolve "MARCH_TEST_BIN"))
+
 let march_script lines =
   Printf.sprintf "mkdir -p bin && printf '%%s\\n' '#!/bin/sh' %s > bin/march && chmod +x bin/march"
-    (String.concat " " (List.map Filename.quote (call_line :: lines)))
+    (String.concat " " (List.map Filename.quote (sources_line () :: call_line :: lines)))
 
 (* For `run`: a program that prints its arguments, reads a line, writes to
    stderr and exits with [status]. *)
@@ -3899,7 +4016,7 @@ let deps_trees t (main, tagged) =
   let path name p = Printf.sprintf "%s = { path = \"%s\" }" name p in
   let lib ?(rest = "") dir = check_file (dir ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\nhue = 1\n%s" (Filename.basename dir) rest) ^ " && " ^ check_file (dir ^ "/lib/x.march") (good "X") in
   let cached n = "home/.march/cas/deps/" ^ n in
-  let once = [ "deps" ] and usual = [ "deps"; "deps && @ deps"; "deps update"; "--offline deps" ] in
+  let once = [ "deps" ] and usual = [ "deps"; "deps && $F deps"; "deps update"; "--offline deps" ] in
   let baseline caps = check_file "p/forge.caps.lock" ("mode = \"declared\"\n" ^ String.concat "" (List.map (fun (n, cs) -> Printf.sprintf "\n[[package]]\nname = \"%s\"\ncaps = [%s]\n" n (String.concat ", " (List.map (Printf.sprintf "%S") cs))) caps)) in
   [ ("a branch", "p", deps [ git "core" "branch" "main" ], "true", usual @ [ "! --offline deps"; "deps update core"; "deps update nothing" ]);
     ("a tag", "p", deps [ git "core" "tag" "v1.0.0" ], "true", usual); ("a tag that is not a version", "p", deps [ git "core" "tag" "nightly" ], "true", usual);
@@ -3946,7 +4063,13 @@ let deps_trees t (main, tagged) =
     ("a copy of that layout with no commit", "p", all [ deps [ git "core" "branch" "main" ]; "mkdir -p " ^ cached "core/lib" ], "true", once);
     ("a reviewed set that covers all", "p", all [ deps [ "web = \"~> 0.3\"" ]; baseline [ ("a", [ "IO.Console" ]); ("web", []); ("core", []) ] ], "true", once @ [ "deps --accept-caps" ]);
     ("a reviewed set with less", "p", all [ deps [ "a = \"1.0.0\"" ]; baseline [ ("a", []) ]; check_file "p/forge.lock" "[manifest_hash]\nvalue = \"old\"\n" ], "true", once @ [ "deps --accept-caps" ]);
+    ("no version", "p", deps [ "a = { registry = \"forge\" }" ], "true", once);
     ("adding a package", "p", deps [ "b = \"2.0.0\"" ], "true", [ "add a"; "add core --git " ^ t ^ "/git/core --tag v1.0.0"; "add one --path ../one" ]) ]
+
+(* What `forge add` has to choose from: package, (version, retired). *)
+let choices =
+  [ ("c", [ ("1.0.0", false); ("1.0.1", false); ("1.2.0", false); ("2.0.0", false); ("2.1.0", true); ("3.0.0-rc.1", false) ]); ("odd", [ ("1.4.0", false); ("1.4.7", false) ]);
+    ("zero", [ ("0.1.0", false); ("0.3.2", false) ]); ("pre", [ ("2.0.0-rc.1", false) ]); ("gone", [ ("1.0.0", true) ]) ]
 
 let without_clashes text =
   String.split_on_char '\n' text
@@ -3965,6 +4088,7 @@ let compare_deps trees least =
   make_release ~deps:(Printf.sprintf "[deps]\na = \"~> 1.0\"\ncore = { git = \"%s/git/core\", branch = \"main\" }\n" t) t ("web", "0.3.0", []);
   make_release ~deps:(Printf.sprintf "[deps]\nmid = { git = \"%s/git/mid\", branch = \"main\" }\n" t) t ("hub", "1.0.0", []);
   List.iter (make_release t) [ ("net", "1.0.0", []); ("net", "1.1.0", [ "IO.Network" ]) ];
+  List.iter (fun (n, vs) -> List.iter (fun (v, _) -> make_release t (n, v, [])) vs) choices;
   let env = deps_env c in
   let setup = registry_setup t in
   let inspect =
@@ -3983,7 +4107,7 @@ let compare_deps trees least =
           let where = Printf.sprintf "%s, `forge %s`%s" name form (if again then " after one that worked" else "") in
           let ready = if again then Printf.sprintf " && (cd %s && env %s %s deps) && rm requests.log; %s" dir (vars "off") forge damage else "" in
           let outcome bin =
-            let command = "env " ^ vars bin ^ " " ^ forge ^ " " ^ String.concat (Printf.sprintf "env %s %s" (vars bin) forge) (String.split_on_char '@' form) in
+            let command = "env " ^ vars bin ^ " " ^ forge ^ " " ^ String.concat (Printf.sprintf " && env %s %s " (vars bin) forge) (Str.split_delim (Str.regexp_string " && $F ") form) in
             let s, o, e, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree ^ ready) ~inspect ~dir ~env:(vars bin) command in
             (s, mask_staging (mask_client o), mask_staging (mask_client e), mask_calls (mask_staging l)) in
           let ((status, out, err, left) as ocaml) = outcome "off" in
@@ -3999,7 +4123,7 @@ let compare_deps trees least =
           List.iter (fun (what, text) -> if has text out || has text err then note what)
             [ ("installed", ": installed to "); ("cached", "already cached at"); ("replaced", "did not match the commit"); ("migrated", "migrated cached copy"); ("moved aside", "moved aside to"); ("used an archive", "using cached tarball");
               ("offline and whole", "offline: all "); ("offline and not", "not available locally"); ("corrupt", ": CORRUPT"); ("restored", "restored from the tarball"); ("unsolved", "NO VERSIONS FOUND"); ("refused", "does not grant it");
-              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("no baseline", "(no forge.caps.lock"); ("kept unresolved", "to retry."); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
+              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("not looked at", "capabilities: not checked: one (the audit"); ("no baseline", "(no forge.caps.lock"); ("undone", "was not added; forge.toml is as it was."); ("no version", "does not say which version it needs; version = "); ("held back", "is the newest release, but"); ("nothing fits", " fits "); ("a line of its own", "edit forge.toml yourself"); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
         forms)
     (trees t commits);
   List.iter
@@ -4010,7 +4134,7 @@ let compare_deps trees least =
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
 let test_deps_agrees () = compare_deps deps_trees
-    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1) ]
+    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1); ("no version", 1) ]
 
 (* ── `forge add`, and the gate of both ────────────────────────────────── *)
 
@@ -4056,12 +4180,42 @@ let add_trees t (main, tagged) =
     ("such a compiler and a baseline", "p", all [ toml ""; one; baseline []; "touch old_compiler" ], "true", both "add one --path ../one" @ [ "deps" ]);
     ("a pinned toolchain that is not there", "p", all [ toml ""; one; baseline []; check_file "p/.march-version" "v9.8.7\n" ], "true", [ "add one --path ../one" ]);
     ("an upgrade that asks for more", "p", all [ toml (net "1.0.0"); baseline [ ("net", []) ] ], bump, [ "! deps"; "! deps --accept-caps" ]);
+    ("an upgrade that asks for more, and a compiler that cannot say", "p", all [ toml (net "1.0.0"); baseline [ ("net", []) ] ], bump ^ " && touch old_compiler", [ "! deps" ]);
     ("an upgrade, with no baseline", "p", toml (net "1.0.0"), bump, [ "! deps"; "! add b" ]);
     ("an upgrade that brings in another package", "p", all [ toml (Printf.sprintf "[deps]\nmid = { git = \"%s/git/mid\", tag = \"before\" }\n" t); baseline [ ("mid", []) ] ], "sed -i 's/, tag = .before./, branch = \"main\"/' p/forge.toml", [ "! deps" ]);
     ("a downgrade", "p", all [ toml (net "1.1.0"); baseline [ ("net", [ "IO.Network" ]) ] ], "sed -i 's/1.1.0/1.0.0/' p/forge.toml", [ "! deps" ]) ]
 
+(* `forge add NAME` chooses a release: `odd` and `zero` have odd numbers, `c`
+   is held back by who asks for it. *)
+let choice_trees t _ =
+  let all = String.concat " && " in
+  let toml text = all [ check_file "p/forge.toml" ("[package]\nname = \"p\"\ntype = \"lib\"\nodd = 1\n" ^ text); check_file "p/lib/p.march" (good "P") ] in
+  let one = check_file "one/forge.toml" "[package]\nname = \"one\"\ntype = \"lib\"\nhue = 1\n" ^ " && " ^ check_file "one/lib/x.march" "mod X do\n  needs IO.Clock\n  fn f() : Int do 1 end\nend\n" in
+  let choices =   (* the registry *)
+    all (List.concat_map (fun (n, vs) ->
+        [ check_file ("reg/" ^ n ^ ".json") (Printf.sprintf {|{"name":"%s","versions":[%s]}|} n
+              (String.concat "," (List.map (fun (v, retired) -> Printf.sprintf {|{"version":"%s","checksum":"%s","retired":%b}|} v (sha256_of (Printf.sprintf "%s/rel/%s-%s.tar.gz" t n v)) retired) vs)));
+          Printf.sprintf "cp %s/rel/%s-*.tar.gz reg/" t n ])
+        choices) in
+  let needing n deps = check_file (n ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\n[deps]\n%s" n deps) ^ " && " ^ check_file (Printf.sprintf "%s/lib/%s.march" n n) (good (String.capitalize_ascii n)) in
+  [ ("a release of its own choice", "p", all [ toml ""; choices ], "true",
+     [ "add odd"; "add zero"; "add pre"; "add gone"; "add none"; "add c"; "add c@1.0.1"; "add 'c@~> 1.0.0'"; "add 'c@>= 1.0, < 2.0'"; "add c@9.0.0"; "add c@banana"; "add c@"; "add pre@2.0.0-rc.1"; "add gone@1.0.0"; "add c@1.0.0 --path ../one"; "add @c";
+       "add c --dev"; "--offline add c@1.0.0" ]);
+    ("another section asks for it", "p", all [ toml "[test-deps]\nc = \"~> 1.0.0\"\n[dev-deps]\nodd = \"9.0.0\"\n[dev-only-deps]\nzero = \"nonsense\"\n"; choices ], "true", [ "add c"; "add odd"; "add zero"; "add c@2.0.0" ]);
+    ("a test asks for it", "p", all [ toml "[test-deps]\nc = \"~> 1.0.0\"\n"; choices ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
+    ("an installed package asks for it", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\n"; choices; needing "user" "c = \"~> 1.0.0\"\nfar = { path = \"../far\" }\n"; needing "far" "c = \"< 1.0.1\"\nodd = { path = \"../x\" }\n"; needing "x" "" ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
+    ("two packages that do not agree", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\nfar = { path = \"../far\" }\n"; choices; needing "user" "c = \"2.0.0\"\n"; needing "far" "c = \"~> 1.0.0\"\n" ], "true", [ "add c" ]);
+    (* These install: a failed add is undone, and would not show the new line. *)
+    ("an entry to replace", "p",
+     all [ toml "# top\n[deps]\nodd = \"1.4.0\"\n  c = { registry = \"forge\", version = \"1.0.0\", grant = [\"IO.FileRead(\\\"/x\\\")\", \"IO.Clock\"] } # why\none = { path = \"../far\" }\n[test-deps]\nc = \"~> 1.0.0\"\n[deps.zero]\nversion = \"0.1.0\"\n"; one; choices; needing "far" "" ], "true",
+     [ "add c --force"; "add c@2.0.0 --force"; "add one --path ../one --force"; "add odd --path ../one --force"; "add c --test --force"; "add zero --force" ]);
+    ("an entry on several lines", "p", all [ toml "[deps]\none = { path = \"../gone\", grant = [\n  \"IO.Clock\",\n] }\n"; one ], "true", [ "add one --path ../one --force" ]) ]
+
+let test_choice_agrees () = compare_deps choice_trees
+    [ ("worked", 19); ("failed", 13); ("held back", 4); ("clash", 1); ("nothing fits", 3); ("a line of its own", 2) ]
+
 let test_add_agrees () = compare_deps add_trees
-    [ ("worked", 49); ("failed", 15); ("refused", 6); ("accepted", 4); ("nothing new", 5); ("no baseline", 25); ("kept unresolved", 12); ("not analyzable", 2); ("there already", 2) ]
+    [ ("worked", 43); ("failed", 21); ("refused", 8); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("undone", 3); ("not analyzable", 2); ("there already", 2) ]
 
 (* ── Installing a toolchain ───────────────────────────────────────────── *)
 
@@ -4505,6 +4659,10 @@ let prepare_trees =
   let js = "[js_deps]\npreact = \"^10.0.0\"\n\"@a/b\" = \"1.2\"\n" in
   let requires v = Printf.sprintf "march = \"%s\"\n" v in
   let gone = "rm -f p/lib/p.march" in
+  let topology rest start =
+    all [ usual ~rest (); check_file "p/lib/p.march" "mod P do\n  fn start() do () end\nend\n"; check_file "p/topology.toml" (Printf.sprintf "[pool.idle]\n[pool.edge]\nstart = \"%s\"\n" start) ] in
+  let topology_forms =
+    [ "$F build; cat .forge/topology.json"; "$F build --release"; "$F run --compiled"; "$F run lib/p.march"; "$F run --compiled lib/p.march; cat .forge/topology.json"; "$F run lib/none.march"; "$F run --target js"; "cd lib && $F build"; "$F check" ] in
   [ ("a lockfile that is up to date", all [ usual (); lock () ], [ "$F build --frozen"; "$F build" ]); ("a lockfile that is not", all [ usual (); lock ~fresh:false () ], [ "$F build --frozen"; "$F build"; "$F check" ]);
     ("no lockfile", usual (), [ "$F build --frozen" ]);
     ("a toolchain that will do", all [ usual ~rest:(requires "~> 1.2") (); has "v1.3.0"; pinned ], [ "$F build"; "$F run"; "$F run --compiled"; "$F run lib/p.march" ]); ("one that will not", all [ usual ~rest:(requires "~> 2.0") (); has "v1.3.0"; pinned ], [ "$F build"; "$F build --release" ]);
@@ -4520,11 +4678,14 @@ let prepare_trees =
     ("a preprocessor that is not there", all [ usual ~rest:"[preprocessors]\n\".tpl\" = \"pre2 2>/dev/null\"\n" (); check_file "p/lib/b.tpl" "b" ], [ "$F build" ]); ("only what the preprocessors make", all [ app ~rest:("type = \"lib\"\n" ^ pre) (); check_file "p/src/c.tpl" "c" ], [ "$F build" ]);
     ("nothing to build", all [ app ~rest:pre (); "mkdir p/lib" ], [ "$F build"; "$F build --target js" ]); ("a library with nothing in it", app ~rest:"type = \"lib\"\n" (), [ "$F build" ]);
     ("npm packages", usual ~rest:js (), [ "$F build --target js; $F build --target javascript"; "$F build"; "$F --offline build --target js"; "touch no_npm; $F build --target js" ]);
-    ("a package.json that names them", all [ usual ~rest:js (); check_file "p/package.json" "{ \"scripts\": {}, \"dependencies\": { \"@a/b\": \"1.2\", \"preact\": \"^10.0.0\" } }\n" ], [ "$F build --target js" ]); ("a package.json that names one", all [ usual ~rest:js (); check_file "p/package.json" "{ \"dependencies\": { \"@a/b\": \"1.2\" } }\n" ], [ "$F build --target js" ]);
+    ("a package.json that names them", all [ usual ~rest:js (); check_file "p/package.json" "{ \"scripts\": {}, \"dependencies\": { \"@a/b\": \"1.2\", \"preact\": \"^10.0.0\" } }\n" ], [ "$F build --target js" ]); ("a package.json that names one", all [ usual ~rest:js (); check_file "p/package.json" "{ \"scripts\": {}, \"dependencies\": { \"@a/b\": \"1.2\" } }\n" ], [ "$F build --target js"; "touch no_npm; $F build --target js" ]);
+    ("a package.json that is empty", all [ usual ~rest:js (); check_file "p/package.json" "\n" ], [ "$F build --target js" ]);
     ("a package.json that cannot be written", all [ usual ~rest:js (); "mkdir p/package.json" ], [ "$F build --target js" ]); ("npm packages of a library", all [ app ~rest:("type = \"lib\"\n" ^ js) (); check_file "p/lib/p.march" (good "P") ], [ "$F build --target js" ]);
     ("protocols", all [ usual (); check_file "p/lib/q.march" "@[endpoints]\n"; check_file "p/.forge/protocols/B b.json" "{}"; check_file "p/.forge/protocols/A.json" "{}"; check_file "p/.forge/protocols/no.txt" "" ], [ "$F build"; "$F run --compiled"; "$F query fn main" ]);
     ("protocols, for the first time", all [ app (); check_file "p/lib/p.march" "-- @[endpoints]\n" ], [ "$F build" ]); ("kept protocols, and none declared", all [ usual (); check_file "p/.forge/protocols/A.json" "{}" ], [ "$F build" ]);
-    ("a topology", all [ usual (); check_file "p/lib/p.march" "mod P do\n  fn start() do () end\nend\n"; check_file "p/topology.toml" "[pool.edge]\nstart = \"P.start\"\n" ], [ "$F build"; "$F run --compiled" ]); ("a topology that is wrong", all [ usual (); check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\ncolour = 1\n" ], [ "$F build --frozen" ]);
+    ("a topology", topology "colour = 1\n" "P.start", topology_forms); ("a topology that is wrong", topology "" "P.gone", topology_forms); ("a topology that cannot be read", all [ usual (); check_file "p/topology.toml" "[pool.edge]\nstart = 1\ncolour = 1\n" ], [ "$F build --frozen"; "$F run lib/p.march" ]);
+    ("a topology and an old compiler", all [ "touch old"; topology "" "P.start" ], topology_forms); ("a wrong one and an old compiler", all [ "touch old"; topology "" "P.gone" ], topology_forms);
+    ("a topology and a toolchain that has to be installed", all [ topology "" "P.start"; pinned ], [ "$F build"; "$F run lib/p.march" ]); ("a topology of a library", all [ topology "type = \"lib\"\n" "P.start" ], [ "$F build" ]);
     ("the entry is missing, and so is a dependency", all [ usual ~rest:"[deps]\nd = \"1.0.0\"\n" (); gone; check_file "p/lib/q.march" (good "Q") ], [ "$F --offline build" ]) ]
 
 let test_prepare_agrees () =
@@ -4535,7 +4696,7 @@ let test_prepare_agrees () =
   let q = Filename.quote in
   let path = Printf.sprintf "F=%s TMPDIR=%s MARCH_HOME=%s PATH=%s:\"$PATH\"" forge (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "bin")) in
   let inspect =
-    "sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g; s/forge-toolchain-[A-Za-z0-9]*/TMP/g'; find p mh tmp -path '*/.march/cas' -prune -o -print | sort; \
+    "sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g; s/forge-toolchain-[A-Za-z0-9]*/TMP/g; s#tmp/forge-run-[0-9a-f]*#RUN#; s#tmp/tmp[.][A-Za-z0-9]*/forge-run#RUN#'; find p mh tmp -path '*/.march/cas' -prune -o -print | sort; \
      for f in p/package.json $(find p/.forge/generated -type f 2>/dev/null | tr ' ' '?' | sort); do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done" in
   let seen = Hashtbl.create 16 in
   let note what found = if found then Hashtbl.replace seen what (1 + Option.value ~default:0 (Hashtbl.find_opt seen what)) in
@@ -4551,19 +4712,19 @@ let test_prepare_agrees () =
           let ((status, out, err, left) as ocaml) = outcome "off" in
           check_same_outcome (Printf.sprintf "%s, `%s`" name form) ocaml (outcome march_forge);
           note "worked" (status = 0); note "failed" (status <> 0); note "installed" (has "Installing to" err); note "offline" (has "refusing to" err); note "preprocessed" (has "[preprocess] " out);
-          note "npm" (has "npm install --silent in p" out); note "baselines" (has "--protocol-baseline" left); note "topology" (has "--topology" left); note "drift" (has "forge.lock records" err); note "frozen" (has "--frozen forbids" err))
+          note "npm" (has "npm install --silent in p" out); note "npm kept" (has "npm pkg set dependencies[preact]=^10.0.0 in p" out && has "\"scripts\"" left); note "baselines" (has "--protocol-baseline" left); note "topology" (has "--topology" left); note "drift" (has "forge.lock records" err); note "frozen" (has "--frozen forbids" err))
         forms)
     prepare_trees;
   List.iter
     (fun (what, least) ->
       let n = Option.value ~default:0 (Hashtbl.find_opt seen what) in
       if n < least then Alcotest.failf "%s: only %d" what n)
-    [ ("worked", 40); ("failed", 18); ("installed", 5); ("offline", 4); ("preprocessed", 10); ("npm", 5); ("baselines", 2); ("topology", 2); ("drift", 2); ("frozen", 1) ];
+    [ ("worked", 40); ("failed", 18); ("installed", 5); ("offline", 4); ("preprocessed", 10); ("npm", 5); ("npm kept", 2); ("baselines", 2); ("topology", 2); ("drift", 2); ("frozen", 1) ];
   (* What only a deploy passes. *)
   let _, _, _, left =
-    fresh_outcome t ~setup:(prepare_base t ^ " && mkdir -p p/lib && printf '[package]\\nname = \"p\"\\n' > p/forge.toml && echo '-- @[endpoints]' > p/lib/p.march") ~inspect ~dir:"p" ~env:path
-      (march_forge ^ " build --suffix -edge --flags ' --first' --protocol-flags ' --second' --after-flags ' --third' --started 0 --error-file error") in
-  if not (has "--first --second --third" left && has "/p-edge" left) || has "--emit-protocols" left then Alcotest.failf "a build for a deploy: %s" left;
+    fresh_outcome t ~setup:(prepare_base t ^ " && mkdir -p p/lib && printf '[package]\\nname = \"p\"\\n' > p/forge.toml && echo '-- @[endpoints]' > p/lib/p.march && echo '[pool.a]' > p/topology.toml && echo '[pool.b]' > p/topology.prod.toml") ~inspect:(inspect ^ "; cat p/.forge/topology.json") ~dir:"p" ~env:path
+      (march_forge ^ " build --suffix -edge --topology-env prod --topology-pools a,b --protocol-flags ' --second' --after-flags ' --third' --started 0 --error-file error") in
+  if not (has "/.forge/topology.json --topology-pools a,b --second --third" left && has "\"env\": \"prod\"" left && has "/p-edge" left) || has "--emit-protocols" left then Alcotest.failf "a build for a deploy: %s" left;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
 (* ── Tasks of a tool, `forge doc` and `forge notebook` ────────────────── *)
@@ -4678,7 +4839,8 @@ let whole_trees =
     ("a library", "p", manifest "type = \"lib\"\n", "", both); ("a manifest that is broken", "p", check_file "p/forge.toml" "[package\n", "", both @ [ "watch"; "release tag" ]); ("a dependency that is missing", "p", manifest "[deps]\nd = { path = \"../d\", grant = [] }\n", "", both);
     ("a clean tree", "p", git, "", [ "release tag"; "release tag --bump minor"; "release tag --bump 4.5.6"; "release tag --bump nonsense" ]); ("a tree with a change", "p", all [ git; "echo >> p/lib/p.march" ], "", [ "release tag" ]); ("a tree with a staged change", "p", all [ git; "echo >> p/lib/p.march"; "git -C p add lib/p.march" ], "", [ "release tag" ]);
     ("a warning in forge.toml", "p", all [ manifest "colour = 1\n"; git ], "", [ "release tag" ]); ("a build that fails", "p", all [ "echo '-- NOBUILD' > p/lib/p.march"; git ], "", [ "release tag" ]); ("a test that fails", "p", all [ "echo '-- FAIL' > p/test/test_a.march"; git ], "", [ "release tag" ]); ("a tag that is there", "p", all [ git; "git -C p tag v0.1.1" ], "", [ "release tag" ]);
-    ("a topology", "p", all [ check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\n"; git ], "", [ "release tag" ]) ]
+    ("a topology", "p", all [ check_file "p/topology.toml" "[pool.edge]\nstart = \"P.gone\"\n"; git ], "", [ "release tag" ]); ("a topology that is right", "p", all [ check_file "p/topology.toml" "[pool.edge]\n"; git ], "", [ "release tag" ]);
+    ("a topology and an old compiler", "p", all [ "touch old"; check_file "p/topology.toml" "[pool.edge]\n"; git ], "", [ "release tag" ]) ]
 
 (* Start `forge watch`, make the changes, one after each time it is done, and
    press Ctrl-C.  Gives its status and what it printed. *)
@@ -4751,7 +4913,8 @@ let test_whole_agrees () =
       Alcotest.(check (pair string string)) where ocaml (session ~tree march_forge args changes))
     [ ("", "true", [ edit "lib/p.march"; "true"; "echo '-- FAIL' > lib/q.march"; "echo '-- NOBUILD' > lib/p.march"; "rm lib/q.march" ]); ("test", "true", [ edit "test/test_a.march"; edit "test/test_a.march"; "mv test/test_a.march test/b_test.march" ]);
       ("run --clear", "true", [ "mkdir -p src/deep && echo > src/deep/a.march"; "echo '-- FAIL' > lib/p.march" ]); ("build --target js", old ^ " p/lib/p.march", [ old ^ " lib/p.march; touch lib/p.march"; edit "forge.toml" ]);
-      ("test", "echo 'colour = 1' >> p/forge.toml", [ edit "lib/p.march" ]) ];
+      ("test", "echo 'colour = 1' >> p/forge.toml", [ edit "lib/p.march" ]);
+      ("", "echo '[pool.edge]' > p/topology.toml", [ edit "lib/p.march"; "echo '[pool.edge' > topology.toml; " ^ edit "lib/p.march" ]) ];
   (* A change that matters to nobody, and Ctrl-C while a test runs. *)
   let _, quiet = session march_forge "" [ "true" ] in
   if List.length (List.filter (has "running build") (String.split_on_char '\n' quiet)) <> 1 then Alcotest.failf "forge watch built without a change: %s" quiet;
@@ -4824,7 +4987,7 @@ let test_lint_agrees () =
 let real_march () = march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ]
 
 (* A compiler from before a command takes its name for a file. *)
-let old_march = march_script [ "echo \"march: $1: no such file\" >&2; exit 1" ]
+let old_march = "touch old && " ^ march_script [ "echo \"march: $1: no such file\" >&2; exit 1" ]
 
 let search_trees =
   let all = String.concat " && " in
@@ -4982,12 +5145,12 @@ let facts_trees =
   let deps =
     all
       [ package ~rest:"[deps]\na = { path = \"vendor/a\" }\nr = \"1.0.0\"\n[dev-deps]\nd = { path = \"../d\" }\n[test-deps]\nt = { path = \"../t\" }\n" "p" "p"; check_file "p/forge.lock" "[[package]]\nname = \"r\"\nversion = \"1.0.0\"\nsource = \"registry:forge\"\n";
-        check_file "p/lib/p.march" (calls "P" "A.f(x) + R.f(x)"); check_file "p/lib/deep/q.march" (calls "Q" "P.f(x)"); package ~rest:"[deps]\nb = { path = \"../../../b\" }\nr = \"1.0.0\"\ngone = \"1.0.0\"\n" "p/vendor/a" "a"; check_file "p/vendor/a/lib/a.march" (calls "A" "B.f(x)");
+        check_file "p/lib/p.march" (calls "P" "A.f(x) + R.f(x)"); check_file "p/lib/deep/q.march" (calls "Q" "P.f(x)"); package ~rest:"[deps]\nb = { path = \"../../../b\" }\nr = \"1.0.0\"\ngone = \"1.0.0\"\n[dev-deps]\nd = { path = \"../../../d\" }\n" "p/vendor/a" "a"; check_file "p/vendor/a/lib/a.march" (calls "A" "B.f(x)");
         package "b" "b"; check_file "b/lib/b.march" (calls "B" "x"); package "d" "d"; check_file "d/lib/d.march" (calls "D" "x"); package "t" "t"; check_file "t/lib/t.march" (calls "T" "x"); package (cached "r/1.0.0") "r"; check_file (cached "r/1.0.0" ^ "/lib/r.march") (calls "R" "x") ] in
   let io = source "P" "  needs IO.Console\n  fn main() do println(greet(\"a\\tb\\\\c\\n\")) end\n  pfn greet(s : String) : String do s ++ \"!\" end\n" in
   [ ("a library", all [ package "p" "p"; check_file "p/lib/p.march" (calls "P" "x") ], [ "facts" ]); ("dependencies of dependencies", deps, [ "facts"; "facts --offline" ]); ("an app", all [ package ~kind:"app" "p" "p"; check_file "p/lib/p.march" io; check_file "p/lib/other.march" (calls "Other" "x") ], [ "facts" ]);
     ("an entry outside lib/", all [ package ~kind:"app" ~rest:"entrypoint = \"src/m.march\"\n" "p" "p"; check_file "p/src/m.march" io; check_file "p/lib/zz.march" (calls "Zz" "x") ], [ "facts" ]); ("odd names", all [ package "p" "p"; check_file "p/lib/it's a.march" (calls "P" "x"); "ln -s . p/lib/loop" ], [ "facts" ]);
-    ("a file that does not typecheck", all [ package "p" "p"; check_file "p/lib/p.march" (calls "P" "\"no\"") ], [ "facts" ]); ("no files", all [ package "p" "p"; "mkdir p/lib" ], [ "facts" ]); ("no entry", all [ package ~kind:"app" "p" "p"; check_file "p/lib/q.march" (calls "Q" "x") ], [ "facts" ]);
+    ("a file that does not typecheck", all [ package "p" "p"; check_file "p/lib/p.march" (calls "P" "\"no\"") ], [ "facts" ]); ("a backslash and a tab in the name", all [ package "p" "p\\\\q\\tr"; check_file "p/lib/p.march" (calls "P" "x") ], [ "facts" ]); ("no files", all [ package "p" "p"; "mkdir p/lib" ], [ "facts" ]); ("no entry", all [ package ~kind:"app" "p" "p"; check_file "p/lib/q.march" (calls "Q" "x") ], [ "facts" ]);
     ("a manifest that is broken", check_file "p/forge.toml" "[package\n", [ "facts" ]); ("unknown keys", all [ deps; "echo 'colour = 1' >> b/forge.toml; sed -i '2a shape = 2' p/forge.toml" ], [ "facts" ]); ("a grant that cannot be placed", all [ package ~rest:"[deps]\ngone = { path = \"../gone\", grant = [] }\n" "p" "p"; check_file "p/lib/p.march" (calls "P" "x") ], [ "facts" ]);
     ("a changed package", all [ deps; "printf 'hash = \"sha256:00\"\\n' >> p/forge.lock" ], [ "facts --offline"; "facts" ]) ]
 
@@ -5018,7 +5181,7 @@ let test_facts_agree () =
   let old = march_script [ "echo 'march: facts: no such file' >&2; exit 1" ] and silent = march_script [ "exit 0" ] in
   List.iter (fun march -> check_same_outcome "a compiler without facts" (outcome ~march ~tree "facts" "off") (outcome ~march ~tree "facts" march_forge)) [ old; silent ];
   (* `forge check` runs the rules after its own work, and says each warning once. *)
-  let _, tree, _ = List.nth facts_trees 9 in
+  let _, tree, _ = List.find (fun (name, _, _) -> name = "unknown keys") facts_trees in
   let rules text = tree ^ " && " ^ check_file "p/rules.dl" text in
   let check what tree status words =
     let s, out, err, _ = outcome ~tree "check" march_forge in
@@ -5029,6 +5192,621 @@ let test_facts_agree () =
   check "rules that do not" (rules "violation(M) :- module_pkg(M, \"p\").\n") 1 [ "checked "; "error: the project breaks its own rules"; "error: project rules failed (" ];
   check "rules that are none" (rules "violation(\n") 1 [ "checked "; "error: project rules failed (" ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── `forge impact` with releases ─────────────────────────────────────── *)
+
+(* `forge impact` has no OCaml version to compare with, and test_impact.ml holds
+   its report to a reference.  These cases are the ways it gets the other
+   version that test_impact.ml does not have: a registry, a branch of a
+   repository, and a version that needs a package the project lacks. *)
+let impact_trees t =
+  let trees = outdated_trees t in
+  let tree name = List.assoc name trees in
+  let uses = check_file "p/lib/p.march" "mod P do\n  fn two() : Int do A.one() end\nend\n" in
+  let on name = tree name ^ " && " ^ uses in
+  let one = on "only one package" in
+  let git dep = check_file "p/forge.toml" (Printf.sprintf "[package]\nname = \"p\"\ntype = \"lib\"\n[deps]\ncore = { path = \"../core\" }\n%s" dep)
+                ^ " && " ^ check_file "p/lib/p.march" (good "P") ^ " && cp -a ../git/core core" in
+  let greedy = check_file "greedy/forge.toml" "[package]\nname = \"core\"\nversion = \"3.0.0\"\ntype = \"lib\"\n[deps]\nabsent = \"1.0.0\"\n" in
+  [ ("the newest release", one, "a", 0, [ "a 1.0.0 -> 1.2.0" ]);
+    ("a release by name", one, "a --to 1.2.0", 0, [ "a 1.0.0 -> 1.2.0" ]);
+    ("the installed release again", one ^ Printf.sprintf " && cp %s/rel/a-1.0.0.tar.gz reg/" t, "a --to 1.0.0", 0, [ "a 1.0.0 -> 1.0.0 (1.0.0)" ]);
+    ("a release that is not there", one, "a --to 7.0.0", 1, [ "a 7.0.0: release not in registry metadata" ]);
+    ("the newest release is installed", on "nothing is outdated", "a", 1, [ "a 1.0.0 is the newest release and is installed; name another with --to" ]);
+    ("every version is retired", on "every version retired", "a", 1, [ "the registry lists no release of `a`" ]);
+    ("the registry does not know the package", one ^ " && rm reg/a.json", "a", 1, [ "error: " ]);
+    ("an archive with other bytes", on "an archive with other bytes", "a", 1, [ "a 1.2.0: " ]);
+    ("an archive that is not an archive", on "an archive that is not an archive", "a", 1, [ "a 1.2.0: could not extract the release tarball" ]);
+    ("an archive in the cache", on "an archive in the cache" ^ " && rm reg/a-1.2.0.tar.gz", "a", 0, [ "a 1.0.0 -> 1.2.0" ]);
+    ("offline", one, "--offline a", 1, [ "`--path DIR` compares with a copy on disk." ]);
+    ("a dependency that is not one", one, "zebra", 1, [ "`zebra` is not a dependency of this project" ]);
+    ("both a path and a version", one, "a --to 1.2.0 --path x", 1, [ "--path and --to both name the version; give one" ]);
+    ("the wrong package", one ^ " && cp -a ../rel/b-2.0.0 other", "a --path ../other", 1, [ "holds the package `b`, not `a`" ]);
+    ("a path dependency", git "", "core", 1, [ "`core` is a path dependency: name the other copy, --path DIR" ]);
+    ("a version that needs a package", git "" ^ " && " ^ greedy ^ " && " ^ check_file "greedy/lib/core.march" (good "Core"), "core --path ../greedy", 0,
+      [ "note: core 3.0.0 needs absent, which this project does not have installed" ]);
+    ("a version that does not load without a package", git "" ^ " && " ^ greedy ^ " && " ^ check_file "greedy/lib/core.march" "mod Core do\n  fn one( : Int do 1 end\nend\n",
+      "core --path ../greedy", 1, [ "the project does not load with core 3.0.0:"; "It needs absent, which this project does not have installed." ]) ]
+
+let test_impact_versions () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_impact" "" in
+  List.iter (make_release t) releases;
+  ignore (make_repositories t);
+  let env = deps_env (Filename.concat t "c") in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let setup = registry_setup t in
+  let cases = impact_trees t in
+  let run ?(bin = march_forge) tree args =
+    let flag, args = if String.starts_with ~prefix:"--offline " args then (" --offline", String.sub args 10 (String.length args - 10)) else ("", args) in
+    fresh_outcome t ~setup:(setup ^ " && " ^ tree) ~dir:"p"
+      ~inspect:"cat requests.log; echo tmp:; ls -A tmp; echo project:; find p -type f | sort | grep -v '/.march/' | xargs sha256sum; ls home/.march/cas/deps/a"
+      ~env:(Printf.sprintf "%s FORGE_REGISTRY=http://reg.example FORGE_TOKEN=secret FORGE_MARCH_BIN=%s" env bin) (forge ^ flag ^ " impact " ^ args) in
+  List.iter
+    (fun (name, tree, args, status, words) ->
+      let before = let _, _, _, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree) ~dir:"p" ~env ~inspect:"find p -type f | sort | grep -v '/.march/' | xargs sha256sum; ls home/.march/cas/deps/a" "true" in l in
+      let s, out, err, left = run tree args in
+      let shown = Printf.sprintf "%s, `forge impact %s`: status %d\n%s%s%s" name args s out err left in
+      List.iter (fun w -> if not (has w (out ^ err)) then Alcotest.failf "no `%s`: %s" w shown) words;
+      if s <> status then Alcotest.failf "want status %d: %s" status shown;
+      if has "the key is here" left then Alcotest.failf "the client was given the API key: %s" shown;
+      if not (has "tmp:\nproject:\n" left) then Alcotest.failf "temporary files are left: %s" shown;
+      if not (String.ends_with ~suffix:before left) then Alcotest.failf "the project or an installed package changed: %s" shown)
+    cases;
+  (* It has to say that it needs the program. *)
+  let _, tree, _, _, _ = List.hd cases in
+  let s, _, err, _ = run ~bin:"off" tree "a" in
+  if s <> 1 || not (has "runs in the forge-march program" err) then Alcotest.failf "without the program: status %d\n%s" s err;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── `forge cap query` and `forge cap coverage` ───────────────────────── *)
+
+let cap_trees =
+  let all = String.concat " && " in
+  let toml = check_file "p/forge.toml" "[package]\nname = \"p\"\n" in
+  let files = check_file "p/lib/files.march" "mod Files do\n  needs IO.FileRead(\"/etc\"), IO.Console\n  fn load(p : String) : String do inner(p) end\n  pfn inner(p : String) : String do again(p) end\n  pfn again(p : String) : String do inner(p) end\nend\n" in
+  let deep = check_file "p/lib/deep/time.march" "mod Deep.Time do\n  needs IO.Clock\n  needs IO.Clock\n  fn now() : Int do 1 end\n  mod Inner do\n    needs IO.Random\n    fn roll() : Int do now() end\n  end\nend\n" in
+  let states = check_file "p/lib/states.march" "mod States do\n  proof cap Live\n  always_linear type Tok = Tok(Int)\n  type Handle(s) = Handle(Int)\n  tag Open\n  tag Closed\n  fn open_it(h : Handle(Closed)) : Handle(Open) do Handle(1) end\n  fn close_it(h : Handle(Open)) : Handle(Closed) do Handle(1) end\n  transitions Handle do\n    ConnTag: Closed -> Open via open_it\n    ConnTag: Open -> Closed via close_it\n  end\n  proof cap Dead\nend\n" in
+  let net = check_file "p/lib/net.march" "mod Net do\n  needs IO.Network\n  fn get(u : String) : String do u end\nend\n" in
+  let app = check_file "p/lib/app.march" "mod App do\n  use Files.*\n  use Deep.Time\n  fn start(p : String) : String do load(p) end\n  fn tick() : Int do (if true do 1 else Time.now() end) end\nend\n" in
+  let test ?(name = "p/test/test_app.march") tests = check_file name ("mod TestApp do\n  needs IO.Process\n" ^ tests ^ "end\n") in
+  let starts = "  test \"starts\\twell\" do assert App.start(\"x\") == \"x\" end\n" in
+  let ticks = "  alias Deep.Time, as: T\n  describe \"time\" do\n    test \"now\" do assert T.now() == 1 end\n    test \"again\" do assert App.tick() == 1 end\n  end\n" in
+  let project = all [ toml; files; deep; states; net; app; "mkdir p/test" ] in
+  [ ("a project", "p", all [ project; test (starts ^ ticks) ], [ "query"; "coverage"; "query --dir lib"; "query --dir lib/"; "coverage --dir ."; "coverage --dir lib/deep"; "query --dir gone"; "coverage --dir gone"; "query --dir lib/net.march" ]);
+    ("from a subdirectory", "p/lib", all [ project; test starts ], [ "query"; "coverage" ]); ("no tests", "p", project, [ "coverage" ]);
+    ("everything is reached", "p", all [ toml; files; app; test starts ], [ "coverage" ]);
+    ("a test that calls three functions", "p", all [ project; test "  test \"all\" do\n    let n = String.byte_size(Net.get(App.start(\"x\")))\n    assert n + App.tick() == 2\n  end\n" ], [ "coverage" ]);
+    ("a test of the same name in two files", "p", all [ project; test starts; test ~name:"p/lib/app_test.march" (starts ^ "  test \"net\" do assert Net.get(\"a\") == \"a\" end\n") ], [ "coverage"; "query" ]);
+    ("files that do not parse", "p", all [ project; test starts; check_file "p/lib/bad.march" "mod Bad do\n  fn (\nend\n"; check_file "p/lib/zbad.march" "mod" ], [ "query"; "coverage" ]);
+    ("only files that do not parse", "p", all [ toml; check_file "p/lib/bad.march" "mod Bad do\n  fn (\nend\n" ], [ "query"; "coverage" ]);
+    ("nothing declared", "p", all [ toml; check_file "p/lib/p.march" (good "P") ], [ "query"; "coverage" ]); ("no files", "p", toml, [ "query"; "coverage" ]);
+    ("hidden and built directories", "p", all [ project; check_file "p/.hid/x.march" "mod X do\n  needs IO.Env\nend\n"; check_file "p/_build/y.march" "mod Y do\n  needs IO.Env\nend\n"; "ln -s . p/lib/loop" ], [ "query"; "coverage" ]);
+    ("odd names", "p", all [ toml; check_file "p/lib/it's a.march" "mod A do\n  needs IO.Clock\nend\n"; check_file "p/lib/back\\slash.march" "mod B do\n  needs IO.Env\nend\n" ], [ "query"; "coverage" ]);
+    ("an unknown key", "p", all [ project; "echo 'colour = 1' >> p/forge.toml" ], [ "query"; "coverage"; "query --dir lib" ]); ("a manifest that is broken", "p", all [ project; "echo '[' >> p/forge.toml" ], [ "query"; "coverage" ]);
+    ("no project", "o", check_file "o/x.march" "mod X do\n  needs IO.Clock\nend\n", [ "query"; "coverage" ]) ]
+
+let test_cap_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_cap" "" in
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let path = Printf.sprintf "HOME=%s MARCH_STDLIB=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "h")) (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (Filename.concat c "bin")) in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let seen = List.map (fun w -> (w, ref 0))
+      [ "Covered:"; "\n\nUncovered:"; " 1 test\n"; " 2 tests\n"; "(100%)"; "(0%)"; "Closed -> Open  via open_it"; "proof_caps:\n    Live\n    Dead"; "always_linear:"; "no `needs` declarations"; "no capability declarations"; "\n./lib/deep/time.march" ] in
+  List.iteri
+    (fun i (name, dir, tree, forms) ->
+      List.iter
+        (fun form ->
+          let outcome ?(march = real_march ()) bin =
+            fresh_outcome t ~setup:("mkdir -p h && " ^ march ^ " && " ^ tree) ~inspect:"true" ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) (forge ^ " cap " ^ form) in
+          let ((_, out, _, _) as ocaml) = outcome "off" in
+          let where = Printf.sprintf "%s, `forge cap %s`" name form in
+          check_same_outcome where ocaml (outcome march_forge);
+          if i = 0 || name = "an unknown key" then check_same_outcome (where ^ ", with an old compiler") ocaml (outcome ~march:old_march march_forge);
+          List.iter (fun (w, n) -> if has w out then incr n) seen)
+        forms)
+    cap_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── `forge ffi add-rust` ─────────────────────────────────────────────── *)
+
+let test_add_rust_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_add_rust" "" in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let mine = check_file "p/native/my-lib/src/lib.rs" "// mine\n" in
+  List.iter
+    (fun (tree, form, status, words) ->
+      let outcome bin =
+        fresh_outcome t ~setup:("mkdir p && " ^ tree) ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin)
+          ~inspect:"find . -type f | sort | while read -r f; do echo \"== $f\"; cat \"$f\"; done; find . -type d | sort" (forge ^ " ffi add-rust " ^ form) in
+      let ((s, out, err, left) as ocaml) = outcome "off" in
+      let where = Printf.sprintf "%s, `forge ffi add-rust %s`" tree form in
+      check_same_outcome where ocaml (outcome march_forge);
+      if s <> status then Alcotest.failf "%s: status %d" where s;
+      List.iter (fun w -> if not (has w (out ^ err ^ left)) then Alcotest.failf "%s: no %S in\n%s%s%s" where w out err left) words)
+    [ ("true", "my-lib", 0, [ "crate = \"native/my-lib\""; "lib   = \"my_lib\""; "name = \"my-lib\""; "march = { path = \"PATH/TO/march\" }" ]);
+      ("true", "x --march-path '../a b/march'", 0, [ "../a b/march" ]); ("true", "x --dir deep/er/", 0, [ "crate = \"deep/er/x\"" ]); ("true", "x --dir .", 0, [ "crate = \"./x\"" ]);
+      ("mkdir -p p/native/my-lib/src", "my-lib", 0, [ "scaffolded" ]);
+      (* What someone wrote stays. *)
+      (mine, "my-lib", 1, [ "native/my-lib/src/lib.rs already exists"; "// mine" ]); (check_file "p/native/my-lib/Cargo.toml" "mine", "my-lib", 1, [ "Cargo.toml already exists" ]);
+      ("echo x > p/native", "my-lib", 1, [ "could not create native/my-lib/src/bin" ]); ("mkdir -p p/native/x/src/lib.rs", "x", 1, [ "already exists" ]) ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── `forge topology` ─────────────────────────────────────────────────── *)
+
+(* Reads cases from a file and prints what March makes of them: many cases for
+   one compile.  Fields are escaped as `march facts` escapes them. *)
+let topology_probe = {|mod TopologyProbe do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  type Case = { files : List((String, String)), index : String, derived : String }
+
+  fn esc(s : String) : String do
+    string_replace_all(string_replace_all(string_replace_all(s, "\\", "\\\\"), "\n", "\\n"), "\t", "\\t")
+  end
+
+  fn out(kind : String, text : String) : Unit do Authority.ignore(println(kind ++ " " ++ esc(text))) end
+
+  fn value(j : Json.JsonValue) : ForgeJsonText.FjValue do
+    match j do
+      Json.Null -> ForgeJsonText.FjNull
+      Json.Bool(b) -> ForgeJsonText.FjBool(b)
+      Json.Number(n) -> ForgeJsonText.FjInt(float_to_int(n))
+      Json.Str(s) -> ForgeJsonText.FjText(s)
+      Json.Array(xs) -> ForgeJsonText.FjList(List.map(xs, fn x -> value(x)))
+      Json.Object(fs) -> ForgeJsonText.FjObject(List.map(fs, fn f -> (Tuple.first(f), value(Tuple.second(f)))))
+    end
+  end
+
+  fn json_case(text : String) : Unit do
+    match Json.parse(text) do
+      Ok(j) -> out("json", ForgeJsonText.pretty(value(j)))
+      Err(_) -> out("json", "not read: " ++ text)
+    end
+  end
+
+  fn files_of(found : Option(List(ForgeTopologyGen.TgFile))) : String do
+    match found do
+      None -> "none"
+      Some(fs) -> string_join(List.map(fs, fn f -> file_text(f)), "")
+    end
+  end
+
+  fn file_text(f : ForgeTopologyGen.TgFile) : String do
+    match f do ForgeTopologyGen.TgFile(name, text) -> name ++ "\n" ++ text end
+  end
+
+  fn run(c : Case) : Unit do
+    out("case", "")
+    match (ForgeTopology.of_strings(c.files), ForgeTopologyCheck.index_of_text(c.index)) do
+      (Err(ds), _) -> List.each(ds, fn d -> out("wrong", ForgeTopology.render(d)))
+      (_, None) -> out("no index", "")
+      (Ok(t), Some(i)) ->
+        List.each(ForgeTopologyCheck.check(i, t), fn d -> out((if d.error do "error" else "warning" end), ForgeTopologyCheck.render(d)))
+        out("digest", ForgeTopologyCheck.digest_text(t))
+        let compiler = match ForgeTopologyCheck.derived_of_text(7, c.derived) do
+          Ok(ds) -> ds
+          Err(m) ->
+            out("derived", m)
+            Nil
+        end
+        out("export", ForgeJsonText.pretty(ForgeTopologyCheck.export_json(i, t, compiler)))
+        List.each(["systemd", "ufw", "do-firewall", "compose", "other"], fn g ->
+          out(g, files_of(ForgeTopologyGen.builtin(g, None, "shop", t))))
+        out("released", files_of(ForgeTopologyGen.builtin("systemd", Some("/srv/x"), "shop", t)))
+    end
+  end
+
+  fn go(lines : List(String), c : Case) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        match List.map(ForgeText.split_on(l, 9), fn f -> ForgeFacts.unescape(f)) do
+          ["json", text] ->
+            json_case(text)
+            go(rest, c)
+          ["file", name, text] -> go(rest, { c with files: List.append(c.files, [(name, text)]) })
+          ["index", text] -> go(rest, { c with index: text })
+          ["derived", text] -> go(rest, { c with derived: text })
+          ["run"] ->
+            run(c)
+            go(rest, { files: Nil, index: "", derived: "" })
+          _ -> go(rest, c)
+        end
+    end
+  end
+
+  fn main() do
+    match Authority.must(Process.argv()) do
+      Cons(_, Cons(path, _)) ->
+        match Authority.must(File.read(path)) do
+          Ok(text) -> go(ForgeText.split_on(text, 10), { files: Nil, index: "", derived: "" })
+          Err(_) -> out("cannot read", path)
+        end
+      _ -> out("no file", "")
+    end
+  end
+end
+|}
+
+let field = March_typecheck.Typecheck_facts.field
+
+(* A project's source: protocols, functions that call each other and start
+   roles, an actor.  Names repeat between modules, so that how a name is
+   resolved matters. *)
+let random_source st =
+  let int n = Random.State.int st n in
+  let pick l = List.nth l (int (List.length l)) in
+  let some n f = String.concat "" (List.init (int (n + 1)) (fun _ -> f ())) in
+  let step () =
+    let a = pick [ "Buyer"; "Till"; "Ledger" ] in
+    let b = pick (List.filter (( <> ) a) [ "Buyer"; "Till"; "Ledger" ]) in
+    Printf.sprintf "    %s%s -> %s : Int\n" (if int 3 = 0 then "" else Printf.sprintf "m%d: " (int 1000)) a b in
+  let protocol name = Printf.sprintf "  protocol %s do\n%s%s  end\n" name (step ()) (some 3 step) in
+  let call () =
+    pick [ "one()"; "two()"; "Deep.one()"; "Shop.Deep.two()"; "Till.start()"; "Sale_Run.initiate_Buyer(1, 2)"; "Shop.Sale_Run.initiate_Till(1, 2)"; "Quote_Run.initiate_Ledger(1)"; "Sale_Run.other(1)"; "gone()" ] in
+  let fn name = Printf.sprintf "  fn %s() do\n%s    0\n  end\n" name (some 3 (fun () -> Printf.sprintf "    let _ = %s\n" (call ()))) in
+  let maybe text = if int 4 = 0 then "" else text in
+  Printf.sprintf "mod Shop do\n%s%s%s%s  mod Deep do\n%s%s%s  end\n  mod Till do\n%s  end\n  actor Counter do\n    state { n : Int }\n    init { n: 0 }\n  end\nend\n" (maybe (protocol "Sale"))
+    (maybe (protocol "Quote")) (fn "one") (maybe (fn "two")) (fn "one") (maybe (fn "two")) (if int 5 = 0 then protocol "Sale" else "") (fn "start")
+
+let random_topology st =
+  let int n = Random.State.int st n in
+  let pick l = List.nth l (int (List.length l)) in
+  let maybe n text = if int n = 0 then text () else "" in
+  let some l = List.filter (fun _ -> int 2 = 0) l in
+  let strings l = "[" ^ String.concat ", " (List.map (Printf.sprintf "%S") l) ^ "]" in
+  let roles = [ "Sale.Buyer"; "Sale.Till"; "Quote.Ledger"; "Quote.Buyer"; "Gone.Role"; "Sale.Nobody" ] in
+  let bound = if int 6 = 0 then some roles else List.filter (fun _ -> int 3 > 0) [ "Sale.Buyer"; "Sale.Till"; "Quote.Ledger" ] in
+  let fn () = pick [ "Shop.one"; "Shop.two"; "Shop.Deep.one"; "Shop.Till.start"; "Shop.Deep.two"; "Shop.gone" ] in
+  let role r =
+    Printf.sprintf "%S = { %s%s%s }\n" r
+      (if int 4 = 0 then Printf.sprintf "actor = %S" (pick [ "Shop.Counter"; "Shop.one" ]) else Printf.sprintf "body = %S" (fn ()))
+      (maybe 2 (fun () -> Printf.sprintf ", capacity = %d" (1 + int 100000)))
+      (maybe 3 (fun () -> Printf.sprintf ", place = { %s }" (pick [ "on = \"db\""; "count = 2"; "on = \"db\", count = 1"; "count = 1"; "on = \"gpu\", count = 3" ]))) in
+  let host i = pick [ Printf.sprintf "\"m@10.0.0.%d\"" i; Printf.sprintf "{ host = \"node%d.example.com\", labels = %s }" i (strings (some [ "db"; "gpu"; "lead" ])); "\"two words\""; Printf.sprintf "{ host = \"m@node%d\", labels = [\"lead\"] }" (int 3) ] in
+  let pool name =
+    Printf.sprintf "[pool.%s]\n%s%s%s%s%s%s%s%s%s" name
+      (maybe 2 (fun () -> Printf.sprintf "start = %S\n" (fn ())))
+      (pick [ ""; "serves = \"*\"\n"; "serves = " ^ strings (some bound) ^ "\n"; "serves = " ^ strings (some bound) ^ "\n"; "serves = " ^ strings (some roles) ^ "\n" ])
+      (maybe 3 (fun () -> "initiates = " ^ strings (some roles) ^ "\n"))
+      (maybe 3 (fun () -> "caps = " ^ strings (some [ "IO.Console"; "IO.Network"; "IO.FileRead(\"/a \\\"b\\\"\")" ]) ^ "\n"))
+      (maybe 3 (fun () -> "isolate = true\n"))
+      (maybe 2 (fun () -> "public = [" ^ String.concat ", " (List.init (int 12) (fun i -> string_of_int (443 + (i * 1009)))) ^ "]\n"))
+      (maybe 6 (fun () -> "main = \"Shop.Till.start\"\n"))
+      (maybe 4 (fun () -> Printf.sprintf "replicas = %d\n" (1 + int 9)))
+      (maybe 2 (fun () -> "hosts = [" ^ String.concat ", " (List.init (int 5) host) ^ "]\n")) in
+  let rest () =
+    maybe 2 (fun () -> Printf.sprintf "[drain]\nsoft_ms = %d\n%s" (int 3000) (maybe 2 (fun () -> Printf.sprintf "hard_ms = %d\n" (3000 + int 9000))))
+    ^ maybe 2 (fun () -> "[backend]\n" ^ maybe 2 (fun () -> "kind = \"ssh\"\n") ^ maybe 2 (fun () -> "port = 9100\n"))
+    ^ maybe 3 (fun () -> "[control]\ncandidates = \"lead\"\n" ^ maybe 2 (fun () -> "port = 7100\n")) in
+  let base = "[roles]\n" ^ String.concat "" (List.map role bound) ^ String.concat "" (List.map pool (List.filter (fun _ -> int 4 > 0) [ "edge"; "core"; "long-pool-name-for-a-wide-line" ])) ^ rest () in
+  ("topology.toml", base) :: (if int 4 = 0 then [ ("topology.prod.toml", (if int 2 = 0 then pool "edge" else rest ())) ] else [])
+
+let random_json st =
+  let int n = Random.State.int st n in
+  let text () =
+    (* Before OCaml 5.4, Format counted a character of two bytes as two. *)
+    let wide = if Sys.ocaml_release.major > 5 || Sys.ocaml_release.minor >= 4 then [ "\xc3\xa9"; "\xe2\x82\xac" ] else [ "e"; "E" ] in
+    let pieces = wide @ [ "a"; "bc"; "word"; "\""; "\\"; "\n"; "\t"; "\r"; "\x01"; "\x7f"; "\b"; "/"; " " ] in
+    String.concat "" (List.init (int 9) (fun _ -> List.nth pieces (int 15))) in
+  let rec value depth : Yojson.Safe.t =
+    match int (if depth = 0 then 5 else 9) with
+    | 0 -> `Null | 1 -> `Bool (int 2 = 0) | 2 -> `Int (int 2000000 - 1000000) | 3 -> `String (text ()) | 4 -> `String (String.make (int 90) 'x')
+    | 5 | 6 -> `List (List.init (int 14) (fun _ -> if int 3 = 0 then value (depth - 1) else value 0))
+    | _ -> `Assoc (List.init (int 6) (fun i -> (Printf.sprintf "k%d%s" i (if int 5 = 0 then text () else ""), value (depth - 1)))) in
+  value (1 + int 4)
+
+let test_topology_logic_agrees () =
+  let st = Random.State.make [| 20261231 |] in
+  let input = Buffer.create 100000 in
+  let line fields = Buffer.add_string input (String.concat "\t" (List.map field fields) ^ "\n") in
+  let want = Buffer.create 100000 in
+  let seen = Hashtbl.create 40 in
+  let note k = Hashtbl.replace seen k (1 + Option.value ~default:0 (Hashtbl.find_opt seen k)) in
+  let say kind text = Buffer.add_string want (kind ^ " " ^ field text ^ "\n") in
+  for _ = 1 to 3000 do
+    let j = random_json st in
+    line [ "json"; Yojson.Safe.to_string j ];
+    say "json" (Yojson.Safe.pretty_to_string j)
+  done;
+  for _ = 1 to 1500 do
+    let files = random_topology st in
+    let idx = Topology.empty_index () in
+    (match Topology.parse_source ~path:"lib/shop.march" (random_source st) with
+     | Ok m -> Topology.index_module idx m
+     | Error e -> Alcotest.failf "the source does not parse: %s" e);
+    if Random.State.int st 10 = 0 then idx.parse_errors <- [ ("lib/bad one.march", "an \"error\"\nin two lines") ];
+    let compiler = List.filter_map (fun p -> if Random.State.int st 2 = 0 then Some (p, ([ "IO.Console"; "IO.Process" ], [ "Sale.Buyer" ])) else None) [ "edge"; "core" ] in
+    let derived =
+      if Random.State.int st 8 = 0 then None
+      else Some compiler in
+    List.iter (fun (n, t) -> line [ "file"; n; t ]) files;
+    line [ "index"; Topology.index_text idx ];
+    line [ "derived";
+           "march-topology-derived 1\n"
+           ^ match derived with
+           | None -> ""
+           | Some ps -> "derived\n" ^ String.concat "" (List.map (fun (p, (caps, roles)) -> "pool\t" ^ p ^ "\n" ^ String.concat "" (List.map (fun c -> "cap\t" ^ c ^ "\n") caps) ^ String.concat "" (List.map (fun r -> "initiates\t" ^ r ^ "\n") roles)) ps) ];
+    line [ "run" ];
+    say "case" "";
+    match Topology.of_strings files with
+    | Error ds -> List.iter (fun d -> say "wrong" (Topology.render_diag d)) ds
+    | Ok t ->
+      List.iter (fun (d : Topology.diag) ->
+          (* The message without its names: which checks were reached. *)
+          note (Str.global_replace (Str.regexp "\"[^\"]*\"\\|'[^']*'\\|\\[[^]]*\\]\\|(.*)\\|[0-9]+\\|shop.*") "_" d.msg);
+          say (if d.severity = Topology.Error then "error" else "warning") (Topology.render_diag d))
+        (Topology.check ~index:idx t);
+      say "digest" (Topology.digest_text t);
+      if derived = None then say "derived" "the program does not typecheck, so its capabilities cannot be derived";
+      let json = Topology.export_json ?compiler:derived ~index:idx t in
+      say "export" (Yojson.Safe.pretty_to_string json);
+      let ex = match Topology.export_of_json json with Ok ex -> ex | Error m -> Alcotest.fail m in
+      if ex.edges <> [] then note "edges";
+      if t.control <> None then note "control";
+      let files_of = function None -> "none" | Some fs -> String.concat "" (List.map (fun (n, text) -> n ^ "\n" ^ text) fs) in
+      List.iter (fun g -> say g (files_of (Topology.Gen.builtin ~project:"shop" g ex))) [ "systemd"; "ufw"; "do-firewall"; "compose"; "other" ];
+      say "released" (files_of (Topology.Gen.builtin ~release_dir:"/srv/x" ~project:"shop" "systemd" ex))
+  done;
+  let dir = Lazy.force work in
+  let file name = Filename.concat dir name in
+  write (file "topology_probe.march") topology_probe;
+  write (file "topology_cases.txt") (Buffer.contents input);
+  let bin = compile ~name:"topology_probe_bin" (file "topology_probe.march") in
+  let status = sh dir "%s topology_cases.txt > topology_out.txt 2> topology_err.txt" (Filename.quote bin) in
+  if status <> 0 then Alcotest.failf "the probe exited with %d:\n%s" status (read (file "topology_err.txt"));
+  let rec compare_lines n = function
+    | a :: xs, b :: ys -> if a = b then compare_lines (n + 1) (xs, ys) else Alcotest.failf "line %d:\nOCaml %s\nMarch %s" n a b
+    | [], [] -> ()
+    | xs, ys -> Alcotest.failf "OCaml has %d more lines, March %d" (List.length xs) (List.length ys) in
+  compare_lines 1 (String.split_on_char '\n' (Buffer.contents want), String.split_on_char '\n' (read (file "topology_out.txt")));
+  if Sys.getenv_opt "TOPOLOGY_SEEN" <> None then Hashtbl.iter (fun k n -> Printf.printf "SEEN %5d %s\n" n k) seen;
+  List.iter (fun k -> if not (Hashtbl.mem seen k) then Alcotest.failf "no case gave %S" k) [ "edges"; "control" ];
+  if Hashtbl.length seen < 22 then Alcotest.failf "only %d kinds of message" (Hashtbl.length seen)
+
+let topology_source = {|mod Shop do
+  protocol Sale do
+    ask: Buyer -> Till : Int
+    Till -> Buyer : Int
+  end
+  mod Till do
+    fn serve(e, s, st) do 0 end
+  end
+  fn start(c, n) do Sale_Run.initiate_Buyer(1, 2) end
+  actor Counter do
+    state { n : Int }
+    init { n: 0 }
+  end
+end
+|}
+
+(* A `march` that reads sources with the real one and answers for the types
+   itself, in the old form and the new one: [`Pools], or a failure. *)
+let topology_march answer =
+  let json, lines, status =
+    match answer with
+    | `Pools ->
+      ( {|{"module":null,"topology":{"version":1,"pools":{"core":{"caps":["IO.Console","IO.FileRead(\"/a\\\\b\")"],"initiates":[]},"edge":{"caps":[],"initiates":["Sale.Buyer"]}}}}|},
+        "march-topology-derived 1\nderived\npool\tcore\ncap\tIO.Console\ncap\tIO.FileRead(\"/a\\\\\\\\b\")\npool\tedge\ninitiates\tSale.Buyer\n", 0 )
+    | `Untyped -> ({|{"module":null}|}, "march-topology-derived 1\n", 1)
+    | `Silent -> ("", "", 4) in
+  march_script
+    [ "echo \"march: a word about $2\" >&2";
+      Printf.sprintf "case \"$3\" in --topology-derived) printf '%%s' %s;; *) printf '%%s' %s;; esac" (Filename.quote lines) (Filename.quote json);
+      Printf.sprintf "exit %d" status ]
+
+let topology_trees =
+  let all = String.concat " && " in
+  let toml = "[roles]\n\"Sale.Till\" = { body = \"Shop.Till.serve\", capacity = 8 }\n\n[pool.edge]\nstart = \"Shop.start\"\npublic = [443]\nhosts = [\"m@one\"]\n\n[pool.core]\nserves = \"*\"\nhosts = [{ host = \"m@two\", labels = [\"lead\"] }]\n" in
+  let project ?(manifest = "") ?(toml = toml) ?(source = topology_source) () =
+    all [ check_file "p/forge.toml" ("[package]\nname = \"shop\"\n" ^ manifest); check_file "p/lib/shop.march" source; check_file "p/lib/test_x.march" "mod"; check_file "p/topology.toml" toml ] in
+  let plugin status = check_file "bin/forge-topology-mine" (Printf.sprintf "#!/bin/sh\necho mine; cat; echo said >&2; echo ran >> ../ran; exit %d\n" status) ^ " && chmod +x bin/forge-topology-mine" in
+  let every = [ "check"; "export"; "export --json"; "gen systemd"; "gen systemd --release-dir /srv/x"; "gen ufw"; "gen do-firewall"; "gen compose"; "gen systemd --out files"; "gen ufw --out ../new"; "gen mine"; "gen other" ] in
+  let some = [ "check"; "export"; "gen compose" ] in
+  [ ("a shop", "p", `Pools, all [ project (); plugin 0 ], every); ("in lib/", "p/lib", `Pools, project (), some); ("a plugin that fails", "p", `Pools, all [ project (); plugin 3 ], [ "gen mine" ]);
+    ("a plugin that is a directory", "p", `Pools, all [ project (); "mkdir bin/forge-topology-mine" ], [ "gen mine" ]);
+    ("an overlay", "p", `Pools, all [ project (); check_file "p/topology.prod.toml" "[backend]\nport = 7000\n[control]\ncandidates = \"lead\"\n"; check_file "p/topology.bad.toml" "[backend\n"; check_file "p/topology.wrong.toml" "[pool.edge]\nstart = \"Shop.gone\"\ncolour = 1\n" ],
+     List.concat_map (fun e -> List.map (fun c -> c ^ " --env " ^ e) some) [ "prod"; "bad"; "wrong"; "none" ]);
+    ("no topology", "p", `Pools, all [ project (); "rm p/topology.toml" ], some); ("a topology that is not TOML", "p", `Pools, project ~toml:"[roles]\nx\n" (), [ "check"; "check --env none" ]);
+    ("one with errors", "p", `Pools, project ~toml:"[roles]\n\"Sale.Gone\" = { body = \"Shop.x\" }\n[pool.p]\n" (), some); ("one with an error of its own", "p", `Pools, project ~toml:"[pool.p]\nreplicas = 0\nzz = 1\n" (), some);
+    ("a source that does not parse", "p", `Pools, all [ project (); check_file "p/lib/bad.march" "mod Bad do\n  fn f( do\nend\n" ], some); ("an unknown key", "p", `Pools, project ~manifest:"colour = 1\n" (), some);
+    ("a forge.toml that is broken", "p", `Pools, project ~manifest:"[deps\n" (), some); ("no project", ".", `Pools, "true", some); ("a program with type errors", "p", `Untyped, project (), some); ("a compiler that says nothing", "p", `Silent, project (), some);
+    ("no entry file", "p", `Pools, all [ project (); "mv p/lib/shop.march p/lib/store.march" ], some); ("a dependency", "p", `Pools, all [ project ~manifest:"[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n" (); check_file "d/forge.toml" "[package]\nname = \"d\"\nhue = 1\n"; check_file "d/lib/d.march" (good "D") ], some);
+    ("a grant to a dependency that is not there", "p", `Pools, project ~manifest:"[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n" (), some); ("a digest from before", "p", `Pools, all [ project (); check_file "p/.forge/topology.json" "old" ], [ "check" ]) ]
+
+let test_topology_commands_agree () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_topology" "" in
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let path = Printf.sprintf "TMPDIR=%s MARCH_HOME=%s MARCH_STDLIB=%s MARCH_RUNTIME_DIR=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (resolve "MARCH_TEST_RUNTIME_DIR")) (q (Filename.concat c "bin")) in
+  (* calls.log says how the compiler was asked, which differs on purpose. *)
+  let inspect = "rm -f calls.log old; ls tmp; for f in $(find . -name '*.json' -o -name '*.sh' -o -name '*.service' -o -name ran | grep -v '^./bin' | sort); do echo \"== $f\"; cat \"$f\"; done; find . -name mh -prune -o -print | sort" in
+  let outcome ?(old = false) ~march ~tree ~dir ~form bin =
+    fresh_outcome t ~setup:("mkdir -p tmp mh && " ^ (if old then old_march else march) ^ " && " ^ tree) ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ path) (forge ^ " topology " ^ form) in
+  let seen = List.map (fun w -> (w, ref 0)) [ "topology ok: 1 role, 2 pools"; "\"source\": \"compiler\""; "\"source\": \"names\""; "wrote files/"; "mine\n{"; "ufw allow 443/tcp"; "\"IO.FileRead(\\\"/a\\\\\\\\b\\\")\"" ] in
+  let said = List.map (fun w -> (w, ref 0))
+      [ "derived caps unavailable: the program does not typecheck"; "derived caps unavailable: the compiler did not produce its analysis (exit 4)"; "derived caps unavailable: no entry file"; "no overlay topology.none.toml"; "no generator 'other'"; "no topology.toml"; "could not parse bad.march"; "topology check failed (1 error)"; "topology check failed (3 errors)"; "march: a word about" ] in
+  List.iter
+    (fun (name, dir, answer, tree, forms) ->
+      List.iter
+        (fun form ->
+          let march = topology_march answer in
+          let where = Printf.sprintf "%s, `forge topology %s`" name form in
+          let ((_, out, err, left) as ocaml) = outcome ~march ~tree ~dir ~form "off" in
+          check_same_outcome where ocaml (outcome ~march ~tree ~dir ~form march_forge);
+          if name = "a shop" && (form = "check" || form = "gen mine") then begin
+            (* The OCaml code does it, once. *)
+            let old = outcome ~old:true ~march ~tree ~dir ~form "off" in
+            check_same_outcome (where ^ ", with an old compiler") old (outcome ~old:true ~march ~tree ~dir ~form march_forge)
+          end;
+          if name = "a plugin that fails" && not (has "== ./ran\nran\n.\n" left) then Alcotest.failf "%s: the plugin did not run once:\n%s" where left;
+          List.iter (fun (w, n) -> if has w out then incr n) seen;
+          List.iter (fun (w, n) -> if has w err then incr n) said)
+        forms)
+    topology_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) (seen @ said);
+  (* The compiler's own answer, in both forms. *)
+  let march = real_march () in
+  let tree = Printf.sprintf "cp -r %s p" (q (resolve "TOPOLOGY_APP_DIR")) in
+  let ((status, out, _, _) as ocaml) = outcome ~march ~tree ~dir:"p" ~form:"export" "off" in
+  check_same_outcome "the example app, `forge topology export`" ocaml (outcome ~march ~tree ~dir:"p" ~form:"export" march_forge);
+  if status <> 0 || not (has "\"source\": \"compiler\"" out) || has "\"source\": \"names\"" out then Alcotest.failf "the compiler derived nothing:\n%s" out;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
+(* ── `forge run` on a topology app ────────────────────────────────────── *)
+
+(* A `march` that makes a program which says how it was started: its pools,
+   name, labels and the rest.  In pool `bad` it exits with 3,
+   and in `slow` it takes three seconds to stop.  Ports
+   differ from run to run, so [masked] hides them, and the compiler's grant, which
+   only OCaml forge passes on. *)
+let topology_program =
+  march_script
+    [ "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; [ \"$1\" = --compile ] && compile=1; last=$1; shift; done";
+      "[ -n \"$compile\" ] || exit 0"; "[ ! -f \"$(dirname \"$0\")/../fails\" ] || { echo 'made up' >&2; exit 1; }";
+      "cat > \"$out\" <<'END'"; "#!/bin/sh"; "echo \"I am $0\""; "env | grep '^MARCH_[NPCTGH]' | grep -v 'MARCH_HOME=' | sort";
+      "[ \"$MARCH_POOLS\" != slow ] || { trap 'sleep 3; exit 0' TERM; while :; do sleep 0.1; done; }"; "[ \"$MARCH_POOLS\" != bad ] || { sleep 1; exit 3; }"; "END"; "chmod +x \"$out\"" ]
+
+let topology_run_trees =
+  let all = String.concat " && " in
+  let roles = "[roles]\n\"Sale.Till\" = { body = \"Shop.Till.serve\", capacity = 8, place = { on = \"lead\" } }\n\n" in
+  let edge = "[pool.edge]\nstart = \"Shop.start\"\nhosts = [\"m@one\"]\n\n" in
+  let core = "[pool.core]\nserves = \"*\"\nhosts = [{ host = \"m@two\", labels = [\"lead\", \"big\"] }, { host = \"m@three\" }]\n" in
+  let toml = roles ^ edge ^ core in
+  let project ?(manifest = "") ?(toml = toml) () =
+    all [ topology_program; check_file "p/forge.toml" ("[package]\nname = \"shop\"\n" ^ manifest); check_file "p/lib/shop.march" topology_source; check_file "p/topology.toml" toml ] in
+  let both = [ "run"; "run --processes" ] in
+  let dep = "[deps]\nd = { path = \"../d\" }\n" in
+  let dependency = all [ check_file "d/forge.toml" "[package]\nname = \"d\"\nhue = 1\n"; check_file "d/lib/d.march" (good "D") ] in
+  let isolated = roles ^ "[pool.edge]\nstart = \"Shop.start\"\nisolate = true\n\n[pool.spare]\nisolate = true\n\n" ^ core in
+  [ ("a shop", "p", project ~manifest:"colour = 1\n" (),
+     [ "run"; "run --compiled"; "run --processes"; "run --processes --hot-reload"; "run --hot-reload"; "run --dump-phases --processes"; "run --grant IO.Console" ]);
+    ("in lib/", "p/lib", project (), both);
+    ("an old compiler", "p", all [ "touch old"; project ~manifest:"colour = 1\n" () ], both);
+    ("isolated pools", "p", project ~toml:isolated (), both); ("only isolated pools", "p", project ~toml:"[pool.a]\nisolate = true\n[pool.b]\nisolate = true\n" (), both);
+    ("isolated pools and a dependency", "p", all [ project ~manifest:dep ~toml:isolated (); dependency ], both);
+    ("a control plane", "p", project ~toml:(toml ^ "[control]\ncandidates = \"lead\"\n[drain]\nhard_ms = 700\n") (), both);
+    ("a hot reload section", "p", project ~manifest:"[hot-reload]\nmodule_prefix = \"Shop.Till\"\npublic_key = \"a+b/c=\"\n" (), [ "run --processes --hot-reload" ]);
+    ("a hot reload of what does not parse", "p", all [ project (); check_file "p/lib/shop.march" "mod Shop do\n  fn f( do\nend\n" ], [ "run --processes --hot-reload" ]);
+    ("an overlay", "p", all [ project (); check_file "p/topology.dev.toml" "[pool.edge]\nhosts = [{ host = \"x\", labels = [\"l1\"] }, { host = \"y\" }]\n"; check_file "p/topology.wrong.toml" "[pool.edge]\nstart = \"Shop.gone\"\ncolour = 1\n" ],
+     List.concat_map (fun e -> List.map (fun f -> f ^ " --env " ^ e) both) [ "dev"; "wrong"; "none" ]);
+    ("a pool that fails", "p", project ~toml:(toml ^ "[pool.bad]\n") (), [ "run --processes"; "run" ]);
+    ("a pool that takes its time to drain", "p", project ~toml:"[pool.slow]\n[pool.bad]\n[drain]\nsoft_ms = 1000\nhard_ms = 3000\n" (), [ "run --processes --fail-fast" ]);
+    ("two labels", "p", project ~toml:(String.trim roles ^ "\n\"Sale.Buyer\" = { body = \"Shop.Till.serve\", capacity = 1, place = { on = \"alone\" } }\n\n" ^ edge ^ core ^ "[pool.last]\nhosts = [{ host = \"m@four\", labels = [\"alone\"] }]\nserves = [\"Sale.Buyer\"]\n") (), [ "run" ]);
+    ("a topology that is not TOML", "p", project ~toml:"[roles]\nx\n" (), both); ("one with errors", "p", project ~toml:"[pool.p]\nstart = \"Shop.gone\"\n" (), both);
+    ("a build that fails", "p", all [ "touch fails"; project () ], both); ("no pools", "p", project ~toml:"[drain]\nsoft_ms = 1\n" (), both);
+    ("no entry file", "p", all [ project (); "mv p/lib/shop.march p/lib/store.march" ], both); ("a library", "p", project ~manifest:"type = \"lib\"\n" (), both);
+    ("a dependency that is not there", "p", project ~manifest:dep (), both) ]
+
+(* Two processes print at the same time: their lines are sorted, forge's own are not. *)
+let masked = "sed -E 's/127\\.0\\.0\\.1:[0-9]+/ADDR/g; s/PORT=[0-9]+/PORT=P/; s/port [0-9]+/port P/; s/[0-9]+\\.[0-9]+s/T s/; s/compile\\.[0-9]+/compile.N/; s/ grant: .*//'"
+
+let test_topology_run_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_topology_run" "" in
+  let c = Filename.concat t "c" and q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let env = Printf.sprintf "TMPDIR=%s MARCH_HOME=%s PATH=%s:\"$PATH\"" (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "bin")) in
+  let inspect =
+    Printf.sprintf "ls tmp; { cat calls.log; for f in $(find p -name '*.log' -o -name topology.json | sort); do echo \"== $f\"; cat \"$f\"; done; } 2>&1 | %s; find . -path ./mh -prune -o -print | sort" masked in
+  let outcome ~tree ~dir ~form bin =
+    let run = Printf.sprintf "%s %s > ../all.txt 2> ../err.txt; s=$?; grep -v '^\\[' ../all.txt | %s; grep '^\\[' ../all.txt | %s | sort; cat ../err.txt >&2; exit $s" forge form masked masked in
+    fresh_outcome t ~setup:("mkdir -p tmp mh p && " ^ tree) ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ env) ("sh -c " ^ q run) in
+  let seen =
+    List.map (fun w -> (w, ref 0))
+      [ "MARCH_NODE_LABELS=lead\n"; "MARCH_NODE_LABELS=lead,big"; "MARCH_NODE_LABELS=l1\n"; "MARCH_POOLS=spare"; "MARCH_NODE_LABELS=alone,lead"; "slow-1 exited 0"; "I am"; "shop-shared"; "shop-edge"; "MARCH_GRANT=IO.Console"; "MARCH_CONTROL_PORT_OFFSET=1000"; "MARCH_HOT_RELOAD_SOCKET";
+        "--hot-reload Shop "; "--hot-reload Shop.Till --signing-pubkey"; "--topology-pools"; "bad-1 exited 3"; "1 of 4 processes did not exit cleanly"; "topology check failed\n"; "topology check failed (1 error)"; "does not parse"; "no overlay topology.none.toml"; "exited with code 1"; "this is a library" ] in
+  List.iter
+    (fun (name, dir, tree, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let ((_, out, err, left) as ocaml) = outcome ~tree ~dir ~form "off" in
+          check_same_outcome where ocaml (outcome ~tree ~dir ~form march_forge);
+          List.iter (fun (w, n) -> if List.exists (has w) [ out; err; left ] then incr n) seen)
+        forms)
+    topology_run_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
+(* ── `forge release build` ────────────────────────────────────────────── *)
+
+(* A `march` that makes the program and, for a patch, its manifest and
+   schemas.  It says what a pool may do only when the digest it is given is
+   there, as the real one does, and which toolchain it belongs to. *)
+let release_march =
+  march_script
+    [ "[ \"$1\" != --version ] || { echo \"march of $(basename \"$(dirname \"$(dirname \"$0\")\")\")\"; echo more; exit 0; }"; "top=$(dirname \"$0\")/..";
+      "[ \"$1\" != --topology ] || { [ -f \"$2\" ] || exit 4; [ \"$3\" = --topology-derived ] && printf 'march-topology-derived 1\\nderived\\npool\\tcore\\ncap\\tIO.Console\\n' || printf '{\"module\":null,\"topology\":{\"version\":1,\"pools\":{\"core\":{\"caps\":[\"IO.Console\"],\"initiates\":[]}}}}'; exit 0; }";
+      "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; [ \"$1\" = --compile ] && compile=1; [ \"$1\" = --compile-so ] && so=1; shift; done"; "[ -n \"$compile\" ] || exit 0";
+      "[ ! -f \"$top/fails\" ] || { echo 'made up' >&2; exit 3; }"; "echo \"program\" > \"$out\"; [ -n \"$so\" ] || exit 0";
+      "[ ! -f \"$top/no_so\" ] || { echo 'no patch' >&2; exit 5; }"; "[ -f \"$top/no_manifest\" ] || printf '# march-hcr-manifest v2\\n%s\\nf a b\\n' \"$(cat \"$top/hash\" 2>/dev/null || echo '# cas_hash  abc123 ')\" > \"$out.hcr_manifest\"";
+      "[ ! -f \"$top/schemas\" ] || echo '{}' > \"$out.schemas.json\"" ]
+
+let release_trees =
+  let all = String.concat " && " in
+  let app ?(name = "p") ?(rest = "") ?(more = "") () = all [ check_file "p/forge.toml" (Printf.sprintf "[package]\nname = \"%s\"\nversion = \"0.3.0\"\n%s%s" name rest more); check_file (Printf.sprintf "p/lib/%s.march" name) (good "P") ] in
+  let hot ?(more = "") () = app ~more:("[hot-reload]\nmodule_prefix = \"P q\"\npublic_key = \"a+b/c=\"\n" ^ more) () in
+  let etc = all [ check_file "p/release/etc/policy" "allow all\n"; check_file "p/release/etc/shell_policy" "x"; check_file "p/release/etc/env" "\n A=1 \nB=@ROOT@/x\n\n" ] in
+  let shop ?(more = "") ?(toml = "") () =
+    all [ check_file "p/forge.toml" ("[package]\nname = \"shop\"\nversion = \"1.0.0\"\n" ^ more); check_file "p/lib/shop.march" topology_source;
+          check_file "p/topology.toml" ("[roles]\n\"Sale.Till\" = { body = \"Shop.Till.serve\", capacity = 8 }\n\n[pool.core]\nserves = \"*\"\n\n[pool.idle]\n" ^ toml) ] in
+  let dep = all [ check_file "d/forge.toml" "[package]\nname = \"d\"\nhue = 1\n"; check_file "d/lib/d.march" (good "D") ] and on_d = "[deps]\nd = { path = \"../d\" }\n" in
+  let once = [ "$F release build" ] in
+  let pinned = "mkdir -p mh/versions/v1.3.0/bin && cp bin/march mh/versions/v1.3.0/bin/march && echo v1.3.0 > p/.march-version" in
+  [ ("an app", app ~rest:"colour = 1\n" (), [ "$F release build"; "$F release build --tar"; "$F release build --profile debug"; "$F release build --profile 'x\"y'"; "$F release build --target linux/amd64"; "$F release build --target linux/x86_64 --tar"; "$F release build --target linux-arm64"; "cd lib && $F release build"; "$F release build && touch \"$(echo .march/release/*/bin)/old\" && $F release build" ]);
+    ("files of its own", all [ app (); etc ], once); ("an empty env", all [ app (); check_file "p/release/etc/env" "" ], once); ("an env of blanks", all [ app (); check_file "p/release/etc/env" " \n" ], once);
+    ("a library", app ~rest:"type = \"lib\"\n" (), once); ("a tool", app ~rest:"type = \"tool\"\n" (), once); ("a name with a blank", app ~name:"a b" (), once); ("a name with a dash first", app ~name:"-a" (), once); ("dots in the name", app ~name:"a.b_c-D9" (), once);
+    ("no project", "true", once); ("a build that fails", all [ "touch fails"; app () ], once); ("no entry file", all [ app (); "mv p/lib/p.march p/lib/q.march" ], once);
+    ("hot reload", hot (), [ "$F release build"; "$F release build --profile debug --tar"; "$F release build --target linux/amd64" ]); ("hot reload with schemas", all [ "touch schemas"; hot () ], once); ("hot reload for another platform", hot ~more:"target = \"linux/amd64\"\n" (), once);
+    ("a key and no module", app ~more:"[hot-reload]\npublic_key = \"k\"\n" (), once); ("hot reload and C code", all [ hot ~more:"[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n" (); check_file "p/shim.c" "int x;\n" ], once);
+    ("hot reload and a dependency", all [ hot ~more:on_d (); dep ], once); ("a patch that fails", all [ "touch no_so"; hot () ], once); ("no manifest", all [ "touch no_manifest"; hot () ], once); ("a manifest without a hash", all [ "echo '# cas_hash' > hash"; hot () ], once); ("a manifest with two", all [ "printf '# cas_hash one\\n  # cas_hash two\\n' > hash"; hot () ], once);
+    ("a topology", shop (), [ "$F release build"; "$F release build && $F release build" ]); ("a topology that drains", shop ~toml:"[drain]\nsoft_ms = 1001\nhard_ms = 9000\n" (), once); ("one that has to stop", shop ~toml:"[drain]\nhard_ms = 120000\n" (), once);
+    ("a topology and a dependency", all [ shop ~more:on_d (); dep ], once); ("a topology and an old compiler", all [ "touch old"; shop () ], once); ("a topology that is wrong", shop ~toml:"[pool.x]\nstart = \"Shop.gone\"\n" (), once); ("one that cannot be read", shop ~toml:"[pool.x]\nreplicas = 0\nzz = 1\n" (), once);
+    ("a pinned toolchain", all [ app (); pinned ], once) ]
+
+let test_release_build_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") and march_forge = Filename.quote (forge_march_program ()) in
+  let t = Filename.temp_dir "forge_march_release" "" in
+  let c = Filename.concat t "c" and q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let env = Printf.sprintf "F=%s TMPDIR=%s MARCH_HOME=%s PATH=%s:\"$PATH\"" forge (q (Filename.concat c "tmp")) (q (Filename.concat c "mh")) (q (Filename.concat c "bin")) in
+  let masked = "sed -E 's/compile\\.[0-9]+/compile.N/g; s/^built_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/built_at=NOW/; s/forge_launcher[0-9a-z]+/LAUNCHER/g'" in
+  let inspect =
+    Printf.sprintf "ls tmp; { cat calls.log mh/versions/*/calls.log; find p/.march/release p/.march/release-tmp -type f ! -name '*.tar.gz' | sort | while read -r f; do echo \"== $(stat -c %%a \"$f\") $f\"; cat \"$f\"; done; for f in p/.march/release/*.tar.gz; do tar tzf \"$f\" | sort; done; } 2>&1 | grep -v '^march topology-index\\|--topology-derived\\|--emit-core-ast' | %s; find . -path ./mh -prune -o -print | sort" masked in
+  let outcome ~tree ~form bin =
+    fresh_outcome t ~setup:("mkdir -p tmp mh p && " ^ release_march ^ " && printf '#!/bin/sh\\n' > bin/zig && chmod +x bin/zig && " ^ tree) ~inspect ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ env)
+      ("sh -c " ^ q (Printf.sprintf "( %s ) > ../said.txt; s=$?; sed -E 's/[0-9]+\\.[0-9]+s$/T s/' ../said.txt; rm ../said.txt; exit $s" form)) in
+  let seen =
+    List.map (fun w -> (w, ref 0))
+      [ ".tar.gz"; "target=linux-amd64"; "target=linux-arm64"; "profile=debug"; "MARCH_STOP_GRACE=30"; "MARCH_STOP_GRACE=2"; "MARCH_STOP_GRACE=120"; "\nA=1 \nB=@ROOT@/x\n"; "allow all"; "cas_hash=abc123"; "cas_hash=two"; "cas_hash=-"; "== 755 p/.march/release/"; "compiler=march of v1.3.0"; "compiler=march of c";
+        "\"source\": \"compiler\""; "unknown profile \"x\\\"y\""; "a library has no binary"; "\"a b\" is not usable"; "build failed (exit 5)"; "no manifest at"; "missing # cas_hash line"; "topology check failed:"; "--ffi-c"; ".schemas.json"; "APP='a.b_c-D9'" ] in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `%s`" name form in
+          let ((status, out, err, left) as ocaml) = outcome ~tree ~form "off" in
+          check_same_outcome where ocaml (outcome ~tree ~form march_forge);
+          (* The first build of a topology asks the compiler as the second does. *)
+          if status = 0 && has "topology.json" left && not (has "\"source\": \"compiler\"" left) then Alcotest.failf "%s: the compiler's answer is missing" where;
+          (* A program for this machine has a manifest for this machine. *)
+          if name = "hot reload for another platform" && has "--target" left then Alcotest.failf "%s: the manifest is for another platform" where;
+          List.iter (fun (w, n) -> if List.exists (has w) [ out; err; left ] then incr n) seen)
+        forms)
+    release_trees;
+  List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
 (* MARCH_TEST_SHARD=K/N runs the cases whose number is K modulo N.  The dune
    rules run four shards at once: one after another the cases take most of an
@@ -5078,5 +5856,13 @@ let () =
           Alcotest.test_case "forge lint reports the same from both" `Slow test_lint_agrees;
           Alcotest.test_case "forge search and forge refactor do the same from both" `Slow test_search_and_refactor_agree;
           Alcotest.test_case "forge refine asks, reports and edits the same from both" `Slow test_refine_agrees;
-          Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree ] in
+          Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree;
+          Alcotest.test_case "forge impact gets the other version from a registry or a directory" `Slow test_impact_versions;
+          Alcotest.test_case "forge cap query and coverage print the same from both" `Slow test_cap_agrees;
+          Alcotest.test_case "forge ffi add-rust writes the same crate from both" `Slow test_add_rust_agrees;
+          Alcotest.test_case "forge add chooses a release, and replaces an entry, the same from both" `Slow test_choice_agrees;
+          Alcotest.test_case "a topology is checked, digested, exported and generated the same by both" `Slow test_topology_logic_agrees;
+          Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree;
+          Alcotest.test_case "forge run builds, starts and reports a topology app the same from both" `Slow test_topology_run_agrees;
+          Alcotest.test_case "forge release build lays out the same directory from both" `Slow test_release_build_agrees ] in
   Alcotest.run name [ ("port", cases) ]

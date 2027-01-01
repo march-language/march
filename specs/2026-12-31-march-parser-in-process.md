@@ -70,18 +70,16 @@ drop code that reads some record fields by name at run time
 
 ## Does it stay healthy?
 
-Almost. 2000 parses of `option.march` leave memory flat, but
-`list.march` leaks about 2.8 KB a parse. The cause is a code generation bug
-that any March program can hit
-(`specs/todos/2026-12-31-reuse-after-parent-drop-leaks-fields.md`), not the
-calling method.
+Yes. 4000 parses each of `list.march`, `option.march` and `http_server.march`
+leave memory flat after the first few hundred. `list.march` used to leak about
+2.8 KB a parse, through a code generation bug that any March program could hit
+(`specs/progress/2026-12-31-reuse-asks-once-who-owns-the-cell.md`, fixed).
 
 ## What a real version needs
 
 1. A compiler flag that builds a library exporting named March functions.
    `build.sh` edits the emitted IR by hand.
 2. A panic that returns to the caller. A language server cannot die with it.
-3. The leak above fixed.
-4. macOS, the language server and the full suites with the switch on: none was
+3. macOS, the language server and the full suites with the switch on: none was
    tried.
-5. The bootstrap question: the OCaml parser still builds the March one.
+4. The bootstrap question: the OCaml parser still builds the March one.

@@ -1,0 +1,475 @@
+-- ForgeTopology: topology.toml as data: the file, the overlay of an
+-- environment on top of it, and what is wrong with them.
+--
+-- A port of the reading half of forge/lib/topology.ml, up to `load` (see
+-- forge/march/README.md).  Whether the names in it exist in the project's
+-- sources is checked elsewhere.  forge/test/test_forge_march.ml holds the two
+-- equal.
+mod ForgeTopology do
+  needs IO.FileRead
+
+  type TpLoc = { file : String, line : Int }
+
+  type TpDiag = { loc : TpLoc, msg : String }
+
+  -- A key with the place it was last written at.  A key inside an inline table
+  -- has the place of the key that holds the table.
+  type TpPair = TpPair(String, ForgeToml.FtValue, TpLoc)
+
+  -- A section: its name, the place of its header, its keys.
+  type TpSection = TpSection(String, TpLoc, List(TpPair))
+
+  -- The files as one document: the base first, then the overlays.
+  type TpMerged = { sections : List(TpSection), sources : List(String) }
+
+  type TpPlace = { label : Option(String), count : Option(Int) }
+
+  type TpRole = { name : String, proto : String, role : String, body : Option(String), actor_name : Option(String), capacity : Option(Int),
+                  place : Option(TpPlace), set : Bool, loc : TpLoc }
+
+  type TpHost = { host : String, labels : List(String) }
+
+  -- `serves_all`: "*", which is every role in [roles].  `keys`: where each
+  -- written key is.
+  type TpPool = { name : String, start : Option(String), serves : List(String), serves_all : Bool, initiates : Option(List(String)),
+                  caps : Option(List(String)), isolate : Bool, public : List(Int), main : Option(String), replicas : Option(Int),
+                  hosts : List(TpHost), loc : TpLoc, keys : List((String, TpLoc)) }
+
+  type TpDrain = { soft_ms : Option(Int), hard_ms : Option(Int) }
+
+  type TpBackend = { kind : Option(String), port : Option(Int) }
+
+  -- The control plane inside the cluster: the host label of the nodes that may
+  -- lead it, and the port of its API.
+  type TpControl = { candidates : String, port : Int }
+
+  type TpTopology = { roles : List(TpRole), pools : List(TpPool), drain : Option(TpDrain), backend : Option(TpBackend), control : Option(TpControl),
+                      env : Option(String), sources : List(String) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn after(s : String, n : Int) : String do string_slice(s, n, len(s) - n) end
+
+  doc "A diagnostic as a line: file, line, message."
+  fn render(d : TpDiag) : String do ForgeProject.basename(d.loc.file) ++ ":" ++ int_to_string(d.loc.line) ++ ": " ++ d.msg end
+
+  -- ── One document from several files ───────────────────────────────────
+
+  pfn merge_value(base : ForgeToml.FtValue, over : ForgeToml.FtValue) : ForgeToml.FtValue do
+    match (base, over) do
+      (FtTable(a), FtTable(b)) ->
+        let kept = List.map(a, fn p -> merged_entry(p, b))
+        let new = List.filter(b, fn p -> Option.is_none(ForgeToml.find(a, Tuple.first(p))))
+        FtTable(List.append(kept, new))
+      _ -> over
+    end
+  end
+
+  pfn merged_entry(p : (String, ForgeToml.FtValue), over : List((String, ForgeToml.FtValue))) : (String, ForgeToml.FtValue) do
+    match p do
+      (k, v) ->
+        match ForgeToml.find(over, k) do
+          Some(w) -> (k, merge_value(v, w))
+          None -> p
+        end
+    end
+  end
+
+  pfn find(pairs : List(TpPair), key : String) : Option((ForgeToml.FtValue, TpLoc)) do
+    match pairs do
+      Nil -> None
+      Cons(TpPair(k, v, l), rest) -> if k == key do Some((v, l)) else find(rest, key) end
+    end
+  end
+
+  pfn section(sections : List(TpSection), name : String) : Option((TpLoc, List(TpPair))) do
+    match sections do
+      Nil -> None
+      Cons(TpSection(n, l, ps), rest) -> if n == name do Some((l, ps)) else section(rest, name) end
+    end
+  end
+
+  pfn merge_pairs(base : List(TpPair), over : List(TpPair)) : List(TpPair) do
+    let kept = List.map(base, fn p ->
+      match p do
+        TpPair(k, v, _) ->
+          match find(over, k) do
+            Some((w, l)) -> TpPair(k, merge_value(v, w), l)
+            None -> p
+          end
+      end)
+    List.append(kept, List.filter(over, fn p -> match p do TpPair(k, _, _) -> Option.is_none(find(base, k)) end))
+  end
+
+  pfn merge(base : TpMerged, over : TpMerged) : TpMerged do
+    let kept = List.map(base.sections, fn s ->
+      match s do
+        TpSection(name, _, ps) ->
+          match section(over.sections, name) do
+            Some((l, more)) -> TpSection(name, l, merge_pairs(ps, more))
+            None -> s
+          end
+      end)
+    let new = List.filter(over.sections, fn s -> match s do TpSection(name, _, _) -> Option.is_none(section(base.sections, name)) end)
+    { sections: List.append(kept, new), sources: List.append(base.sources, over.sources) }
+  end
+
+  pfn document(file : String, text : String) : Result(TpMerged, List(TpDiag)) do
+    match ForgeToml.parse(text) do
+      Err((line, msg)) -> Err([{ loc: { file: file, line: line }, msg: msg }])
+      Ok(sections) ->
+        let read_section = fn s ->
+          match s do
+            FtSection(name, line, ps) -> TpSection(name, { file: file, line: line }, List.map(ps, fn p -> located(file, p)))
+          end
+        Ok({ sections: List.map(sections, read_section), sources: [file] })
+    end
+  end
+
+  pfn located(file : String, p : (String, ForgeToml.FtValue, Int)) : TpPair do
+    match p do (k, v, line) -> TpPair(k, v, { file: file, line: line }) end
+  end
+
+  -- ── Reading values.  Each gives what it found and what is wrong. ───────
+
+  pfn bad(loc : TpLoc, msg : String) : List(TpDiag) do [{ loc: loc, msg: msg }] end
+
+  pfn unknown(pairs : List(TpPair), known : List(String), at_place : String) : List(TpDiag) do
+    List.flat_map(pairs, fn p ->
+      match p do
+        TpPair(k, _, l) -> if List.member(known, k) do Nil else bad(l, "unknown key '" ++ k ++ "' in " ++ at_place) end
+      end)
+  end
+
+  pfn placed(table : List((String, ForgeToml.FtValue)), l : TpLoc) : List(TpPair) do
+    List.map(table, fn p -> match p do (k, v) -> TpPair(k, v, l) end)
+  end
+
+  pfn number(v : ForgeToml.FtValue) : Option(Int) do
+    match v do
+      FtStr(s) -> ForgeText.int_of_string(ForgeToml.trim(s))
+      _ -> None
+    end
+  end
+
+  -- A number between two bounds, if the key is there.
+  pfn bounded(v : Option((ForgeToml.FtValue, TpLoc)), low : Int, high : Option(Int), msg : String) : (Option(Int), List(TpDiag)) do
+    match v do
+      None -> (None, Nil)
+      Some((x, l)) ->
+        match number(x) do
+          Some(n) -> if n >= low && n <= Option.unwrap_or(high, n) do (Some(n), Nil) else (None, bad(l, msg)) end
+          None -> (None, bad(l, msg))
+        end
+    end
+  end
+
+  pfn text(v : Option((ForgeToml.FtValue, TpLoc)), msg : String) : (Option(String), List(TpDiag)) do
+    match v do
+      None -> (None, Nil)
+      Some((FtStr(s), _)) -> (Some(s), Nil)
+      Some((_, l)) -> (None, bad(l, msg))
+    end
+  end
+
+  pfn flag(v : Option((ForgeToml.FtValue, TpLoc)), msg : String) : (Bool, List(TpDiag)) do
+    match v do
+      None -> (false, Nil)
+      Some((FtBool(b), _)) -> (b, Nil)
+      Some((_, l)) -> (false, bad(l, msg))
+    end
+  end
+
+  pfn each_item(items : List(ForgeToml.FtValue), pick : ForgeToml.FtValue -> Option(a), msg : String, l : TpLoc) : (List(a), List(TpDiag)) do
+    let found = List.filter_map(items, fn i -> pick(i))
+    (found, List.flat_map(List.drop(items, List.length(found)), fn _ -> bad(l, msg)))
+  end
+
+  pfn a_string(v : ForgeToml.FtValue) : Option(String) do
+    match v do
+      FtStr(s) -> Some(s)
+      _ -> None
+    end
+  end
+
+  pfn texts(v : Option((ForgeToml.FtValue, TpLoc)), msg : String) : (Option(List(String)), List(TpDiag)) do
+    match v do
+      None -> (None, Nil)
+      Some((FtArray(items), l)) ->
+        match each_item(items, fn i -> a_string(i), msg, l) do
+          (names, wrong) -> (Some(names), wrong)
+        end
+      Some((_, l)) -> (None, bad(l, msg))
+    end
+  end
+
+  -- ── [roles] ───────────────────────────────────────────────────────────
+
+  pfn role_place(key : String, table : List((String, ForgeToml.FtValue)), l : TpLoc) : (Option(TpPlace), List(TpDiag)) do
+    let who = "role \"" ++ key ++ "\": "
+    match ForgeToml.find(table, "place") do
+      None -> (None, Nil)
+      Some(FtTable(inner)) ->
+        let pairs = placed(inner, l)
+        let label = ForgeToml.get_string(inner, "on")
+        match bounded(find(pairs, "count"), 1, None, who ++ "`place.count` must be a positive integer") do
+          (count, wrong) ->
+            let neither = if label == None && count == None do bad(l, who ++ "`place` needs `on = \"label\"`, `count = n`, or both") else Nil end
+            (Some({ label: label, count: count }), List.append(unknown(pairs, ["on", "count"], "[roles] \"" ++ key ++ "\" place"), List.append(wrong, neither)))
+        end
+      Some(_) -> (None, bad(l, who ++ "`place` must be an inline table, e.g. `place = { on = \"db\" }`"))
+    end
+  end
+
+  pfn role_of(key : String, proto : String, role : String, table : List((String, ForgeToml.FtValue)), l : TpLoc) : (Option(TpRole), List(TpDiag)) do
+    let pairs = placed(table, l)
+    let named = "role \"" ++ key ++ "\""
+    let body = ForgeToml.get_string(table, "body")
+    let handler = ForgeToml.get_string(table, "actor")
+    let binding = match (body, handler) do
+      (None, None) -> bad(l, named ++ " needs a `body = \"Mod.fn\"` or an `actor = \"Mod.Actor\"` binding")
+      (Some(_), Some(_)) -> bad(l, named ++ " binds both `body` and `actor`; a role is stateless (body) or stateful (actor), not both")
+      _ -> Nil
+    end
+    let capacity = bounded(find(pairs, "capacity"), 1, None, named ++ ": `capacity` must be a positive integer")
+    let place = role_place(key, table, l)
+    let set = flag(find(pairs, "set"), named ++ ": `set` must be true or false")
+    let wrong = [unknown(pairs, ["body", "actor", "capacity", "place", "set"], "[roles] \"" ++ key ++ "\""), binding, Tuple.second(capacity), Tuple.second(place), Tuple.second(set)]
+    (Some({ name: key, proto: proto, role: role, body: body, actor_name: handler, capacity: Tuple.first(capacity), place: Tuple.first(place), set: Tuple.first(set), loc: l }),
+     List.flat_map(wrong, fn w -> w))
+  end
+
+  pfn read_role(p : TpPair) : (Option(TpRole), List(TpDiag)) do
+    match p do
+      TpPair(key, v, l) ->
+        match ForgeText.split_on(key, 46) do
+          [proto, role] ->
+            if proto == "" || role == "" do misnamed(key, l)
+            else
+              match v do
+                FtTable(table) -> role_of(key, proto, role, table, l)
+                _ -> (None, bad(l, "role \"" ++ key ++ "\" must be an inline table, e.g. `{ body = \"Mod.fn\" }`"))
+              end
+            end
+          _ -> misnamed(key, l)
+        end
+    end
+  end
+
+  pfn misnamed(key : String, l : TpLoc) : (Option(TpRole), List(TpDiag)) do
+    (None, bad(l, "role key \"" ++ key ++ "\" must be \"Protocol.Role\""))
+  end
+
+  -- ── [pool.NAME] ───────────────────────────────────────────────────────
+
+  -- The name of a pool's section, when it is one: "pool.NAME", no other dot.
+  pfn pool_name(section_name : String) : Option(String) do
+    if len(section_name) > 5 && string_starts_with(section_name, "pool.") do
+      let name = after(section_name, 5)
+      if string_contains(name, ".") do None else Some(name) end
+    else None end
+  end
+
+  pfn read_host(v : ForgeToml.FtValue, at_place : String, l : TpLoc) : (Option(TpHost), List(TpDiag)) do
+    match v do
+      FtStr(h) -> (Some({ host: h, labels: Nil }), Nil)
+      FtTable(table) ->
+        let strange = unknown(placed(table, l), ["host", "labels"], at_place ++ " hosts")
+        match ForgeToml.get_string(table, "host") do
+          None -> (None, List.append(strange, bad(l, at_place ++ ": a `hosts` entry needs `host = \"user@name\"`")))
+          Some(h) ->
+            let labels = match ForgeToml.find(table, "labels") do
+              Some(FtArray(items)) -> List.filter_map(items, fn i -> a_string(i))
+              _ -> Nil
+            end
+            (Some({ host: h, labels: labels }), strange)
+        end
+      _ -> (None, bad(l, at_place ++ ": `hosts` entries are strings or `{ host = ..., labels = [...] }`"))
+    end
+  end
+
+  pfn read_hosts(v : Option((ForgeToml.FtValue, TpLoc)), at_place : String) : (List(TpHost), List(TpDiag)) do
+    match v do
+      None -> (Nil, Nil)
+      Some((FtArray(items), l)) ->
+        let read = List.map(items, fn i -> read_host(i, at_place, l))
+        (List.filter_map(read, fn r -> Tuple.first(r)), List.flat_map(read, fn r -> Tuple.second(r)))
+      Some((_, l)) -> (Nil, bad(l, at_place ++ ": `hosts` must be an array"))
+    end
+  end
+
+  pfn read_serves(v : Option((ForgeToml.FtValue, TpLoc)), at_place : String, all_roles : List(String)) : ((List(String), Bool), List(TpDiag)) do
+    match v do
+      Some((FtStr("*"), _)) -> ((all_roles, true), Nil)
+      Some((FtStr(_), l)) -> ((Nil, false), bad(l, at_place ++ ": `serves` is an array of \"Protocol.Role\" names, or \"*\""))
+      _ ->
+        match texts(v, at_place ++ ": `serves` must be an array of strings") do
+          (names, wrong) -> ((Option.unwrap_or(names, Nil), false), wrong)
+        end
+    end
+  end
+
+  pfn a_port(v : ForgeToml.FtValue) : Option(Int) do
+    match number(v) do
+      Some(n) -> if n >= 1 && n <= 65535 do Some(n) else None end
+      None -> None
+    end
+  end
+
+  pfn read_public(v : Option((ForgeToml.FtValue, TpLoc)), at_place : String) : (List(Int), List(TpDiag)) do
+    match v do
+      None -> (Nil, Nil)
+      Some((FtArray(items), l)) -> each_item(items, fn i -> a_port(i), at_place ++ ": `public` must be an array of ports (1-65535)", l)
+      Some((_, l)) -> (Nil, bad(l, at_place ++ ": `public` must be an array of ports"))
+    end
+  end
+
+  pfn read_pool(name : String, l : TpLoc, ps : List(TpPair), all_roles : List(String)) : (TpPool, List(TpDiag)) do
+    let at_place = "[pool." ++ name ++ "]"
+    let string_at = fn k -> text(find(ps, k), at_place ++ ": `" ++ k ++ "` must be a string")
+    let strings_at = fn k -> texts(find(ps, k), at_place ++ ": `" ++ k ++ "` must be an array of strings")
+    let serves = read_serves(find(ps, "serves"), at_place, all_roles)
+    let isolate = flag(find(ps, "isolate"), at_place ++ ": `isolate` must be true or false")
+    let public = read_public(find(ps, "public"), at_place)
+    let replicas = bounded(find(ps, "replicas"), 1, None, at_place ++ ": `replicas` must be a positive integer")
+    let hosts = read_hosts(find(ps, "hosts"), at_place)
+    let start = string_at("start")
+    let initiates = strings_at("initiates")
+    let caps = strings_at("caps")
+    let entry = string_at("main")
+    let known = ["start", "serves", "initiates", "caps", "isolate", "public", "main", "hosts", "replicas"]
+    let wrong = [unknown(ps, known, at_place), Tuple.second(serves), Tuple.second(isolate), Tuple.second(public), Tuple.second(replicas), Tuple.second(hosts),
+                 Tuple.second(start), Tuple.second(initiates), Tuple.second(caps), Tuple.second(entry)]
+    let served = Tuple.first(serves)
+    ({ name: name, start: Tuple.first(start), serves: Tuple.first(served), serves_all: Tuple.second(served), initiates: Tuple.first(initiates),
+       caps: Tuple.first(caps), isolate: Tuple.first(isolate), public: Tuple.first(public), main: Tuple.first(entry), replicas: Tuple.first(replicas),
+       hosts: Tuple.first(hosts), loc: l, keys: List.map(ps, fn p -> match p do TpPair(k, _, kl) -> (k, kl) end) },
+     List.flat_map(wrong, fn w -> w))
+  end
+
+  -- ── [drain], [backend], [control] ─────────────────────────────────────
+
+  pfn read_drain(found : Option((TpLoc, List(TpPair)))) : (Option(TpDrain), List(TpDiag)) do
+    match found do
+      None -> (None, Nil)
+      Some((l, ps)) ->
+        let ms = fn k -> bounded(find(ps, k), 0, None, "[drain] `" ++ k ++ "` must be a non-negative integer of milliseconds")
+        let soft = ms("soft_ms")
+        let hard = ms("hard_ms")
+        let order = match (Tuple.first(soft), Tuple.first(hard)) do
+          (Some(s), Some(h)) -> if h < s do bad(l, "[drain] `hard_ms` must be at least `soft_ms` (the hard deadline comes after the soft one)") else Nil end
+          _ -> Nil
+        end
+        let wrong = [unknown(ps, ["soft_ms", "hard_ms"], "[drain]"), Tuple.second(soft), Tuple.second(hard), order]
+        (Some({ soft_ms: Tuple.first(soft), hard_ms: Tuple.first(hard) }), List.flat_map(wrong, fn w -> w))
+    end
+  end
+
+  pfn read_backend(found : Option((TpLoc, List(TpPair)))) : (Option(TpBackend), List(TpDiag)) do
+    match found do
+      None -> (None, Nil)
+      Some((_, ps)) ->
+        let kind = text(find(ps, "kind"), "[backend] `kind` must be a string")
+        let port = bounded(find(ps, "port"), 1, Some(65535), "[backend] `port` must be a port (1-65535)")
+        let wrong = [unknown(ps, ["kind", "port"], "[backend]"), Tuple.second(kind), Tuple.second(port)]
+        (Some({ kind: Tuple.first(kind), port: Tuple.first(port) }), List.flat_map(wrong, fn w -> w))
+    end
+  end
+
+  pfn default_control_port() : Int do 7947 end
+
+  -- A label no host carries can never elect a leader.
+  pfn nobody_leads(label : String, pools : List(TpPool), l : TpLoc) : List(TpDiag) do
+    let hosts = List.flat_map(pools, fn p -> p.hosts)
+    if List.is_empty(hosts) || List.any(hosts, fn h -> List.member(h.labels, label)) do Nil
+    else bad(l, "[control] `candidates = \"" ++ label ++ "\"`, but no host is labelled \"" ++ label ++ "\": nothing could lead the control plane") end
+  end
+
+  pfn read_control(found : Option((TpLoc, List(TpPair))), pools : List(TpPool)) : (Option(TpControl), List(TpDiag)) do
+    match found do
+      None -> (None, Nil)
+      Some((l, ps)) ->
+        let not_a_label = "[control] `candidates` must be a host label (a non-empty string)"
+        let candidates = match find(ps, "candidates") do
+          None -> (None, bad(l, "[control] needs `candidates = \"<host label>\"`: the label of the nodes that may lead the control plane"))
+          Some((FtStr(""), kl)) -> (None, bad(kl, not_a_label))
+          other -> text(other, not_a_label)
+        end
+        let port = bounded(find(ps, "port"), 1, Some(65535), "[control] `port` must be a port (1-65535)")
+        let wrong = List.append(unknown(ps, ["candidates", "port"], "[control]"), List.append(Tuple.second(candidates), Tuple.second(port)))
+        match Tuple.first(candidates) do
+          None -> (None, wrong)
+          Some(label) ->
+            (Some({ candidates: label, port: Option.unwrap_or(Tuple.first(port), default_control_port()) }), List.append(wrong, nobody_leads(label, pools, l)))
+        end
+    end
+  end
+
+  -- ── The whole file ────────────────────────────────────────────────────
+
+  pfn section_diags(s : TpSection) : List(TpDiag) do
+    match s do
+      TpSection("", _, ps) ->
+        List.flat_map(ps, fn p ->
+          match p do
+            TpPair(k, _, l) -> bad(l, "unknown top-level key '" ++ k ++ "' (keys go under [roles], [pool.<name>], [drain], [backend] or [control])")
+          end)
+      TpSection(name, l, _) ->
+        if List.member(["roles", "drain", "backend", "control"], name) || pool_name(name) != None do Nil
+        else bad(l, "unknown section [" ++ name ++ "] (expected [roles], [pool.<name>], [drain], [backend] or [control])") end
+    end
+  end
+
+  pfn read(m : TpMerged) : Result(TpTopology, List(TpDiag)) do
+    let role_pairs = match section(m.sections, "roles") do
+      Some((_, ps)) -> ps
+      None -> Nil
+    end
+    let roles = List.map(role_pairs, fn p -> read_role(p))
+    let found_roles = List.filter_map(roles, fn r -> Tuple.first(r))
+    let role_names = List.map(found_roles, fn r -> r.name)
+    let pools = List.filter_map(m.sections, fn s ->
+      match s do
+        TpSection(name, l, ps) ->
+          match pool_name(name) do
+            Some(pool) -> Some(read_pool(pool, l, ps, role_names))
+            None -> None
+          end
+      end)
+    let found_pools = List.map(pools, fn p -> Tuple.first(p))
+    let drain = read_drain(section(m.sections, "drain"))
+    let backend = read_backend(section(m.sections, "backend"))
+    let control = read_control(section(m.sections, "control"), found_pools)
+    let wrong = [List.flat_map(m.sections, fn s -> section_diags(s)), List.flat_map(roles, fn r -> Tuple.second(r)), List.flat_map(pools, fn p -> Tuple.second(p)),
+                 Tuple.second(drain), Tuple.second(backend), Tuple.second(control)]
+    match List.flat_map(wrong, fn w -> w) do
+      Nil ->
+        Ok({ roles: found_roles, pools: found_pools, drain: Tuple.first(drain), backend: Tuple.first(backend), control: Tuple.first(control), env: None, sources: m.sources })
+      ds -> Err(ds)
+    end
+  end
+
+  pfn merged_texts(files : List((String, String)), so_far : Option(TpMerged)) : Result(TpMerged, List(TpDiag)) do
+    match files do
+      Nil -> Ok(Option.unwrap_or(so_far, { sections: Nil, sources: Nil }))
+      Cons((file, content), rest) ->
+        let? next = document(file, content)
+        let both = match so_far do
+          Some(before) -> merge(before, next)
+          None -> next
+        end
+        merged_texts(rest, Some(both))
+    end
+  end
+
+  doc "Whether the text is TOML at all, else where it is not."
+  fn parses(file : String, text : String) : Result((), List(TpDiag)) do
+    let? _ = document(file, text)
+    Ok(())
+  end
+
+  doc "Read a topology from texts: each file's name and content, the base first."
+  fn of_strings(files : List((String, String))) : Result(TpTopology, List(TpDiag)) do
+    let? m = merged_texts(files, None)
+    read(m)
+  end
+end

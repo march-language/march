@@ -145,11 +145,11 @@ let capture f =
   Sys.remove tmp;
   match r with Ok v -> (v, out) | Error e -> raise e
 
-let add ?(accept_caps = false) f name =
+let add ?(accept_caps = false) ?(dev = false) f name =
   in_fixture f (fun () ->
       capture (fun () ->
           Cmd_add.run ~accept_caps ~name ~git:None ~tag:None ~branch:None ~rev:None
-            ~path:(Some ("../" ^ name)) ~dev:false ~dev_only:false ~test_dep:false
+            ~path:(Some ("../" ^ name)) ~dev ~dev_only:false ~test_dep:false
             ~force:false ()))
 
 let deps f =
@@ -249,6 +249,15 @@ let test_capability_free_add_passes () =
   Alcotest.(check bool) "add succeeds without the flag" true (Result.is_ok r);
   Alcotest.(check bool) "says nothing new was asked for" true
     (contains out "no new authority requested (pure)")
+
+(* The gate reads [deps].  It used to say `no new authority requested` about a
+   development package too, without having looked at it. *)
+let test_development_dependency_is_named_as_not_checked () =
+  let f = recorded_fixture [ ("fs", [ "IO.FileWrite" ]) ] in
+  let r, out = add ~dev:true f "fs" in
+  Alcotest.(check bool) "the add works" true (Result.is_ok r);
+  Alcotest.(check bool) "says that nobody looked" true (contains out "capabilities: not checked: fs");
+  Alcotest.(check bool) "does not call it fine" false (contains out "no new authority")
 
 let test_changed_existing_dependency_is_gated () =
   (* The upgrade case: an existing dependency changed under the add (its lock
@@ -463,6 +472,8 @@ let () =
           Alcotest.test_case "--accept-caps keeps and records" `Quick
             test_accept_caps_keeps_and_records;
           Alcotest.test_case "capability-free add passes" `Quick test_capability_free_add_passes;
+          Alcotest.test_case "a development package is named as not checked" `Quick
+            test_development_dependency_is_named_as_not_checked;
           Alcotest.test_case "changed existing dependency is gated" `Quick
             test_changed_existing_dependency_is_gated;
           Alcotest.test_case "untouched dependency is not gated" `Quick
