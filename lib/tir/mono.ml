@@ -926,10 +926,18 @@ let needs_eq_dispatch
     match !repr_table with
     | None -> []
     | Some k ->
+      let variant ctors = List.concat_map snd ctors and record fs = List.map snd fs in
       (match Kind.find_variant k n, Kind.record_fields k n with
-       | Some ctors, _ -> List.concat_map snd ctors
-       | None, Some fs -> List.map snd fs
-       | None, None -> [])
+       | Some ctors, _ -> variant ctors
+       | None, Some fs -> record fs
+       | None, None ->
+         (* A module's type is declared under its full name.  Of several that
+            end in [n], any may be the one meant: look into them all. *)
+         let suffix = "." ^ n in
+         List.concat_map (function
+             | Tir.TDVariant (q, ctors) when String.ends_with ~suffix q -> variant ctors
+             | Tir.TDRecord (q, fs) when String.ends_with ~suffix q -> record fs
+             | _ -> []) (Kind.type_defs k))
   in
   let rec go (t : Tir.ty) =
     match t with

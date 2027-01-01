@@ -71,10 +71,28 @@ Computing it once per program is still open: [todo](../todos/2026-12-26-compound
   outwards. Selective imports and `impl` bodies had the same gap, the second one in the entry too.
 - A record type with a record in it, written as literals, was not recognised inside a module, because its field's type
   was looked up by its bare name (`Mono`, `declared_record`).
+- **Names of enclosing and later modules.** In a library, `A.x` was unknown inside `A`'s own submodules, and so was
+  `A.Ctor` above `A`. Types were already looked up outwards (`lexical_qualified_type`); values and constructors are now
+  too (`Typecheck_env.lexical_lookup`).
+- **A library function named like a builtin.** The emitter gives an unqualified call to any module's function with that
+  last name, so the standard library's own `string_reverse(s)` ran a library's `fn string_reverse`. A bare builtin
+  name is the builtin (`Llvm_prepass`).
+- **`to_string` and `==` on a module's type inside another type.** A value's type has the short name and the
+  declaration the full one. The descriptors behind `to_string` and the test for a hand-written `Eq`
+  (`Mono.needs_eq_dispatch`) looked up the exact name only: `Box(true)` printed `Box(1)`, a record printed `#<tag:0>`,
+  and a derived `==` ignored the field's own `Eq`.
 - **The interpreter was about three times slower in a module.** Only the entry's environment had a hash table, so a
   name used in a module was searched for in a list with every name of the program. A finished module environment now
   starts with a table of itself (`Eval.with_scope_table`).
 - A test's capabilities were charged to the entry module. They are charged to its own.
+
+## Left as it is
+
+- A library type that shares its short name and a constructor's name with another module's type (a second `Tree` with a
+  `Node` beside `OrderedMap`'s) is freed without what it holds, so a dropped value leaks. The entry's own type does
+  not have this. `Drop.colliding_union` does it on purpose: the tag of such a cell does not say which type it is.
+- A type's name on the wire (`@[remote]` messages, RPC hashes) has its module path, so it is longer in a library.
+- `from_json` whose target nothing determines: the interpreter runs the last derive, compiled code refuses it.
 
 ## Tests
 

@@ -92,6 +92,20 @@ let assign_ids ctx : unit =
     ctx.Llvm_ctx.type_defs
   end
 
+(** The declaration that the type name [name] of a value means.  A module's
+    type is declared under its full name ([Lib.Box]), and a value's type
+    spells it short ([Box]) when no other type has that short name. *)
+let declared_name ctx (name : string) : string =
+  let names = List.filter_map (function
+      | Tir.TDVariant (n, _) | Tir.TDRecord (n, _) -> Some n
+      | Tir.TDClosure _ -> None) ctx.Llvm_ctx.type_defs in
+  if List.mem name names then name
+  else
+    match List.sort_uniq compare
+            (List.filter (fun n -> String.ends_with ~suffix:("." ^ name) n) names) with
+    | [ n ] -> n
+    | _ -> name
+
 (** The next free local id: base ids are 1..n, instances follow. *)
 let next_local_id ctx : int =
   Hashtbl.length ctx.Llvm_ctx.ctor_desc_ids
@@ -234,10 +248,11 @@ and id_for_ty ctx (ty : Tir.ty) : int option =
   assign_ids ctx;
   match ty with
   | Tir.TCon (name, args) when args_inform ctx args ->
+    let name = declared_name ctx name in
     (match instance_id ctx name (List.map anon_tvars args) with
      | Some _ as r -> r
      | None -> base_id ctx name)
-  | Tir.TCon (name, _) -> base_id ctx name
+  | Tir.TCon (name, _) -> base_id ctx (declared_name ctx name)
   | Tir.TRecord fs ->
     (match declared_record_id ctx fs with
      | Some _ as r -> r
@@ -279,6 +294,7 @@ and declared_record_id ctx (fs : (string * Tir.ty) list) : int option =
   in
   let want = key fs in
   let record_fields tname =
+    let tname = declared_name ctx tname in
     List.find_map (function
         | Tir.TDRecord (n, fields) when n = tname -> Some fields
         | _ -> None) ctx.Llvm_ctx.type_defs

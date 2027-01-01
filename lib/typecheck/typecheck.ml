@@ -4050,6 +4050,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
                   inc2 = compose(inc, inc)`) is not a misspelled module. *)
                let cur = env.current_module in
                not (cur = q || String.ends_with ~suffix:("." ^ q) cur)
+               (* Nor is a module around it. *)
+               && not (List.mem q (String.split_on_char '.' env.cap_qual_prefix))
                && not (StrMap.mem q env.types)
                && not (StrMap.mem q env.records)
                && not (StrMap.mem q env.ty_aliases)

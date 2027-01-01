@@ -19,17 +19,27 @@ mod NestedNames do
       end
       mod E do
         fn g() : Int do f(1) + k end
+        -- by the name of a module around this one
+        fn h() : Int do D.f(1) + D.k + C.D.f(2) end
+        fn deep() : C.D.Deep do D.Dp(6) end
       end
     end
   end
 
   fn text(d : C.D.Deep) : String do show(d) end
   fn a_of(r : C.D.Rec) : Int do r.a end
+  -- a constructor of a module further down
+  fn later() : Later.Kind do Later.Small(2) end
+  mod Later do
+    type Kind = Small(Int) | Large
+    derive Show for Kind
+  end
 
   fn main() do
     println(text(C.D.Dp(3)) ++ " " ++ show(C.Y(1)))
     println(if C.D.Dp(9) < C.D.Dq do "less" else "not less" end)
     println(int_to_string(C.D.f(C.D.k) + C.D.E.g() + a_of({ a: 1, b: "b" })))
+    println(int_to_string(C.D.E.h()) ++ " " ++ text(C.D.E.deep()) ++ " " ++ show(later()))
     let c = spawn(C.D.Counter)
     send(c, C.D.Inc())
     println("sent")

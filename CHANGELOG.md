@@ -605,7 +605,13 @@ git log is authoritative for exact commits.
     Option`, and a compiled library could crash on two types that share a constructor name.
   - Compiled, a library's function with default arguments could only be called by its full path (`Lib.f(1)`). A call
     from the library itself, or through an `alias` or `import`, did not build. `import Lib, only: [f]` was refused.
-  - Compiled, `show` of a record with a record in it did not use the library's own `derive Show`.
+  - Compiled, `show` of a record with a record in it did not use the library's own `derive Show`, `to_string` of a
+    library type inside another printed `Box(1)` for `Box(true)` or `#<tag:0>`, and a derived `==` ignored a
+    field's hand-written `Eq`.
+  - Compiled, a library function named like a builtin (`fn string_reverse`) was called by the standard library in place
+    of the builtin.
+  - A submodule can use the name of a module around it (`Outer.f` inside `Outer.Inner`), and a function can use a
+    constructor of a module declared further down.
 - **Errors in a library's `derive`, `satisfy`, `actor` and `~H` are reported.** An unknown `derive` target, a `derive
   Json` of a type that holds a capability, a `satisfy` without its function, and two actors with one name were errors in
   the entry file and were ignored in a library. They now stop the build, so a dependency with such a mistake is refused.

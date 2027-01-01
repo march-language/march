@@ -71,7 +71,23 @@ nested_names: check=0
   > Dp(3) Y(1)
   > less
   > 86
+  > 46 Dp(6) Small(2)
   > sent
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+printing: check=0
+  library, check: same
+  > Box(true) Box(()) Has(false)
+  > Box((false, Meters(4))) Box({ a: Meters(1) })
+  > { kids: [{ kids: [], v: 2. }], v: 1. }
+  > true
+  > ab3 desserts
+  > true false
   entry, native: same
   library, interpreted: same
   library, native: same
