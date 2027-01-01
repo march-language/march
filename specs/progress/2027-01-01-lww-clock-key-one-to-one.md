@@ -1,7 +1,7 @@
 `CRDT.LWWRegister.merge`: the clock key is one-to-one (2027-01-01)
 
 Found while proving the merge laws (`specs/progress/2027-01-01-lww-register-laws.md`, case 2 of
-`specs/todos/2027-01-01-lww-register-ties.md`).
+`specs/progress/2027-01-01-lww-register-ties.md`).
 
 **The bug.** `merge` decides between two concurrent writes by clock sum, then by a key of the
 clock, then by the value's text. The key was `actor:count` joined with commas, with the actor

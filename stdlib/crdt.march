@@ -1198,8 +1198,9 @@ mod CRDT do
     value. So `merge(a, b)` and `merge(b, a)` are the same register, unless
     the two agree in all three and still differ: two values that print alike
     (two `Float`s can) at clocks with the same counts. Then each order keeps
-    its first register. `merge_by` takes the three functions, for
-    a type whose `to_string` is not enough.
+    its first register. So the values of one register must print differently
+    for `merge` to converge. For a type where they may not, use `merge_ord`
+    (the type has an order), or `merge_by` with your own three functions.
 
     ## Examples
 
@@ -1214,6 +1215,60 @@ mod CRDT do
     """
     fn merge(a : T(x), b : T(x)) : T(x) do
       merge_by(a, b, VectorClock.sum, clock_key, text_of)
+    end
+
+    doc """
+    Whether `a` is later than `b` when a tie in the clocks is decided by an
+    order on the values: the `total` of the clock first, then the clock's
+    `key`, then `above(va, vb)`, "the value of `a` is above the value of `b`".
+    `merge_ord` uses `VectorClock.sum`, the clock's sorted entries as one
+    string, and `compare(va, vb) > 0`.
+    """
+    fn later_ord_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                    above : x -> x -> Bool) : Bool do
+      match (a, b) do
+      (LWWRegister(va, vca), LWWRegister(vb, vcb)) -> do
+        let ta = total(vca)
+        let tb = total(vcb)
+        if ta != tb do ta > tb
+        else do
+          let ja = key(vca)
+          let jb = key(vcb)
+          if ja != jb do ja > jb
+          else above(va, vb) end
+        end
+        end
+      end
+      end
+    end
+
+    doc """
+    `merge_ord` for any ranking of the clocks and any order on the values:
+    `b` when `b` is later than `a` by `later_ord_by`, and `a` otherwise.
+    """
+    fn merge_ord_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                    above : x -> x -> Bool) : T(x) do
+      if later_ord_by(b, a, total, key, above) do b else a end
+    end
+
+    doc """
+    The later of the two writes, for a value type with an order (`Ord`). It
+    is `merge` with one difference: two writes at clocks with the same counts
+    are decided by `compare` on the values, not by their `to_string`. So two
+    values that print alike (two `Float`s can) are still told apart, and
+    `merge_ord(a, b)` and `merge_ord(b, a)` read the same value whenever
+    `compare` is an order: it answers 0 only for equal values, and says
+    "greater" one way exactly when it says "less" the other way.
+
+    ## Examples
+
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge_ord(CRDT.LWWRegister.new(0.1 + 0.2, VectorClock.new()), CRDT.LWWRegister.new(0.3, VectorClock.new()))) == CRDT.LWWRegister.get(CRDT.LWWRegister.merge_ord(CRDT.LWWRegister.new(0.3, VectorClock.new()), CRDT.LWWRegister.new(0.1 + 0.2, VectorClock.new())))
+        true
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge_ord(CRDT.LWWRegister.new("left", VectorClock.new()), CRDT.LWWRegister.new("right", VectorClock.new())))
+        "right"
+    """
+    fn merge_ord(a : T(x), b : T(x)) : T(x) when Ord(x) do
+      merge_ord_by(a, b, VectorClock.sum, clock_key, fn (p, q) -> compare(p, q) > 0)
     end
 
     doc """
@@ -1248,7 +1303,8 @@ mod CRDT do
     -- are not tied; two tied registers are each kept by the merge that has
     -- them first, so the two orders agree only in the `text` of the value.
     -- Ties between different registers exist for `merge`
-    -- (specs/todos/2027-01-01-lww-register-ties.md).
+    -- (specs/progress/2027-01-01-lww-register-ties.md); `merge_ord`
+    -- breaks them on an order of the values.
 
     doc "The three functions agree on the two registers: neither write is later."
     ghost fn tied_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
@@ -1323,6 +1379,79 @@ mod CRDT do
           end
         end
       end
+    end
+
+    doc "Whether the value of `a` is above the value of `b`."
+    ghost fn value_above(a : T(x), b : T(x), above : x -> x -> Bool) : Bool do
+      match (a, b) do
+      (LWWRegister(va, _), LWWRegister(vb, _)) -> above(va, vb)
+      end
+    end
+
+    doc "Whether at most one of the two values is above the other."
+    ghost fn one_way(a : T(x), b : T(x), above : x -> x -> Bool) : Bool do
+      !value_above(a, b, above) || !value_above(b, a, above)
+    end
+
+    doc "Whether neither of the two values is above the other."
+    ghost fn level(a : T(x), b : T(x), above : x -> x -> Bool) : Bool do
+      !value_above(a, b, above) && !value_above(b, a, above)
+    end
+
+    doc "`merge_ord_by` returns one of its two registers."
+    @[lemma]
+    fn merge_ord_by_picks(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                          above : x -> x -> Bool)
+      : {Unit | merge_ord_by(a, b, total, key, above)
+                == (if later_ord_by(b, a, total, key, above) do b else a end)} do () end
+
+    doc """
+    `merge_ord_by` reads the same value in both orders, when `above` orders
+    the two values: at most one is above the other, and two values with
+    neither above are the same value. No condition on the clocks.
+    """
+    @[lemma]
+    fn merge_ord_by_commutes_in_get(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                                    above : x -> x -> Bool)
+      : {Unit | !one_way(a, b, above) || (level(a, b, above) && get(a) != get(b))
+                || get(merge_ord_by(a, b, total, key, above)) == get(merge_ord_by(b, a, total, key, above))} do
+      merge_ord_by_picks(a, b, total, key, above)
+      merge_ord_by_picks(b, a, total, key, above)
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc """
+    The two orders of `merge_ord_by` keep clocks with the same `key` and the
+    same `total`, whatever `above` is. (Whether two clocks
+    with one key are the same clock is a fact about `key`, not proved here.)
+    """
+    @[lemma]
+    fn merge_ord_by_commutes_in_clock(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                                      above : x -> x -> Bool)
+      : {Unit | key(clock(merge_ord_by(a, b, total, key, above))) == key(clock(merge_ord_by(b, a, total, key, above)))
+                && total(clock(merge_ord_by(a, b, total, key, above)))
+                   == total(clock(merge_ord_by(b, a, total, key, above)))} do
+      merge_ord_by_picks(a, b, total, key, above)
+      merge_ord_by_picks(b, a, total, key, above)
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "`merge_ord_by` of a register with itself is that register, whatever `above` is."
+    @[lemma]
+    fn merge_ord_by_idempotent(a : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                               above : x -> x -> Bool)
+      : {Unit | merge_ord_by(a, a, total, key, above) == a} do
+      merge_ord_by_picks(a, a, total, key, above)
     end
 
     doc "`merge_by` returns one of its two registers."

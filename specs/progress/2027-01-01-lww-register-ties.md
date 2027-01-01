@@ -1,4 +1,8 @@
-`[P1]` `CRDT.LWWRegister.merge` does not commute for two writes its order ties (2027-01-01)
+`CRDT.LWWRegister.merge` does not commute for two writes its order ties: closed (2027-01-01)
+
+Closed the same day. Case 2 is fixed (the clock key is one-to-one). Case 1 is decided: option E
+below, chosen by the user. `merge` is unchanged and its doc states the condition; the new
+`merge_ord` breaks the tie on `compare`. What was done and what is not proved is at the end.
 
 Found while proving the merge laws (`specs/progress/2027-01-01-lww-register-laws.md`).
 `merge(a, b)` keeps `b` when `b` is later than `a` in the order (clock sum, clock key, `to_string`
@@ -55,8 +59,39 @@ the condition on `merge` is stated in its doc and in `merge_by_commutes`. A is t
 end state but breaks callers; it can follow E after a deprecation. The disagreement between
 the interpreter and compiled code under B is a separate bug and is not filed here.
 
-## What a fix needs
+## What was done for case 1 (option E)
 
-- An order on the values that is total on values, not on their text (options above).
-- The laws are already stated so that a fix shows up as a stronger theorem: once ties imply
-  equal registers, `merge_by_commutes` loses its condition.
+- `merge`'s doc says: the values of one register must print differently for `merge` to
+  converge; otherwise use `merge_ord` or `merge_by`.
+- `LWWRegister.merge_ord(a, b)`, for a value type with `Ord`: `merge` with the last step
+  replaced by `compare(va, vb) > 0`. With it are `later_ord_by` and `merge_ord_by(a, b, total,
+  key, above)`, the same merge for any ranking of the clocks and any `above`.
+- Proved, for every `total`, `key` and `above`:
+  - `merge_ord_by_commutes_in_get`: `get(merge_ord_by(a, b, ..)) == get(merge_ord_by(b, a, ..))`
+    when `above` orders the two values (at most one is above the other, and two values with
+    neither above are equal). No condition on the clocks and none on how the values print.
+  - `merge_ord_by_commutes_in_clock`: the two orders keep clocks with the same `key` and the
+    same `total`, with no condition at all.
+  - `merge_ord_by_idempotent`, `merge_ord_by_picks`.
+- Planted bugs (`test/test_refine_stdlib_list.ml`): a key step where both count as later, a
+  merge that keeps the earlier write, a merge that resets the clock it keeps.
+- Run: `0.1 + 0.2` against `0.3` at equal clocks reads different values through `merge` and the
+  same value (the larger) through `merge_ord`, interpreted and compiled
+  (`test/stdlib/test_crdt.march` has the case).
+
+## Not proved
+
+- **`merge_ord(a, b) == merge_ord(b, a)` as registers.** The laws say the value, the clock's
+  key and the clock's total agree. That two clocks with one key are the same clock is a fact
+  about `clock_key` the checker cannot read (see the clock-key note), and the checker does not
+  read equality of two maps.
+- **That `compare` is an order.** The hypothesis of `merge_ord_by_commutes_in_get` is about
+  `above`; that `compare(p, q) > 0` meets it is a property of each type's `Ord` impl (true of
+  `Int`, `Float` without NaN, `String`; not checked for a user's impl).
+- **That `merge_ord` is `merge_ord_by` with `compare`.** `merge_ord` passes a lambda, and the
+  checker does not identify it with the same lambda written in a theorem ("solver-undecided").
+  With a named helper in place of the lambda the theorem proves, but compiled code then fails
+  to build: "ambiguous interface-method call to `compare`" (the `Ord` of the caller is not
+  carried through a function passed by name). So the link is by reading the one-line body.
+- **Associativity of `merge_ord_by`.** It needs `above` to be transitive over three values;
+  not stated.

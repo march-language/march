@@ -9,8 +9,13 @@ After `specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`.
    still calls the assumed functions.
 2. ~~`CRDT.LWWRegister.merge`~~: done 2027-01-01
    (`specs/progress/2027-01-01-lww-register-laws.md`): associative and idempotent, commutative
-   unless the order ties the two writes, and two cases where it does
-   (`specs/todos/2027-01-01-lww-register-ties.md`).
+   unless the order ties the two writes. The two cases where it does are closed
+   (`specs/progress/2027-01-01-lww-register-ties.md`): the clock key is one-to-one, and
+   `merge_ord` breaks a tie on `compare`. Open for `merge_ord`: associativity of
+   `merge_ord_by` (it needs `above` transitive over three values, not stated), and that
+   `merge_ord` IS `merge_ord_by` with `compare` (the checker does not read the lambda
+   `merge_ord` passes; a named helper proves, but compiled code then cannot resolve
+   `compare`: "ambiguous interface-method call").
 3. **`CRDT.ORSet`**: the merge laws in membership and the laws of `add`, `remove` and
    `contains` for a key are done 2027-01-01 (`specs/progress/2027-01-01-orset-merge-laws.md`).
    Open: associativity of `merge`, `elements`, `size`, `equal`, and the two findings in

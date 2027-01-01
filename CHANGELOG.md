@@ -486,13 +486,20 @@ git log is authoritative for exact commits.
   merge when the other replica counts no more for that actor
   (`increment_commutes_with_merge`); without that condition it does not, and
   `increment_survives_merge` says what holds.
+- **`CRDT.LWWRegister.merge_ord(a, b)`: the register merge for a value type with an order.**
+  It is `merge` except that two writes at clocks with the same counts are decided by `compare`
+  on the values, not by their `to_string`, so two values that print alike (two `Float`s can)
+  no longer make `merge(a, b)` and `merge(b, a)` read different values. Proved for any order
+  (`merge_ord_by_commutes_in_get`, `merge_ord_by_commutes_in_clock`,
+  `merge_ord_by_idempotent`); not proved: associativity. `merge` itself is unchanged, and its
+  doc now states when it converges.
 - **`CRDT.LWWRegister.merge` is proved associative and idempotent, and commutative except for
   two writes its order cannot tell apart.** The laws are stated of the new
   `LWWRegister.merge_by(a, b, total, key, text)`, the merge for any three ranking functions
   (`merge_by_associative`, `merge_by_idempotent`, `merge_by_commutes`, `merge_by_tied`,
   `set_wins`); `merge` is `merge_by` with the clock's sum, its entries as a string and
   `to_string`. Two cases where `merge(a, b)` and `merge(b, a)` differ were found: two `Float`s that
-  print alike at tied clocks (open, `specs/todos/2027-01-01-lww-register-ties.md`), and actor
+  print alike at tied clocks (use the new `merge_ord`, see Added), and actor
   names that contain `:` or `,` (fixed, see Fixed below).
 - `VectorClock.sum_after_increment`: an increment raises `sum` by one.
 - **`CRDT.ORSet.merge` is proved commutative in membership, and add wins.**

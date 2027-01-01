@@ -4,7 +4,7 @@ Part C of the CRDT laws.
 
 ## Findings: `merge(a, b)` and `merge(b, a)` can differ
 
-Both are in `specs/todos/2027-01-01-lww-register-ties.md` with their programs. Both run the
+Both are in `specs/progress/2027-01-01-lww-register-ties.md` with their programs. Both run the
 same interpreted and compiled, and with the standard library as it was before this work.
 
 1. **Two values with the same `to_string`.** `0.1 + 0.2` and `0.3` are different `Float`s that

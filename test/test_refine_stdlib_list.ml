@@ -1284,6 +1284,18 @@ let impl_mutation_tests =
       ~module_file:"crdt.march" ~lemmas:[ "merge_is_merge_by" ]
       ~target:"      merge_by(a, b, VectorClock.sum, clock_key, text_of)"
       ~replacement:"      merge_by(b, a, VectorClock.sum, clock_key, text_of)";
+    law_mutation "LWWRegister: in merge_ord, two keys that each count as later make the two orders read different values"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_commutes_in_get"; "merge_ord_by_commutes_in_clock" ]
+      ~target:"          if ja != jb do ja > jb"
+      ~replacement:"          if ja != jb do true";
+    law_mutation "LWWRegister: a merge_ord that keeps the earlier write breaks what it picks"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_picks" ]
+      ~target:"      if later_ord_by(b, a, total, key, above) do b else a end"
+      ~replacement:"      if later_ord_by(b, a, total, key, above) do a else b end";
+    law_mutation "LWWRegister: a merge_ord that resets the clock it keeps is not idempotent"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_idempotent" ]
+      ~target:"      if later_ord_by(b, a, total, key, above) do b else a end"
+      ~replacement:"      if later_ord_by(b, a, total, key, above) do b else LWWRegister(get(a), VectorClock.new()) end";
     law_mutation "VectorClock: a sum that starts at one is not the sum of the counts"
       ~module_file:"vector_clock.march" ~lemmas:[ "sum_is_total"; "sum_of_new" ]
       ~target:"    VectorClock(m) -> Map.fold(m, 0, Map.add_value)"
@@ -2853,7 +2865,8 @@ end
             "value_after_add"; "value_after_merge"; "merge_parts"; "value_after_step"; "later_asymmetric";
             "later_transitive"; "later_or_tied"; "tied_same_rank"; "merge_by_picks"; "merge_by_idempotent";
             "merge_by_commutes"; "merge_by_tied"; "merge_by_commutes_in_text"; "merge_by_associative"; "set_wins";
-            "merge_is_merge_by"; "live_tags_empty"; "any_alive_append"; "rebuild_hit"; "rebuild_miss"; "join_hit";
+            "merge_is_merge_by"; "merge_ord_by_picks"; "merge_ord_by_commutes_in_get";
+            "merge_ord_by_commutes_in_clock"; "merge_ord_by_idempotent"; "live_tags_empty"; "any_alive_append"; "rebuild_hit"; "rebuild_miss"; "join_hit";
             "join_miss"; "tags_after_merge"; "buried_after_merge"; "holds_after_merge"; "unseen_tag_survives";
             "merge_self"; "new_is_empty"; "holds_key_is_holds"; "bury_has"; "gone_after_remove";
             "tags_after_remove_other"; "buried_after_remove"; "remove_spares_unseen_add"; "add_keeps_well_formed";

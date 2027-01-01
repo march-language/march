@@ -1126,7 +1126,13 @@ agree on them), and `merge_by_tied` says what happens when they are: each order 
 register it was given first. So the two orders always give a value with the same `text`
 (`merge_by_commutes_in_text`), and the same value when `text` tells any two values apart.
 `to_string` does not for every type: two `Float`s can print alike, and then
-`get(merge(a, b))` and `get(merge(b, a))` differ. `set_wins`: a write made on top of a
+`get(merge(a, b))` and `get(merge(b, a))` differ. `LWWRegister.merge_ord(a, b)` (the value
+type has `Ord`) breaks that tie with `compare` instead. Its laws are stated of
+`merge_ord_by(a, b, total, key, above)` for any `above`: `merge_ord_by_commutes_in_get` (the
+two orders read the same value when, of the two values, at most one is above the other and
+two with neither above are equal), `merge_ord_by_commutes_in_clock` (the two orders keep
+clocks with the same key and total), `merge_ord_by_idempotent`. Not proved: associativity,
+and that `merge_ord` is `merge_ord_by` with `compare`. `set_wins`: a write made on top of a
 register wins a merge with it, in either order.
 
 **The set.** `CRDT.ORSet.merge` is described one key at a time. `ORSet.tags_at(s, k)` is the
