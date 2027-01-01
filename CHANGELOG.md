@@ -406,6 +406,9 @@ git log is authoritative for exact commits.
 - **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
   `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released
   first, everything under the cell leaked, on every call. The reuse now decides once who owns the cell.
+- **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
+  capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
+  derived capabilities are unavailable, as they do for a program that does not typecheck.
 - **`forge add NAME` works for a package from the registry.** It wrote the version `*`, which forge does not accept, so
   every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
   packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of
@@ -1061,6 +1064,7 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge topology check`, `export` and `gen` run in March**, in `forge-march`. They print and write the same as before.
 - **`Map`, `Set` and `HashMap` run a little faster.** They share `Hamt`'s bitmap and child-list
   helpers instead of each keeping a copy (about 13% less time on an insert, look up and remove
   benchmark at `--opt 2`).

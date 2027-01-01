@@ -122,6 +122,7 @@ let fix_verify_source : string option ref = ref None
    so `forge fix` asks once per project instead of once per file.  Empty for
    an ordinary single-file run. *)
 let check_json_files : string list ref = ref []
+let topology_derived = ref false  (* --topology-derived <file>: with --topology, print what each pool's code reaches, and stop *)
 let emit_core_ast_file : string option ref = ref None  (* --emit-core-ast <file>: dump desugared core AST + verdict + diagnostics as JSON to stdout *)
 let measure_axioms = ref true    (* --no-measure-axioms: reflect @[measure]s symbolically *)
 let refine_report  = ref false   (* --refine-report: print obligation-ledger proved/violated/skipped counts *)
