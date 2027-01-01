@@ -104,13 +104,15 @@ let topology_json ~(proj : Project.project) : (string option * Topology.drain op
       if Topology.has_errors ds then
         Error ("topology check failed:\n" ^ String.concat "\n" (List.map Topology.render_diag ds))
       else
+        (* The compiler reads the digest. *)
+        let () = ignore (Topology.write_digest ~root t) in
         let compiler = Result.to_option (Topology_run.compiler_derived proj) in
         Ok (Some (Yojson.Safe.pretty_to_string (Topology.export_json ?compiler ~index t)), t.Topology.drain)
 
 let read_opt path = if Sys.file_exists path then Some (Project.read_file path) else None
 
-(** [build ()] returns the release directory and, with [~tar], the tarball. *)
-let build ?target ?(profile = "release") ?(tar = false) () : (string * string option, string) result =
+(** [build], in OCaml. *)
+let build_here ?target ?(profile = "release") ?(tar = false) () : (string * string option, string) result =
   let* release =
     match profile with
     | "release" -> Ok true
@@ -185,7 +187,9 @@ let build ?target ?(profile = "release") ?(tar = false) () : (string * string op
     write_file (p "etc/env")
       (env_file ~grace:(stop_grace_secs drain) ~extra:(Option.value (src_etc "env") ~default:""));
     let compiler =
-      match String.split_on_char '\n' (capture "march --version 2>/dev/null") with
+      (* The toolchain that built the program: the pinned one, not the PATH's. *)
+      let prefix = match Toolchain.path_prefix () with Ok p -> p | Error _ -> "" in
+      match String.split_on_char '\n' (capture (prefix ^ "march --version 2>/dev/null")) with
       | l :: _ when l <> "" -> l
       | _ -> "unknown"
     in
@@ -199,4 +203,38 @@ let build ?target ?(profile = "release") ?(tar = false) () : (string * string op
       then Error "release build: tar failed"
       else Ok (dir, Some tarball)
     end
+  end
+
+(** [build ()] returns the release directory and, with [~tar], the tarball. The
+    March program does it when there is one (forge/march/cmd_release_build.march),
+    unless the project has a topology and the toolchain cannot say what its
+    sources declare. *)
+let build ?target ?(profile = "release") ?(tar = false) () : (string * string option, string) result =
+  let here () = build_here ?target ~profile ~tar () in
+  let march_can =
+    match Project.load () with
+    | Ok proj -> Topology.program_option ~root:proj.Project.root = []
+    | Error _ -> true
+  in
+  if not march_can || March_program.locate () = None then here ()
+  else begin
+    let launcher = Filename.temp_file "forge_launcher" ".sh" and made = Filename.temp_file "forge_release" ".txt" in
+    Fun.protect
+      ~finally:(fun () -> List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ launcher; made ])
+      (fun () ->
+         write_file launcher Release_launcher.template;
+         match
+           March_program.run_result ~deps:(March_program.Unchecked { quiet = false })
+             ([ "release-build"; "--profile"; profile ]
+              @ (match target with Some t -> [ "--target"; Cmd_build.normalise_target t ] | None -> [])
+              @ (if tar then [ "--tar" ] else [])
+              @ [ "--launcher"; launcher; "--result-file"; made ])
+         with
+         | None -> here ()
+         | Some (Error e) -> Error e
+         | Some (Ok ()) ->
+           (match String.split_on_char '\n' (Project.read_file made) with
+            | [ dir ] -> Ok (dir, None)
+            | [ dir; tarball ] -> Ok (dir, Some tarball)
+            | _ -> Error "release build: the March program did not say what it made"))
   end

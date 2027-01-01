@@ -19,6 +19,7 @@
 --   forge-march deps-clashes
 --   forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]
 --   forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
+--   forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
@@ -105,6 +106,8 @@ mod ForgeMain do
                  | FmHeldBack(String) | FmClashes
                   -- FmTopology(command, old file, env, out, release dir, target)
                   | FmTopology(String, String, Option(String), Option(String), Option(String), String)
+                 -- FmReleaseBuild(what to build, the file for the paths of what was made, for an error)
+                 | FmReleaseBuild(ForgeCmdReleaseBuild.RbAsk, String, String)
                  -- FmPlan(what to run, the file for the plan, for an error)
                  | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmQuery(Bool, String, String, String)
@@ -162,6 +165,19 @@ mod ForgeMain do
   pfn plain_test() : ForgeCmdTest.FtOptions do
     { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
       flags: "", files: Nil, interpreter: false, grant: "", affected: None }
+  end
+
+  -- release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
+  pfn bundle_args(args : List(String), ask : ForgeCmdReleaseBuild.RbAsk, file : String) : FmCommand do
+    match args do
+      Cons("--profile", Cons(p, rest)) -> bundle_args(rest, { ask with profile: p }, file)
+      Cons("--target", Cons(t, rest)) -> bundle_args(rest, { ask with target: Some(t) }, file)
+      Cons("--tar", rest) -> bundle_args(rest, { ask with tar: true }, file)
+      Cons("--launcher", Cons(f, rest)) -> bundle_args(rest, { ask with launcher: f }, file)
+      Cons("--result-file", Cons(f, rest)) -> bundle_args(rest, ask, f)
+      Cons("--error-file", Cons(f, Nil)) -> if file == "" do FmUsage else FmReleaseBuild(ask, file, f) end
+      _ -> FmUsage
+    end
   end
 
   -- topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
@@ -552,6 +568,7 @@ mod ForgeMain do
       Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("deps-clashes", Nil) -> FmClashes
+      Cons("release-build", rest) -> bundle_args(rest, { target: None, profile: "release", tar: false, launcher: "", build: plain_build() }, "")
       Cons("topology-plan", rest) -> plan_args(rest, { overlay: None, processes: false, build: plain_build() }, "")
       Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
@@ -879,6 +896,12 @@ mod ForgeMain do
           Ok(None) -> Authority.ignore(File.write(old, "old"))
           Err(m) -> finish(Err(m))
         end
+      FmReleaseBuild(ask, file, error_file) ->
+        let full = { ask with build: build_env({ plain_build() with started: Authority.must(System.now_ms()) }) }
+        match ForgeCmdReleaseBuild.run(world, outside(), cwd, full) do
+          Ok(made) -> Authority.ignore(File.write(file, string_join(made, "\n")))
+          Err(m) -> finish_to(error_file, Err(m))
+        end
       FmPlan(ask, file, error_file) ->
         finish_to(error_file, ForgeTopologyRun.run(world, outside(), cwd, { ask with build: build_env(ask.build) }, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
@@ -937,6 +960,7 @@ mod ForgeMain do
         IO.warn("       forge-march deps-clashes")
         IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
         IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
+        IO.warn("       forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

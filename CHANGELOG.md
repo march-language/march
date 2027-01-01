@@ -403,6 +403,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge release build` writes what each pool may do into `etc/topology.json` the first time too.** The
+  capabilities were missing (`"caps": null`) until the project's topology had been checked or built once.
+- **`forge release build` with a `[hot-reload] target` for another platform.** A bundle for this machine got the
+  manifest of a build for that platform. It describes the program in the bundle now.
+- **The `compiler=` line of a release names the toolchain the project pins**, not the `march` on `PATH`.
 - A compiled program could rarely crash with a segmentation fault as it exited, after printing all its output (seen on Linux). The runtime signalled a scheduler thread that had already ended.
 - **`forge run` in a library with a topology.toml says that there is no program to run.** It built the
   library first and then failed with `No such file or directory`.
