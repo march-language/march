@@ -200,8 +200,10 @@ let escaper_for (c : C.t) =
      | C.AtUrlQuery | C.AtUrlFragment -> C.EscUrlComponent
      | C.AtStyle -> C.EscCssDecl
      | C.AtStyleValue -> C.EscCssValue
+     (* In an attribute the value's character references are decoded before
+        the CSS is parsed, so `&` has to be written as a reference too. *)
      | C.AtCssUrl | C.AtCssUrlScheme | C.AtCssUrlRef | C.AtCssUrlHole
-     | C.AtCssUrlMid -> C.EscCssUrl
+     | C.AtCssUrlMid -> C.EscCssUrlAttr
      | (C.AtScript | C.AtJsString | C.AtJsComment | C.AtJsRegex
        | C.AtJsTemplate) as a -> js a
      (* srcset and srcdoc are rejected by the table; EscAttr is what they were

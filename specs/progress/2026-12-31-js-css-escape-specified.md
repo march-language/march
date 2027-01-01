@@ -138,8 +138,8 @@ Both escapers (C and OCaml) do this, so the test shows no disagreement. In a `<s
 there are no character references and the laws above are the whole story.
 
 The specification describes the escaper as it is, and the proved laws are only the ones that
-hold. The fix is a change to the escaper, which was out of scope here:
-`specs/todos/2026-12-31-css-url-escaper-keeps-ampersand.md`.
+hold. The fix is a change to the escaper, which was out of scope here. It landed with this work:
+a `style` attribute has its own escaper now (`specs/progress/2027-01-01-css-url-escaper-attribute-ampersand.md`).
 
 ## The test
 

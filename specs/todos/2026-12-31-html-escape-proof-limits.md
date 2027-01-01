@@ -2,8 +2,8 @@
 
 **Filed:** 2026-12-31, with `specs/progress/2026-12-31-html-escape-proved.md`.
 
-1. **The specifications of the `~H` escapers rest on models and one definition.** All ten
-   escapers are specified in `stdlib/html.march` (the last five in
+1. **The specifications of the `~H` escapers rest on models and one definition.** Ten of the
+   eleven escapers are specified in `stdlib/html.march` (the last five in
    `specs/progress/2026-12-31-js-css-escape-specified.md`). Not checked:
    - `browser_scheme`, the model of how a browser reads a scheme, against a real browser or the
      URL standard's test suite;
@@ -12,8 +12,12 @@
      out, and no law says it holds the right names. The test compares it with the C and OCaml
      lists on each name in nine forms.
 
-   Two faults of the escapers themselves, found while specifying them, have their own entries:
-   `2026-12-31-css-url-escaper-keeps-ampersand.md` and `2026-12-31-css-escape-garbles-non-ascii.md`.
+   The escaper for a CSS `url(...)` in a `style` attribute (`MARCH_ESC_CSS_URL_ATTR`, id 11) came
+   later and has no specification. It is the one of id 8 with `&` out of the kept bytes, and it
+   should also say that no output byte starts a character reference other than `&amp;`.
+
+   One fault of the escapers themselves, found while specifying them, is open:
+   `2026-12-31-css-escape-garbles-non-ascii.md`.
 
 2. **No proof reaches the C or the OCaml escaper.** A `~H` hole runs
    `runtime/march_ctx_escape.c` or `lib/ctxesc/escape.ml`, and

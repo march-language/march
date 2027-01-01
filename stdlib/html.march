@@ -2465,11 +2465,11 @@ mod Html do
   -- test/native/h_escape_proved_spec.march holds the runtime's escaper to
   -- `css_url_spec_accepts`.
   --
-  -- The escaper keeps `&`. In a `<style>` element that is a query separator
-  -- and nothing else. In a `style` attribute the browser decodes character
-  -- references before it parses the CSS, so the laws below about the bytes
-  -- written do not hold for what the CSS parser is given there
-  -- (specs/todos/2026-12-31-css-url-escaper-keeps-ampersand.md).
+  -- This is the escaper of a `<style>` element. It keeps `&`, which is a query
+  -- separator there and nothing else. In a `style` attribute the browser
+  -- decodes character references before it parses the CSS, so that position has
+  -- its own escaper, which writes `&` as `&amp;` (MARCH_ESC_CSS_URL_ATTR). It is
+  -- not specified here (specs/todos/2026-12-31-html-escape-proof-limits.md).
 
   -- A byte the CSS URL escaper keeps: an unreserved byte, or one of
   -- `/ : ? # @ [ ] ! $ & * + , ; = %`.

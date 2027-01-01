@@ -68,7 +68,7 @@ git log is authoritative for exact commits.
   URL as the input. All ten runtime escapers are tested against their specifications in both
   runtimes, with no disagreement. `~H` output is unchanged. Specifying the CSS URL escaper
   showed that it keeps `&`, which lets a character reference close the `url(` in a `style`
-  attribute; that is not fixed here (`specs/todos/2026-12-31-css-url-escaper-keeps-ampersand.md`).
+  attribute; that is fixed too (see `~H` under Fixed).
 - **The refinement checker reads `string_byte_at`.** A function that walks a string byte by
   byte can be used in a predicate and in a lemma. The checker knows the result is in -1..255
   and is -1 exactly outside the string
@@ -451,6 +451,13 @@ git log is authoritative for exact commits.
   library first and then failed with `No such file or directory`.
 - **`forge run --processes` no longer gives two processes the same port.** With a `[control]` section, a process also
   listens 1000 above its own port, and another process could be given that one. It then failed with `bind failed`.
+- **`~H`: a value in `url(...)` inside a `style` attribute could write CSS.** The escaper kept `&`, and a
+  browser decodes an attribute's character references before it parses the CSS, so
+  `x&#41;;position:fixed` closed the `url(` and added a declaration. CSS injection from an untrusted
+  value; no script ran. A `url(...)` hole in a `style` attribute now writes `&` as `&amp;`
+  (`url(/a.png?v=2&x=1)` still works). A `<style>` body is unchanged
+  ([security notes](specs/security/README.md)).
+
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
   capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
   derived capabilities are unavailable, as they do for a program that does not typecheck.

@@ -313,8 +313,8 @@ mod HEscapeProvedSpec do
     println("css url: `/` encoded: " ++ yes_no(Html.css_url_spec_accepts("a/b", "a%2Fb")))
     println("css url: `javascript:` kept: " ++ yes_no(Html.css_url_spec_accepts("javascript:x", "javascript:x")))
     println("css url: `javascript:` replaced: " ++ yes_no(Html.css_url_spec_accepts("javascript:x", "about:invalid#zSoyz")))
-    -- Not a disagreement: the CSS URL escaper keeps `&`, so a character
-    -- reference goes through (specs/todos/2026-12-31-css-url-escaper-keeps-ampersand.md).
+    -- Not a disagreement: id 8 is for a `<style>` element, where `&` starts no
+    -- character reference. A `style` attribute uses id 11, which escapes `&`.
     println("css url: `x&#41;` is written as: " ++ html_escape_ctx(8, "x&#41;"))
     ()
   end
