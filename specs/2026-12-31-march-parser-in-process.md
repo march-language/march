@@ -82,8 +82,8 @@ leave memory flat after the first few hundred. `list.march` used to leak about
    (`specs/progress/2027-01-01-export-c-library.md`); `selfhost/bin/dune` uses it.
 2. Done 2027-01-01: a March panic is an OCaml exception. A stack overflow and
    running out of memory still end the process.
-3. The language server and the full suites with the switch on were not tried,
-   nor was macOS beyond what CI runs (`selfhost/test/test_inproc.ml`).
+3. Done on Linux 2027-01-01: the language server and the full suites pass with
+   the switch on. macOS runs only what CI runs (`selfhost/test/test_inproc.ml`).
 4. Done 2027-01-01: the REPL entry points cross too
    (`specs/progress/2027-01-01-selfhost-repl-entry-points.md`).
 5. The bootstrap question: the OCaml parser still builds the March one.

@@ -16,10 +16,11 @@ could be the default:
 4. **A rejected text is parsed twice** by the `*_of_lexbuf` functions of
    `Parse`, because their callers catch the OCaml parser's exceptions. Moving
    those callers to the text forms removes the second parse.
-5. **Not run with the switch on:** the full compiler, eval, codegen and
-   stdlib suites, and the oracles. Note that cached results are served
-   without parsing, so such a run needs a fresh `HOME` and cwd to mean
-   anything.
+5. **The suites with the switch on.** Done on Linux 2027-01-01: compiler,
+   codegen, eval, stdlib, errors, test reports, snapshots and the language
+   server all pass with `MARCH_FRONTEND` naming the library. Not done on
+   macOS, and no CI job does it. Cached results are served without parsing,
+   so such a run needs a fresh `HOME`.
 6. **Shipping.** Nothing installs `march-frontend`; only `dune build` makes
    it. forge finds `forge-march` next to its executable
    (`forge/lib/march_program.ml`); the same could be done here.
