@@ -433,6 +433,9 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
+  parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
+  check for it after inlining. A dev build was right.
 - **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
   The launch check compares the grant with the request as written, and a capability check compares
   the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
