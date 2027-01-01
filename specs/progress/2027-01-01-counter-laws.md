@@ -8,17 +8,17 @@ checker change that lets a predicate name a function over `GCounter.T`).
 
 No `@[trusted]`, no new `@[assume]`, no admitted lemma. Every merge law is about one actor.
 
-**`CRDT.GCounter`** (`stdlib/crdt.march`): ghost functions `counts`, `slot`, `count`,
+**`CRDT.GCounter`** (`stdlib/crdt.march`): ghost functions `counts`, `slot`, `tally`,
 `well_formed`, `count_ok`, `non_negative`.
 
 - `new_is_empty`; `increment_keeps_well_formed`, `count_after_increment`,
   `slot_after_increment_other`, `increment_keeps_count_ok`; the same four for `add`
-  (`count_after_add`: `count + n`, and `count` for a negative `n`).
+  (`count_after_add`: the count plus `n`, and the count for a negative `n`).
 - `merge_keeps_well_formed`, `merge_commutes`, `merge_idempotent`, `merge_associative`,
   `merge_takes_larger` (the merged count is `max_int` of the two, so at least each).
-- `increment_survives_merge`: `count(merge(increment(a, id), b), id) >= count(a, id) + 1`.
-- `increment_commutes_with_merge`: `count(merge(increment(a, id), b), id) ==
-  count(increment(merge(a, b), id), id)` when `count(b, id) <= count(a, id)`.
+- `increment_survives_merge`: `tally(merge(increment(a, id), b), id) >= tally(a, id) + 1`.
+- `increment_commutes_with_merge`: `tally(merge(increment(a, id), b), id) ==
+  tally(increment(merge(a, b), id), id)` when `tally(b, id) <= tally(a, id)`.
 - `value_is_total`, `value_of_new`, `value_after_increment` (`value + 1`), `value_after_add`,
   `steps_keep_non_negative`, `non_negative_count_ok`, and `value_after_merge`:
   `value(merge(a, b)) >= value(a)` for a well-formed `a` and a `b` with no negative count.
@@ -94,3 +94,18 @@ On the tree of this commit (the base branch, with main, merged in). z3 4.16.0.
 
 Not run with this commit: the audit baseline (regenerated in the last commit of the series),
 the ordinary suites, the leak check and the full refinement suite (run on the last tree).
+
+## Correction (2027-01-01, the commit after part D)
+
+The ghost function for "the count of an actor" was first named `GCounter.count`. With the
+standard library loaded as a library, `--check` of ANY program that used `CRDT` then failed:
+
+    stdlib/crdt.march:435:13: error: `count` is ghost code, but another declaration visible
+    here is also named `count`, so its calls cannot be told apart and erased. [ghost_misuse]
+
+It did not fail with `crdt.march` as the entry, which is how the modules were checked, and the
+tests read report rows and not the exit code. The commits of parts B, C and D have this error.
+The function is `GCounter.tally` now; eight programs that use the four CRDTs check with exit
+0, and the tests of `pred-names` that use the library's counters assert that the output has
+no error.
+

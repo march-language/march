@@ -328,6 +328,12 @@ let nominal =
           ^ "    ()\n  end\n  fn main() : Int do 0 end\nend\n"
         in
         let out = U.run src in
+        (* The library itself must check cleanly from a program: a ghost
+           function of `CRDT` once clashed with another name and every
+           program that used `CRDT` failed with `ghost_misuse`, while the
+           rows below were still right. *)
+        if U.contains out "error:" || U.contains out "[ghost_misuse]" then
+          Alcotest.failf "a program that uses CRDT does not check cleanly:\n%s" out;
         expect_verdict out ~callee:"helped" ~line:6 [ "proved" ];
         expect_verdict out ~callee:"unhelped" ~line:12 [ "skip" ]);
     gated "CRDT: a GCounter law proves nothing about a PNCounter" (fun () ->
