@@ -33,7 +33,7 @@
  (name test_query_cli)
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (modules test_query_cli)
- (libraries march_lsp_lib alcotest unix)
+ (libraries march_lsp_lib march_inproc alcotest unix)
  ; the compile queries proxy to `march query` (lsp/lib/query_cli.ml)
  (deps %{exe:../../bin/main.exe} (source_tree ../../stdlib) (source_tree ../../runtime)))
 
@@ -41,7 +41,7 @@
  (name test_incremental)
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (modules test_incremental)
- (libraries march_ast march_parser march_lexer march_desugar
+ (libraries march_inproc march_ast march_parser march_lexer march_desugar
             march_typecheck march_lsp_lib linol.lsp alcotest))
 
 (test
@@ -51,5 +51,5 @@
  ; march_format/parser/lexer are here so the formatting test can assert the
  ; LSP's edit is EXACTLY `march fmt` on the same bytes, rather than merely
  ; non-empty — which keeps the two from drifting apart.
- (libraries unix yojson alcotest march_format march_parser march_lexer)
+ (libraries unix yojson alcotest march_inproc march_format march_parser march_lexer)
  (deps %{exe:../bin/main.exe}))
