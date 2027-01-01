@@ -4343,7 +4343,14 @@ let compile filename =
   && List.exists (fun e -> March_resolver.Resolver.error_code e = March_errors.Code.duplicate_test_module)
        resolve_errors then exit 1;
   let desugared, extra_decls =
+    (* Linked after a loading error too, so that it gives no false second one.
+       Not a file refused for a standard library module's name: as a module it
+       would take that one's place. *)
     if as_module
+    && not (List.exists (fun ((_, sp, _) as e) ->
+        sp.March_ast.Ast.file = filename
+        && March_resolver.Resolver.error_code e = March_errors.Code.stdlib_module_reserved)
+        resolve_errors)
     then link_test_module module_ast extra_decls
     else desugared, extra_decls in
   (* --topology: check the digest against what is loaded and, when the entry
