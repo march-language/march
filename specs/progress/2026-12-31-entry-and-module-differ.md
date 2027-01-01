@@ -36,7 +36,8 @@ the empty main module (`lib/driver/test_program.ml`) only when it had to. Now it
   that one is a warning as well: `forge/march` alone has nine such functions, all with a bounded depth, and an error
   would stop every program that depends on a library like it. This difference is left on purpose.
 - **The `ambiguous_constructor` hint.** An entry type named like a library type shadows it, a module's did not
-  (`all_ctors_named`).
+  (`all_ctors_named`). Also, a nested module's constructor is registered under its module's short name and its full
+  path, and the two counted as two candidates even where the type was known (`lookup_ctor_in_type_unique`).
 
 ## Module-level lets
 
@@ -61,9 +62,22 @@ Computing it once per program is still open: [todo](../todos/2026-12-26-compound
 - **`setup` in several test files.** A test binary has one setup function, so `forge test` ran the last file's
   `setup` before every file's tests, and one `setup_all`. Each test now runs its own file's, and each file's
   `setup_all` runs once (`Lower_tests`).
+- **What the desugar pass reports was dropped for a library**: an unknown `derive`, `derive Json` of a type with a
+  capability in it, `satisfy` without its function, two actors with one name, and the ~H warnings. The program built.
+  The resolver desugared a library file without a place for its diagnostics. It keeps them with the file's cached
+  entry now and reports them for each file it loads (`Resolver.report_desugar`).
+- **Default arguments.** `fn f(a, b \\ 1)` is declared as `f$1` and `f$2`, and lowering looked for the written name as
+  it stands, which is right for the entry only. `Lower_state.default_arg_variant` looks it up from the calling module
+  outwards. Selective imports and `impl` bodies had the same gap, the second one in the entry too.
+- A record type with a record in it, written as literals, was not recognised inside a module, because its field's type
+  was looked up by its bare name (`Mono`, `declared_record`).
+- **The interpreter was about three times slower in a module.** Only the entry's environment had a hash table, so a
+  name used in a module was searched for in a list with every name of the program. A finished module environment now
+  starts with a table of itself (`Eval.with_scope_table`).
 - A test's capabilities were charged to the entry module. They are charged to its own.
 
 ## Tests
 
 `test/entry_and_module/run.sh`: each program as the entry file, as a library and as a test file, checked,
 interpreted, native and JavaScript. `test/test_cap_fn_bounds.ml`, "a traced invocation".
+`test/imports/default_args`: default arguments through each kind of import.
