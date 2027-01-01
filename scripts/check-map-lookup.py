@@ -23,6 +23,10 @@ def load(path, stdlib=False):
     args = [MARCH] + (["--stdlib-source"] if stdlib else [])
     doc = json.loads(subprocess.check_output(args + ["--emit-core-ast", path], text=True))
     require(doc["format_version"] == 3 and doc["verdict"] == "accept", doc["diagnostics"])
+    return functions_of(doc, path, stdlib)
+
+
+def functions_of(doc, path, stdlib):
     decls = doc["module"]["decls"]
     if stdlib and Path(path).name == "map.march":
         variants = {d["name"]["txt"]: {v["name"]["txt"]: len(v["args"])
@@ -415,14 +419,19 @@ CONTROLS = [
     ("key_hash", "int_and(hash(k), 1073741823)", "int_and(hash(k), 1073741822)",
      "Map.get hash, comparator and root"),
     ("cmp_eq", "lt_ba(a)", "lt_ba(b)", "Map.get hash, comparator and root"),
-    ("int_cmp", "fn int_cmp(a) do fn b -> a < b end", "fn int_cmp(a) do fn b -> a <= b end",
-     "integer comparator"),
+    # `int_cmp` curries `int_lt` since the comparators were typed: the order
+    # itself is in `int_lt`.
+    ("int_lt", "fn int_lt(a : Int, b : Int) : Bool do a < b end",
+     "fn int_lt(a : Int, b : Int) : Bool do a <= b end", "integer comparator"),
     ("coll_find", "      else coll_find(rest, key, cmp) end\n", "      else None end\n", "collision first match"),
     ("child_at", "child_at(t, n - 1)", "child_at(t, n)", "dense child induction"),
-    # `level + 2` and not `level`: the walk must still be shown to end, or the
-    # mutant is refused before the independent check sees it.
+    # The hash and not the level: with a broken level the checker no longer
+    # reads `raw_get` at all, and every law that names it (the merge laws, and
+    # through them VectorClock's and CRDT's) is refused before the independent
+    # check sees the mutant.  A wrong hash in the child keeps the walk's
+    # metric and its equation.
     ("node_get", "node_get(child, key, h, cmp, level + 1)",
-     "node_get(child, key, h, cmp, level + 2)", "branch depth 0"),
+     "node_get(child, key, h + 1, cmp, level + 1)", "branch depth 0"),
 ]
 
 
@@ -453,39 +462,31 @@ def controls(source, functions, hamt_source):
     for name, old, new, _ in CONTROLS:
         require(text.count(old) == 1, f"expected one mutation site in {name}")
         text = text.replace(old, new)
-    # The merge laws, the last section of the module, describe each step of
-    # a merge with a ghost function that calls `raw_get`. The control that
-    # breaks `node_get`'s metric leaves `raw_get` without a definition, and a
-    # ghost function without one is an error. Drop that section in this
-    # temporary copy (as `broken_hamt` drops Hamt's laws): no control is in it.
-    merge_laws = text.index("  -- \u2500\u2500 `merge_with` \u2500\u2500\n")
-    require(all(old not in text[merge_laws:] and new not in text[merge_laws:] for _, old, new, _ in CONTROLS),
-            "a control is inside the merge laws")
-    text = text[:merge_laws] + "end\n"
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / source.name
         path.write_text(text)
-        # The root argument laws catch the mutated hash and starting
-        # depth before the independent induction check can run.
+        # Four of Map's own laws reject the mutants before the independent
+        # check runs: the three root argument laws catch the mutated hash and
+        # starting depth, and `insert_then_get` catches the bucket search
+        # that stops at the first entry.  Require exactly those, and read the
+        # mutated functions from the typed module the compiler still emits.
+        # (Until 2027-01-01 this deleted the three root laws from the copy and
+        # cut the file before the merge laws.  VectorClock's and CRDT's laws
+        # call lemmas of that section now, so a cut copy no longer checks.)
         roots = ("get_root_arguments", "insert_root_arguments", "remove_root_arguments")
         result = subprocess.run([MARCH, "--stdlib-source", "--emit-core-ast", path],
                                 capture_output=True, text=True)
         doc = json.loads(result.stdout)
         errors = [d for d in doc["diagnostics"] if d["severity"] == "error"]
-        expected = {f"cannot prove lemma `{name}` by symbolic evaluation: wrong boundary arguments"
+        expected = {("lemma_unproved",
+                     f"cannot prove lemma `{name}` by symbolic evaluation: wrong boundary arguments")
                     for name in roots}
-        require(result.returncode == 1 and doc["verdict"] == "reject" and
-                len(errors) == len(roots) and all(d["code"] == "lemma_unproved" for d in errors)
-                and {d["message"] for d in errors} == expected, errors)
-        # Remove only those three proof declarations in this temporary
-        # copy. Require an accepted, typed AST for every counterexample.
-        for name in roots:
-            start = text.index(f"  @[lemma]\n  @[symbolic]\n  fn {name}(")
-            end = text.index("do () end", start) + len("do () end")
-            require("\n  fn " not in text[start:end].split(name, 1)[1], name)
-            text = text[:start] + text[end:]
-        path.write_text(text)
-        changed = load(path, stdlib=True)
+        bucket = "refinement violation: the lemma `insert_then_get` does not satisfy the goal"
+        seen = {(d["code"], bucket if d["message"].startswith(bucket) else d["message"]) for d in errors}
+        require(result.returncode == 1 and doc["format_version"] == 3 and doc["verdict"] == "reject"
+                and len(errors) == len(roots) + 1
+                and seen == expected | {("refinement_violated", bucket)}, errors)
+        changed = functions_of(doc, path, True)
     failures = {}
     for name, _, _, claim in CONTROLS:
         failures[f"{name} / {claim}"] = proofs({**functions, name: changed[name]})[claim]
