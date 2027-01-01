@@ -95,7 +95,7 @@ A "round" is one pull request. Sizes are OCaml lines to port, without tests.
 
 | Round | Commands | Notes |
 |---|---|---|
-| 1a | `watch`, `phases`, `doc`, `release tag` | **Done** but for `phases` (`specs/progress/2026-12-30-forge-watch-release-tag-and-compiled-runs-in-march.md`). `phases` is a local web server. It must listen on 127.0.0.1 only: `HttpServer.bind_to` does that, `Socket.listen` alone does not. |
+| 1a | `watch`, `phases`, `doc`, `release tag` | **Done** (`specs/progress/2026-12-30-forge-watch-release-tag-and-compiled-runs-in-march.md`, `specs/progress/2027-01-01-forge-phases-in-march.md`) |
 | 1b | `fix`, `query` (**done**, `specs/progress/2026-12-30-forge-fix-and-query-in-march.md`) | `fix` reads `march --check-json` and edits files, so compare the edited trees. |
 
 **Done when** each has a comparison case. For `phases`, compare the HTTP
@@ -162,7 +162,7 @@ zig comes before the March program.
 
 | Round | Moves |
 |---|---|
-| 5a | `cap query`, `cap coverage` (**done**, `specs/progress/2026-12-30-forge-cap-query-and-coverage-in-march.md`), `cap inspect`, `cap run` (not started: one is a security gate, the other a sandbox) |
+| 5a | `cap query`, `cap coverage` (**done**, `specs/progress/2026-12-30-forge-cap-query-and-coverage-in-march.md`), `cap inspect`, `cap run` (**done**, `specs/progress/2027-01-01-forge-cap-inspect-and-run-in-march.md`) |
 | 5b | reading and checking `topology.toml` (1,524 lines, mostly pure). Reading is **done** (`specs/progress/2026-12-30-forge-topology-reader-in-march.md`). The check is **done** too, with 5c, and so is the one that a build and a run start with (`specs/progress/2026-12-31-forge-build-checks-the-topology-in-march.md`) |
 | 5c | `topology check`, `export`, `gen` (**done**, `specs/progress/2026-12-31-forge-topology-commands-in-march.md`) |
 | 5d | running a topology app: what to build and start is **done** (`specs/progress/2026-12-31-forge-run-plans-a-topology-app-in-march.md`). Starting, watching and stopping the processes needs process groups and signals, which March does not have, and stays in OCaml (`run --compiled` is **done**) |

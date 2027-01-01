@@ -113,11 +113,13 @@ let enforceability_sbpl cap =
     Advisory "foreign C code is outside the capability model entirely"
   | _ -> Advisory "no mapping from this capability to an OS restriction"
 
-let enforceability cap =
+let enforceability_on backend cap =
   match backend with
   | Unavailable -> Advisory "no sandbox backend on this platform"
   | Bwrap -> enforceability_bwrap cap
   | Sbpl -> enforceability_sbpl cap
+
+let enforceability = enforceability_on backend
 
 let advisory_caps =
   List.filter
@@ -352,7 +354,7 @@ let bwrap_args ?(binary = "") ?(scopes = []) ~caps () =
 (* What the declared scopes do on this backend, for [forge cap run] to print
    before running, so a scope that is NOT enforced never reads as one that
    is (the same false-assurance rule as the Advisory caps). *)
-let scope_notes ~caps ~scopes =
+let scope_notes ?(backend = backend) ~caps ~scopes () =
   let reads = holds_under caps "IO.FileRead" in
   let writes = holds_under caps "IO.FileWrite" in
   let rs = if reads then class_scopes ~scopes "IO.FileRead" else None in
@@ -382,30 +384,39 @@ let scope_notes ~caps ~scopes =
    | _ -> ());
   List.rev !notes
 
-let run ?(scopes = []) ~caps ~binary ~args () =
+(* The shell command that runs the program in a sandbox of [backend];
+   [profile] is the file that holds [profile_for]'s text (macOS). *)
+let command backend ?(scopes = []) ~caps ~binary ~args ~profile () =
   let quoted_args = String.concat " " (List.map Filename.quote args) in
   match backend with
-  | Unavailable ->
+  | Unavailable -> None
+  | Sbpl ->
+    Some
+      (Printf.sprintf "/usr/bin/sandbox-exec -f %s %s %s" (Filename.quote profile)
+         (Filename.quote binary) quoted_args)
+  | Bwrap ->
+    Some
+      (Printf.sprintf "bwrap %s %s %s"
+         (String.concat " " (bwrap_args ~binary ~scopes ~caps ()))
+         (Filename.quote binary) quoted_args)
+
+let run ?(scopes = []) ~caps ~binary ~args () =
+  let profile =
+    if backend <> Sbpl then ""
+    else begin
+      let path = Filename.temp_file "march_cap" ".sb" in
+      let oc = open_out path in
+      output_string oc (profile_for ~scopes ~caps ~binary ());
+      close_out oc;
+      path
+    end
+  in
+  match command backend ~scopes ~caps ~binary ~args ~profile () with
+  | None ->
     Error
       "capability enforcement is not available on this platform (no \
        sandbox-exec or bwrap); refusing to run unsandboxed"
-  | Sbpl ->
-    let profile = profile_for ~scopes ~caps ~binary () in
-    let path = Filename.temp_file "march_cap" ".sb" in
-    let oc = open_out path in
-    output_string oc profile;
-    close_out oc;
-    let cmd =
-      Printf.sprintf "/usr/bin/sandbox-exec -f %s %s %s" (Filename.quote path)
-        (Filename.quote binary) quoted_args
-    in
+  | Some cmd ->
     let rc = Sys.command cmd in
-    (try Sys.remove path with Sys_error _ -> ());
+    (try Sys.remove profile with Sys_error _ -> ());
     Ok rc
-  | Bwrap ->
-    let cmd =
-      Printf.sprintf "bwrap %s %s %s"
-        (String.concat " " (bwrap_args ~binary ~scopes ~caps ()))
-        (Filename.quote binary) quoted_args
-    in
-    Ok (Sys.command cmd)

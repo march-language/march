@@ -43,6 +43,21 @@ let run
      and the modules around it too, as for the module's own fns
      ([Lower_decls.lower_mod_decls]). *)
   let qualify_locals scopes fn = Lower_decls.rename_scoped_vars scopes fn in
+  (* A test or setup block's name does not say its module, which its
+     capabilities are charged to ([Cap_attrib]) and its lets are found by
+     ([Module_lets]). *)
+  let note_block ~mod_prefix fn_name =
+    Hashtbl.replace Lower_state._run_once_fns fn_name ();
+    if mod_prefix <> "" then
+      Handler_owner.register ~fn_name
+        ~owner:(String.sub mod_prefix 0 (String.length mod_prefix - 1)) in
+  (* The top-level module a block is in: one test file.  A file's setup blocks
+     are for its own tests; of several of one kind the last counts, as in the
+     interpreter. *)
+  let file_module mod_prefix = match String.index_opt mod_prefix '.' with
+    | Some i -> String.sub mod_prefix 0 i
+    | None -> "" in
+  let tests = ref [] and setups = ref [] and setup_alls = ref [] in
   (* Lower a test-body expression to a zero-arg TIR function. *)
   let lower_test_body test_env ~mod_prefix ~scopes ~test_span display_name body =
     let nth = Option.value ~default:0 (Hashtbl.find_opt seen (mod_prefix, display_name)) in
@@ -73,7 +88,8 @@ let run
       fn_kind   = Tir.FnNormal;
     } in
     let fn = qualify_locals scopes fn in
-    fns := fn :: !fns;
+    note_block ~mod_prefix fn_name;
+    tests := (file_module mod_prefix, fn) :: !tests;
     test_pairs := (fn_name, display_name) :: !test_pairs
   in
   (* Recursive collector: descends into DDescribe and DMod blocks.
@@ -106,7 +122,8 @@ let run
           fn_body   = body';
           fn_kind   = Tir.FnNormal;  (* `__march_setup__` — see test-runner comment above *)
         } in
-        fns := qualify_locals scopes fn :: !fns
+        note_block ~mod_prefix fn.fn_name;
+        setups := (file_module mod_prefix, qualify_locals scopes fn) :: !setups
       | Ast.DSetupAll (body, _) ->
         let body', locals = Lower_state.with_fn_body (fun () ->
             Lower_match.lower_expr test_env body) in
@@ -118,7 +135,8 @@ let run
           fn_body   = body';
           fn_kind   = Tir.FnNormal;  (* `__march_setup_all__` — see test-runner comment above *)
         } in
-        fns := qualify_locals scopes fn :: !fns
+        note_block ~mod_prefix fn.fn_name;
+        setup_alls := (file_module mod_prefix, qualify_locals scopes fn) :: !setup_alls
       | Ast.DMod (mname, _, inner_decls, _) ->
         let new_mod_prefix = mod_prefix ^ mname.txt ^ "." in
         (* Re-load this module's import aliases (saved during lower_mod_decls)
@@ -166,4 +184,42 @@ let run
       | _ -> ()
     ) decls
   in
-  collect_tests env "" ~mod_prefix:"" ~scopes:[] decls
+  collect_tests env "" ~mod_prefix:"" ~scopes:[] decls;
+  let files = List.sort_uniq String.compare (List.map fst (!tests @ !setups @ !setup_alls)) in
+  if List.length files <= 1 then
+    fns := List.map snd !setups @ List.map snd !setup_alls @ List.map snd !tests @ !fns
+  else begin
+    (* A test binary has one setup function and one setup_all function.  With
+       the tests of several files in it, each test calls its own file's setup
+       first, and the one setup_all calls each file's. *)
+    let rename (kind : string) blocks =
+      List.filter_map (fun file ->
+          Option.map (fun (fn : Tir.fn_def) ->
+              let name = Printf.sprintf "%s$%s" kind file in
+              Provenance.rename ~old:fn.fn_name ~new_:name;
+              Hashtbl.replace Lower_state._run_once_fns name ();
+              if file <> "" then Handler_owner.register ~fn_name:name ~owner:file;
+              (file, { fn with fn_name = name }))
+            (List.assoc_opt file blocks)) files in
+    let call (fn : Tir.fn_def) =
+      Tir.EApp ({ Tir.v_name = fn.fn_name; v_ty = Tir.TFn ([], fn.fn_ret_ty); v_lin = Tir.Unr }, []) in
+    let setups = rename Tir_names.setup_fn_name !setups in
+    let setup_alls = rename Tir_names.setup_all_fn_name !setup_alls in
+    let tests = List.map (fun (file, (fn : Tir.fn_def)) ->
+        match List.assoc_opt file setups with
+        | None -> fn
+        | Some setup ->
+          (* After the header, so a panic in the setup is this test's. *)
+          (match fn.fn_body with
+           | Tir.ESeq (header, body) ->
+             { fn with fn_body = Tir.ESeq (header, Tir.ESeq (call setup, body)) }
+           | body -> { fn with fn_body = Tir.ESeq (call setup, body) })) !tests in
+    let setup_all = match List.rev_map (fun (_, fn) -> call fn) setup_alls with
+      | [] -> []
+      | last :: before ->
+        [ { Tir.fn_name = Tir_names.setup_all_fn_name; fn_params = [];
+            fn_ret_ty = Tir.TCon ("Unit", []);
+            fn_body = List.fold_left (fun rest e -> Tir.ESeq (e, rest)) last before;
+            fn_kind = Tir.FnNormal } ] in
+    fns := setup_all @ List.map snd setups @ List.map snd setup_alls @ tests @ !fns
+  end

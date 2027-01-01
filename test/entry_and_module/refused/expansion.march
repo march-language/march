@@ -1,0 +1,34 @@
+-- What the expansion of `derive`, `satisfy`, `actor` and ~H reports.  For a
+-- library it was dropped, and the program built.
+mod Expansion do
+  type T = X(Int)
+  derive Nope for T
+  derive Json for Missing
+
+  interface Named(a) do
+    fn name_of : a -> String
+  end
+  satisfy Named for T
+
+  actor Twice do
+    state { n : Int }
+    init { n: 0 }
+    on Go() do state end
+  end
+  actor Twice do
+    state { n : Int }
+    init { n: 0 }
+    on Stop() do state end
+  end
+
+  mod CSRF do
+    fn tag(conn : String) : IOList do IOList.from_string(conn) end
+    fn tag_string(conn : String) : String do conn end
+  end
+
+  fn form(conn : String) : IOList do
+    ~H"<form method=\"post\">${CSRF.tag(conn)}</form>"
+  end
+
+  fn main() do () end
+end

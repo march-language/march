@@ -674,10 +674,15 @@ cases:
   : Int needs () do f(x) end` is accepted: calling `f` is charged to the caller that
   passed it, as everywhere else in the capability checks. A bound means "my own
   authority, plus whatever you hand me".
-- **Untraceable calls are refused.** A body that calls a function value taken out of a
-  record field, a list or a ref (a codec's stored encoder, say) cannot be charged to
-  anyone, so a bound narrower than all of `IO` is rejected (`cap_bound`) rather than
-  certified. Pass the function in as a parameter or call it by name instead.
+- **Untraceable calls are refused.** A function value taken out of a record field, a
+  list or a store may have been made by anybody, so calling one cannot be charged to
+  anyone, and a bound narrower than all of `IO` is rejected (`cap_bound`) rather than
+  certified. It is accepted when the compiler can follow the value back to where it was
+  made, and that is code the bounded function itself reaches, such as a table of handlers
+  it builds and hands to a server: those functions are charged to it already. A value that
+  comes in inside a parameter, out of a `Vault` or a message, or as the result of calling
+  another function value stays refused. Pass the function in as a parameter or call it by
+  name instead.
 
 The bound may sit on any one clause of a multi-clause function, and covers all of them;
 two clauses declaring different bounds is a syntax error. Impl methods take bounds the
