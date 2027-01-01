@@ -5823,6 +5823,55 @@ let test_release_build_agrees () =
   List.iter (fun (w, n) -> if !n = 0 then Alcotest.failf "no run printed %S" w) seen;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
 
+(* ── `forge deploy --plan` ────────────────────────────────────────────── *)
+
+(* The rules are compared in test_deploy_plan.ml.  This is the command, with
+   the real compiler: it builds the example app for a host that never answers
+   (the `ssh` here fails), first with nothing deployed, then with that build
+   recorded as deployed, then after changes to the code, an actor's state, a
+   protocol and the topology. *)
+let test_deploy_plan_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let t = Filename.temp_dir "forge_march_deploy" "" in
+  let q = Filename.quote in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let sh what cmd = if Sys.command (Printf.sprintf "cd %s && ( %s ) > setup.log 2>&1" (q t) cmd) <> 0 then Alcotest.failf "%s:\n%s" what (read (Filename.concat t "setup.log")) in
+  (* FORGE_DEPLOY_NATIVE: no zig, when the host is like this machine. *)
+  let env bin =
+    Printf.sprintf "HOME=%s/home MARCH_HOME=%s/mh MARCH_STDLIB=%s MARCH_RUNTIME_DIR=%s FORGE_DEPLOY_NATIVE=1 FORGE_MARCH_TRACE=1 FORGE_MARCH_BIN=%s PATH=%s/bin:\"$PATH\"" (q t) (q t)
+      (q (resolve "MARCH_TEST_STDLIB_DIR")) (q (resolve "MARCH_TEST_RUNTIME_DIR")) bin (q t) in
+  sh "setup" (String.concat " && "
+    [ "mkdir -p bin home"; "ln -s " ^ q (resolve "MARCH_TEST_BIN") ^ " bin/march"; "printf '#!/bin/sh\\nexit 255\\n' > bin/ssh"; "chmod +x bin/ssh";
+      "cp -r " ^ q (resolve "TOPOLOGY_APP_DIR") ^ " p"; "chmod -R u+w p"; "mkdir -p p/.forge/hosts";
+      check_file "p/topology.prod.toml" "[pool.back]\nhosts = [{ host = \"root@web-1\", labels = [\"db\"] }]\n\n[backend]\nkind = \"ssh\"\n";
+      "target=$(uname -sm | sed 's/^Linux x86_64$/linux\\/amd64/; s/^Linux aarch64$/linux\\/arm64/; s/^Darwin arm64$/darwin\\/arm64/; s/^Darwin x86_64$/darwin\\/amd64/')";
+      "printf '{\"version\":1,\"env\":\"prod\",\"hosts\":[{\"host\":\"root@web-1\",\"pool\":\"back\",\"node\":\"back-web-1\",\"target\":\"%s\",\"triple\":\"\",\"uname\":\"\",\"initialized_at\":1}]}' \"$target\" > p/.forge/hosts/prod.json";
+      Printf.sprintf "cd p && env %s %s hot-reload keygen" (env "off") forge ]);
+  let plan ~form bin =
+    let file n = Filename.concat t n in
+    (try Sys.remove (file "p/.forge/deploy/prod/build/plan.json") with Sys_error _ -> ());
+    let status = Sys.command (Printf.sprintf "cd %s/p && env %s %s %s > ../out.txt 2> ../err.txt" (q t) (env bin) forge form) in
+    (status, read (file "out.txt"), read (file "err.txt")) in
+  let same ?(form = "deploy --env prod --plan") what subs =
+    let (s1, o1, _) = plan ~form "off" in
+    let (s2, o2, e2) = plan ~form (q (forge_march_program ())) in
+    Alcotest.(check string) (what ^ ": the plan") o1 o2;
+    Alcotest.(check (pair int int)) (what ^ ": the status") (0, 0) (s1, s2);
+    if not (has "forge: running" e2 && Sys.file_exists (Filename.concat t "p/.forge/deploy/prod/build/plan.json")) then Alcotest.failf "%s: the March program did not answer:\n%s" what e2;
+    List.iter (fun sub -> if not (has sub o2) then Alcotest.failf "%s: no %S in\n%s" what sub o2) subs in
+  same "nothing deployed" [ "nothing has been deployed to this environment yet"; "pool back (build shared, 1 host): restart" ];
+  (* What forge records after a deploy (Cmd_deploy.record). *)
+  sh "record" (String.concat " && "
+    [ "cd p/.forge/deploy/prod"; "cp build/shared-*/patch.so.hcr_manifest shared.hcr_manifest"; "cp build/shared-*/patch.so.schemas.json shared.schemas.json"; "cp -r build/protocols protocols";
+      "cp ../../topology.json topology.json"; "echo '{\"back\":{\"caps\":[\"IO.Console\"],\"initiates\":[]},\"front\":{\"caps\":[\"IO.Console\"],\"initiates\":[\"Echo.Client\"]}}' > derived.json" ]);
+  same "the same again" [ "1. What changed\n  nothing"; "front derived caps (D26) widens to" ];
+  sh "edit" (String.concat " && "
+    [ "cd p"; "sed -i.bak -e 's/back: echo /back: said /' -e 's/state { total : Int,/state { total : Int, seen : Int,/' -e 's/{ total: 0,/{ total: 0, seen: 0,/' -e 's/    total: Counter -> Client : Int/    total: Counter -> Client : String/' -e 's/send_Total(s, st, t)/send_Total(s, st, int_to_string(t))/' -e '/Count_Client.recv_Total/,$s/\"v\", m)/\"v\", string_byte_length(m))/' src/topology_app.march";
+      "sed -i.bak 's/capacity = 8 }/capacity = 9 }/' topology.toml" ]);
+  same ~form:"deploy --env prod --plan --grant-cap IO --no-new-slots" "after the changes"
+    [ "changed: $lam0_Back_serve_one"; "state changed (+seen : Int)"; "protocol Count: fingerprint"; "placement: Echo.Server: capacity 8 -> 9"; "granted by --grant-cap" ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (q t)))
+
 (* ── `forge phases` ───────────────────────────────────────────────────── *)
 
 (* Start the server in [dir], ask it [requests] one after another (each on a
@@ -6192,6 +6241,7 @@ let () =
           Alcotest.test_case "forge topology check, export and gen do the same from both" `Slow test_topology_commands_agree;
           Alcotest.test_case "forge run builds, starts and reports a topology app the same from both" `Slow test_topology_run_agrees;
           Alcotest.test_case "forge release build lays out the same directory from both" `Slow test_release_build_agrees;
+          Alcotest.test_case "forge deploy --plan prints the same from both" `Slow test_deploy_plan_agrees;
           Alcotest.test_case "forge phases serves the same from both, to this machine only" `Slow test_phases_agrees;
           Alcotest.test_case "the sandbox of forge cap run is the same from both" `Slow test_sandbox_agrees;
           Alcotest.test_case "forge cap inspect and run judge and confine the same from both" `Slow test_cap_binary_agrees;

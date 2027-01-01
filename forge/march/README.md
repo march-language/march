@@ -42,6 +42,13 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_watch.march` | `forge/lib/cmd_watch.ml`, `watcher.ml` | `ForgeCmdWatch`: `forge watch`: build, test or run again when a source file changes |
 | `cmd_release.march` | `forge/lib/cmd_release.ml` | `ForgeCmdRelease`: `forge release tag`: clean tree, build, tests, new version, tag |
 | `cmd_release_build.march` | `build_here` in `forge/lib/cmd_release_build.ml` | `ForgeCmdReleaseBuild`: `forge release build`: the program, its launcher, its settings, and the tarball |
+| `deploy_plan.march`, `deploy_plan_text.march` | `classify` and `render` in `forge/lib/deploy_plan.ml` | `ForgeDeployPlan`, `ForgeDeployPlanText`: what a deploy does to each pool and why, and the plan as `forge deploy --plan` prints it |
+| `cmd_deploy_plan.march` | the reading half of `gather` in `forge/lib/cmd_deploy.ml` | `ForgeCmdDeployPlan`: read what was deployed and what was built, print the plan |
+| `hcr_manifest.march` | the rules about manifests in `forge/lib/cmd_deploy_hot.ml` | `ForgeManifest`: a patch's `.hcr_manifest`: read it, which functions a patch can deliver, what one deploy activates, new capabilities |
+| `schema_diff.march` | the half of `forge/lib/schema_diff.ml` the plan uses | `ForgeSchemaDiff`: how an actor's state and messages changed between two builds |
+| `protocol_versions.march` | `compare_versions` in `lib/desugar/desugar_endpoints.ml`, `forge/lib/protocol_split.ml` | `ForgeProtocols`: read a protocol's recorded version; may two versions talk to each other |
+| `topology_digest.march` | `read_digest` in `forge/lib/topology.ml`, `diff_topologies` in `forge/lib/reconcile.ml` | `ForgeTopologyDigest`: read `.forge/topology.json`; what changed between two topologies |
+| `json_read.march` | (Yojson's `Util`) | `ForgeJsonRead`: what a JSON object holds under a key |
 | `cmd_phases.march` | `forge/lib/cmd_phases.ml` | `ForgeCmdPhases`: `forge phases`: the phase viewer, served to a browser on this machine |
 | `tasks.march` | `find_task` and `run_task` in `forge/lib/archive_store.ml`, `forge/lib/cmd_doc.ml` | `ForgeTasks`: `forge TOOL.TASK`: find the task in the project, its deps/ or an installed tool, work out its library path, run it; `forge doc` is march_doc's task |
 | `cmd_notebook.march` | `forge/lib/cmd_notebook.ml` | `ForgeCmdNotebook`: `forge notebook`: render to HTML with `forge/tasks/notebook.march` (forge writes that program to a file), or serve with the tool Scroll |
@@ -778,6 +785,12 @@ security checks, so `cap_sandbox.march` and `cap_sandbox.ml` are compared over e
 `forge phases` is `forge-march phases --port PORT --page FILE`. FILE is the viewer's page (`tools/phase-viewer.html`, which
 is built into forge); the program removes it once it is read, because Ctrl-C ends both programs. `Socket.listen` takes
 connections from the network unless `HttpServer.bind_host` was called before, so the program calls it.
+
+`forge deploy --plan`, for an environment reached by ssh, ends in `forge-march deploy-plan FILE`. forge builds the patches
+and asks the nodes what they run, which needs the deploy key and an ssh tunnel. It writes the answers, and where the files
+are, to FILE (`Deploy_plan.ask_json`). The program reads the files, with what forge kept of the last deploy
+(`.forge/deploy/<env>/`), and prints the plan. When it cannot read one it prints nothing and exits with 3, and the OCaml
+code answers. A deploy itself still follows the OCaml plan: here March only says what would happen.
 
 Nodes hash `.forge/topology.json`, so its bytes must not change. `json_text.march`
 follows OCaml's `Format`: a margin of 78, counted in characters.

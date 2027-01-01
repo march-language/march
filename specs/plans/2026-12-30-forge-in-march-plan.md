@@ -69,10 +69,9 @@ comparison when #1697 has landed or been dropped. No phase below waits for it.
 Changed 2026-12-31: #1697 has landed, and `lint` runs its rules in March on the
 March parser. The OCaml copy stays while forge needs a fallback.
 
-**D2. Does deploy move at all?** Phases 6 and 7 are 11,767 lines. They sign
-code, change running servers and depend on hashes that must match the
-compiler's. A mistake there costs more than in any other command, and users see
-no difference when it works. Recommendation: do phases 1 to 5, then decide.
+**D2. Does deploy move at all?** *Decided 2027-01-01 by the owner: yes, phases 6 and 7 go ahead.* They are 11,767 lines. They
+sign code, change running servers and depend on hashes that must match the compiler's. A mistake there costs more than in
+any other command, so each step is planned in March and compared with OCaml before March carries anything out.
 
 **D3. Who reads the command line?** OCaml does today, with `cmdliner`, which
 also makes `--help` and shell completions. Recommendation: keep it until the
@@ -171,7 +170,10 @@ zig comes before the March program.
 **Done when** every command a developer runs on their own machine is March.
 This is the natural place to stop and look at D2.
 
-### Phase 6: deploy and cluster (9,792 lines, about 9 rounds). Only if D2 says so
+### Phase 6: deploy and cluster (9,792 lines, about 9 rounds)
+
+`forge deploy --plan` is **done** for the ssh backend, with `schema_diff`, the protocol
+split and the topology diff (`specs/progress/2027-01-01-forge-deploy-plan-in-march.md`).
 
 Order, each on top of the one before: `schema_diff` and the deploy plan (both
 pure); hosts and ssh; `hot-reload`; `cluster`; `deploy hot` (3,457 lines, at
@@ -180,7 +182,7 @@ least two rounds); the reconciler; `host init`; `deploy`.
 Until each is proved, let the March code only *plan*: compare its plan with the
 OCaml plan, and let OCaml carry it out.
 
-### Phase 7: observe (1,975 lines, 2 rounds). Only if D2 says so
+### Phase 7: observe (1,975 lines, 2 rounds)
 
 `status`, `top`, `diagnose`, `shell` and `rpc` first. `observe`, a full-screen
 terminal program, last: March has no terminal library for it.

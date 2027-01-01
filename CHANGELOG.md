@@ -1165,6 +1165,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
+  The plan is the same text as before, and deploying itself has not changed.
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
   OCaml linter still runs when that program is missing.
 - **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that

@@ -31,6 +31,7 @@
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
 --   forge-march phases --port PORT --page FILE
+--   forge-march deploy-plan FILE
 --   forge-march cap-inspect [--json] [--deny CAP]... [--allow-only] [--allow CAP]... [--allow-foreign] [--strict] -- BINARY
 --   forge-march cap-run [--allow-only] [--allow CAP]... -- BINARY ARGS...
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
@@ -117,7 +118,7 @@ mod ForgeMain do
                  | FmReleaseBuild(ForgeCmdReleaseBuild.RbAsk, String, String)
                  -- FmPlan(what to run, the file for the plan, for an error)
                  | FmPlan(ForgeTopologyRun.TrAsk, String, String)
-                 | FmPhases(Int, String)
+                 | FmPhases(Int, String) | FmDeployPlan(String)
                  | FmInspect(ForgeCapBinary.CbGate, String) | FmSandboxed(Option(List(String)), String, List(String))
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
@@ -604,6 +605,7 @@ mod ForgeMain do
       Cons("deps-clashes", Nil) -> FmClashes
       Cons("cap-inspect", rest) -> inspect_args(rest, { json: false, deny: Nil, allow_only: None, allow_foreign: false, strict: false })
       Cons("cap-run", rest) -> sandbox_args(rest, None)
+      ["deploy-plan", file] -> FmDeployPlan(file)
       ["phases", "--port", n, "--page", page] ->
         match ForgeText.int_of_string(n) do
           Some(port) -> FmPhases(port, page)
@@ -955,6 +957,7 @@ mod ForgeMain do
         let env = outside()
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_or_old(ForgeCapBinary.run(Authority.must(Process.env("FORGE_MARCH_FORGE")), env.march_home, cwd, env.tmp, grant, bin, rest, allowed))
+      FmDeployPlan(file) -> if ForgeCmdDeployPlan.run(file) do () else Authority.ignore(Process.exit(3)) end
       FmPhases(port, page) -> finish(ForgeCmdPhases.run(port, page))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
