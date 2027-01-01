@@ -92,6 +92,45 @@ let assign_ids ctx : unit =
     ctx.Llvm_ctx.type_defs
   end
 
+(** The declaration that the type name [name] of a value means.  A module's
+    type is declared under its full name ([Lib.Box]), and a value's type
+    spells it short ([Box]) when no other type has that short name.  A builtin
+    type has no declaration, and its name is never a module's type of that
+    name: a [Pid] is not a [GlobalPid.Pid], whose cell has fields to read. *)
+let declared_name ctx (name : string) : string =
+  if List.mem_assoc name March_typecheck.Typecheck_builtins.builtin_types then name else
+  let names = List.filter_map (function
+      | Tir.TDVariant (n, _) | Tir.TDRecord (n, _) -> Some n
+      | Tir.TDClosure _ -> None) ctx.Llvm_ctx.type_defs in
+  if List.mem name names then name
+  else
+    match List.sort_uniq compare
+            (List.filter (fun n -> String.ends_with ~suffix:("." ^ name) n) names) with
+    | [ n ] -> n
+    | _ -> name
+
+(** A type written in the declaration of [owner], with each declared type
+    under its full name: [Node] in [Lib.Tree]'s fields is [Lib.Node] if [Lib]
+    declares one with that many parameters, else an enclosing module's. *)
+let rec as_declared_in ctx (owner : string) (ty : Tir.ty) : Tir.ty =
+  let go = as_declared_in ctx owner in
+  match ty with
+  | Tir.TCon (n, args) ->
+    let declared q =
+      List.exists (function
+          | Tir.TDVariant (d, _) | Tir.TDRecord (d, _) -> String.equal d q
+          | Tir.TDClosure _ -> false) ctx.Llvm_ctx.type_defs
+      && (match Hashtbl.find_opt ctx.Llvm_ctx.type_params q with
+          | Some ps -> List.length ps = List.length args | None -> true) in
+    let rec outwards = function
+      | None -> n
+      | Some m -> if declared (m ^ "." ^ n) then m ^ "." ^ n else outwards (Lower_state.name_module m) in
+    Tir.TCon (outwards (Lower_state.name_module owner), List.map go args)
+  | Tir.TTuple ts -> Tir.TTuple (List.map go ts)
+  | Tir.TRecord fs -> Tir.TRecord (List.map (fun (f, t) -> (f, go t)) fs)
+  | Tir.TFn _ | Tir.TPtr _ | Tir.TVar _
+  | Tir.TInt | Tir.TFloat | Tir.TBool | Tir.TString | Tir.TUnit -> ty
+
 (** The next free local id: base ids are 1..n, instances follow. *)
 let next_local_id ctx : int =
   Hashtbl.length ctx.Llvm_ctx.ctor_desc_ids
@@ -161,7 +200,7 @@ let add_ctor_rows ctx buf (name : string) ctors (token : Tir.ty -> string) : uni
         | None -> idx
       in
       Printf.bprintf buf "C\t%d\t%s\t%s\n" tag cname
-        (String.concat "," (List.map token field_tys)))
+        (String.concat "," (List.map (fun t -> token (as_declared_in ctx name t)) field_tys)))
     ctors
 
 (** Field token for a constructor/record slot of type [ty].  A named type
@@ -234,10 +273,11 @@ and id_for_ty ctx (ty : Tir.ty) : int option =
   assign_ids ctx;
   match ty with
   | Tir.TCon (name, args) when args_inform ctx args ->
+    let name = declared_name ctx name in
     (match instance_id ctx name (List.map anon_tvars args) with
      | Some _ as r -> r
      | None -> base_id ctx name)
-  | Tir.TCon (name, _) -> base_id ctx name
+  | Tir.TCon (name, _) -> base_id ctx (declared_name ctx name)
   | Tir.TRecord fs ->
     (match declared_record_id ctx fs with
      | Some _ as r -> r
@@ -283,6 +323,19 @@ and declared_record_id ctx (fs : (string * Tir.ty) list) : int option =
         | Tir.TDRecord (n, fields) when n = tname -> Some fields
         | _ -> None) ctx.Llvm_ctx.type_defs
   in
+  (* The record that a field of the record [owner] names [n]: its module's,
+     or an enclosing one's. *)
+  let field_record owner n =
+    let rec go home =
+      let q = match home with Some m -> m ^ "." ^ n | None -> n in
+      match record_fields q, home with
+      | Some fs, _ -> Some (q, fs)
+      | None, Some m -> go (Lower_state.name_module m)
+      | None, None ->
+        let q = declared_name ctx n in
+        Option.map (fun fs -> (q, fs)) (record_fields q) in
+    go (Lower_state.name_module owner)
+  in
   let exact =
     Hashtbl.fold (fun tname id acc ->
         match acc with
@@ -303,17 +356,17 @@ and declared_record_id ctx (fs : (string * Tir.ty) list) : int option =
        misses it, and the structural row it fell back to printed the inner
        record as `#<tag:0>`.  Match it instead: a nested record matches a
        declared record name whose fields match it, and a type variable (the
-       cut) matches anything.  [seen] makes the walk finite on the declared
-       side.  Taken only when exactly one declared record matches, so a
+       cut) matches anything.  [seen], the declared records around the field
+       (the nearest first), makes the walk finite on the declared side.  Taken only when exactly one declared record matches, so a
        wildcard never picks between two candidates. *)
     let rec matches seen (d : Tir.ty) (w : Tir.ty) : bool =
       match d, w with
       | _, Tir.TVar _ -> true
       | Tir.TCon (n, []), Tir.TRecord ws ->
-        (match record_fields n with
-         | Some dfs ->
-           List.mem n seen
-           || fields_match (n :: seen) (key dfs) (key ws)
+        (match field_record (List.hd seen) n with
+         | Some (q, dfs) ->
+           List.mem q seen
+           || fields_match (q :: seen) (key dfs) (key ws)
          | None -> false)
       | Tir.TCon (a, xs), Tir.TCon (b, ys) ->
         a = b && List.length xs = List.length ys
@@ -488,7 +541,8 @@ let build_desc ctx : string =
               it must use that order and not the declaration order. *)
            let sorted = List.sort (fun (a, _) (b, _) -> String.compare a b) fields in
            List.iter (fun (fname, fty) ->
-               Printf.bprintf buf "F\t%s\t%s\n" fname (field_token ctx fty))
+               Printf.bprintf buf "F\t%s\t%s\n" fname
+                 (field_token ctx (as_declared_in ctx name fty)))
              sorted)
       | _ -> ())
     ctx.Llvm_ctx.type_defs;

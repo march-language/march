@@ -50,8 +50,9 @@ type ctx = {
   async_clos   : (string, unit) Hashtbl.t;
   (* locals of the function being emitted that hold a closure whose code is an
      async fn: a `try_finally` over one is awaited (see [async_clos_of]) *)
-  fn_lines     : (string, int) Hashtbl.t;
-  (* fn_name → 1-indexed source line; looked up when recording source map segments *)
+  fn_lines     : (string, string * int) Hashtbl.t;
+  (* fn_name → its source file and 1-indexed line there; for error locations, and
+     for source map segments (which are the main source file's only) *)
   segments     : (int * int) list ref;
   (* (output_line_0indexed, source_line_0indexed) segments collected during fn emission *)
   local_fns    : (string, unit) Hashtbl.t;
@@ -1976,7 +1977,7 @@ and emit_fn_header ctx (fn : Tir.fn_def) (param_js : string list) =
   let is_async = Hashtbl.mem ctx.async_fns fn.Tir.fn_name in
   set_loc ctx fn;
   (match Hashtbl.find_opt ctx.fn_lines fn.Tir.fn_name with
-   | Some src_line when src_line > 0 ->
+   | Some (file, src_line) when src_line > 0 && String.equal file ctx.src_file ->
      ctx.segments := (ctx.line, src_line - 1) :: !(ctx.segments)
    | _ -> ());
   emit_indent ctx;
@@ -1986,8 +1987,8 @@ and emit_fn_header ctx (fn : Tir.fn_def) (param_js : string list) =
 and set_loc ctx (fn : Tir.fn_def) =
   ctx.cur_loc <-
     (match Hashtbl.find_opt ctx.fn_lines fn.Tir.fn_name with
-     | Some l when l > 0 ->
-       Printf.sprintf "%s (%s:%d)" fn.Tir.fn_name (Filename.basename ctx.src_file) l
+     | Some (file, l) when l > 0 ->
+       Printf.sprintf "%s (%s:%d)" fn.Tir.fn_name (Filename.basename file) l
      | _ -> fn.Tir.fn_name)
 
 (* A function body in its own name scope.  With [slots], the params arrive in
@@ -2332,7 +2333,8 @@ exception Js_emit_error of string list
 
 (** Emit a TIR module as an ES module string.
     Returns [(js_content, source_map_json option)].
-    [fn_lines] maps TIR function names to 1-indexed source lines (from the AST).
+    [fn_lines] maps TIR function names to their source file and 1-indexed line
+    (from the AST).
     [source_file] is the path to the originating .march file (for source maps).
     Raises [Js_emit_error] when used C-backed externs are present (Chunk C). *)
 let emit_module ?(source_file="") ?(fn_lines=[]) ?(int_check=false) (m : Tir.tir_module) : string * string option =

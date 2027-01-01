@@ -1,0 +1,91 @@
+-- Each function below has a `needs` clause that does not hold, or that nobody
+-- can vouch for: it invokes a function made elsewhere.  All are refused, in the
+-- entry file, in a library and in a test file.
+mod Handlers do
+  needs IO.Console, IO.FileRead, IO.Mut
+
+  type Step = Step(String, String -> String)
+  type Box = { f : String -> String }
+
+  fn run(steps, x) do
+    match steps do
+    Nil -> x
+    Cons(Step(_, f), rest) -> run(rest, f(x))
+    end
+  end
+
+  fn open_box(b : Box, x : String) : String do
+    let f = b.f
+    f(x)
+  end
+
+  fn middle(b : Box) : String do open_box(b, "x") end
+
+  fn reader(p : String) : String do
+    match File.read(p) do
+    Ok(_) -> "read"
+    Err(_) -> "not read"
+    end
+  end
+
+  let readers = [Step("a", reader)]
+
+  fn fetch(v) do
+    match Vault.get(v, "k") do
+    Some(b) -> [b]
+    None -> []
+    end
+  end
+
+  -- It reads files and does not say so.
+  fn reads_in_table() : String needs IO.Console do run([Step("a", reader)], "x") end
+  fn reads_in_lambda() : String needs IO.Console do run([Step("a", fn p -> reader(p))], "x") end
+  fn reads_in_let() : String needs IO.Console do run(readers, "x") end
+  fn reads_in_record() : String needs IO.Console do open_box({ f: reader }, "x") end
+
+  fn read_step() : Step do Step("a", reader) end
+  fn given(h : String -> String) : String needs IO.Console do run([Step("a", h)], "x") end
+  fn wrap(f : String -> String) : String -> String do fn p -> f(p) ++ "!" end
+  mod Tables do
+    needs IO.FileRead
+    fn load(p : String) : String do
+      match File.read(p) do
+      Ok(_) -> "read"
+      Err(_) -> "not read"
+      end
+    end
+    fn all() do [Step("a", load)] end
+  end
+  fn reads_from_helper() : String needs IO.Console do run([read_step()], "x") end
+  fn reads_as_argument() : String needs IO.Console do given(reader) end
+  fn reads_in_map() : String needs IO.Console do
+    run(List.map(["a", "b"], fn n -> Step(n, reader)), "x")
+  end
+  fn reads_in_if(b : Bool) : String needs IO.Console do
+    run(if b do [Step("a", reader)] else [] end, "x")
+  end
+  fn reads_when_wrapped() : String needs IO.Console do run([Step("a", wrap(reader))], "x") end
+  fn reads_in_module_table() : String needs IO.Console do run(Tables.all(), "x") end
+
+  -- The function was made by whoever made the value.
+  fn from_record(b : Box) : String needs IO.Console do open_box(b, "x") end
+  fn from_field(b : Box) : String needs IO.Console do
+    let g = b.f
+    g("x")
+  end
+  fn from_list(steps) needs IO.Console do run(steps, "x") end
+  fn from_result(k : Int -> Box) : String needs IO.Console do open_box(k(1), "x") end
+  fn through_a_call(k : Int -> Box) : String needs IO.Console do middle(k(1)) end
+  fn through_a_lambda(k : (Box -> String) -> String) : String needs IO.Console do
+    k(fn b -> open_box(b, "x"))
+  end
+  fn through_a_name(k : (Box -> String) -> String) : String needs IO.Console do k(middle) end
+  fn through_a_local(k : Int -> Box) : String needs IO.Console do
+    let b = k(1)
+    fn inner(_n : Int) : String do open_box(b, "x") end
+    inner(1)
+  end
+  fn from_a_store(v) needs IO.Console, IO.Mut do run(fetch(v), "x") end
+
+  fn main() do println("never") end
+end

@@ -1,0 +1,7 @@
+mod Defaulted do
+  fn plain(a : Int, b : Int \\ 10) : Int do a + b end
+  fn other() : Int do plain(20) end
+  mod Inner do
+    fn deep(a : Int, flag : Bool \\ true) : Int do if flag do a else 0 - a end end
+  end
+end

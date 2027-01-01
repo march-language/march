@@ -64,11 +64,11 @@ if cur:
 # part of a symbol (`Ord$Tuple2.compare`, `f$Int64`) and is left alone.
 # Lowering's temporaries ($t $p $f $f_<field> $guard $jp_clo $spawned
 # $mbox_set, and $top_<any of those> outside a function body), TRMC's $trmc,
-# the authority passes' $auth_<kind>, the module-let call temporary $mlet,
+# the authority passes' $auth_<kind>, the module-let temporaries $mlet and $modlet,
 # Fusion's $nafuse_<kind>, Perceus's $rc_, Drop's $d*/$c* and the authority
 # passes' $hop_l/$hop_in/$grant_<kind>.
 GEN = (r"nafuse_lam|nafuse_[a-z]+?|lam|jp_clo|jp|trmc|t|rc_|f_[A-Za-z_]\w*?|f|p|guard|"
-       r"spawned|mbox_set|mlet|auth_[a-z_]+?|dx|df|dfree|dlast|dp|db|dnest|ddepth|"
+       r"spawned|mbox_set|mlet|modlet|auth_[a-z_]+?|dx|df|dfree|dlast|dp|db|dnest|ddepth|"
        r"cres|cfree|cub|hop_l|hop_in|grant_[a-z]+?")
 mask = [
     # A composed NativeArray callback carries its host when numbered per
