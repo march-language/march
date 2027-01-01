@@ -424,6 +424,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
+  `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released
+  first, everything under the cell leaked, on every call. The reuse now decides once who owns the cell.
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
   capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
   derived capabilities are unavailable, as they do for a program that does not typecheck.
