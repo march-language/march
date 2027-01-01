@@ -793,9 +793,11 @@ root. The [coding standards](coding-standards.md) name every rule:
 ```toml
 [rules]
 "naming/snake-case-functions"  = "error"
-"dead-code/unused-private-fn"  = "off"
-"style/doc-comment-public-fn"  = "warning"
+"dead-code/unused-private-fn"  = "warning"
+"style/doc-comment-public-fn"  = "off"
 ```
+
+The [coding standards](coding-standards.md#configuration) list every rule and its default.
 
 ### Watch Mode
 

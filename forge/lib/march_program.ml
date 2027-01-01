@@ -20,7 +20,7 @@
 
     When it is not found, the caller runs the OCaml implementation of the
     plain forms (`forge tree`, `forge why PKG`, `forge licenses`, `forge clean`, `forge version`, `forge init`, `forge new`,
-    `forge format`, `forge toolchain list|which|pin|uninstall`, `forge check`, `forge run`, `forge compile`, `forge build`,
+    `forge format`, `forge lint`, `forge toolchain list|which|pin|uninstall`, `forge check`, `forge run`, `forge compile`, `forge build`,
     `forge test`, `forge interactive`, `forge bench`, `forge audit`), kept until every way of
     shipping forge ships the program too; the two are held equal by
     forge/test/test_forge_march.ml.  `tree --cycles` and `why --explain` have
@@ -138,10 +138,9 @@ let write_client ~file ~quiet : unit =
   let text = match Registry_query.compile_client ~quiet () with Ok path -> "ok " ^ path | Error e -> e in
   Out_channel.with_open_bin file (fun oc -> output_string oc text)
 
-(** [run_result args]: like {!run}, for a command whose failure the caller
-    handles as a value.  The program writes its error into the file named by
-    `--error-file` and prints nothing about it. *)
-let run_result ?(deps = Checked) (args : string list) : (unit, string) result option =
+(** [run_with_error args]: the program's status and what it wrote into the file
+    named by `--error-file`: its error, about which it prints nothing. *)
+let run_with_error ?(deps = Checked) (args : string list) : (int * string) option =
   match locate () with
   | None -> None
   | Some _ ->
@@ -149,11 +148,16 @@ let run_result ?(deps = Checked) (args : string list) : (unit, string) result op
     let status = run_checked deps (args @ [ "--error-file"; file ]) in
     let text = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
     (try Sys.remove file with Sys_error _ -> ());
-    match status with
-    | None -> None
-    | Some 0 -> Some (Ok ())
-    | Some _ when text <> "" -> Some (Error text)
-    | Some n -> Some (Error (Printf.sprintf "%s ended with status %d" program_name n))
+    Option.map (fun n -> (n, text)) status
+
+(** [run_result args]: like {!run}, for a command whose failure the caller
+    handles as a value. *)
+let run_result ?(deps = Checked) (args : string list) : (unit, string) result option =
+  match run_with_error ~deps args with
+  | None -> None
+  | Some (0, _) -> Some (Ok ())
+  | Some (_, text) when text <> "" -> Some (Error text)
+  | Some (n, _) -> Some (Error (Printf.sprintf "%s ended with status %d" program_name n))
 
 (** [run args], or [fallback ()] when there is no March program.  Exits with
     the program's status when that is not 0. *)
