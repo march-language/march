@@ -102,6 +102,43 @@ let naming = {|mod Bad' do
 end
 |}
 
+(* Each `-- FIND` line must be reported by [style/state-bounds] with the text
+   after it, and no other line: every later function states its bounds as the
+   finding for its twin says to. *)
+let bounds = {|mod Bounds do
+  type P(a) = P(a)
+  interface Sp(a) do fn sp : a -> String end
+  interface Both(a) requires Eq(a), Show(a) do end
+  fn same(x, y) do x == y end -- FIND `Eq(a)`, which its signature does not state; its type is `a -> a -> Bool`: write `a` in the parameter types and add `when Eq(a)`
+  fn same2(x : a, y : a) when Eq(a) do x == y end
+  fn named(x : k, y : k) : Bool do x == y end -- FIND `Eq(k)`, which its signature does not state; add `when Eq(k)`
+  fn named2(x : k, y : k) : Bool when Eq(k) do x == y end
+  fn by_value(x, y) when Eq(x) do x == y end
+  fn part(x : a, y : a) : String when Eq(a) do if x == y do show(x) else "" end end -- FIND `Show(a)`, which its signature does not state; add `[a : Show]` in brackets after its name
+  fn part2[a : Show](x : a, y : a) : String when Eq(a) do if x == y do show(x) else "" end end
+  fn two(x : a, b : b) : String do show(x) ++ sp(b) end -- FIND `Show(a)` and `Sp(b)`, which its signature does not state; add `[a : Show, b : Sp]` in brackets after its name
+  fn two2[a : Show, b : Sp](x : a, b : b) : String do show(x) ++ sp(b) end
+  fn heads(Nil, y : a) : Bool do false end -- FIND `Eq(a)`, which its signature does not state; add `[a : Eq]` in brackets after its name
+  fn heads(Cons(x, r), y : a) : Bool do x == y || heads(r, y) end
+  fn heads2[a : Eq](Nil, y : a) : Bool do false end
+  fn heads2(Cons(x, r), y : a) : Bool do x == y || heads2(r, y) end
+  fn guarded(x : a, y : a) : Bool when x < y do true end -- FIND `Ord(a)`, which its signature does not state; add `[a : Ord]` in brackets after its name
+  fn guarded2[a : Ord](x : a, y : a) : Bool when x < y do true end
+  fn implied(x : a) : String when Both(a) do if x == x do show(x) else "" end end
+  fn num(x) do x + x end
+  fn through(z) do named2(z, z) end -- FIND `Eq(a)`, which its signature does not state; its type is `a -> Bool`: write `a` in the parameter types and add `when Eq(a)`
+  fn into(p : P(elt)) : Int do match p do P(x) -> hash(x) end end -- FIND `Hash(elt)`, which its signature does not state; add `when Hash(elt)`
+  fn clash(x : a, y) do if x == x do show(y) else "" end end -- FIND `Eq(a)` and `Show(b)`, which its signature does not state; its type is `a -> b -> String`: write `b` in the parameter types and add `[a : Eq, b : Show]` in brackets after its name
+  fn concrete(x : Int) : Bool do x == 1 end
+  fn no_parameters() : Result(Int, String) do Ok(1) end
+  pfn hidden(x, y) do x == y end
+  fn user(x : Int) : Bool do hidden(x, 1) end
+  mod In do
+    fn inner(x : a) : String do show(x) end -- FIND `Show(a)`, which its signature does not state; add `when Show(a)`
+  end
+end
+|}
+
 let style = {|mod Style do
   fn f(x) do x end
   doc "Documented."
@@ -555,7 +592,7 @@ let broken =
     ("lib/string.march", "mod T do\n  fn f() do \"abc end\nend\n"); ("lib/empty.march", ""); ("lib/semi.march", "mod U do\n  fn f() do 1; 2 end\nend\n") ]
 
 let all_rules =
-  [ ("lib/naming.march", naming); ("lib/style.march", style); ("lib/sub/safety.march", safety); ("lib/dead.march", dead);
+  [ ("lib/naming.march", naming); ("lib/style.march", style); ("lib/bounds.march", bounds); ("lib/sub/safety.march", safety); ("lib/dead.march", dead);
     ("lib/a.march", actors); ("lib/a/actors.march", actors);
     ("lib/places.march", places); ("lib/app.march", app); ("lib/deeper.march", deeper); ("lib/patterns.march", patterns); ("lib/untyped.march", untyped);
     (* The same panics where they are allowed. *)
@@ -570,7 +607,8 @@ let configs =
         "[rules]\n\"naming/snake-case-functions\" = \"error\"\n\"style/prefer-pipe\" = \"warning\"\n\"dead-code/unused-private-fn\" = \"off\"\n\
          \"safety/discard-result\" = \"hint\"\n\"actors/no-spawn-in-handler\" = \"loud\"\n\"style/de-morgan\" = true\n\"made/up\" = \"error\"\n\
          \"style/prefer-match\" = 3\n\"naming/pascal-case-types\" = \"off\"\n\"naming/pascal-case-types\" = \"hint\"\n" );
-    ("the rules that need types are off", Some "[rules]\n\"safety/discard-result\" = \"off\"\n\"dead-code/unreachable-after-diverge\" = \"off\"\n");
+    ("the rules that need types are off", Some "[rules]\n\"safety/discard-result\" = \"off\"\n\"dead-code/unreachable-after-diverge\" = \"off\"\n\"style/state-bounds\" = \"off\"\n");
+    ("only the bounds need the compiler", Some "[rules]\n\"safety/discard-result\" = \"off\"\n\"dead-code/unreachable-after-diverge\" = \"off\"\n\"style/state-bounds\" = \"warning\"\n");
     ("another section only", Some "[lint]\n\"style/prefer-pipe\" = \"error\"\n");
     ("not TOML", Some "[rules]\n\"style/prefer-pipe\" = \n") ]
 
@@ -652,6 +690,30 @@ let test_every_place () =
     [ ("bare", "a"); ("listed", "b"); ("arrow", "c"); ("pair", "d"); ("fields", "e"); ("narrow", "f"); ("held", "g") ];
   Alcotest.(check int) "fields without a type" 7 (List.length fields)
 
+let test_bounds () =
+  let _, out, _ = compare_on "bounds" (project "bounds" [ ("lib/bounds.march", bounds) ]) in
+  let expected =
+    List.filter_map
+      (fun (i, l) ->
+        let mark = "-- FIND " in
+        let n = String.length mark in
+        let rec at k = if k + n > String.length l then None else if String.sub l k n = mark then Some (k + n) else at (k + 1) in
+        Option.map (fun k -> (i, String.sub l k (String.length l - k))) (at 0))
+      (numbered bounds) in
+  let marker = "[style/state-bounds] " in
+  let got =
+    List.filter_map
+      (fun l ->
+        if not (contains l marker) then None
+        else
+          let needs = "` needs " in
+          let n = String.length needs in
+          let rec at k = if String.sub l k n = needs then k + n else at (k + 1) in
+          let k = at 0 in
+          Some (List.hd (lines_of l "bounds.march" "style/state-bounds"), String.sub l k (String.length l - k)))
+      (String.split_on_char '\n' out) in
+  Alcotest.(check (list (pair int string))) "unstated bounds" expected got
+
 let test_configurations () =
   let files = List.filter (fun (p, _) -> not (List.mem_assoc p broken)) all_rules in
   let statuses =
@@ -715,6 +777,7 @@ let () =
     [ ( "lint",
         [ Alcotest.test_case "every rule gives the same findings, and the expected ones" `Slow test_every_rule;
           Alcotest.test_case "every place code can stand" `Slow test_every_place;
+          Alcotest.test_case "bounds a signature does not state" `Slow test_bounds;
           Alcotest.test_case "configurations and options" `Slow test_configurations;
           Alcotest.test_case "project shapes" `Slow test_projects;
           Alcotest.test_case "a toolchain without `march lint-types`" `Slow test_old_toolchain;

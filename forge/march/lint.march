@@ -126,6 +126,8 @@ mod ForgeCmdLint do
           Cons("file", _) -> read_types(rest, Map.empty(), true, if started do Cons(cur, acc) else acc end)
           Cons(kind, Cons(l, Cons(c, Cons(el, Cons(ec, Nil))))) ->
             read_types(rest, Map.insert(cur, ForgeLintRules.span_key(l, c, el, ec), kind, Map.str_cmp), started, acc)
+          Cons("bound", Cons(l, Cons(c, Cons(el, Cons(ec, Cons(text, Nil)))))) ->
+            read_types(rest, Map.insert(cur, ForgeLintRules.bound_key(l, c, el, ec), text, Map.str_cmp), started, acc)
           _ -> read_types(rest, cur, started, acc)
         end
     end
@@ -155,7 +157,7 @@ mod ForgeCmdLint do
   end
 
   pfn needs_types(levels : List((String, FlLevel))) : Bool do
-    List.any(["safety/discard-result", "dead-code/unreachable-after-diverge"], fn rule ->
+    List.any(["safety/discard-result", "dead-code/unreachable-after-diverge", "style/state-bounds"], fn rule ->
       match ForgeLintRules.level_of(levels, rule) do
         FlOff -> false
         _ -> true
@@ -239,7 +241,7 @@ mod ForgeCmdLint do
   `forge lint`: check every `.march` file of the project's lib/ and test/
   against the coding standard.  `strict` makes warnings errors, `all` shows
   hints.  `FlOld`, with nothing printed, when the compiler cannot give the
-  types two of the rules need.
+  types three of the rules need.
   """
   fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, strict : Bool, all : Bool) : Result(FlOutcome, String) do
     match ForgeProject.load(cwd) do

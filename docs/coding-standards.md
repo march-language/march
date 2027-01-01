@@ -374,6 +374,41 @@ end
 
 ---
 
+### `style/state-bounds`
+
+**Severity:** hint  
+**Auto-fix:** no
+
+A public generic function should state every interface its body needs of a type variable.
+The compiler infers the ones you leave out and refuses a call at a type that lacks one (see
+[Inferred bounds](interfaces.md#inferred-bounds)), so an unstated bound is still part of the
+function's interface.
+
+**Why:** A caller cannot see an inferred bound in the signature. A change to the body, such as a
+new `==`, can add one and stop callers from compiling although the signature reads the same.
+
+```march
+-- Bad: needs Eq(a), and only the body says so
+fn same(x : a, y : a) : Bool do x == y end
+
+-- Good
+fn same(x : a, y : a) : Bool when Eq(a) do x == y end
+
+-- Good: several bounds, or a function that also has a value guard or several heads
+fn label[a : Eq, a : Show](x : a, y : a) : String do
+  if x == y do show(x) else "different" end
+end
+```
+
+The finding names the bound and what to write. An interface that a stated one `requires` counts
+as stated. Private functions are not reported. Neither is the number bound of `+`, which March has
+no way to write: annotate the parameters `Int` or `Float` if the function is meant for one of them.
+
+`forge lint` checks each file on its own, so a bound that comes from a function in another module
+(`List.member`, say) is not found.
+
+---
+
 ## Safety
 
 ### `safety/discard-result`
@@ -700,6 +735,7 @@ Each rule can be set to `"error"`, `"warning"`, `"hint"`, or `"off"`.
 "style/de-morgan"                     = "hint"
 "style/doc-comment-public-fn"         = "hint"
 "style/annotate-public-fns"           = "hint"
+"style/state-bounds"                  = "hint"
 
 # Safety
 "safety/discard-result"               = "warning"

@@ -6,7 +6,7 @@
     is about what the programmer wrote.  (Desugaring adds functions nobody
     wrote, turns a pipeline into the nested calls [style/prefer-pipe] warns
     about, and renames a call inside a nested module, so that
-    [dead-code/unused-private-fn] no longer saw it.)  Two rules also need
+    [dead-code/unused-private-fn] no longer saw it.)  Three rules also need
     types: [types_of] typechecks the desugared program, and a statement's type
     is looked up by its span.
 
@@ -58,6 +58,7 @@ let default_rules : (string * rule_severity) list = [
   "style/de-morgan",                     RSHint;
   "style/doc-comment-public-fn",         RSHint;
   "style/annotate-public-fns",           RSHint;
+  "style/state-bounds",                  RSHint;
   "safety/discard-result",               RSWarning;
   "safety/partial-let-pattern",          RSWarning;
   "safety/no-panic-in-lib",              RSWarning;
@@ -327,10 +328,9 @@ let check_naming ~config ~file ~acc decls =
 (* ------------------------------------------------------------------ *)
 
 (** Walk all expressions in decls, checking style rules.
-    [type_map] is accepted for a uniform check-fn signature but currently
-    unused here (the former [style/no-redundant-else] rule that consumed it was
-    retired — see the EIf arm). *)
-let check_style ~config ~file ~acc ~type_map:_ decls =
+    [bounds] is what [unstated_bounds] found, by the span of the function's
+    name. *)
+let check_style ~config ~file ~acc ~bounds decls =
   let r_match = "style/prefer-match" in
   let r_arm   = "style/extract-arm-branches" in
   let r_pipe  = "style/prefer-pipe" in
@@ -338,6 +338,7 @@ let check_style ~config ~file ~acc ~type_map:_ decls =
   let r_dm    = "style/de-morgan" in
   let r_doc   = "style/doc-comment-public-fn" in
   let r_ann   = "style/annotate-public-fns" in
+  let r_bound = "style/state-bounds" in
 
   let rec walk_decl = function
     | Ast.DFn (fn, _) ->
@@ -352,6 +353,11 @@ let check_style ~config ~file ~acc ~type_map:_ decls =
          emit acc file fn.Ast.fn_name.Ast.span r_ann sev
            (Printf.sprintf "public function `%s` has no return type annotation"
               fn.Ast.fn_name.Ast.txt)
+       | _ -> ());
+      (match effective_severity config r_bound, List.assoc_opt fn.Ast.fn_name.Ast.span bounds with
+       | Some sev, Some text ->
+         emit acc file fn.Ast.fn_name.Ast.span r_bound sev
+           (Printf.sprintf "public function `%s` %s" fn.Ast.fn_name.Ast.txt text)
        | _ -> ())
 
     | Ast.DMod (_, _, inner, _) -> List.iter walk_decl inner
@@ -745,16 +751,177 @@ let parse ~filename ~src =
     (fun diags -> let d : Err.diagnostic = List.hd diags in (d.span, d.message))
     (March_parser.Parse.module_ ~filename ~stuck:"parse error" src)
 
-(** The type of each expression of a parsed file, by span.  The file is
-    checked alone, so a call into another module has no known type. *)
+(* The letters a signature uses for its type variables, by id: an annotation
+   beside the type it was read as. *)
+let rec written_vars acc (ann : Ast.ty) (ty : Tc.ty) =
+  match ann, Tc.repr ty with
+  | (Ast.TyRefine (a, _, _) | Ast.TyLinear (_, a) | Ast.TyNeeds (a, _) | Ast.TyScoped a), _ ->
+    written_vars acc a ty
+  | _, (Tc.TLin (_, t) | Tc.TRefine (t, _, _)) -> written_vars acc ann t
+  | Ast.TyVar v, Tc.TVar { contents = Tc.Unbound (id, _) } ->
+    if List.mem_assoc id acc then acc else (id, v.Ast.txt) :: acc
+  | Ast.TyCon (_, xs), Tc.TCon (_, ts) | Ast.TyTuple xs, Tc.TTuple ts
+    when List.length xs = List.length ts -> List.fold_left2 written_vars acc xs ts
+  | Ast.TyArrow (a, b), Tc.TArrow (t, u) -> written_vars (written_vars acc a t) b u
+  | _ -> acc
+
+(* The interfaces [name] `requires`, and those they require. *)
+let rec required (env : Tc.env) seen name =
+  match Tc.StrMap.find_opt name env.Tc.interfaces with
+  | None -> seen
+  | Some i ->
+    List.fold_left
+      (fun seen ((n : Ast.name), _) ->
+        if List.mem n.Ast.txt seen then seen else required env (n.Ast.txt :: seen) n.Ast.txt)
+      seen i.Ast.iface_superclasses
+
+(** What [style/state-bounds] says about a function, after its name, if its
+    body needs a bound that its signature does not state.  A caller whose type
+    has no such impl is refused, so the bound is part of the function's
+    interface.  A [Num] bound is not reported: March has no way to write one. *)
+let unstated_bound (env : Tc.env) (fd : Ast.fn_def) (scheme : Tc.scheme) : string option =
+  let constraints, ty = match scheme with Tc.Mono t -> ([], t) | Tc.Poly (_, cs, t) -> (cs, t) in
+  let is_iface n = Tc.StrMap.mem n env.Tc.interfaces in
+  (* The signature's letters by id, and the value parameters whose type is a
+     bare variable, for `when Eq(x)` with [x] a parameter. *)
+  let written, values =
+    List.fold_left
+      (fun acc (c : Ast.fn_clause) ->
+        let rec go (vars, values) ps t =
+          match ps, Tc.repr t with
+          | p :: ps, Tc.TArrow (a, b) ->
+            let name, ann =
+              match p with
+              | Ast.FPNamed q | Ast.FPDefault (q, _) -> (Some q.Ast.param_name.Ast.txt, q.Ast.param_ty)
+              | Ast.FPPat (Ast.PatVar n) -> (Some n.Ast.txt, None)
+              | Ast.FPPat _ -> (None, None) in
+            let vars = match ann with Some ann -> written_vars vars ann a | None -> vars in
+            let values =
+              match name, Tc.repr a with
+              | Some n, Tc.TVar { contents = Tc.Unbound (id, _) } -> (n, id) :: values
+              | _ -> values in
+            go (vars, values) ps b
+          | [], _ -> ((match fd.Ast.fn_ret_ty with Some ann -> written_vars vars ann t | None -> vars), values)
+          | _ -> (vars, values)
+        in
+        go acc c.Ast.fc_params ty)
+      ([], []) fd.Ast.fn_clauses in
+  let named v =
+    match List.find_opt (fun (_, w) -> w = v) written with
+    | Some (id, _) -> Some id
+    | None -> List.assoc_opt v values in
+  (* What the signature states.  Read from the source: the checker ignores a
+     bracketed bound of a function with several heads or a value guard
+     (specs/todos/2027-01-01-annotations-dropped-with-several-heads.md). *)
+  let stated =
+    List.filter_map
+      (function (v, Ast.TyCon (n, [])) -> Option.map (fun id -> (id, n.Ast.txt)) (named v.Ast.txt) | _ -> None)
+      fd.Ast.fn_bounds
+    @ (match fd.Ast.fn_clauses with
+       | [ { Ast.fc_guard = Some (Ast.ECon (n, args, _)); _ } ] when is_iface n.Ast.txt ->
+         List.filter_map
+           (function Ast.EVar v -> Option.map (fun id -> (id, n.Ast.txt)) (named v.Ast.txt) | _ -> None) args
+       | _ -> [])
+  in
+  (* A variable outside the function's type is none of its callers'. *)
+  let rec occurs id t =
+    match Tc.repr t with
+    | Tc.TVar { contents = Tc.Unbound (i, _) } -> i = id
+    | Tc.TCon (_, ts) | Tc.TTuple ts -> List.exists (occurs id) ts
+    | Tc.TArrow (a, b) -> occurs id a || occurs id b
+    | Tc.TRecord fs -> List.exists (fun (_, t) -> occurs id t) fs
+    | Tc.TLin (_, t) | Tc.TRefine (t, _, _) -> occurs id t
+    | _ -> false in
+  let needed =
+    List.filter_map
+      (function
+        | Tc.CInterface (n, t) ->
+          (match Tc.repr t with
+           | Tc.TVar { contents = Tc.Unbound (id, _) } when occurs id ty -> Some (id, n)
+           | _ -> None)
+        | _ -> None)
+      constraints in
+  let implied_by (id, n) (id', n') = id = id' && n <> n' && List.mem n (required env [] n') in
+  let missing =
+    List.filter (fun b -> not (List.mem b stated || List.exists (implied_by b) (stated @ needed))) needed in
+  if missing = [] then None
+  else begin
+    (* The other variables get letters the signature does not use. *)
+    Tc.reset_tvar_display_names ();
+    List.iter (fun (id, v) -> Hashtbl.replace March_typecheck.Typecheck_types._tvar_names id v) written;
+    let taken = ref (List.map snd written) in
+    let rec letter i =
+      let v = String.make 1 (Char.chr (97 + (i mod 26))) ^ (if i < 26 then "" else string_of_int (i / 26)) in
+      if List.mem v !taken then letter (i + 1) else (taken := v :: !taken; v) in
+    let rec give t =
+      match Tc.repr t with
+      | Tc.TVar { contents = Tc.Unbound (id, _) } ->
+        if not (Hashtbl.mem March_typecheck.Typecheck_types._tvar_names id) then Hashtbl.replace March_typecheck.Typecheck_types._tvar_names id (letter 0)
+      | Tc.TCon (_, ts) | Tc.TTuple ts -> List.iter give ts
+      | Tc.TArrow (a, b) -> give a; give b
+      | Tc.TRecord fs -> List.iter (fun (_, t) -> give t) fs
+      | Tc.TLin (_, t) | Tc.TRefine (t, _, _) -> give t
+      | _ -> ()
+    in
+    give ty;
+    let missing =
+      List.sort_uniq compare (List.map (fun (id, n) -> (Tc.pp_ty (Tc.TVar (ref (Tc.Unbound (id, 0)))), n)) missing) in
+    let rec listed = function
+      | [] -> "" | [ x ] -> x | [ x; y ] -> x ^ " and " ^ y | x :: r -> x ^ ", " ^ listed r in
+    let add =
+      match missing, fd.Ast.fn_bounds, fd.Ast.fn_clauses with
+      | [ (v, n) ], [], [ { Ast.fc_guard = None; _ } ] -> Printf.sprintf "add `when %s(%s)`" n v
+      | _ ->
+        Printf.sprintf "add `%s` in brackets after its name"
+          (String.concat ", "
+             (List.map (fun (v, n) -> v ^ " : " ^ n) missing)
+           |> fun s -> "[" ^ s ^ "]")
+    in
+    let unnamed =
+      List.sort_uniq compare
+        (List.filter (fun v -> not (List.exists (fun (_, w) -> w = v) written)) (List.map fst missing)) in
+    Some
+      (Printf.sprintf "needs %s, which its signature does not state; %s%s"
+         (listed (List.map (fun (v, n) -> Printf.sprintf "`%s(%s)`" n v) missing))
+         (if unnamed = [] then ""
+          else
+            Printf.sprintf "its type is `%s`: write %s in the parameter types and "
+              (Tc.pp_ty ty) (listed (List.map (fun v -> "`" ^ v ^ "`") unnamed)))
+         add)
+  end
+
+(* [unstated_bound] of every public function of the file, by the span of its
+   name. *)
+let unstated_bounds (env : Tc.env) (raw : Ast.module_) : (Ast.span * string) list =
+  let rec go prefix acc decls =
+    List.fold_left
+      (fun acc d ->
+        match d with
+        | Ast.DFn (fd, _) when fd.Ast.fn_vis = Ast.Public ->
+          (match Option.bind (Tc.StrMap.find_opt (prefix ^ fd.Ast.fn_name.Ast.txt) env.Tc.vars) (unstated_bound env fd) with
+           | Some text -> (fd.Ast.fn_name.Ast.span, text) :: acc
+           | None -> acc)
+        | Ast.DMod (n, _, inner, _) -> go (prefix ^ n.Ast.txt ^ ".") acc inner
+        | _ -> acc)
+      acc decls
+  in
+  List.rev (go "" [] raw.Ast.mod_decls)
+
+(** The type of each expression of a parsed file, by span, and the bounds its
+    public functions do not state.  The file is checked alone, so a call into
+    another module has no known type, and brings no bound. *)
 let types_of (raw : Ast.module_) =
   let desugared = March_desugar.Desugar.desugar_module ~errors:(Err.create ()) raw in
-  snd (Tc.check_module desugared)
+  let _, type_map, env = Tc.check_module_full desugared in
+  (type_map, unstated_bounds env raw)
 
 (** What [march lint-types LIST] prints: for each file in order, [file N]
     (from 0), then one line for each expression whose type is [Result] or
-    [Never], with its span: [result L C EL EC], [never L C EL EC].  Fields are
-    separated by tabs.  A file that does not parse has only its [file] line. *)
+    [Never], with its span: [result L C EL EC], [never L C EL EC].  Then
+    [bound L C EL EC TEXT] for each public function with a bound that it does
+    not state: the span of its name, and what [style/state-bounds] says after
+    the name.  Fields are separated by tabs.  A file that does not parse has
+    only its [file] line. *)
 let types_text (files : string list) : string =
   let b = Buffer.create 4096 in
   Buffer.add_string b "lint-types 1\n";
@@ -765,6 +932,7 @@ let types_text (files : string list) : string =
       match parse ~filename ~src with
       | Result.Error _ -> ()
       | Result.Ok raw ->
+        let type_map, bounds = types_of raw in
         let line (sp : Ast.span) ty acc =
           let kind = if is_result_ty ty then "result" else if is_never_ty ty then "never" else "" in
           if kind = "" || sp.Ast.file <> filename then acc
@@ -772,7 +940,12 @@ let types_text (files : string list) : string =
         in
         List.iter
           (fun (l, c, el, ec, kind) -> Printf.bprintf b "%s\t%d\t%d\t%d\t%d\n" kind l c el ec)
-          (List.sort_uniq compare (Hashtbl.fold line (types_of raw) [])))
+          (List.sort_uniq compare (Hashtbl.fold line type_map []));
+        List.iter
+          (fun ((sp : Ast.span), text) ->
+            Printf.bprintf b "bound\t%d\t%d\t%d\t%d\t%s\n" sp.Ast.start_line sp.Ast.start_col sp.Ast.end_line
+              sp.Ast.end_col text)
+          bounds)
     files;
   Buffer.contents b
 
@@ -787,10 +960,10 @@ let check_file ~config ~filename ~src : diagnostic list =
   | Result.Error (span, msg) -> [ mk_diag filename span "parse/error" Error msg ]
   | Result.Ok raw ->
     let acc = ref [] in
-    let type_map = types_of raw in
+    let type_map, bounds = types_of raw in
     let decls = raw.Ast.mod_decls in
     check_naming    ~config ~file:filename ~acc decls;
-    check_style     ~config ~file:filename ~acc ~type_map decls;
+    check_style     ~config ~file:filename ~acc ~bounds decls;
     check_safety    ~config ~file:filename ~acc ~type_map decls;
     check_dead_code ~config ~file:filename ~acc ~type_map decls;
     check_actors    ~config ~file:filename ~acc decls;

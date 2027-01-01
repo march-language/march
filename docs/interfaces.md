@@ -223,18 +223,23 @@ fn unique(xs : List(a)) : List(a) when Eq(a) do
 end
 ```
 
-**Multiple constraints on one function are not supported directly.** A
-function's `when`-clause parses as a single expression, and the constraint
-detector only recognizes one bare `Interface(tyvar)` call; `when Ord(a),
-Show(a)` is a parse error (the comma isn't valid outside parens/lists), and
-`when Ord(a) && Show(a)` gets type-checked as an ordinary boolean guard
-expression and fails with `I don't know a constructor called `Show``.
-Verified live: both forms are rejected by the current compiler.
+**Several constraints go in brackets after the name.** A `when` clause takes one `Interface(tyvar)`:
+`when Ord(a), Show(a)` and `when Ord(a) && Show(a)` are both errors. Write each bound as
+`variable : Interface` instead, before the parameters:
 
-The workaround is to declare a superinterface that `requires` the others
-(`requires` itself *does* accept a comma-separated list) and constrain on
-that instead. This needs an (even empty) `impl` for the umbrella interface on
-each concrete type, but then dispatches correctly, interpreted and compiled:
+```march
+fn larger[a : Ord, a : Show](x : a, y : a) : String do
+  if x < y do show(y) else show(x) end
+end
+
+fn describe[k : Hash, v : Show](key : k, value : v) : String do
+  "${hash(key)}: ${show(value)}"
+end
+```
+
+Use this form too for a function that has a value guard (`when x < y`) or several heads. If the same
+set of bounds comes up often, declare an interface that `requires` them all and constrain on that.
+It needs an `impl`, even an empty one, for each type:
 
 ```march
 interface OrdShow(a) requires Ord(a), Show(a) do
@@ -275,6 +280,10 @@ refused there as well; compare `pid_to_int` of the two.
 One case is not inferred: a bound on a type built from the variable. In
 `fn wrap(x) do show([x]) end` the body needs `Show(List(a))`, and that is checked only where the
 type is concrete. State `when Show(a)` on such a function.
+
+Callers of a public function cannot see an inferred bound in its signature, so it is worth stating.
+`forge lint --all` lists the ones a public function leaves out (rule
+`style/state-bounds`, described in `docs/coding-standards.md`).
 
 ---
 

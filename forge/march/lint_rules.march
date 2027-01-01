@@ -2,9 +2,9 @@
 --
 -- A port of the rules in lib/lint/lint.ml, in the same order, over the tree
 -- the March parser gives (selfhost/parse.march).  What each rule is for is
--- written in docs/coding-standards.md.  Two rules need the type of a
--- statement; it comes from `march lint-types`, read by lint.march, as a map
--- from the statement's span to `result` or `never`.
+-- written in docs/coding-standards.md.  Three rules ask the compiler, whose
+-- `march lint-types` is read by lint.march as a map from a span: a
+-- statement's to `result` or `never`, a function name's to what to say of it.
 --
 -- Findings are collected last first, as the OCaml code does, because the
 -- order decides which of two findings at one place is printed first.
@@ -34,6 +34,7 @@ mod ForgeLintRules do
       ("style/de-morgan", FlHint),
       ("style/doc-comment-public-fn", FlHint),
       ("style/annotate-public-fns", FlHint),
+      ("style/state-bounds", FlHint),
       ("safety/discard-result", FlWarning),
       ("safety/partial-let-pattern", FlWarning),
       ("safety/no-panic-in-lib", FlWarning),
@@ -149,11 +150,23 @@ mod ForgeLintRules do
     l ++ " " ++ c ++ " " ++ el ++ " " ++ ec
   end
 
+  doc """
+  The key of the bounds a function does not state: the span of its name.  Not
+  `span_key`, because a function without parameters is also an expression there.
+  """
+  fn bound_key(l : String, c : String, el : String, ec : String) : String do
+    "bound " ++ span_key(l, c, el, ec)
+  end
+
   pfn type_of(ctx : FlCtx, e : AstExpr) : String do
-    let sp = span_of(e)
-    let key = span_key(int_to_string(sp.start_line), int_to_string(sp.start_col), int_to_string(sp.end_line), int_to_string(sp.end_col))
-    match Map.get(ctx.types, key, Map.str_cmp) do
-      Some(kind) -> kind
+    said_at(ctx, span_key, span_of(e))
+  end
+
+  -- What the compiler says at a span, or "".
+  pfn said_at(ctx : FlCtx, key : String -> String -> String -> String -> String, sp : AstSpan) : String do
+    let at = key(int_to_string(sp.start_line), int_to_string(sp.start_col), int_to_string(sp.end_line), int_to_string(sp.end_col))
+    match Map.get(ctx.types, at, Map.str_cmp) do
+      Some(text) -> text
       None -> ""
     end
   end
@@ -449,8 +462,12 @@ mod ForgeLintRules do
         let name = f.fn_name
         let acc1 = emit_if(Option.is_none(f.fn_doc), ctx, acc, name.span, "style/doc-comment-public-fn",
                            "public function `" ++ name.txt ++ "` has no doc comment")
-        emit_if(Option.is_none(f.fn_ret_ty), ctx, acc1, name.span, "style/annotate-public-fns",
-                "public function `" ++ name.txt ++ "` has no return type annotation")
+        let acc2 = emit_if(Option.is_none(f.fn_ret_ty), ctx, acc1, name.span, "style/annotate-public-fns",
+                           "public function `" ++ name.txt ++ "` has no return type annotation")
+        match said_at(ctx, bound_key, name.span) do
+          "" -> acc2
+          text -> emit(ctx, acc2, name.span, "style/state-bounds", "public function `" ++ name.txt ++ "` " ++ text)
+        end
     end
   end
 

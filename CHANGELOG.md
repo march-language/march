@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge lint` finds bounds that a signature does not state.** `style/state-bounds` (a hint, so shown
+  with `--all`) reports a public function whose body needs an interface of a type variable, such as
+  `Eq(a)` for `x == y`, when its signature does not say so, and gives the text to add.
 - **Parsed TOML, YAML and XML values have `Eq`.** `TomlValue`, `YamlValue`, `XmlNode`, `XmlDoc` and their
   error types derive it, as `JsonValue` does, so `Toml.parse(a) == Toml.parse(b)` compiles. So do the
   topology controller's `CtlVersion` and `CtlFailure`.
@@ -1620,6 +1623,8 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- The interfaces chapter said that a function with several constraints needs an umbrella interface.
+  It does not: `fn larger[a : Ord, a : Show](x : a, y : a)`.
 - **New guide: [Asking questions about a project](docs/datalog-tooling.md).** One small project, taken through
   `forge why`, `forge audit --why`, `forge facts --why-cap`, your own rules with `forge facts --rules`, project
   rules in `forge check`, and contracts as facts. It starts with a short primer on writing Datalog rules and ends

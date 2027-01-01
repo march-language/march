@@ -79,6 +79,7 @@ let march_lint_toml =
    \"style/de-morgan\"                     = \"hint\"\n\
    \"style/doc-comment-public-fn\"         = \"hint\"\n\
    \"style/annotate-public-fns\"           = \"hint\"\n\
+   \"style/state-bounds\"                  = \"hint\"\n\
    \n\
    # Safety\n\
    \"safety/discard-result\"               = \"warning\"\n\
