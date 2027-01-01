@@ -322,7 +322,8 @@ type escaper =
       (** a URL inside a CSS `url(...)`. Must be safe in the INTERSECTION of
           three languages at once: a URL (so the scheme allowlist applies), a
           CSS url-token (so it must not close the paren or the quoting), and —
-          when the CSS is in a `style` attribute — an HTML attribute value.
+          when the CSS is in a `style` attribute — an HTML attribute value
+          (that position has its own escaper, [EscCssUrlAttr]).
           Neither the CSS nor the URL escaper alone is right: CSS escaping
           mangles the slashes, and URL escaping leaves `)` free to close the
           construct. *)
@@ -360,6 +361,16 @@ type escaper =
           value is replaced with an inert token instead. Query and fragment
           holes keep [EscUrlComponent]: a dot segment means nothing there, and
           `?q=..` is honest data. Appended so the existing ids stay stable. *)
+  | EscCssUrlAttr
+      (** [EscCssUrl] for a `url(...)` inside a `style` ATTRIBUTE: the same
+          scheme test and the same percent-encoding, and `&` written as
+          `&amp;`. An attribute value has its character references decoded
+          before the CSS parser sees it, so a `&` kept as it is lets a value
+          write any byte: `x&#41;;position:fixed` closed the `url(` and added a
+          declaration (2027-01-01). `&amp;` decodes back to the `&` the URL
+          meant. A `<style>` body decodes nothing, so [EscCssUrl] keeps `&`
+          there; `&amp;` would be five literal bytes in the URL. Appended so
+          the existing ids stay stable. *)
 
 let escaper_id = function
   | EscHtml -> 0
@@ -373,6 +384,7 @@ let escaper_id = function
   | EscCssUrl -> 8
   | EscJsExpr -> 9
   | EscUrlPath -> 10
+  | EscCssUrlAttr -> 11
 
 let escaper_name = function
   | EscHtml -> "html"
@@ -386,3 +398,4 @@ let escaper_name = function
   | EscCssUrl -> "css_url"
   | EscJsExpr -> "js_expr"
   | EscUrlPath -> "url_path"
+  | EscCssUrlAttr -> "css_url_attr"

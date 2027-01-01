@@ -403,6 +403,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`~H`: a value in `url(...)` inside a `style` attribute could write CSS.** The escaper kept `&`, and a
+  browser decodes an attribute's character references before it parses the CSS, so
+  `x&#41;;position:fixed` closed the `url(` and added a declaration. CSS injection from an untrusted
+  value; no script ran. A `url(...)` hole in a `style` attribute now writes `&` as `&amp;`
+  (`url(/a.png?v=2&x=1)` still works). A `<style>` body is unchanged
+  ([security notes](specs/security/README.md)).
+
 - **`forge topology export` and `gen` no longer crash on a grant they cannot place.** When `forge.toml` granted a
   capability to a dependency that is not installed, they ended with an uncaught exception. They now warn that the
   derived capabilities are unavailable, as they do for a program that does not typecheck.
