@@ -3185,6 +3185,16 @@ let cap_scrutinee env (scrut : Ast.expr) (scrut_ty : ty) (branches : Ast.branch 
     end else scrut_ty
   | _ -> scrut_ty
 
+(** [foo] for the arity variant [foo$2] of a fn with default arguments
+    (`Desugar.expand_defaults_decl`). *)
+let default_arg_base (k : string) : string option =
+  match String.rindex_opt k '$' with
+  | Some i when i > 0 && i < String.length k - 1
+             && String.for_all (function '0'..'9' -> true | _ -> false)
+                  (String.sub k (i + 1) (String.length k - i - 1)) ->
+    Some (String.sub k 0 i)
+  | _ -> None
+
 (* [@[stdlib_internal]] members cannot be imported by `use` or `alias` from
    user code: an import rebinds the member under another key, which the
    reference gate's spelled name would not see. [import_blocked env sp k sch]
@@ -11547,8 +11557,16 @@ let rec check_decl env (d : Ast.decl) : env =
        end;
        bind_vars matching env
      | Ast.UseNames names ->
+       (* A fn with default arguments is its `foo$n`s: there is no `foo`. *)
+       let variants (n : Ast.name) =
+         StrMap.to_seq_from (prefix ^ n.txt ^ "$") env.vars
+         |> Seq.take_while (fun (k, _) -> default_arg_base k = Some (prefix ^ n.Ast.txt))
+         |> List.of_seq in
        List.fold_left (fun env n ->
-           match StrMap.find_opt (prefix ^ n.Ast.txt) env.vars with
+           let found = match StrMap.find_opt (prefix ^ n.Ast.txt) env.vars, variants n with
+             | Some sch, _ | None, (_, sch) :: _ -> Some sch
+             | None, [] -> None in
+           match found with
            | Some sch when import_blocked env sp (prefix ^ n.Ast.txt) sch ->
              Err.error ~code:Err.Code.stdlib_internal env.errors ~span:n.Ast.span
                (stdlib_internal_fn_msg (prefix ^ n.Ast.txt)
@@ -11561,12 +11579,18 @@ let rec check_decl env (d : Ast.decl) : env =
                          ; ie_desc = Printf.sprintf
                              "Unused import `%s` from `%s`.\n\
                               Remove it from the import list or use it." n.Ast.txt mod_str
-                         ; ie_matches = (fun name -> name = n.Ast.txt)
+                         ; ie_matches = (fun name ->
+                             name = n.Ast.txt || default_arg_base name = Some n.Ast.txt)
                          ; ie_used = ref false
                          ; ie_used_names = Hashtbl.create 8 } in
              env.import_tracker := entry :: !(env.import_tracker);
-             import_index_add_exact env.import_idx n.Ast.txt entry;
-             bind_var n.Ast.txt sch env
+             let plen = String.length prefix in
+             let bound = match variants n with
+               | [] -> [ (n.Ast.txt, sch) ]
+               | vs -> List.map (fun (k, sch) ->
+                   (String.sub k plen (String.length k - plen), sch)) vs in
+             List.iter (fun (k, _) -> import_index_add_exact env.import_idx k entry) bound;
+             bind_vars bound env
            | None ->
              Err.error ~code:Err.Code.unknown_export env.errors ~span:n.Ast.span
                (Printf.sprintf "Module `%s` does not export `%s`."
@@ -11580,7 +11604,7 @@ let rec check_decl env (d : Ast.decl) : env =
               && String.sub k 0 plen = prefix
            then
              let short = String.sub k plen (String.length k - plen) in
-             if List.mem short excl_set then acc
+             if List.mem (Option.value ~default:short (default_arg_base short)) excl_set then acc
              (* Local definitions shadow bulk imports — see UseAll. *)
              else if StrMap.mem short env.local_fns then acc
              else if import_blocked env sp k sch then acc

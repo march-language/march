@@ -36,6 +36,18 @@ mod SameNames do
     end
   end
 
+  -- One constructor name in two modules' own types: no ambiguity hint.
+  mod P do
+    type Safe = Safe(Int)
+    fn get(s : Safe) : Int do match s do Safe(n) -> n end end
+    fn make() : Safe do Safe(1) end
+  end
+  mod Q do
+    type Safe = Safe(String)
+    fn get(s : Safe) : String do match s do Safe(t) -> t end end
+    fn make() : Safe do Safe("q") end
+  end
+
   fn yes(b : Bool) do println(if b do "yes" else "no" end) end
 
   fn main() do
@@ -56,5 +68,6 @@ mod SameNames do
     yes(Some(1) == Some(1))
     println(show(Present(3)) ++ " " ++ show(Some(3)) ++ " " ++ show(Absent))
     yes(Node(Leaf, Leaf) == Node(Leaf, Leaf))
+    println(int_to_string(P.get(P.make())) ++ Q.get(Q.make()))
   end
 end

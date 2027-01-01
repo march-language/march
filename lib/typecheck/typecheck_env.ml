@@ -1572,6 +1572,9 @@ let lookup_ctor_in_type_unique name type_name env =
   | Some cis ->
     (match List.filter (fun (ci : ctor_info) -> ci.ci_type = type_name) cis with
      | [ci] -> Some ci
+     (* An identity names one declared type: these are one constructor,
+        registered under its module's short name and its full path. *)
+     | ci :: _ when Typecheck_nominal.is_identity type_name -> Some ci
      | _ -> None)
   | None -> None
 

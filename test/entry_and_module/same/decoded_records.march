@@ -12,6 +12,11 @@ mod DecodedRecords do
   type Shape = Circle(Int) | Rect(Int, Int)
   derive Json for Shape
 
+  -- A record with a record in it, written as literals.
+  type Visit = { who : Person, at : List(Int) }
+  derive Show for Person
+  derive Show for Visit
+
   mod Inner do
     type Size = { w : Int, h : Int }
     derive Json for Size
@@ -46,5 +51,6 @@ mod DecodedRecords do
     end
     println(int_to_string(Inner.width(to_json(Inner.size()))))
     println(int_to_string(Inner.age(to_json({ name: "Ada", age: 36 }))))
+    println(show({ who: { name: "Ada", age: 36 }, at: [1, 2] }))
   end
 end

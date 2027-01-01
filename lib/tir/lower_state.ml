@@ -1611,19 +1611,58 @@ let get_iface_methods () : (string, (string * string) list) Hashtbl.t =
     Built from [DFn] declarations whose names end with [$N] (N = arity number).
     Used to rewrite calls like [greet(x)] → [greet$1(x)] in the TIR pipeline.
 
-    NOT converted to an env field: part of the documented NOT-reset trio
-    (analysis doc lower.ml High #2, alongside [_current_module_fns] and
-    [_fn_param_types]). It IS unconditionally reassigned inside every
-    [lower_module] call (via [build_default_dispatch]) — but only AFTER Pass
-    1's [collect_iface_impls ~lower_bodies:true] has already lowered impl
-    method bodies against whatever this table held at the end of the
-    PREVIOUS [lower_module] call. Converting to an env field constructed
-    fresh at the top of [lower_module] would erase that inter-call
-    staleness window Pass 1 currently runs inside — a genuine (if narrow)
-    behavior change the plan's law forbids introducing silently. Preserved
-    as a ref. Filed: specs/todos.md. *)
+    Rebuilt by every [lower_module] call ([build_default_dispatch]), before
+    any body is lowered. *)
 let _default_dispatch : (string, (int * string) list) Hashtbl.t ref
   = ref (Hashtbl.create 0)
+
+(** Every fn and `let` the program's modules declare, by qualified name.  Set
+    with [_default_dispatch]. *)
+let _declared_names : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 0)
+
+(** The `foo$n` that a call of [name] with [n] arguments means in [env]'s
+    module, if [name] is a fn with default arguments there.  The name is
+    looked up as any other: a local, this module's own, what it imports, then
+    each enclosing module outwards, and the nearest declaration wins, default
+    arguments or not. *)
+let default_arg_variant (env : env) (name : string) (n : int) : string option =
+  if Hashtbl.length !_default_dispatch = 0 || is_local_binding name then None
+  else begin
+    let at q = Option.map (List.assoc_opt n) (Hashtbl.find_opt !_default_dispatch q) in
+    (* [Some None]: declared here, without that variant. *)
+    let declared prefix =
+      (* The entry's bare names are not visible in another file's module. *)
+      if prefix = "" && not (env.mod_prefix = "" || !_in_entry_file || String.contains name '.')
+      then None
+      else match at (prefix ^ name) with
+      | Some _ as r -> r
+      | None -> if Hashtbl.mem !_declared_names (prefix ^ name) then Some None else None in
+    let imported () =
+      let mangled = Tir_names.default_arg_mangle name n in
+      match find_module_import env.current_module_aliases mangled with
+      | Some q -> Some (Some q)
+      | None ->
+        (match find_module_import env.current_module_aliases name with
+         | Some q -> Some (Option.join (at q))
+         | None -> None) in
+    let rec outwards prefix =
+      if prefix = "" then None
+      else
+        let up = match name_module (String.sub prefix 0 (String.length prefix - 1)) with
+          | Some m -> m ^ "." | None -> "" in
+        match declared up with Some r -> Some r | None -> outwards up in
+    let program_wide () =
+      let mangled = Tir_names.default_arg_mangle name n in
+      let q = resolve_use_alias env name and m = resolve_use_alias env mangled in
+      match if q = name then None else at q with
+      | Some r -> r
+      | None -> if m <> mangled && Hashtbl.mem !_declared_names m then Some m else None in
+    let first f g = match f with Some _ as r -> r | None -> g () in
+    match first (declared env.mod_prefix) (fun () ->
+        first (imported ()) (fun () -> outwards env.mod_prefix)) with
+    | Some r -> r
+    | None -> program_wide ()
+  end
 
 (** [name], as written at a call in [env]'s module, is a user's fn and not
     an interface method, although its last segment may be a method's name:

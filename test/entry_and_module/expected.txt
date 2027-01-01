@@ -4,6 +4,23 @@ decoded_records: check=0
   > Ada
   > 5
   > 36
+  > Visit { who = Person { name = "Ada", age = 36 }, at = [1, 2] }
+  entry, native: same
+  library, interpreted: same
+  library, native: same
+  entry, js: same
+  library, js: same
+  test file, native: exit=0
+  test file, native: same
+  test file, interpreted: exit=0
+  test file, interpreted: same
+default_args: check=0
+  library, check: same
+  > 11 3
+  > -1 13
+  > 4 -4
+  > 1 2
+  > 101 6
   entry, native: same
   library, interpreted: same
   library, native: same
@@ -93,6 +110,7 @@ same_names: check=0
   > yes
   > Present(3) Some(3) Absent
   > yes
+  > 1q
   entry, native: same
   library, interpreted: same
   library, native: same
@@ -100,6 +118,16 @@ same_names: check=0
   test file, native: same
   test file, interpreted: exit=0
   test file, interpreted: same
+expansion: check=1
+  5 [unknown_derive]
+  6 [unknown_derive]
+  11 [satisfy_missing_fn]
+  18 [duplicate_actor]
+  30 [redundant_csrf_token]
+  library, check: same
+  test file, compile=1
+  test file, compile: same
+  test file, march test=1
 handlers: check=1
   41 [cap_bound]
   42 [cap_bound]

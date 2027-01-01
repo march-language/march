@@ -219,6 +219,7 @@ let rec value_to_string v =
   | VRingBuf r ->
     Printf.sprintf "RingBuf(size=%d, cap=%d)" r.rb_size r.rb_cap
   | VResource _ -> "#<resource>"
+  | VScopeTable _ -> "#<scope>"
   | VHandle c -> Eval_handle.to_string c
 
 

@@ -144,7 +144,6 @@ let interpreter_only_builtin_reasons : (string * string) list = [
 let interpreter_only_builtins = List.map fst interpreter_only_builtin_reasons
 let resolve_use_alias = Lower_state.resolve_use_alias
 let _ensure_module_lowered = Lower_state._ensure_module_lowered
-let _default_dispatch = Lower_state._default_dispatch
 let resolve_iface_method = Lower_state.resolve_iface_method
 let lower_fn_def = Lower_decls.lower_fn_def
 
@@ -1258,11 +1257,8 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
       match f_expr with
       | Ast.EVar { txt = name; span = fn_span } ->
         let n_args = List.length args in
-        (match Hashtbl.find_opt !_default_dispatch name with
-         | Some arity_map ->
-           (match List.assoc_opt n_args arity_map with
-            | Some mangled -> Ast.EVar { txt = mangled; span = fn_span }
-            | None -> f_expr)
+        (match Lower_state.default_arg_variant env name n_args with
+         | Some mangled -> Ast.EVar { txt = mangled; span = fn_span }
          | None ->
            (* Check for interface method resolution: redirect to the mangled
               impl function based on the concrete type of the first argument.

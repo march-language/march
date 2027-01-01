@@ -2195,6 +2195,17 @@ let rec find_scope_tbl (env : env) = function
   | [] -> None
   | (t, tbl) :: rest -> if t == env then Some tbl else find_scope_tbl env rest
 
+(* A module's functions close over the module's own copy of the environment,
+   which shares no suffix with [global_tail].  Its finished environment
+   starts with a table of itself, built at the first lookup that gets there,
+   so that code in a module looks a name up as fast as the entry file's does.
+   The table is used only in front of the very list it was built from: a copy
+   of the environment that keeps the entry is scanned. *)
+let scope_table_key = String.make 1 '\000'
+
+let with_scope_table (env : env) : env =
+  (scope_table_key, VScopeTable (env, lazy (tbl_of_env env))) :: env
+
 (** Monomorphic assoc over [env]. [List.assoc_opt] goes through polymorphic
     [compare] (caml_compare → compare_val → memcmp per entry); on a ~650-entry
     builtin tail that was ~95% of interpreted run time (sampled 2026-08-23). *)
@@ -2203,6 +2214,8 @@ let rec assoc_str (name : string) (env : env) : value option =
   else
   match env with
   | [] -> None
+  | (k, VScopeTable (tail, tbl)) :: rest when k == scope_table_key && tail == rest ->
+    Hashtbl.find_opt (Lazy.force tbl) name
   | (k, v) :: rest ->
     if String.equal k name then Some v
     else
@@ -4297,11 +4310,21 @@ type stub = { mutable sv : value }
 let forward_stub (scope_ref : (string * value) list ref) (name : string) : value =
   let stub_name = "<stub:" ^ name ^ ">" in
   VBuiltin (stub_name, fun args ->
-      match List.assoc_opt name !scope_ref with
+      match assoc_str name !scope_ref with
       | Some (VBuiltin (n, _)) when n = stub_name ->
         eval_error "stub %s called before initialisation" name
       | Some v -> apply v args
       | None -> eval_error "stub %s called before initialisation" name)
+
+(** Stubs for the fn [name] of a scope being evaluated.  A fn with default
+    arguments is declared as `foo$n` and called as `foo`. *)
+let forward_stubs (env_ref : env ref) (name : string) : env =
+  let stub n = (n, forward_stub env_ref n) in
+  match String.rindex_opt name '$' with
+  | Some i when i > 0
+             && int_of_string_opt (String.sub name (i + 1) (String.length name - i - 1)) <> None ->
+    [ stub (String.sub name 0 i); stub name ]
+  | _ -> [ stub name ]
 
 (** Ocap phase 4: the call of a fn with a `needs` clause runs in a frame of
     that clause (lib/tir/auth_rt.ml is the compiled twin, which frames only
@@ -4584,8 +4607,7 @@ let rec eval_decl (env : env) (d : decl) : env =
       pre <> "" && List.exists (fun (k, _) -> String.starts_with ~prefix:pre k) env in
     List.iter (function
       | DFn (def, _) ->
-        let stub = forward_stub inner_ref def.fn_name.txt in
-        inner_ref := (def.fn_name.txt, stub) :: !inner_ref
+        inner_ref := forward_stubs inner_ref def.fn_name.txt @ !inner_ref
       | _ -> ()
     ) decls;
     let rec eval_mod_decls ds e =
@@ -4686,6 +4708,8 @@ let rec eval_decl (env : env) (d : decl) : env =
         local_def_scopes := List.tl !local_def_scopes;
         raise e
     in
+    let scope_env = with_scope_table mod_env in
+    inner_ref := scope_env;
     local_def_scopes := List.tl !local_def_scopes;
     (* An actor declared in this module was registered with the env as it
        stood at ITS declaration -- pass-1 stubs for every fn declared after
@@ -4696,13 +4720,13 @@ let rec eval_decl (env : env) (d : decl) : env =
     List.iter (function
         | DActor (_, aname, _, _) ->
           (match Hashtbl.find_opt actor_defs_tbl aname.txt with
-           | Some (_, r) -> r := mod_env
+           | Some (_, r) -> r := scope_env
            | None -> ())
         | _ -> ()) decls;
     note_unimportable (current_doc_prefix ()) decls mod_env;
     module_stack := List.tl !module_stack;
     (match !watched_module with
-     | Some (n, r) when n.txt = name.txt && n.span = name.span && !module_stack = [] -> r := mod_env
+     | Some (n, r) when n.txt = name.txt && n.span = name.span && !module_stack = [] -> r := scope_env
      | _ -> ());
     (* Collect names actually defined by this module's declarations
        (DFn, DLet top bindings, nested DMod names).  We only expose
@@ -5277,7 +5301,7 @@ let eval_module_env ?launch (m : module_) : env =
       | DFn (def, _) ->
         (* Placeholder that will be overwritten in pass 2; forwards to the
            real binding in [scope_ref] once it exists (see [forward_stub]). *)
-        (def.fn_name.txt, forward_stub scope_ref def.fn_name.txt) :: env
+        forward_stubs scope_ref def.fn_name.txt @ env
       | _ -> env) env decls
   in
 
@@ -5529,8 +5553,7 @@ let eval_stdlib_decls (decls : decl list) : unit =
       let inner_ref = ref env in
       List.iter (function
         | DFn (def, _) ->
-          let stub = forward_stub inner_ref def.fn_name.txt in
-          inner_ref := (def.fn_name.txt, stub) :: !inner_ref
+          inner_ref := forward_stubs inner_ref def.fn_name.txt @ !inner_ref
         | _ -> ()
       ) inner_decls;
       let rec eval_inner ds' e =
@@ -5564,6 +5587,7 @@ let eval_stdlib_decls (decls : decl list) : unit =
           module_stack := (match !module_stack with _ :: tl -> tl | [] -> []);
           raise e
       in
+      inner_ref := with_scope_table mod_env;
       module_stack := (match !module_stack with _ :: tl -> tl | [] -> []);
       let rec declared_names acc = function
         | [] -> acc
