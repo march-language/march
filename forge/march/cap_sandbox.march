@@ -1,0 +1,198 @@
+-- ForgeCapSandbox: the sandbox `forge cap run` puts a program in: a profile
+-- for sandbox-exec (macOS) or flags for bubblewrap (Linux), from the
+-- capabilities it is granted.
+--
+-- A port of forge/lib/cap_sandbox.ml (see forge/march/README.md), whose
+-- comments say how each rule was measured.  Change the two together:
+-- forge/test/test_forge_march.ml compares them over every set of the
+-- capabilities that have a rule.
+mod ForgeCapSandbox do
+
+  type CsBackend = CsSbpl | CsBwrap | CsNone
+
+  -- The capability lattice: each capability and one above it.  `reads` and
+  -- `writes`: the directories the binary declares for a class, resolved on
+  -- this machine; None when the class is not narrowed.
+  type CsFacts = { parents : List((String, String)), reads : Option(List(String)), writes : Option(List(String)) }
+
+  pfn has(xs : List(String), x : String) : Bool do List.any(xs, fn y -> y == x) end
+
+  pfn above(parents : List((String, String)), queue : List(String), seen : List(String)) : List(String) do
+    match queue do
+      Nil -> seen
+      Cons(c, rest) ->
+        if has(seen, c) do above(parents, rest, seen)
+        else
+          let next = List.filter_map(parents, fn p -> if Tuple.first(p) == c do Some(Tuple.second(p)) else None end)
+          above(parents, List.append(next, rest), Cons(c, seen))
+        end
+    end
+  end
+
+  doc "Is `parent` the capability `child`, or above it?"
+  fn subsumes(parents : List((String, String)), parent : String, child : String) : Bool do
+    has(above(parents, [child], Nil), parent)
+  end
+
+  doc "Must the class `klass` stay open? When a granted capability covers it, or is a part of it."
+  fn holds(f : CsFacts, caps : List(String), klass : String) : Bool do
+    List.any(caps, fn c -> subsumes(f.parents, klass, c) || subsumes(f.parents, c, klass))
+  end
+
+  -- ── What cannot be enforced ───────────────────────────────────────────
+
+  doc "Why this sandbox cannot hold a program to not having `cap`; None when it can."
+  fn advisory(backend : CsBackend, cap : String) : Option(String) do
+    match backend do
+      CsNone -> Some("no sandbox backend on this platform")
+      CsBwrap ->
+        match cap do
+          "IO.FileRead" -> None
+          "IO.NetListen" -> Some("a network namespace isolates rather than refuses; bind() still succeeds but is unreachable")
+          "IO.Gpu.Dispatch" -> Some("the device namespace gates GPU access as a whole; March checks each operation")
+          "IO.Gpu.Readback" -> Some("the device namespace gates GPU access as a whole; March checks each operation")
+          _ -> either(cap)
+        end
+      CsSbpl ->
+        match cap do
+          "IO.FileRead" -> Some("the dynamic loader must read system libraries before user code runs")
+          "IO.NetListen" -> None
+          "IO.Gpu.Dispatch" -> Some("Seatbelt gates Metal device access as a whole; March checks each operation")
+          "IO.Gpu.Readback" -> Some("Seatbelt gates Metal device access as a whole; March checks each operation")
+          _ -> either(cap)
+        end
+    end
+  end
+
+  -- What the two have in common.
+  pfn either(cap : String) : Option(String) do
+    let enforced = ["IO.Gpu", "IO.FileWrite", "IO.FileSystem", "IO.Network", "IO.NetConnect", "IO.NetConnect.TLS", "IO.WebSocket", "IO.Database", "IO.Process"]
+    if has(enforced, cap) do None
+    else
+      match cap do
+        "IO.Clock" -> Some("clock_gettime is indistinguishable from the scheduler's own use")
+        "IO.Spawn" -> Some("thread creation is indistinguishable from the runtime's own use")
+        "IO.Console" -> Some("stdout/stderr are required to report violations")
+        "IO.Random" -> Some("/dev/urandom is read by the runtime at startup")
+        "IO.Foreign" -> Some("foreign C code is outside the capability model entirely")
+        "IO.Foreign.Blocking" -> Some("foreign C code is outside the capability model entirely")
+        _ -> Some("no mapping from this capability to an OS restriction")
+      end
+    end
+  end
+
+  -- ── macOS ─────────────────────────────────────────────────────────────
+
+  pfn baseline() : List(String) do
+    ["(version 1)", "(deny default)", "(allow process-exec)", "(allow file-read* file-read-metadata)",
+     "(allow file-write-data (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\"))",
+     "(allow sysctl-read)", "(allow mach*)", "(allow signal)", "(allow ipc-posix-shm)"]
+  end
+
+  -- A string of the profile language: a quote and a backslash are escaped.
+  pfn sbpl_from(s : String, i : Int, acc : List(String)) : String do
+    if i >= string_byte_length(s) do "\"" ++ string_join(List.reverse(acc), "") ++ "\""
+    else
+      let c = string_byte_at(s, i)
+      let piece = string_slice(s, i, 1)
+      sbpl_from(s, i + 1, Cons((if c == 34 || c == 92 do "\\" ++ piece else piece end), acc))
+    end
+  end
+
+  pfn when_held(held : Bool, lines : List(String)) : List(String) do if held do lines else Nil end end
+
+  doc "The sandbox-exec profile: everything is refused but what the capabilities and the runtime need."
+  fn profile(f : CsFacts, caps : List(String), binary : String) : String do
+    let writes = match f.writes do
+      None -> ["(allow file-write*)"]
+      Some(ws) -> List.map(ws, fn w -> "(allow file-write* (subpath " ++ sbpl_from(w, 0, Nil) ++ "))")
+    end
+    let lines = List.flat_map([
+      baseline(),
+      when_held(holds(f, caps, "IO.Gpu"), ["(allow iokit-open (iokit-user-client-class \"IOGPUDeviceUserClient\"))"]),
+      ["(allow file-read* (literal " ++ ForgeText.quoted(binary) ++ "))"],
+      when_held(holds(f, caps, "IO.FileWrite"), writes),
+      when_held(holds(f, caps, "IO.NetConnect"), ["(allow network-outbound)"]),
+      when_held(holds(f, caps, "IO.NetListen"), ["(allow network-bind)", "(allow network-inbound)"]),
+      when_held(holds(f, caps, "IO.Process"), ["(allow process-fork)"])], fn ls -> ls)
+    string_join(lines, "\n") ++ "\n"
+  end
+
+  -- ── Linux ─────────────────────────────────────────────────────────────
+
+  -- The files the program sees before its own directories are added.
+  type CsRoot = CsWhole | CsReadOnly | CsListed
+
+  pfn root_flags(r : CsRoot) : List(String) do
+    match r do
+      CsWhole -> ["--dev-bind / /"]
+      CsReadOnly -> ["--ro-bind / /", "--tmpfs /tmp", "--proc /proc"]
+      CsListed ->
+        List.append(List.map(["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc/ld.so.cache"], fn p -> "--ro-bind-try " ++ p ++ " " ++ p),
+                    ["--proc /proc", "--tmpfs /tmp"])
+    end
+  end
+
+  pfn near_gpu(dir : String) : Bool do
+    dir == "/" || dir == "/dev" || dir == "/dev/dri" || string_starts_with(dir, "/dev/dri/")
+  end
+
+  pfn bind(flag : String, dirs : List(String)) : List(String) do
+    List.map(dirs, fn d -> flag ++ " " ++ ForgeText.shell_quoted(d) ++ " " ++ ForgeText.shell_quoted(d))
+  end
+
+  doc "The bubblewrap flags for the capabilities.  Their order counts: a later one covers an earlier one."
+  fn bwrap_flags(f : CsFacts, caps : List(String), binary : String) : List(String) do
+    let reads = holds(f, caps, "IO.FileRead")
+    let writes = holds(f, caps, "IO.FileWrite")
+    let gpu = holds(f, caps, "IO.Gpu")
+    let read_scopes = if reads do f.reads else None end
+    let write_scopes = if writes do f.writes else None end
+    let any_write = writes && Option.is_none(write_scopes)
+    let root = if !reads do CsListed
+      else if any_write do CsWhole
+      else if Option.is_some(read_scopes) do CsListed else CsReadOnly end end end
+    -- Writing anywhere takes the whole tree, and then reading is not narrowed.
+    let bound_reads = if reads && !any_write do Option.unwrap_or(read_scopes, Nil) else Nil end
+    let bound_writes = Option.unwrap_or(write_scopes, Nil)
+    let scopes = fn keep -> List.append(bind("--ro-bind-try", List.filter(bound_reads, keep)), bind("--bind-try", List.filter(bound_writes, keep)))
+    let own_dev = !(reads && any_write && gpu)
+    let binds = if own_dev do
+        List.flat_map([scopes(fn d -> near_gpu(d)), ["--dev /dev"], when_held(gpu, ["--dev-bind-try /dev/dri /dev/dri"]), scopes(fn d -> !near_gpu(d))], fn ls -> ls)
+      else scopes(fn _ -> true) end
+    let covered = match root do
+      CsWhole -> false
+      _ -> true
+    end
+    List.flat_map([
+      root_flags(root),
+      binds,
+      when_held(binary != "" && covered, bind("--ro-bind-try", [binary])),
+      when_held(!holds(f, caps, "IO.Network"), ["--unshare-net"]),
+      when_held(!holds(f, caps, "IO.Process"), ["--unshare-pid"])], fn ls -> ls)
+  end
+
+  -- ── Both ──────────────────────────────────────────────────────────────
+
+  doc "What is said about each declared directory: whether this sandbox holds the program to it."
+  fn scope_notes(backend : CsBackend, f : CsFacts, caps : List(String)) : List(String) do
+    let writes = holds(f, caps, "IO.FileWrite")
+    let read_scopes = if holds(f, caps, "IO.FileRead") do f.reads else None end
+    let write_scopes = if writes do f.writes else None end
+    let about_writes = match (write_scopes, backend) do
+      (None, _) -> Nil
+      (_, CsNone) -> Nil
+      (Some(ds), _) -> ["IO.FileWrite scoped to " ++ string_join(ds, ", ") ++ " (enforced)"]
+    end
+    let about_reads = match (read_scopes, backend) do
+      (None, _) -> Nil
+      (_, CsNone) -> Nil
+      (Some(ds), CsSbpl) -> ["IO.FileRead scope " ++ string_join(ds, ", ") ++ " is ADVISORY on this backend (the loader must read system libraries first)"]
+      (Some(ds), CsBwrap) ->
+        if writes && Option.is_none(write_scopes) do
+          ["IO.FileRead scope " ++ string_join(ds, ", ") ++ " is NOT enforced: IO.FileWrite is granted unscoped, which needs the whole filesystem mounted"]
+        else ["IO.FileRead scoped to " ++ string_join(ds, ", ") ++ " (enforced)"] end
+    end
+    List.append(about_writes, about_reads)
+  end
+end

@@ -15,6 +15,19 @@ type enforcement =
   | Advisory of string
       (** cannot be enforced by this mechanism; the string says why *)
 
+type backend = Sbpl | Bwrap | Unavailable
+
+val backend : backend
+(** This machine's sandbox. The functions that take one are asked for the
+    others too by the test that compares them with forge/march/cap_sandbox.march. *)
+
+val enforceability_on : backend -> string -> enforcement
+
+val class_scopes :
+  scopes:(string * string option) list -> string -> string list option
+(** The directories the declarations narrow a class ([IO.FileRead],
+    [IO.FileWrite]) to, resolved on this machine; [None]: not narrowed. *)
+
 val enforceability : string -> enforcement
 (** [enforceability cap] — whether denying [cap] is actually enforceable on
     this platform. *)
@@ -55,9 +68,16 @@ val resolve_scope : string -> string
     longest existing prefix, remaining components re-appended. *)
 
 val scope_notes :
-  caps:string list -> scopes:(string * string option) list -> string list
+  ?backend:backend -> caps:string list -> scopes:(string * string option) list ->
+  unit -> string list
 (** One line per declared scope that narrows a held class, saying whether
     this backend enforces it. Printed by [forge cap run] before running. *)
+
+val command :
+  backend -> ?scopes:(string * string option) list -> caps:string list ->
+  binary:string -> args:string list -> profile:string -> unit -> string option
+(** The shell command that runs [binary] in a sandbox of that kind. [profile]:
+    the file with {!profile_for}'s text (macOS). [None]: there is no sandbox. *)
 
 val supported : bool
 (** Whether external enforcement is available on this platform. *)

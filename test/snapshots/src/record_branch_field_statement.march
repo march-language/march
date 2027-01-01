@@ -1,0 +1,28 @@
+-- A branch whose value is a field of a record, in the argument of a call that
+-- is a statement.  In [tell] the arm must dup `r.text` (`inc_rc`) because the
+-- temporary is dropped after the call and [r] still holds the field.  In
+-- [pick] the value of the branch is thrown away, so nothing may be left with a
+-- reference.  Runtime reproducer: test/native/record_branch_field_statement.march.
+-- specs/progress/2027-01-01-branch-value-field-released-twice.md
+mod RecordBranchFieldStatement do
+  type Rel = { text : String, other : String }
+
+  pfn say(s : String) : Unit do
+    if string_byte_length(s) == 0 do () else () end
+  end
+
+  pfn tell(r : Rel, c : Bool) : String do
+    say(if c do r.text else "no" end)
+    r.text ++ r.other
+  end
+
+  pfn pick(r : Rel, c : Bool) : Int do
+    let _ = if c do r.text else r.other end
+    string_byte_length(r.text)
+  end
+
+  fn main() do
+    say(tell({ text: "t" ++ int_to_string(1), other: "o" }, true))
+    if pick({ text: "t" ++ int_to_string(2), other: "o" }, false) == 0 do () else () end
+  end
+end

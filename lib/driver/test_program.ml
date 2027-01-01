@@ -6,12 +6,7 @@
     test file there, one test file would be special, whichever comes first.  So
     that file is put back into a module of its own, beside the others, and the
     main module has no code.  It exists only in memory: nothing is written to
-    the project, and its name cannot be written in March.
-
-    Only where it makes a difference ([needed]).  A few programs build when
-    their code is the program's top level and not when it is in a module
-    (specs/todos/2026-12-31-entry-and-module-differ.md), and a test file that
-    no other module refers to runs the same either way. *)
+    the project, and its name cannot be written in March. *)
 
 module Ast = March_ast.Ast
 module Entry = March_typecheck.Typecheck_entry
@@ -20,31 +15,17 @@ module Entry = March_typecheck.Typecheck_entry
 let main_name = "$tests"
 
 (** Whether [filename], parsed as [m], is loaded under an empty main.
-    [running]: this is a test run ([march test], [--test]); any other mode only
-    asks when the file has tests and no [main], so that `march --check` of a
-    test file agrees with running it. *)
-let applies ~running filename (m : Ast.module_) : bool =
-  Entry.test_file_name filename
-  && (running || (Entry.has_tests m.Ast.mod_decls && not (Entry.has_main m.Ast.mod_decls)))
+    [running]: this is a test run ([march test], [--test]), where every file
+    is; except the standard library's own ([stdlib]), which the program is
+    made of already.  Any other mode asks when the file is a test file by name
+    ([Entry.test_file]), so that `march --check` of one agrees with running
+    it. *)
+let applies ~running ~stdlib filename (m : Ast.module_) : bool =
+  if running then not stdlib else Entry.test_file filename m.Ast.mod_decls
 
 let rec runs_tests (decls : Ast.decl list) : bool =
   Entry.has_tests decls
   || List.exists (function Ast.DMod (_, _, ds, _) -> runs_tests ds | _ -> false) decls
-
-let needs_text (decls : Ast.decl list) =
-  List.map (fun (p, scope) -> (List.map (fun (n : Ast.name) -> n.Ast.txt) p, scope))
-    (March_ast.Cap_request.needs_of decls)
-
-(** Whether the test file [entry] has to be a module of the program: another
-    module refers to it, or another module with tests declares authority that
-    [entry] does not, which the program would not ask for. *)
-let needed (entry : Ast.module_) (imports : Ast.decl list) : bool =
-  let own = needs_text entry.Ast.mod_decls in
-  List.exists (function
-      | Ast.DMod (_, _, ds, _) as d ->
-        March_typecheck.Typecheck.mentions_module entry.Ast.mod_name.Ast.txt [ d ]
-        || (runs_tests ds && List.exists (fun n -> not (List.mem n own)) (needs_text ds))
-      | _ -> false) imports
 
 (** [link entry imports] is the main module and what is beside it.  The
     authority of a test run is what its main module's `needs` line asks for

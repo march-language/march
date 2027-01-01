@@ -411,9 +411,9 @@ let collect_lib_files dir =
    their numbers must be unique in a process, not equal across desugars.
 
    Failures.  A parse failure is cached as its (message, line, column) and
-   reported again by every call, exactly as before.  A desugar that RAISES
-   (the resolver passes no error context, so a desugar error is a raised
-   [ParseError]) stores nothing, so the next call raises again.
+   reported again by every call, exactly as before.  What desugaring
+   reported is kept with the AST ([d_diags]) and reported by every call that
+   loads the file.
 
    [MARCH_NO_RESOLVER_CACHE=1] gives each call a private table instead, which
    is the uncached behaviour (for equivalence checks and bisecting). *)
@@ -421,6 +421,7 @@ let collect_lib_files dir =
 type desugared = {
   d_key : Digest.t;
   d_ast : March_ast.Ast.module_;
+  d_diags : March_errors.Errors.diagnostic list;  (* what desugaring it reported *)
   d_anchors : string list Lazy.t;  (* [provided_anchor_names] of its decls *)
   d_global : bool Lazy.t;          (* [has_global_effect_decl] of its decls *)
   d_seed : ref_seed Lazy.t;        (* [ref_seed ~own_decls:decls src] *)
@@ -541,9 +542,10 @@ let parsed_of ~env_key e =
       match parse_march_file_pos e.ce_path e.ce_src with
       | Error (msg, line, col) -> P_error (msg, line, col)
       | Ok ast ->
-        let ast = March_desugar.Desugar.desugar_module ~is_entry:false ast in
+        let errors = March_errors.Errors.create () in
+        let ast = March_desugar.Desugar.desugar_module ~errors ~is_entry:false ast in
         let decls = ast.March_ast.Ast.mod_decls in
-        P_ok { d_key = key; d_ast = ast;
+        P_ok { d_key = key; d_ast = ast; d_diags = March_errors.Errors.sorted errors;
                d_anchors = lazy (provided_anchor_names decls);
                d_global = lazy (has_global_effect_decl decls);
                d_seed = lazy (
@@ -640,8 +642,21 @@ let nested_tag_at tag =
     Some (String.sub tag p (String.length tag - p - 1))
   else None
 
+(** A loaded file's own desugar errors, which are complete diagnostics, under
+    the tag each has in [resolve_imports]'s list. *)
+let desugar_errors : (string, March_errors.Errors.diagnostic) Hashtbl.t = Hashtbl.create 8
+
+let desugar_error (d : March_errors.Errors.diagnostic) =
+  let sp = d.span in
+  let tag = Printf.sprintf "desugar %s:%d:%d %s" sp.March_ast.Ast.file sp.start_line sp.start_col d.code in
+  Hashtbl.replace desugar_errors tag d;
+  (tag, sp, d.message)
+
 (** The diagnostic code of a [resolve_imports] error. *)
 let error_code ((tag, _, _) : string * March_ast.Ast.span * string) : string =
+  match Hashtbl.find_opt desugar_errors tag with
+  | Some d -> d.code
+  | None ->
   if tag = dep_module_conflict_tag || nested_tag_at tag <> None then
     March_errors.Code.dep_module_conflict
   else if tag = stdlib_module_reserved_tag then March_errors.Code.stdlib_module_reserved
@@ -667,6 +682,9 @@ let real_display f =
 (** A [resolve_imports] error as a diagnostic, with its code (and, for a
     [dep_module_conflict], the notes and hint that go with it). *)
 let diagnostic_of_error ((tag, span, msg) as e) : March_errors.Errors.diagnostic =
+  match Hashtbl.find_opt desugar_errors tag with
+  | Some d -> d
+  | None ->
   let code = error_code e in
   let notes =
     if tag = dep_module_conflict_tag then
@@ -795,7 +813,8 @@ let drop_replaced_stdlib ~(decls : March_ast.Ast.decl list) (stdlib_decls : Marc
     [extra_lib_paths] may be a file.
 
     [on_warning] gets a [stdlib_module_replaced] warning for every loaded user
-    module that takes a stdlib module's place (a caller drops the stdlib copy).
+    module that takes a stdlib module's place (a caller drops the stdlib copy),
+    and the warnings that desugaring a loaded file gave.
 
     Returns (errors, extra_dmods_to_prepend, user_files) where [user_files]
     is every file loaded as user code (entry + imports + discovered libs) —
@@ -898,6 +917,13 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
     | Replaces d -> on_warning d; true
     | Reserved e -> errors := e :: !errors; false
   in
+  (* What desugaring a loaded file reported: its errors fail the build, as the
+     entry file's do. *)
+  let report_desugar (d : desugared) =
+    List.iter (fun (diag : March_errors.Errors.diagnostic) ->
+        if diag.severity = March_errors.Errors.Error
+        then errors := desugar_error diag :: !errors
+        else on_warning diag) d.d_diags in
   (* Pre-mark the entry file so auto-discovery never re-loads it.
      Canonicalise the path so that relative and absolute references to the
      same file are treated as identical (prevents the file being loaded a
@@ -1142,6 +1168,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
                 []
               | P_ok d ->
                 let ast = d.d_ast in
+                report_desugar d;
                 one_test_module ast file_path;
                 claim ast.March_ast.Ast.mod_name file_path;
                 loaded_srcs := Lazy.force d.d_seed :: !loaded_srcs;
@@ -1422,6 +1449,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
           else begin
             Hashtbl.add loaded_paths canon_fp ();
             note_user_file orig_path canon_fp;
+            report_desugar d;
             one_test_module ast orig_path;
             claim ast.March_ast.Ast.mod_name orig_path;
             let mn = mod_name_of ast in
