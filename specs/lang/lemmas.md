@@ -1013,6 +1013,13 @@ value, or `f(x)(vq)` when `a` holds `x`. The merge laws need every step of the m
 `Map.merge_steps` says, which a transitive equality gives; there is no way yet to say that
 once, or to prove it for one named comparator such as `Map.str_cmp`.
 
+`Map.merge_with_commutes`, `Map.merge_with_associative` and `Map.merge_with_idempotent` say
+that `merge_with` is commutative, associative and idempotent at a key where the joining
+function is: for example, a lookup of `q` in `merge_with(a, b, f, cmp)` and in
+`merge_with(b, a, f, cmp)` gives the same answer when `f(x)(y) == f(y)(x)` for the two values
+the maps hold for `q`. They compare lookups and not maps, because two tries with the same
+entries can differ in the order inside a bucket.
+
 ## Which lemma to call: `--refine-infer`
 
 When a call is not verified and the hint says the proof may need more unfolding of a function,

@@ -7,6 +7,12 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
    `apply(const, x) == my_cmp(x)`, and an equation between a specialised call `g[site](xs)` and
    `g(xs, const)`. The termination graph must count naming a function as calling it, or
    `h(n) = g(n, h) + 1` gets an equation although it never returns.
+   Found again 2027-01-01: this is what keeps every `Map` law away from `VectorClock` and
+   `CRDT`. Their merges are `Map.merge_with(ma, mb, <lambda>, Map.str_cmp)`; a lemma that
+   writes `Map.str_cmp` is refused (`invalid_lemma (L2): it names Map.str_cmp as a value`), so
+   the conditions of the laws (`one_match`, `unbridged`, `merge_steps`), all of them facts for
+   a comparator whose equality is `==`, cannot be proved for it
+   (`specs/progress/2027-01-01-merge-with-algebra.md`).
 2. **A theorem cannot hold a lambda** (`map(map(xs, f), g) == map(xs, fn x -> g(f(x)))`).
 3. **A local `fn` that captures a function and also anything of a polymorphic type** stays out: a
    capture's type must be `Int`, `Bool`, `String`, a list of those, or a function

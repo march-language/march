@@ -14,6 +14,11 @@ Still open:
   `Map.str_cmp`, but a lemma may not name a function
   (item 1 of `2026-12-30-lemmas-over-functions-limits.md`). Until it can, no law reaches
   `VectorClock` or `CRDT`, whose functions pass `Map.str_cmp` and a lambda to `Map.merge_with`.
+- **The merge laws of `VectorClock` and `CRDT`.** `Map.merge_with` is proved commutative,
+  associative and idempotent one key at a time
+  (`specs/progress/2027-01-01-merge-with-algebra.md`); applying that to `VectorClock.merge` and
+  the CRDT merges waits on the item above. That a merge keeps the stored key of an entry
+  (`first_key`) is a condition of the associativity law and is not proved.
 - **`keys`, `values`** against `get` (folds with a closure; `keys` is also assumed), and the
   lookup laws of `merge`, `filter`, `from_list`, `map_values`.
 - **Item 3 below** (`get`, `insert`, `remove` themselves; rule R9).

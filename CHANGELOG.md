@@ -43,6 +43,11 @@ git log is authoritative for exact commits.
   exactly the one `get` finds. `Map.fold_over_entries`: `fold` is a fold over `entries`, for every
   callback. `Map.get_after_merge_with`: a lookup after `merge_with` gives the combination of the two
   lookups. Each law says in its condition what it needs of the comparator.
+- **`Map.merge_with` is commutative, associative and idempotent, one key at a time**, where the
+  joining function is: `Map.merge_with_commutes`, `Map.merge_with_associative`,
+  `Map.merge_with_idempotent`. The laws compare lookups, not maps, and are for any comparator and
+  any joining function. They do not yet reach `VectorClock.merge` or the CRDT merges, which pass a
+  named comparator and a lambda: a lemma cannot name either.
 - **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
   the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
   out of the logic by that clause.

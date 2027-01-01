@@ -882,7 +882,8 @@ let impl_mutation_tests =
                 "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed"; "well_formed_paths";
                 "remove_then_get"; "remove_other"; "get_after_remove"; "get_after_remove_other"; "matching_node";
                 "entries_match_get"; "fold_over_entries"; "merge_go_hit"; "get_after_merge_with_absent";
-                "get_after_merge_with_present"; "get_after_merge_with" ]));
+                "get_after_merge_with_present"; "get_after_merge_with"; "merge_with_commutes";
+                "merge_with_idempotent"; "merge_with_associative" ]));
     law_mutation "Map: a bucket insert that keeps the old value breaks get after insert in a bucket"
       ~module_file:"map.march" ~lemmas:[ "bucket_insert_hit" ]
       ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
@@ -1038,6 +1039,21 @@ let impl_mutation_tests =
       ~module_file:"map.march" ~lemmas:[ "merge_val_both" ]
       ~target:"      let combine = f(existing)"
       ~replacement:"      let combine = f(new_v)";
+    (* 2027-01-01: the algebra of merge_with, one key at a time
+       (specs/progress/2027-01-01-merge-with-algebra.md). *)
+    law_mutation "Map: a merge value that forgets the old value breaks commutativity and associativity"
+      ~module_file:"map.march"
+      ~lemmas:[ "merge_opt_commutes"; "merge_opt_associative"; "merge_with_commutes"; "merge_with_associative" ]
+      ~target:"      let combine = f(existing)"
+      ~replacement:"      let combine = f(new_v)";
+    law_mutation "Map: a merge that removes each key of the second map breaks idempotence"
+      ~module_file:"map.march" ~lemmas:[ "get_after_merge_with"; "merge_with_idempotent"; "merge_with_commutes" ]
+      ~target:"      merge_go(rest, raw_insert(acc, k, new_val, cmp), f, cmp)"
+      ~replacement:"      merge_go(rest, raw_remove(acc, k, cmp), f, cmp)";
+    law_mutation "Map: a merge that overwrites instead of combining breaks the algebra laws"
+      ~module_file:"map.march" ~lemmas:[ "merge_with_commutes"; "merge_with_idempotent"; "merge_with_associative" ]
+      ~target:"      let new_val = merge_val(raw_get(acc, k, cmp), v, f)"
+      ~replacement:"      let new_val = v";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2220,7 +2236,9 @@ end
             "matching_bucket_hit"; "off_path_from"; "after_from"; "before_from"; "matching_node"; "entries_match_get";
             "to_list_match_get"; "fold_node_entries"; "fold_children_entries"; "fold_over_entries"; "merge_val_new";
             "merge_val_both"; "merge_go_wf"; "merge_go_miss"; "merge_go_hit"; "merge_with_keeps_well_formed";
-            "get_after_merge_with_absent"; "get_after_merge_with_present"; "get_after_merge_with" ];
+            "get_after_merge_with_absent"; "get_after_merge_with_present"; "get_after_merge_with";
+            "merge_opt_commutes"; "merge_opt_idempotent"; "merge_opt_associative"; "merge_with_commutes";
+            "merge_with_idempotent"; "merge_with_associative" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"

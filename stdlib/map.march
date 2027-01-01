@@ -4333,4 +4333,140 @@ mod Map do
                  == merge_opt(raw_get(a, q, cmp), raw_get(b, q, cmp), f)} when Hash(k) do
     get_after_merge_with_at(a, b, q, f, cmp, raw_get(b, q, cmp))
   end
+
+  -- ── The algebra of `merge_with`, one key at a time ──
+  --
+  -- Two maps with the same entries can differ as tries (the order inside a
+  -- bucket depends on the order of the inserts), so these laws compare
+  -- lookups, not maps. Each is a fact about `merge_opt`, carried to the maps
+  -- by `get_after_merge_with`.
+
+  @[lemma]
+  pfn merge_opt_commutes(ga : Option(v), gb : Option(v), x : v, y : v, f : v -> v -> v)
+    : {Unit | (ga != None && ga != Some(x)) || (gb != None && gb != Some(y))
+              || (ga == Some(x) && gb == Some(y) && f(x, y) != f(y, x))
+              || merge_opt(ga, gb, f) == merge_opt(gb, ga, f)} do
+    match ga do
+    None ->
+      match gb do
+      None -> ()
+      Some(vb) -> merge_val_new(vb, f, ga)
+      end
+    Some(va) ->
+      match gb do
+      None -> merge_val_new(va, f, gb)
+      Some(vb) ->
+        merge_val_both(va, vb, f)
+        merge_val_both(vb, va, f)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn merge_opt_idempotent(ga : Option(v), x : v, f : v -> v -> v)
+    : {Unit | (ga != None && ga != Some(x)) || (ga == Some(x) && f(x, x) != x) || merge_opt(ga, ga, f) == ga} do
+    match ga do
+    None -> ()
+    Some(va) -> merge_val_both(va, va, f)
+    end
+  end
+
+  @[lemma]
+  pfn merge_opt_associative(ga : Option(v), gb : Option(v), gc : Option(v), x : v, y : v, z : v, f : v -> v -> v)
+    : {Unit | (ga != None && ga != Some(x)) || (gb != None && gb != Some(y)) || (gc != None && gc != Some(z))
+              || (ga == Some(x) && gb == Some(y) && gc == Some(z) && f(f(x, y), z) != f(x, f(y, z)))
+              || merge_opt(merge_opt(ga, gb, f), gc, f) == merge_opt(ga, merge_opt(gb, gc, f), f)} do
+    match gc do
+    None -> ()
+    Some(vc) ->
+      match gb do
+      None -> merge_val_new(vc, f, gb)
+      Some(vb) ->
+        merge_val_both(vb, vc, f)
+        match ga do
+        None ->
+          merge_val_new(vb, f, ga)
+          merge_val_new(f(vb, vc), f, ga)
+        Some(va) ->
+          merge_val_both(va, vb, f)
+          merge_val_both(f(va, vb), vc, f)
+          merge_val_both(va, f(vb, vc), f)
+        end
+      end
+    end
+  end
+
+  doc """
+  `merge_with` is commutative at a key `q` where `f` is: looking `q` up in
+  `merge_with(a, b, f, cmp)` and in `merge_with(b, a, f, cmp)` gives the same
+  answer. `x` is the value `a` holds for `q` when it holds one, and `y` the
+  value `b` holds; `f(x)(y)` has to be `f(y)(x)` when both do. Each map that
+  holds `q` has to store it as the key itself, and both merges have to be as
+  `merge_steps` says.
+  """
+  @[lemma]
+  fn merge_with_commutes(a : Map(k, v), b : Map(k, v), q : k, x : v, y : v, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !well_formed(b, cmp) || !one_match(a, q, cmp) || !one_match(b, q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || !merge_steps(entries(a), b, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || (raw_get(a, q, cmp) != None && first_key(entries(a), q, cmp) != Some(q))
+              || (raw_get(b, q, cmp) != None && first_key(entries(b), q, cmp) != Some(q))
+              || (raw_get(a, q, cmp) != None && raw_get(a, q, cmp) != Some(x))
+              || (raw_get(b, q, cmp) != None && raw_get(b, q, cmp) != Some(y))
+              || (raw_get(a, q, cmp) == Some(x) && raw_get(b, q, cmp) == Some(y) && f(x, y) != f(y, x))
+              || raw_get(merge_with(a, b, f, cmp), q, cmp) == raw_get(merge_with(b, a, f, cmp), q, cmp)} when Hash(k) do
+    get_after_merge_with(a, b, q, f, cmp)
+    get_after_merge_with(b, a, q, f, cmp)
+    merge_opt_commutes(raw_get(a, q, cmp), raw_get(b, q, cmp), x, y, f)
+  end
+
+  doc """
+  `merge_with` is idempotent at a key `q` where `f` is: merging a map with
+  itself leaves the answer for `q` alone, when `f(x)(x)` is `x` for the value
+  `x` the map holds.
+  """
+  @[lemma]
+  fn merge_with_idempotent(a : Map(k, v), q : k, x : v, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !one_match(a, q, cmp) || !merge_steps(entries(a), a, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || (raw_get(a, q, cmp) != None && first_key(entries(a), q, cmp) != Some(q))
+              || (raw_get(a, q, cmp) != None && raw_get(a, q, cmp) != Some(x))
+              || (raw_get(a, q, cmp) == Some(x) && f(x, x) != x)
+              || raw_get(merge_with(a, a, f, cmp), q, cmp) == raw_get(a, q, cmp)} when Hash(k) do
+    get_after_merge_with(a, a, q, f, cmp)
+    merge_opt_idempotent(raw_get(a, q, cmp), x, f)
+  end
+
+  doc """
+  `merge_with` is associative at a key `q` where `f` is: merging `c` into
+  the merge of `a` and `b`, or the merge of `b` and `c` into `a`, gives the
+  same answer for `q`. `x`, `y` and `z` are the values the three maps hold
+  for `q` (for those that hold one). All four merges have to be as
+  `merge_steps` says, and `b`, `c` and the merge of `b` and `c` have to
+  store `q` as the key itself when they hold it.
+  """
+  @[lemma]
+  fn merge_with_associative(a : Map(k, v), b : Map(k, v), c : Map(k, v), q : k, x : v, y : v, z : v, f : v -> v -> v,
+                            cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !well_formed(b, cmp) || !well_formed(c, cmp) || !cmp_eq(cmp, q, q)
+              || !one_match(b, q, cmp) || !one_match(c, q, cmp) || !one_match(merge_with(b, c, f, cmp), q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || !merge_steps(entries(c), merge_with(a, b, f, cmp), q, f, cmp)
+              || !merge_steps(entries(c), b, q, f, cmp) || !merge_steps(entries(merge_with(b, c, f, cmp)), a, q, f, cmp)
+              || (raw_get(b, q, cmp) != None && first_key(entries(b), q, cmp) != Some(q))
+              || (raw_get(c, q, cmp) != None && first_key(entries(c), q, cmp) != Some(q))
+              || (raw_get(merge_with(b, c, f, cmp), q, cmp) != None
+                  && first_key(entries(merge_with(b, c, f, cmp)), q, cmp) != Some(q))
+              || (raw_get(a, q, cmp) != None && raw_get(a, q, cmp) != Some(x))
+              || (raw_get(b, q, cmp) != None && raw_get(b, q, cmp) != Some(y))
+              || (raw_get(c, q, cmp) != None && raw_get(c, q, cmp) != Some(z))
+              || (raw_get(a, q, cmp) == Some(x) && raw_get(b, q, cmp) == Some(y) && raw_get(c, q, cmp) == Some(z)
+                  && f(f(x, y), z) != f(x, f(y, z)))
+              || raw_get(merge_with(merge_with(a, b, f, cmp), c, f, cmp), q, cmp)
+                 == raw_get(merge_with(a, merge_with(b, c, f, cmp), f, cmp), q, cmp)} when Hash(k) do
+    merge_with_keeps_well_formed(a, b, q, f, cmp)
+    merge_with_keeps_well_formed(b, c, q, f, cmp)
+    get_after_merge_with(a, b, q, f, cmp)
+    get_after_merge_with(merge_with(a, b, f, cmp), c, q, f, cmp)
+    get_after_merge_with(b, c, q, f, cmp)
+    get_after_merge_with(a, merge_with(b, c, f, cmp), q, f, cmp)
+    merge_opt_associative(raw_get(a, q, cmp), raw_get(b, q, cmp), raw_get(c, q, cmp), x, y, z, f)
+  end
 end
