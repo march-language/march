@@ -2488,7 +2488,7 @@ mod Map do
   -- A branch at depth `level`: above level 6, a bitmap of 32 slots, one
   -- child per occupied slot.
   ghost pfn shape_ok(bitmap : Int, children : List(MapNode(k, v)), level : Int) : Bool do
-    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 4294967296 && List.length(children) == int_popcount(bitmap)
+    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536 && List.length(children) == int_popcount(bitmap)
   end
 
   -- The invariant, for the node itself and, of a branch, for the children
@@ -2531,7 +2531,7 @@ mod Map do
   pfn wf_shape(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
     : {Unit | !wf_from(MapBranch(bitmap, children), path, level, slot, cmp)
               || (slot >= 0 && shape_ok(bitmap, children, level) && level >= 0 && level < 6 && bitmap >= 0
-                  && bitmap < 4294967296 && len(children) == int_popcount(bitmap))} when Hash(k) do () end
+                  && bitmap < 65536 * 65536 && len(children) == int_popcount(bitmap))} when Hash(k) do () end
 
   @[lemma]
   pfn wf_in(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
@@ -3148,7 +3148,7 @@ mod Map do
   @[lemma]
   @[decreases(33 - s)]
   pfn low_slot_found(b : Int, s : Int)
-    : {Unit | s < 0 || s > 32 || b < 0 || b >= 4294967296 || Hamt.bitmap_rank(b, s) >= int_popcount(b)
+    : {Unit | s < 0 || s > 32 || b < 0 || b >= 65536 * 65536 || Hamt.bitmap_rank(b, s) >= int_popcount(b)
               || (low_slot(b, s) >= s && low_slot(b, s) < 32 && Hamt.bitmap_has(b, low_slot(b, s))
                   && Hamt.bitmap_rank(b, low_slot(b, s)) == Hamt.bitmap_rank(b, s))} do
     if s < 0 || s > 32 do ()
@@ -3829,7 +3829,7 @@ mod Map do
   @[lemma]
   pfn shape_parts(bitmap : Int, children : List(MapNode(k, v)), level : Int)
     : {Unit | !shape_ok(bitmap, children, level)
-              || (level >= 0 && level < 6 && bitmap >= 0 && bitmap < 4294967296 && len(children) == int_popcount(bitmap))} do () end
+              || (level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536 && len(children) == int_popcount(bitmap))} do () end
 
   @[lemma]
   pfn children_entries_nil(tail : List((k, v)), none : List(MapNode(k, v)))
