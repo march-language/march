@@ -106,6 +106,15 @@ let build_index (decls : Ast.decl list) : index =
 
 let members (index : index) m = Option.value ~default:[] (Hashtbl.find_opt index m)
 
+(** Whether [qualified] ([A.B.f]) is a member, whoever may name it. *)
+let declares (index : index Lazy.t) : string -> bool =
+  let names = lazy (
+    let t = Hashtbl.create 4096 in
+    Hashtbl.iter (fun m ms ->
+        List.iter (fun x -> Hashtbl.replace t (m ^ x.short) ()) ms) (Lazy.force index);
+    t) in
+  fun qualified -> Hashtbl.mem (Lazy.force names) qualified
+
 let path_string (path : Ast.name list) =
   String.concat "." (List.map (fun (n : Ast.name) -> n.txt) path)
 

@@ -439,6 +439,9 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **An alias in one module no longer changes names in another.** With `alias Own as List` in a library,
+  `List.length([1, 2])` anywhere else in the program called `Own.length` when compiled (native, `--jit` and
+  JavaScript), without an error. The interpreter was right.
 - **A constructor taken from an import is the imported one, also when the entry file has a type of the same
   name.** With `type Colour = Red | Blue` in `Own` and another `Colour` with a `Red` in the entry, a third
   module's `Own.code(Red)` under `import Own` built the entry's `Red`. A compiled program stopped with "no

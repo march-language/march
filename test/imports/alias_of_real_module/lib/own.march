@@ -1,0 +1,4 @@
+mod Own do
+  fn show(n : Int) : String do "own " ++ int_to_string(n) end
+  fn length(n : Int) : Int do n + 100 end
+end

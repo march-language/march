@@ -1,0 +1,9 @@
+-- Every alias here is the name of something the entry uses.
+mod Aliased do
+  alias Own as List
+  alias Own as Show
+  alias Own as Tools
+  fn run(n : Int) : String do
+    Show.show(n) ++ " " ++ int_to_string(List.length(n) + Tools.length(n))
+  end
+end

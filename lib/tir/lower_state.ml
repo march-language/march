@@ -1434,6 +1434,21 @@ let with_scope_locals (names : string list) (f : unit -> 'a) : 'a =
 let is_local_binding (name : string) : bool =
   Hashtbl.mem _fn_param_types name || Hashtbl.mem _scope_locals name
 
+(** Whether the program declares a fn or a module-level `let` of this full
+    name ([List.length]), the stdlib included.  Set by [Lower.lower_module]. *)
+let _declares : (string -> bool) ref = ref (fun _ -> false)
+
+(** [name], a dotted name written in [env]'s module, is a declared member of a
+    module as that module sees it: [M.f], or [Outer.M.f] inside [Outer]. *)
+let names_declared_member (env : env) (name : string) : bool =
+  let rec from p =
+    !_declares (p ^ name)
+    || (p <> ""
+        && (let outer = String.sub p 0 (String.length p - 1) in
+            from (match String.rindex_opt outer '.' with
+                | Some i -> String.sub outer 0 (i + 1) | None -> ""))) in
+  from env.mod_prefix
+
 let resolve_alias (env : env) (name : string) : string =
   (* Generated code's spelling of a builtin ([Ast.unshadowable_builtins]):
      the builtin itself, whatever the program declares under the bare name. *)
@@ -1517,6 +1532,9 @@ let resolve_alias (env : env) (name : string) : string =
        let head = String.sub name 0 i in
        let path = match find_module_import env.current_module_aliases (head ^ ".") with
          | Some _ as lexical -> lexical
+         (* Another module's `alias Own as List` says nothing about this
+            module's [List.length], which has a declaration of its own. *)
+         | None when names_declared_member env name -> None
          | None -> find_global_as_of module_alias_log !_module_aliases head in
        match path with
        | Some real_path ->

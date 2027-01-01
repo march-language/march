@@ -891,6 +891,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   _current_module_fns := top_level_fns;
   Lower_state._top_level_fns := top_level_fns;
   let import_index = lazy (Lower_imports.build_index (stdlib_context @ m.mod_decls)) in
+  Lower_state._declares := Lower_imports.declares import_index;
   (* Pass 1: Collect interface/impl declarations first so that interface
      method resolution is available when lowering function bodies.
      Recursively processes DMod contents so that impls declared inside

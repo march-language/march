@@ -20708,6 +20708,58 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff imports/imported_constructor.expected js_imported_constructor.out)))
 
+; An alias in a library named like a module the entry uses:
+; specs/progress/2026-12-31-alias-leaks-into-dotted-module.md
+(rule
+ (targets alias_of_real_module.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files_rec imports/alias_of_real_module/*.march))
+ (action
+  (with-stdout-to alias_of_real_module.interp.out
+   (setenv MARCH_LIB_PATH imports/alias_of_real_module/lib
+    (run %{exe:../bin/main.exe} imports/alias_of_real_module/main.march)))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/alias_of_real_module.expected alias_of_real_module.interp.out)))
+
+(rule
+ (targets alias_of_real_module_bin alias_of_real_module.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (glob_files_rec imports/alias_of_real_module/*.march))
+ (action
+  (progn
+   (setenv MARCH_LIB_PATH imports/alias_of_real_module/lib
+    (run %{exe:../bin/main.exe} --compile -o alias_of_real_module_bin
+         imports/alias_of_real_module/main.march))
+   (with-stdout-to alias_of_real_module.compiled.out
+    (system "./alias_of_real_module_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/alias_of_real_module.expected alias_of_real_module.compiled.out)))
+
+(rule
+ (targets js_alias_of_real_module.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files_rec imports/alias_of_real_module/*.march) march_runtime.mjs)
+ (action
+  (setenv MARCH_LIB_PATH imports/alias_of_real_module/lib
+   (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+        -o js_alias_of_real_module.mjs imports/alias_of_real_module/main.march))))
+
+(rule
+ (targets js_alias_of_real_module.out)
+ (deps js_alias_of_real_module.mjs march_runtime.mjs)
+ (action (with-stdout-to js_alias_of_real_module.out (run node js_alias_of_real_module.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/alias_of_real_module.expected js_alias_of_real_module.out)))
+
 
 ; ── Order-dependence fixtures (E2 audit, A9) ─────────────────────────────
 ; Each directory under typecheck_order/ is a multi-module program with an

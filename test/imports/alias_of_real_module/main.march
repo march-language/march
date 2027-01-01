@@ -1,0 +1,20 @@
+-- `alias Own as List` in lib/aliased.march means nothing in this file.
+mod Main do
+  needs IO.Console
+  import Aliased
+  mod Outer do
+    mod Tools do
+      fn length(n : Int) : Int do n + 7 end
+    end
+    fn go(n : Int) : Int do Tools.length(n) end
+    mod Deep do
+      fn go(n : Int) : Int do Tools.length(n) * 2 end
+    end
+  end
+  fn main() do
+    println(Aliased.run(1))
+    println(int_to_string(List.length([1, 2])))
+    println(Show.show(5))
+    println(int_to_string(Outer.go(1)) ++ " " ++ int_to_string(Outer.Deep.go(1)))
+  end
+end
