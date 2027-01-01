@@ -4046,7 +4046,7 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn clock_sum(v : VectorClock, reply : Int)
     : {Unit | on_result(VectorClock.sum(v),
-                Map.fold(match v do VectorClock(m) -> m end, 0, fn (total, key, count) -> total + count), reply,
+                Map.fold(match v do VectorClock(m) -> m end, 0, Map.add_value), reply,
                 reply)} do () end
 
   @[lemma]

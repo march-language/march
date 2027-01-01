@@ -1259,6 +1259,43 @@ let impl_mutation_tests =
       ~lemmas:[ "total_rev_onto"; "all_rev_onto"; "all_replace_at_go"; "all_replace_at"; "all_insert_at_go"; "all_insert_at" ]
       ~target:"    Cons(h, t) -> rev_onto(t, Cons(h, ys))"
       ~replacement:"    Cons(h, t) -> rev_onto(t, ys)";
+    (* 2027-01-01: the order `LWWRegister.merge` keeps the later write in
+       (specs/progress/2027-01-01-lww-register-laws.md). *)
+    law_mutation "LWWRegister: an order in which the smaller clock sum is later loses a write made on top"
+      ~module_file:"crdt.march" ~lemmas:[ "set_wins" ]
+      ~target:"        if sa != sb do sa > sb"
+      ~replacement:"        if sa != sb do sa < sb";
+    (* `merge_by_commutes` stays true under this one: two writes that differ
+       in text are still ordered one way.  The key mutation below breaks it. *)
+    law_mutation "LWWRegister: a tie-break that is not strict makes a write later than itself"
+      ~module_file:"crdt.march" ~lemmas:[ "later_asymmetric"; "later_or_tied"; "merge_by_tied" ]
+      ~target:"          else text(va) > text(vb) end"
+      ~replacement:"          else text(va) >= text(vb) end";
+    law_mutation "LWWRegister: two keys that each count as later break the order and the merge laws"
+      ~module_file:"crdt.march"
+      ~lemmas:[ "later_asymmetric"; "later_transitive"; "merge_by_commutes"; "merge_by_associative" ]
+      ~target:"          if ka != kb do ka > kb"
+      ~replacement:"          if ka != kb do true";
+    law_mutation "LWWRegister: a merge that keeps the earlier write breaks what it picks"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_by_picks"; "merge_by_tied"; "set_wins" ]
+      ~target:"      if later_by(b, a, total, key, text) do b else a end"
+      ~replacement:"      if later_by(b, a, total, key, text) do a else b end";
+    law_mutation "LWWRegister: a merge that swaps its arguments is not merge_by of them"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_is_merge_by" ]
+      ~target:"      merge_by(a, b, VectorClock.sum, clock_key, text_of)"
+      ~replacement:"      merge_by(b, a, VectorClock.sum, clock_key, text_of)";
+    law_mutation "VectorClock: a sum that starts at one is not the sum of the counts"
+      ~module_file:"vector_clock.march" ~lemmas:[ "sum_is_total"; "sum_of_new" ]
+      ~target:"    VectorClock(m) -> Map.fold(m, 0, Map.add_value)"
+      ~replacement:"    VectorClock(m) -> Map.fold(m, 1, Map.add_value)";
+    law_mutation "VectorClock: an increment that counts down lowers the sum"
+      ~module_file:"vector_clock.march" ~lemmas:[ "sum_after_increment" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, actor_id, current - 1, Map.str_cmp))";
+    law_mutation "LWWRegister: with an increment that counts down, a write on top does not win" ~rows_file:"crdt.march"
+      ~module_file:"vector_clock.march" ~lemmas:[ "set_wins" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, actor_id, current - 1, Map.str_cmp))";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2749,7 +2786,8 @@ end
             "increment_of_map"; "advance_of_map"; "counts_of_slot"; "new_of_map"; "none_counts"; "new_well_formed";
             "new_has_no_slot"; "get_reads_slot"; "increment_keeps_well_formed"; "value_after_increment";
             "slot_after_increment_other"; "increment_keeps_counts"; "counts_value"; "advance_keeps_well_formed";
-            "value_after_advance"; "slot_after_advance_other"; "advance_keeps_counts" ];
+            "value_after_advance"; "slot_after_advance_other"; "advance_keeps_counts"; "sum_is_total"; "sum_of_new";
+            "sum_after_increment" ];
         check_file "crdt.march"
           [ "max_merge_keeps_ok"; "count_after_max_merge"; "max_merge_commutes"; "max_merge_idempotent";
             "max_merge_associative"; "empty_counts"; "none_count"; "some_count"; "count_of_get_or";
@@ -2757,7 +2795,10 @@ end
             "max_merge_takes_larger"; "total_after_add"; "add_count_keeps_nonneg"; "nonneg_count_ok"; "max_merge_total";
             "merge_counts"; "merge_commutes"; "merge_idempotent"; "merge_associative"; "merge_takes_larger";
             "increment_survives_merge"; "increment_commutes_with_merge"; "value_is_total"; "value_after_increment";
-            "value_after_add"; "value_after_merge"; "merge_parts"; "value_after_step" ];
+            "value_after_add"; "value_after_merge"; "merge_parts"; "value_after_step"; "later_asymmetric";
+            "later_transitive"; "later_or_tied"; "tied_same_rank"; "merge_by_picks"; "merge_by_idempotent";
+            "merge_by_commutes"; "merge_by_tied"; "merge_by_commutes_in_text"; "merge_by_associative"; "set_wins";
+            "merge_is_merge_by" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"

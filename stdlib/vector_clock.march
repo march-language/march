@@ -249,7 +249,7 @@ mod VectorClock do
   """
   fn sum(vc : VectorClock) : Int do
     match vc do
-    VectorClock(m) -> Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
+    VectorClock(m) -> Map.fold(m, 0, Map.add_value)
     end
   end
 
@@ -628,6 +628,53 @@ mod VectorClock do
       end
     else
       slot_after_advance_other(vc, who, ts, id)
+    end
+  end
+
+  -- ── `sum` ──
+
+  doc "The map inside the clock."
+  ghost fn counts(vc : VectorClock) : Map(String, Int) do
+    match vc do
+    VectorClock(m) -> m
+    end
+  end
+
+  doc "`sum` is the sum of the stored counts (`Map.total`)."
+  @[lemma]
+  fn sum_is_total(vc : VectorClock) : {Unit | sum(vc) == Map.total(counts(vc))} do
+    match vc do
+    VectorClock(m) -> Map.fold_add_value(m, 0)
+    end
+  end
+
+  doc "The new clock sums to 0."
+  @[lemma]
+  fn sum_of_new() : {Unit | sum(new()) == 0} do
+    new_of_map()
+    Map.fold_add_value(Map.raw_empty(), 0)
+    Map.total_empty(Map.raw_empty())
+  end
+
+  @[lemma]
+  pfn found_is_slot(g : Option(Int)) : {Unit | Map.found_total(g) == slot_value(g)} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  doc "`increment` raises `sum` by one: a write made on top of a clock has a larger sum."
+  @[lemma]
+  fn sum_after_increment(vc : VectorClock, who : String) : {Unit | !well_formed(vc) || sum(increment(vc, who)) == sum(vc) + 1} do
+    match vc do
+    VectorClock(m) ->
+      increment_of_map(m, who)
+      Map.fold_add_value(m, 0)
+      Map.fold_add_value(Map.raw_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1, Map.str_cmp), 0)
+      Map.str_total_after_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1)
+      found_is_slot(Map.raw_get(m, who, Map.str_cmp))
+      value_of_slot(Map.raw_get(m, who, Map.str_cmp), m, who)
     end
   end
 end

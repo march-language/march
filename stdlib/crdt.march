@@ -1059,10 +1059,13 @@ mod CRDT do
 
   -- ── LWWRegister ───────────────────────────────────────────────────────────
   -- Last-write-wins register: each write carries a VectorClock timestamp.
-  -- merge keeps the write that is greatest in one total order: the clock's
-  -- sum first (so a causally later write always wins), then the clock's
-  -- entries, then the value's `to_string`. A max over a total order is
-  -- commutative, associative and idempotent, so replicas converge.
+  -- merge keeps the write that is later in one order: the clock's sum first
+  -- (so a causally later write always wins), then the clock's entries, then
+  -- the value's `to_string`. It is associative and idempotent, and
+  -- commutative for two writes the order tells apart. Two different writes
+  -- it cannot tell apart (the same sum, the same entries as text and the
+  -- same `to_string`) are each kept by the merge that has them first: see
+  -- the laws at the end of the module.
 
   mod LWWRegister do
 
@@ -1134,19 +1137,25 @@ mod CRDT do
       String.join(List.map(sorted, fn e -> match e do (k, n) -> k ++ ":" ++ int_to_string(n) end), ",")
     end
 
-    -- Whether `a` is later than `b` in merge's total order: clock sum, then
-    -- clock entries, then the value's `to_string`.
-    pfn later(a : T(x), b : T(x)) : Bool do
+    pfn text_of(v : x) : String do to_string(v) end
+
+    doc """
+    Whether `a` is later than `b` in the order three functions give: the
+    `total` of the clock first, then the clock's `key`, then the `text` of
+    the value. `merge` uses `VectorClock.sum`, the clock's sorted entries as
+    one string, and `to_string`.
+    """
+    fn later_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
       match (a, b) do
       (LWWRegister(va, vca), LWWRegister(vb, vcb)) -> do
-        let sa = VectorClock.sum(vca)
-        let sb = VectorClock.sum(vcb)
+        let sa = total(vca)
+        let sb = total(vcb)
         if sa != sb do sa > sb
         else do
-          let ka = clock_key(vca)
-          let kb = clock_key(vcb)
+          let ka = key(vca)
+          let kb = key(vcb)
           if ka != kb do ka > kb
-          else to_string(va) > to_string(vb) end
+          else text(va) > text(vb) end
         end
         end
       end
@@ -1154,11 +1163,29 @@ mod CRDT do
     end
 
     doc """
+    The later of two writes in the order `total`, `key` and `text` give
+    (`later_by`); `a` when neither is later. `merge(a, b)` is
+    `merge_by(a, b, VectorClock.sum, ..)` with its own `key` and `text`.
+
+    ## Examples
+
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge_by(CRDT.LWWRegister.new(1, VectorClock.new()), CRDT.LWWRegister.new(2, VectorClock.new()), VectorClock.sum, fn _ -> "", int_to_string))
+        2
+    """
+    fn merge_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : T(x) do
+      if later_by(b, a, total, key, text) do b else a end
+    end
+
+    doc """
     The later of the two writes. A causally later write (a clock that
     happened after the other) always wins. Concurrent writes, and writes at
     equal clocks, are decided the same way on every replica: the larger clock
     sum, then the larger clock entries, then the larger `to_string` of the
-    value. So `merge(a, b)` and `merge(b, a)` are the same register.
+    value. So `merge(a, b)` and `merge(b, a)` are the same register, unless
+    the two agree in all three and still differ: two values that print alike
+    (two `Float`s can), or actor names that contain `:` or `,`. Then each
+    order keeps its first register. `merge_by` takes the three functions, for
+    a type whose `to_string` is not enough.
 
     ## Examples
 
@@ -1172,7 +1199,7 @@ mod CRDT do
         CRDT.LWWRegister.get(CRDT.LWWRegister.merge(r1, r0))   -- "v1"
     """
     fn merge(a : T(x), b : T(x)) : T(x) do
-      if later(b, a) do b else a end
+      merge_by(a, b, VectorClock.sum, clock_key, text_of)
     end
 
     doc """
@@ -1197,12 +1224,191 @@ mod CRDT do
     end
 
 
+    -- ── Laws ──
+    --
+    -- Stated of `merge_by`, for every `total`, `key` and `text`: `merge` is
+    -- the instance with `VectorClock.sum`, the clock's entries as a string
+    -- and `to_string`, none of which the checker reads. Two registers are
+    -- TIED when the three functions agree on them. `merge_by` is
+    -- associative and idempotent, and commutative for two registers that
+    -- are not tied; two tied registers are each kept by the merge that has
+    -- them first, so the two orders agree only in the `text` of the value.
+    -- Ties between different registers exist for `merge`
+    -- (specs/todos/2027-01-01-lww-register-ties.md).
+
+    doc "The three functions agree on the two registers: neither write is later."
+    ghost fn tied_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
+      match (a, b) do
+      (LWWRegister(va, vca), LWWRegister(vb, vcb)) ->
+        total(vca) == total(vcb) && key(vca) == key(vcb) && text(va) == text(vb)
+      end
+    end
+
+    doc "The `text` of the register's value."
+    ghost fn shown(r : T(x), text : x -> String) : String do
+      match r do
+      LWWRegister(v, _) -> text(v)
+      end
+    end
+
+    doc "Of two writes, at most one is later than the other."
+    @[lemma]
+    fn later_asymmetric(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | !later_by(a, b, total, key, text) || !later_by(b, a, total, key, text)} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "Two writes are tied exactly when neither is later."
+    @[lemma]
+    fn later_or_tied(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | tied_by(a, b, total, key, text)
+                == (!later_by(a, b, total, key, text) && !later_by(b, a, total, key, text))} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "Later than a later write is later."
+    @[lemma]
+    fn later_transitive(a : T(x), b : T(x), c : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                        text : x -> String)
+      : {Unit | !later_by(a, b, total, key, text) || !later_by(b, c, total, key, text)
+                || later_by(a, c, total, key, text)} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) ->
+          match c do
+          LWWRegister(_, _) -> ()
+          end
+        end
+      end
+    end
+
+    doc "A write tied with a second one stands to any third as the second does."
+    @[lemma]
+    fn tied_same_rank(a : T(x), b : T(x), c : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                      text : x -> String)
+      : {Unit | !tied_by(a, b, total, key, text)
+                || (later_by(a, c, total, key, text) == later_by(b, c, total, key, text)
+                    && later_by(c, a, total, key, text) == later_by(c, b, total, key, text))} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) ->
+          match c do
+          LWWRegister(_, _) -> ()
+          end
+        end
+      end
+    end
+
+    doc "`merge_by` returns one of its two registers."
+    @[lemma]
+    fn merge_by_picks(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | merge_by(a, b, total, key, text) == (if later_by(b, a, total, key, text) do b else a end)} do () end
+
+    doc "`merge_by` is idempotent."
+    @[lemma]
+    fn merge_by_idempotent(a : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | merge_by(a, a, total, key, text) == a} do
+      merge_by_picks(a, a, total, key, text)
+    end
+
+    doc "`merge_by` is commutative for two registers that are not tied."
+    @[lemma]
+    fn merge_by_commutes(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | tied_by(a, b, total, key, text)
+                || merge_by(a, b, total, key, text) == merge_by(b, a, total, key, text)} do
+      merge_by_picks(a, b, total, key, text)
+      merge_by_picks(b, a, total, key, text)
+      later_asymmetric(a, b, total, key, text)
+      later_or_tied(a, b, total, key, text)
+    end
+
+    doc "Of two tied registers, `merge_by` keeps the one it is given first."
+    @[lemma]
+    fn merge_by_tied(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | !tied_by(a, b, total, key, text)
+                || (merge_by(a, b, total, key, text) == a && merge_by(b, a, total, key, text) == b)} do
+      merge_by_picks(a, b, total, key, text)
+      merge_by_picks(b, a, total, key, text)
+      later_or_tied(a, b, total, key, text)
+    end
+
+    doc """
+    In either order, `merge_by` gives a value with the same `text`: the two
+    orders give the same register, or two tied ones.
+    """
+    @[lemma]
+    fn merge_by_commutes_in_text(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                                 text : x -> String)
+      : {Unit | shown(merge_by(a, b, total, key, text), text) == shown(merge_by(b, a, total, key, text), text)} do
+      merge_by_commutes(a, b, total, key, text)
+      merge_by_tied(a, b, total, key, text)
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "`merge_by` is associative."
+    @[lemma]
+    fn merge_by_associative(a : T(x), b : T(x), c : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+                            text : x -> String)
+      : {Unit | merge_by(merge_by(a, b, total, key, text), c, total, key, text)
+                == merge_by(a, merge_by(b, c, total, key, text), total, key, text)} do
+      merge_by_picks(a, b, total, key, text)
+      merge_by_picks(b, c, total, key, text)
+      merge_by_picks(merge_by(a, b, total, key, text), c, total, key, text)
+      merge_by_picks(a, merge_by(b, c, total, key, text), total, key, text)
+      merge_by_picks(a, c, total, key, text)
+      later_asymmetric(a, b, total, key, text)
+      later_asymmetric(b, c, total, key, text)
+      later_asymmetric(a, c, total, key, text)
+      later_or_tied(a, b, total, key, text)
+      later_or_tied(b, c, total, key, text)
+      later_transitive(c, b, a, total, key, text)
+      tied_same_rank(a, b, c, total, key, text)
+      tied_same_rank(b, a, c, total, key, text)
+      tied_same_rank(b, c, a, total, key, text)
+      tied_same_rank(c, b, a, total, key, text)
+    end
+
+    doc """
+    A write made on top of a register wins a merge with it, in either order:
+    `set` raises the clock's sum by one. For the order `merge` uses
+    (`VectorClock.sum` first) and any `key` and `text`.
+    """
+    @[lemma]
+    fn set_wins(r : T(x), new_val : x, actor_id : String, key : VectorClock -> String, text : x -> String)
+      : {Unit | !VectorClock.well_formed(clock(r))
+                || (merge_by(r, set(r, new_val, actor_id), VectorClock.sum, key, text) == set(r, new_val, actor_id)
+                    && merge_by(set(r, new_val, actor_id), r, VectorClock.sum, key, text) == set(r, new_val, actor_id))} do
+      match r do
+      LWWRegister(_, vc) ->
+        VectorClock.sum_after_increment(vc, actor_id)
+        merge_by_picks(r, set(r, new_val, actor_id), VectorClock.sum, key, text)
+        merge_by_picks(set(r, new_val, actor_id), r, VectorClock.sum, key, text)
+      end
+    end
+
     @[lemma]
     @[symbolic]
-    fn later_wins(a : T(x), b : T(x), reply : Bool)
+    fn merge_is_merge_by(a : T(x), b : T(x), reply : T(x))
       : {Unit | on_result(merge(a, b),
-                  later(b, a), reply,
-                  if reply do b else a end)} do () end
+                  merge_by(a, b, VectorClock.sum, clock_key, text_of), reply,
+                  reply)} do () end
   end
 
   -- ── ORSet ─────────────────────────────────────────────────────────────────

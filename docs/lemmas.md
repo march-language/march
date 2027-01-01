@@ -1115,6 +1115,20 @@ than `a`. `GCounter.increment_commutes_with_merge` is the law with its condition
 more for `id` than `a`, which holds when only one replica counts under each actor name), and
 `increment_survives_merge` says the count after the merge is at least the incremented one.
 
+**The register.** `CRDT.LWWRegister.merge(a, b)` keeps the later of two writes in an order
+given by three functions: the clock's sum, the clock's entries as one string, and `to_string`
+of the value. The checker reads none of the three, so the laws are stated of
+`LWWRegister.merge_by(a, b, total, key, text)`, which takes them as arguments, for every
+choice of the three; `merge(a, b)` is `merge_by(a, b, VectorClock.sum, ..)` with its own `key`
+and `text`. `merge_by_associative` and `merge_by_idempotent` hold with no condition.
+`merge_by_commutes` holds for two registers that are not TIED (`tied_by`: the three functions
+agree on them), and `merge_by_tied` says what happens when they are: each order keeps the
+register it was given first. So the two orders always give a value with the same `text`
+(`merge_by_commutes_in_text`), and the same value when `text` tells any two values apart.
+`to_string` does not for every type: two `Float`s can print alike, and then
+`get(merge(a, b))` and `get(merge(b, a))` differ. `set_wins`: a write made on top of a
+register wins a merge with it, in either order.
+
 Under `value` is `Map.total(m)`, the sum of the values of a map from String to `Int`:
 `Map.str_total_after_insert` (an insert moves the sum by the new value less the one it
 replaced), `Map.fold_add_value` (`fold(m, acc, Map.add_value)` is `acc + total(m)`), and

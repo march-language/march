@@ -486,6 +486,15 @@ git log is authoritative for exact commits.
   merge when the other replica counts no more for that actor
   (`increment_commutes_with_merge`); without that condition it does not, and
   `increment_survives_merge` says what holds.
+- **`CRDT.LWWRegister.merge` is proved associative and idempotent, and commutative except for
+  two writes its order cannot tell apart.** The laws are stated of the new
+  `LWWRegister.merge_by(a, b, total, key, text)`, the merge for any three ranking functions
+  (`merge_by_associative`, `merge_by_idempotent`, `merge_by_commutes`, `merge_by_tied`,
+  `set_wins`); `merge` is `merge_by` with the clock's sum, its entries as a string and
+  `to_string`. Two cases where `merge(a, b)` and `merge(b, a)` differ were found and are open
+  (`specs/todos/2027-01-01-lww-register-ties.md`): two `Float`s that print alike at tied
+  clocks, and actor names that contain `:` or `,`.
+- `VectorClock.sum_after_increment`: an increment raises `sum` by one.
 - `Map.total(m)`: the sum of the values of a map from String to `Int`, with its laws
   (`Map.str_total_after_insert`, `Map.fold_add_value`, `Map.max_merge_total`).
   `Map.add_value`: the step of a `fold` that sums a map's values.

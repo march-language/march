@@ -7,9 +7,10 @@ After `specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`.
    (the raw `Map` functions). Still open from this item: the `keys` contracts of `Map` are
    still `@[assume]` (see that note for why `get`'s cannot be proved as stated), and `ORSet`
    still calls the assumed functions.
-2. **`CRDT.LWWRegister.merge`**: commutative, associative and idempotent follow from `later`
-   being a total order. `later` reads `VectorClock.sum` and `VectorClock.entries` (`Map.fold`,
-   not reflected at a lambda) and `to_string` of the value. Not attempted.
+2. ~~`CRDT.LWWRegister.merge`~~: done 2027-01-01
+   (`specs/progress/2027-01-01-lww-register-laws.md`): associative and idempotent, commutative
+   unless the order ties the two writes, and two cases where it does
+   (`specs/todos/2027-01-01-lww-register-ties.md`).
 3. **`CRDT.ORSet.merge`**: joins tag lists with a lambda that appends and removes duplicates,
    then filters dead tags in a fold over `Map.to_list` with `Map.insert`. Equality of the result
    is set equality of tag lists. Not attempted.
