@@ -2693,6 +2693,7 @@ let stdlib_only_hand_written : (string * string) list =
       ("csv_close", "use `Csv.each_row(path, delimiter, mode, f)` or `Csv.read_all(path, delimiter, mode)`");
       ("tcp_connect", "use `Socket.connect(host, port)`");
       ("tcp_connect_timeout", "use `Socket.connect_timeout(host, port, timeout_ms)`");
+      ("unix_connect", "use `Socket.connect_unix(path)`");
       ("tcp_send_all", "use `Socket.write(s, data)` on a `Socket`");
       ("tcp_recv_all", "use `Socket.recv(s, max_bytes)` on a `Socket`");
       ("tcp_recv_exact", "use `Socket.recv_exact(s, n)` on a `Socket`");

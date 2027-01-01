@@ -2819,6 +2819,21 @@ let base_env : env =
            | exn ->
              VCon ("Err", [VString (Printexc.to_string exn)]))
         | _ -> eval_error "tcp_connect_timeout(host, port, timeout_ms)"))
+  ; ("unix_connect", VBuiltin ("unix_connect", function
+        | [VString path] ->
+          (* Mirrors march_unix_connect, its messages too. *)
+          let err why = VCon ("Err", [VString ("unix_connect: " ^ why)]) in
+          if path = "" then err "empty path"
+          else if String.contains path '\000' then err "the path has a NUL byte"
+          else
+            (try
+               let fd = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+               (try Unix.connect fd (Unix.ADDR_UNIX path); VCon ("Ok", [VInt (Obj.magic fd : int)])
+                with e -> Unix.close fd; raise e)
+             with
+             | Unix.Unix_error (Unix.ENAMETOOLONG, _, _) -> err "the path is too long for a socket"
+             | Unix.Unix_error (e, _, _) -> err (Unix.error_message e))
+        | _ -> eval_error "unix_connect(path)"))
   ; ("tcp_send_all", VBuiltin ("tcp_send_all", function
         | [VInt fd; VString data] ->
           let sock = (Obj.magic fd : Unix.file_descr) in

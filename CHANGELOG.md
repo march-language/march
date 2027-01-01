@@ -26,6 +26,8 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Socket.connect_unix(path)`** connects to a Unix-domain socket on this machine. It needs `IO.NetConnect`. A grant limited
+  to hosts does not admit it.
 - **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;

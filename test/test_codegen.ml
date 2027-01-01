@@ -12583,6 +12583,83 @@ let test_library_fn_named_like_method () =
           (read_cmd_output (Filename.quote bin)))
     [ "dev", ""; "opt2", "--opt 2" ]
 
+(* `Socket.connect_unix` against a server in this process's child, interpreted
+   and compiled.  The second socket's path ends like a host and a port: a grant
+   limited to hosts must refuse it all the same. *)
+let connect_unix_main = {|mod Main do
+  needs IO.Console
+  needs IO.Process
+  needs IO.NetConnect
+  pfn try_(path : String) : String do
+    match Socket.connect_unix(path) do
+      Err(_) -> "refused"
+      Ok(Err(e)) -> Socket.error_message(e)
+      Ok(Ok(s)) ->
+        Result.unwrap_or(Socket.write(s, "ping"), ())
+        let got = match Socket.recv_timeout(s, 100, 10000) do
+          Ok(text) -> "got " ++ text
+          Err(e) -> Socket.error_message(e)
+        end
+        Result.unwrap_or(Socket.close(s), ())
+        got
+    end
+  end
+  fn main() do
+    let dir = Option.unwrap_or(Authority.must(Process.env("UNIX_SOCKETS")), "")
+    List.each(["/a", "/b.example.com:80", "/gone"], fn p -> println(try_(dir ++ p)))
+    println(try_("::1"))
+    println(try_(""))
+    println(try_("a\0b"))
+    println(try_("/" ++ string_repeat("x", 200)))
+  end
+end
+|}
+
+let connect_unix_expected =
+  "got echo ping\ngot echo ping\nconnection failed: unix_connect: No such file or directory\n\
+   connection failed: unix_connect: No such file or directory\n\
+   connection failed: unix_connect: empty path\nconnection failed: unix_connect: the path has a NUL byte\n\
+   connection failed: unix_connect: the path is too long for a socket"
+
+let test_connect_unix () =
+  let project_root, main_exe, src, tmp = write_march_source ~name:"march_connect_unix" connect_unix_main in
+  (* A socket's path has room for about 100 bytes, which a temp dir can fill. *)
+  let dir = Printf.sprintf "/tmp/march_sock_%d" (Unix.getpid ()) in
+  Unix.mkdir dir 0o700;
+  let listen name =
+    let s = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+    Unix.bind s (Unix.ADDR_UNIX (Filename.concat dir name)); Unix.listen s 8; s in
+  let sockets = List.map listen [ "a"; "b.example.com:80" ] in
+  let serve () =
+    while true do
+      let ready, _, _ = Unix.select sockets [] [] (-1.) in
+      List.iter (fun s ->
+          let c, _ = Unix.accept s in
+          let b = Bytes.create 100 in
+          let n = Unix.read c b 0 100 in
+          let answer = "echo " ^ Bytes.sub_string b 0 n in
+          ignore (Unix.write_substring c answer 0 (String.length answer));
+          Unix.close c) ready
+    done in
+  let pid = match Unix.fork () with
+    | 0 -> (try serve () with _ -> ()); Unix._exit 0
+    | pid -> pid in
+  Fun.protect ~finally:(fun () ->
+      Unix.kill pid Sys.sigkill; ignore (Unix.waitpid [] pid); List.iter Unix.close sockets;
+      ignore (Sys.command ("rm -rf " ^ Filename.quote dir))) @@ fun () ->
+  let env = Printf.sprintf "UNIX_SOCKETS=%s" (Filename.quote dir) in
+  let cmd_prefix = Printf.sprintf "cd %s && " (Filename.quote project_root) in
+  Alcotest.(check string) "interpreted" connect_unix_expected
+    (read_cmd_output (Printf.sprintf "%s%s %s %s 2>&1" cmd_prefix env (Filename.quote main_exe) (Filename.quote src)));
+  match compile_march_or_skip ~cmd_prefix ~main_exe ~bin:(Filename.concat tmp "connect_unix") ~src () with
+  | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+  | Some bin ->
+    let run grant = read_cmd_output (Printf.sprintf "%s %s %s 2>&1" env grant (Filename.quote bin)) in
+    Alcotest.(check string) "compiled" connect_unix_expected (run "");
+    Alcotest.(check string) "a grant of some hosts admits no local socket"
+      (String.concat "\n" (List.init 7 (fun _ -> "refused")))
+      (run "MARCH_GRANT='IO.Console, IO.Process, IO.NetConnect(\"*.example.com\"), IO.NetConnect(\"[::1]\")'")
+
 (* The stdlib is not a library here: its modules have no span of their own
    (the loader wraps each file), and going by that span renamed every one. *)
 let test_stdlib_fn_named_like_method_keeps_name () =
@@ -21546,6 +21623,7 @@ declare i64  @march_live_allocs()
 declare i64  @march_vault_live_tables()
 declare ptr  @march_tcp_connect(ptr %host, i64 %port)
 declare ptr  @march_tcp_connect_timeout(ptr %host, i64 %port, i64 %timeout_ms)
+declare ptr  @march_unix_connect(ptr %path)
 ; HTTP client builtins
 declare ptr  @march_http_serialize_request(ptr %method, ptr %host, ptr %path, ptr %query, ptr %headers, ptr %body)
 declare ptr  @march_http_parse_response(ptr %raw)
@@ -25171,6 +25249,10 @@ let codegen_suites =
             test_nested_module_parent_call_entry_interpreted;
           Alcotest.test_case "qualified parent pfn is not shadowed by an inner fn" `Quick
             test_nested_module_qualified_parent_pfn_not_shadowed;
+        ] );
+      ( "connect_unix", [
+          Alcotest.test_case "Socket.connect_unix talks, fails and is refused as it should" `Quick
+            test_connect_unix;
         ] );
       ( "library_fn_named_like_method", [
           Alcotest.test_case "a library fn named like an interface method is the one called" `Quick

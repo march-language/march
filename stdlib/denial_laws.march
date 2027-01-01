@@ -350,6 +350,11 @@ mod DenialLaws do
 
   @[lemma]
   @[symbolic]
+  fn socket_connect_unix_denial(path : String)
+    : {Unit | denial_propagates(Socket.connect_unix(path), "IO.NetConnect", "unix:[" ++ path ++ "]:0")} do () end
+
+  @[lemma]
+  @[symbolic]
   fn socket_connect_timeout_denial(host : String, port : Int, timeout_ms : Int)
     : {Unit | denial_propagates(Socket.connect_timeout(host, port, timeout_ms), "IO.NetConnect", host ++ ":" ++ int_to_string(port))} do () end
 
