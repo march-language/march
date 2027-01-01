@@ -1,0 +1,24 @@
+mod SecondTest do
+  needs IO.Console
+
+  -- Named like the first file's type, with another constructor.
+  type Note = Low | Mid(String)
+  derive Eq, Show, Json for Note
+
+  mod Inner do
+    type Note = Low | Deep(Int)
+    derive Eq, Show for Note
+  end
+
+  setup do
+    println("setup, second")
+    ()
+  end
+
+  test "types with one name" do
+    assert Mid("a") == Mid("a")
+    assert Inner.Deep(1) != Inner.Deep(2)
+    assert show(Inner.Low) == "Low"
+    assert Some(Inner.Low) == Some(Inner.Low)
+  end
+end

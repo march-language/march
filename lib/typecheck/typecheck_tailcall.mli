@@ -18,7 +18,7 @@
     tail position. [mod_path] qualifies names in the message when the decls
     came from a nested module. *)
 val enforce_tail_calls_in_decls :
-  ?mod_path:string ->
+  ?mod_path:string -> ?entry_file:string -> ?library:bool -> ?nested:bool ->
   file_mod:string ->
   March_errors.Errors.ctx ->
   March_ast.Ast.decl list ->
