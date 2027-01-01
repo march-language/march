@@ -6354,6 +6354,9 @@ let compile filename =
              entry's and its modules'. *)
           let rec collect_fn_lines prefix = function
             | [] -> []
+            (* Generated: its "file" is a tag such as `<cap-dispatch>`. *)
+            | March_ast.Ast.DFn (def, _) :: rest
+              when String.starts_with ~prefix:"<" def.fn_name.span.file -> collect_fn_lines prefix rest
             | March_ast.Ast.DFn (def, _) :: rest ->
               let name = prefix ^ def.fn_name.txt in
               let sp = def.fn_name.span in
