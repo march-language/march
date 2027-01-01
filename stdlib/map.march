@@ -309,32 +309,63 @@ mod Map do
   end
 
   -- Left fold over all (key, value) pairs.  f(acc, key, val) = new_acc
+  -- The two loops are functions of their own (not closures inside
+  -- `node_fold`), so that the laws at the end of this module can name them.
+  doc "Left fold over a list of entries, in order: the loop `fold` runs on a bucket. Internal to the standard library."
+  @[stdlib_internal]
+  fn fold_pairs(a, ps, f) do
+    match ps do
+    Nil -> a
+    Cons(pair, rest) -> do
+      let (k, v) = pair
+      fold_pairs(f(a, k, v), rest, f)
+    end
+    end
+  end
+
   pfn node_fold(acc, node, f) do
     match node do
     MapEmpty -> acc
     MapLeaf(_, k, v) -> f(acc, k, v)
-    MapBucket(_, pairs) -> do
-      fn go(a, ps) do
-        match ps do
-        Nil -> a
-        Cons(pair, rest) -> do
-          let (k, v) = pair
-          go(f(a, k, v), rest)
-        end
-        end
-      end
-      go(acc, pairs)
+    MapBucket(_, pairs) -> fold_pairs(acc, pairs, f)
+    MapBranch(_, children) -> fold_children(acc, children, f)
     end
-    MapBranch(_, children) -> do
-      fn go(a, cs) do
-        match cs do
-        Nil -> a
-        Cons(child, rest) ->
-          go(node_fold(a, child, f), rest)
-        end
-      end
-      go(acc, children)
+  end
+
+  pfn fold_children(a, cs, f) do
+    match cs do
+    Nil -> a
+    Cons(child, rest) -> fold_children(node_fold(a, child, f), rest, f)
     end
+  end
+
+  -- The entries of a subtree in trie order (the order `fold` visits them),
+  -- put in front of `tail`. A walk that takes no callback: the laws at the
+  -- end of this module can name it, which they cannot do for `fold` with a
+  -- closure. Each entry is allocated once and nothing is reversed.
+  pfn pairs_onto(ps : List((k, v)), tail : List((k, v))) : List((k, v)) do
+    match ps do
+    Nil -> tail
+    Cons(pair, rest) -> Cons(pair, pairs_onto(rest, tail))
+    end
+  end
+
+  -- At most 7 levels of at most 32 frames deep.
+  @[no_warn_recursion]
+  pfn node_entries(node : MapNode(k, v), tail : List((k, v))) : List((k, v)) do
+    match node do
+    MapEmpty -> tail
+    MapLeaf(_, k, v) -> Cons((k, v), tail)
+    MapBucket(_, pairs) -> pairs_onto(pairs, tail)
+    MapBranch(_, children) -> children_entries(children, tail)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn children_entries(cs : List(MapNode(k, v)), tail : List((k, v))) : List((k, v)) do
+    match cs do
+    Nil -> tail
+    Cons(c, rest) -> node_entries(c, children_entries(rest, tail))
     end
   end
 
@@ -390,6 +421,32 @@ mod Map do
   fn raw_remove(m : Map(k, v), key : k, cmp : k -> k -> Bool needs c) : Map(k, v) needs c when Hash(k) do
     match m do
     HamtMap(node) -> HamtMap(node_remove(node, key, key_hash(key), cmp, 0))
+    end
+  end
+
+  -- The value `merge_with` stores for a key of the second map: the new
+  -- value, combined with the one already there when there is one.
+  pfn merge_val(old, new_v, f) do
+    match old do
+    None -> new_v
+    Some(existing) -> do
+      let combine = f(existing)
+      combine(new_v)
+    end
+    end
+  end
+
+  -- The loop of `merge_with`: put each entry of the list in `acc`. A
+  -- function of its own (not a closure inside `merge_with`), over the code of
+  -- `get` and `insert`, so that the laws at the end of this module can name it.
+  pfn merge_go(lst, acc, f, cmp) do
+    match lst do
+    Nil -> acc
+    Cons(pair, rest) -> do
+      let (k, v) = pair
+      let new_val = merge_val(raw_get(acc, k, cmp), v, f)
+      merge_go(rest, raw_insert(acc, k, new_val, cmp), f, cmp)
+    end
     end
   end
 
@@ -452,7 +509,10 @@ mod Map do
       march> lt1(1)
       false
   """
-  fn int_cmp(a) do fn b -> a < b end
+  fn int_cmp(a : Int) : Int -> Bool do fn b -> int_lt(a, b) end
+
+  doc "`a < b` on Int: the order `int_cmp` curries."
+  fn int_lt(a : Int, b : Int) : Bool do a < b end
 
   doc """
   Curried less-than comparator for String keys (lexicographic):
@@ -467,7 +527,10 @@ mod Map do
       march> lt_b("c")
       true
   """
-  fn str_cmp(a) do fn b -> a < b end
+  fn str_cmp(a : String) : String -> Bool do fn b -> str_lt(a, b) end
+
+  doc "`a < b` on String (byte order): the order `str_cmp` curries."
+  fn str_lt(a : String, b : String) : Bool do a < b end
 
   doc """
   Build a `Map(String, v)` from a list of pairs using the default String
@@ -723,9 +786,10 @@ mod Map do
       march> List.sort_by(Map.entries(Map.from_list([("b", 2), ("a", 1)], fn a -> fn b -> a < b)), fn (x, y) -> x < y)
       [("a", 1), ("b", 2)]
   """
-  fn entries(m) do
-    let es = fold(m, Nil, fn (acc, k, v) -> Cons((k, v), acc))
-    lst_rev(es)
+  fn entries(m : Map(k, v)) : List((k, v)) do
+    match m do
+    HamtMap(node) -> node_entries(node, Nil)
+    end
   end
 
   -- ---- Conversion ----
@@ -909,24 +973,7 @@ mod Map do
       [("x", 1), ("y", 12), ("z", 5)]
   """
   fn merge_with(a : Map(k, v), b, f, cmp) when Hash(k) do
-    fn go(lst, acc) do
-      match lst do
-      Nil -> acc
-      Cons(pair, rest) -> do
-        let (k, v) = pair
-        let new_val =
-          match get(acc, k, cmp) do
-          None    -> v
-          Some(existing) -> do
-            let combine = f(existing)
-            combine(v)
-          end
-          end
-        go(rest, insert(acc, k, new_val, cmp))
-      end
-      end
-    end
-    go(entries(b), a)
+    merge_go(entries(b), a, f, cmp)
   end
 
   -- The collector must prepend the specified projection on each visit.
@@ -944,20 +991,6 @@ mod Map do
   fn values_in_fold_order(m : Map(k, v), collected : List(v))
     : {Unit | on_result(values(m),
                 fold(m, Nil, fn (acc, key, value) -> Cons(value, acc)),
-                collected, List.reverse(collected))} do () end
-
-  @[lemma]
-  @[symbolic]
-  fn entries_in_fold_order(m : Map(k, v), collected : List((k, v)))
-    : {Unit | on_result(entries(m),
-                fold(m, Nil, fn (acc, key, value) -> Cons((key, value), acc)),
-                collected, List.reverse(collected))} do () end
-
-  @[lemma]
-  @[symbolic]
-  fn to_list_in_fold_order(m : Map(k, v), collected : List((k, v)))
-    : {Unit | on_result(to_list(m),
-                fold(m, Nil, fn (acc, key, value) -> Cons((key, value), acc)),
                 collected, List.reverse(collected))} do () end
 
   -- The trie traversal starts at depth zero with the original key.
@@ -2203,9 +2236,9 @@ mod Map do
 
   -- ── Remove: one bucket, one leaf ──
   --
-  -- `remove` is proved for a node that holds the entries of one hash. The
-  -- step from there to a whole trie is not proved: see the note at
-  -- `remove_leaf_get`.
+  -- `remove` for a node that holds the entries of one hash. The step from
+  -- there to a whole trie needs the invariant: `remove_then_get` and
+  -- `remove_other`, further down.
 
   -- No entry of the bucket is equal to `key`.
   ghost fn absent(ps : List((k, v)), key : k, cmp : k -> k -> Bool) : Bool do
@@ -2291,11 +2324,11 @@ mod Map do
 
   -- A key removed from a leaf is gone. (A leaf holds one key.)
   --
-  -- NOT PROVED for a whole trie: `node_remove` pulls a lone leaf up when its
-  -- sibling goes, and the lookup then meets that leaf one level higher. That
-  -- it still answers the same needs the leaf's hash to belong under the slot
-  -- it was in, a fact about a node off the removed key's path, which
-  -- `path_ok` does not state (see specs/todos/2026-12-31-map-global-invariant.md).
+  -- In a whole trie `node_remove` pulls a lone leaf up when its sibling
+  -- goes, and the lookup then meets that leaf one level higher. That it
+  -- still answers the same needs the leaf's hash to belong under the slot it
+  -- was in, a fact about a node off the removed key's path: the invariant
+  -- states it (`lone_slot`, `remove_branch_get_lone`).
   @[lemma]
   pfn remove_leaf_get(lh : Int, lk : k, lv : v, key : k, h : Int, cmp : k -> k -> Bool, level : Int)
     : {Unit | node_get(node_remove(MapLeaf(lh, lk, lv), key, h, cmp, level), key, h, cmp, level) == None} do
@@ -2421,5 +2454,2217 @@ mod Map do
       apart_start(key_hash(key), key_hash(probe))
       insert_keeps_path(node, key, val, key_hash(key), cmp, 0, key_hash(probe))
     end
+  end
+
+  -- ── The invariant of a whole trie ──────────────────────────────────────────
+  --
+  -- `path_ok` is about the path of one hash. The invariant below is about
+  -- every node of a trie: each leaf and bucket is where its hash puts it and
+  -- holds the hash of its keys, each branch has one child per occupied slot
+  -- of a 32-slot bitmap, and no bucket holds two keys that are equal.
+  --
+  -- A node is described with the slots that lead to it: `path`, innermost
+  -- slot first, and its depth `level` (the length of `path`).
+
+  -- The hash `h` takes the slots `path` on its way to depth `level`.
+  ghost pfn on_path(h : Int, path : List(Int), level : Int) : Bool do
+    match path do
+    Nil -> level == 0
+    Cons(s, rest) -> level >= 1 && Hamt.hash_slot(h, level - 1) == s && on_path(h, rest, level - 1)
+    end
+  end
+
+  -- Every key of the bucket has the hash `ch`, and no two are equal.
+  ghost pfn bucket_ok(ps : List((k, v)), ch : Int, cmp : k -> k -> Bool) : Bool when Hash(k) do
+    match ps do
+    Nil -> true
+    Cons(pair, rest) -> do
+      let (k1, _) = pair
+      key_hash(k1) == ch && absent(rest, k1, cmp) && bucket_ok(rest, ch, cmp)
+    end
+    end
+  end
+
+  -- A branch at depth `level`: above level 6, a bitmap of 32 slots, one
+  -- child per occupied slot.
+  ghost pfn shape_ok(bitmap : Int, children : List(MapNode(k, v)), level : Int) : Bool do
+    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536 && List.length(children) == int_popcount(bitmap)
+  end
+
+  -- The invariant, for the node itself and, of a branch, for the children
+  -- of the slots from `slot` up. `wf_from(node, path, level, 0, cmp)` is the
+  -- invariant of the whole subtree. (One function walks the slots of a
+  -- branch and goes down into each child: the metric counts both.)
+  @[decreases((7 - level) * 33 + 32 - slot)]
+  ghost pfn wf_from(node : MapNode(k, v), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool) : Bool when Hash(k) do
+    match node do
+    MapEmpty -> true  -- nothing to check
+    MapLeaf(lh, lk, _) -> lh == key_hash(lk) && on_path(lh, path, level)
+    MapBucket(ch, ps) -> ch >= 0 && ch < 1073741824 && on_path(ch, path, level) && bucket_ok(ps, ch, cmp)
+    MapBranch(bitmap, children) ->
+      if level < 0 do false
+      else if level >= 6 do false
+      else if slot < 0 do false
+      else if !shape_ok(bitmap, children, level) do false
+      else if slot >= 32 do true
+      else
+        if Hamt.bitmap_has(bitmap, slot) do
+          wf_from(child_at(children, Hamt.bitmap_rank(bitmap, slot)), Cons(slot, path), level + 1, 0, cmp)
+            && wf_from(node, path, level, slot + 1, cmp)
+        else wf_from(node, path, level, slot + 1, cmp) end
+      end end end end end
+    end
+  end
+
+  -- ── One step of the invariant ──
+
+  @[lemma]
+  pfn wf_leaf(lh : Int, lk : k, lv : v, path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
+    : {Unit | wf_from(MapLeaf(lh, lk, lv), path, level, slot, cmp) == (lh == key_hash(lk) && on_path(lh, path, level))} when Hash(k) do () end
+
+  @[lemma]
+  pfn wf_bucket(ch : Int, ps : List((k, v)), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
+    : {Unit | wf_from(MapBucket(ch, ps), path, level, slot, cmp)
+              == (ch >= 0 && ch < 1073741824 && on_path(ch, path, level) && bucket_ok(ps, ch, cmp))} when Hash(k) do () end
+
+  @[lemma]
+  pfn wf_shape(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
+    : {Unit | !wf_from(MapBranch(bitmap, children), path, level, slot, cmp)
+              || (slot >= 0 && shape_ok(bitmap, children, level) && level >= 0 && level < 6 && bitmap >= 0
+                  && bitmap < 65536 * 65536 && len(children) == int_popcount(bitmap))} when Hash(k) do () end
+
+  @[lemma]
+  pfn wf_in(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
+    : {Unit | slot < 0 || slot >= 32 || !shape_ok(bitmap, children, level) || !Hamt.bitmap_has(bitmap, slot)
+              || wf_from(MapBranch(bitmap, children), path, level, slot, cmp)
+                 == (wf_from(child_at(children, Hamt.bitmap_rank(bitmap, slot)), Cons(slot, path), level + 1, 0, cmp)
+                     && wf_from(MapBranch(bitmap, children), path, level, slot + 1, cmp))} when Hash(k) do () end
+
+  @[lemma]
+  pfn wf_out(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
+    : {Unit | slot < 0 || slot >= 32 || !shape_ok(bitmap, children, level) || Hamt.bitmap_has(bitmap, slot)
+              || wf_from(MapBranch(bitmap, children), path, level, slot, cmp)
+                 == wf_from(MapBranch(bitmap, children), path, level, slot + 1, cmp)} when Hash(k) do () end
+
+  @[lemma]
+  pfn wf_end(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
+    : {Unit | slot < 32 || !shape_ok(bitmap, children, level)
+              || wf_from(MapBranch(bitmap, children), path, level, slot, cmp)} when Hash(k) do () end
+
+  @[lemma]
+  pfn on_path_step(h : Int, s : Int, path : List(Int), level : Int)
+    : {Unit | on_path(h, Cons(s, path), level + 1) == (level >= 0 && Hamt.hash_slot(h, level) == s && on_path(h, path, level))} do () end
+
+  -- Two hashes that took the same slots down to `level` are the same or
+  -- still differ at this depth or deeper.
+  @[lemma]
+  pfn on_path_apart(a : Int, p : Int, path : List(Int), level : Int)
+    : {Unit | !hash30(a) || !hash30(p) || level > 6 || !on_path(a, path, level) || !on_path(p, path, level)
+              || apart_from(a, p, level)} do
+    match path do
+    Nil -> apart_start(a, p)
+    Cons(_, rest) ->
+      if !hash30(a) || !hash30(p) || level > 6 || !on_path(a, path, level) || !on_path(p, path, level) do ()
+      else
+        on_path_apart(a, p, rest, level - 1)
+        apart_step(a, p, level - 1)
+      end
+    end
+  end
+
+  -- The invariant from slot `i` up holds of the child of every occupied
+  -- slot `s` from `i` up.
+  @[lemma]
+  @[decreases(33 - i)]
+  pfn wf_child_from(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, cmp : k -> k -> Bool, i : Int, s : Int)
+    : {Unit | i < 0 || s < i || s >= 32 || !Hamt.bitmap_has(bitmap, s)
+              || !wf_from(MapBranch(bitmap, children), path, level, i, cmp)
+              || wf_from(child_at(children, Hamt.bitmap_rank(bitmap, s)), Cons(s, path), level + 1, 0, cmp)} when Hash(k) do
+    if i < 0 || s < i || s >= 32 do ()
+    else if !wf_from(MapBranch(bitmap, children), path, level, i, cmp) do ()
+    else
+      wf_shape(bitmap, children, path, level, i, cmp)
+      if i == s do wf_in(bitmap, children, path, level, i, cmp)
+      else
+        if Hamt.bitmap_has(bitmap, i) do wf_in(bitmap, children, path, level, i, cmp)
+        else wf_out(bitmap, children, path, level, i, cmp) end
+        wf_child_from(bitmap, children, path, level, cmp, i + 1, s)
+      end
+    end end
+  end
+
+  doc "A trie that satisfies the invariant is well formed along the path of every hash that leads to it."
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn wf_path_ok(node : MapNode(k, v), path : List(Int), level : Int, p : Int, cmp : k -> k -> Bool)
+    : {Unit | p < 0 || p >= 1073741824 || level < 0 || level > 6 || !on_path(p, path, level)
+              || !wf_from(node, path, level, 0, cmp) || path_ok(node, p, level)} when Hash(k) do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if p < 0 || p >= 1073741824 || !on_path(p, path, level) || !wf_from(node, path, level, 0, cmp) do ()
+    else
+      match node do
+      MapEmpty -> ()
+      MapLeaf(lh, lk, lv) ->
+        wf_leaf(lh, lk, lv, path, level, 0, cmp)
+        key_hash_range(lk)
+        on_path_apart(lh, p, path, level)
+        path_leaf(lh, lk, lv, p, level)
+      MapBucket(ch, ps) ->
+        wf_bucket(ch, ps, path, level, 0, cmp)
+        on_path_apart(ch, p, path, level)
+        path_bucket(ch, ps, p, level)
+      MapBranch(bitmap, children) ->
+        wf_shape(bitmap, children, path, level, 0, cmp)
+        let sp = Hamt.hash_slot(p, level)
+        Hamt.hash_slot_range(p, level)
+        if Hamt.bitmap_has(bitmap, sp) do
+          wf_child_from(bitmap, children, path, level, cmp, 0, sp)
+          on_path_step(p, sp, path, level)
+          wf_path_ok(child_at(children, Hamt.bitmap_rank(bitmap, sp)), Cons(sp, path), level + 1, p, cmp)
+          path_branch_in(bitmap, children, p, level)
+        else path_branch_out(bitmap, children, p, level) end
+      end
+    end end end
+  end
+
+  -- ── A branch after one of its children changes ──
+
+  -- Removing the child of an occupied slot: every other occupied slot still
+  -- finds the child it had, and the list and the bitmap still agree.
+  @[lemma]
+  pfn branch_delete_others(bitmap : Int, children : List(MapNode(k, v)), slot : Int, other : Int)
+    : {Unit | bitmap < 0 || len(children) != int_popcount(bitmap) || slot < 0 || slot >= 32 || other < 0 || other >= 32
+              || !Hamt.bitmap_has(bitmap, slot) || other == slot
+              || (Hamt.bitmap_has(Hamt.bitmap_clear(bitmap, slot), other) == Hamt.bitmap_has(bitmap, other)
+                  && (!Hamt.bitmap_has(bitmap, other)
+                      || List.nth_opt(Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot)),
+                                      Hamt.bitmap_rank(Hamt.bitmap_clear(bitmap, slot), other))
+                         == List.nth_opt(children, Hamt.bitmap_rank(bitmap, other))))} do
+    if bitmap < 0 || List.length(children) != int_popcount(bitmap) || slot < 0 || slot >= 32 || other < 0 || other >= 32
+       || !Hamt.bitmap_has(bitmap, slot) || other == slot do ()
+    else
+      Hamt.bitmap_has_clear_other(bitmap, slot, other)
+      if Hamt.bitmap_has(bitmap, other) do
+        Hamt.bitmap_rank_range(bitmap, slot)
+        Hamt.bitmap_rank_range(bitmap, other)
+        Hamt.bitmap_rank_below_popcount(bitmap, slot)
+        if other < slot do
+          Hamt.bitmap_rank_clear_higher(bitmap, slot, other)
+          Hamt.bitmap_rank_strict(bitmap, other, slot)
+          Hamt.list_delete_at_before(children, Hamt.bitmap_rank(bitmap, slot), Hamt.bitmap_rank(bitmap, other))
+        else
+          Hamt.bitmap_rank_clear_lower(bitmap, slot, other)
+          Hamt.bitmap_rank_strict(bitmap, slot, other)
+          Hamt.list_delete_at_after(children, Hamt.bitmap_rank(bitmap, slot), Hamt.bitmap_rank(bitmap, other) - 1)
+        end
+      else () end
+    end
+  end
+
+  @[lemma]
+  pfn branch_delete_shape(bitmap : Int, children : List(MapNode(k, v)), slot : Int, level : Int)
+    : {Unit | !shape_ok(bitmap, children, level) || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot)
+              || (shape_ok(Hamt.bitmap_clear(bitmap, slot), Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot)), level)
+                  && len(Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot))) == len(children) - 1
+                  && !Hamt.bitmap_has(Hamt.bitmap_clear(bitmap, slot), slot))} do
+    if !shape_ok(bitmap, children, level) || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot) do ()
+    else
+      Hamt.bitmap_rank_range(bitmap, slot)
+      Hamt.bitmap_rank_below_popcount(bitmap, slot)
+      Hamt.len_list_delete_at(children, Hamt.bitmap_rank(bitmap, slot))
+      Hamt.bitmap_clear_range(bitmap, slot)
+      Hamt.bitmap_popcount_clear(bitmap, slot)
+      Hamt.bitmap_has_clear(bitmap, slot)
+    end
+  end
+
+  -- Replacing the child of slot `slot` by a node that satisfies the
+  -- invariant keeps the invariant of the branch.
+  @[lemma]
+  @[decreases(33 - i)]
+  pfn wf_replaced_from(bitmap : Int, children : List(MapNode(k, v)), slot : Int, grown : MapNode(k, v), path : List(Int),
+                       level : Int, cmp : k -> k -> Bool, i : Int)
+    : {Unit | i < 0 || i > 32 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot)
+              || !wf_from(MapBranch(bitmap, children), path, level, i, cmp)
+              || !wf_from(grown, Cons(slot, path), level + 1, 0, cmp)
+              || wf_from(MapBranch(bitmap, Hamt.list_replace_at(children, Hamt.bitmap_rank(bitmap, slot), grown)), path, level, i, cmp)} when Hash(k) do
+    if i < 0 || i > 32 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot) do ()
+    else if !wf_from(MapBranch(bitmap, children), path, level, i, cmp) || !wf_from(grown, Cons(slot, path), level + 1, 0, cmp) do ()
+    else
+      let r = Hamt.bitmap_rank(bitmap, slot)
+      let wider = Hamt.list_replace_at(children, r, grown)
+      wf_shape(bitmap, children, path, level, i, cmp)
+      Hamt.len_list_replace_at(children, r, grown)
+      if i >= 32 do wf_end(bitmap, wider, path, level, i, cmp)
+      else
+        wf_replaced_from(bitmap, children, slot, grown, path, level, cmp, i + 1)
+        if Hamt.bitmap_has(bitmap, i) do
+          wf_in(bitmap, children, path, level, i, cmp)
+          wf_in(bitmap, wider, path, level, i, cmp)
+          child_in_range(bitmap, children, slot)
+          child_in_range(bitmap, children, i)
+          if i == slot do
+            replace_at_hit(children, r, grown)
+            child_at_of_opt(wider, r, grown)
+          else
+            rank_distinct(bitmap, slot, i)
+            replace_at_other(children, r, grown, Hamt.bitmap_rank(bitmap, i))
+            child_at_of_opt(wider, Hamt.bitmap_rank(bitmap, i), child_at(children, Hamt.bitmap_rank(bitmap, i)))
+          end
+        else
+          wf_out(bitmap, children, path, level, i, cmp)
+          wf_out(bitmap, wider, path, level, i, cmp)
+        end
+      end
+    end end
+  end
+
+  -- A new child in an empty slot keeps the invariant of the branch.
+  @[lemma]
+  @[decreases(33 - i)]
+  pfn wf_widened_from(bitmap : Int, children : List(MapNode(k, v)), slot : Int, leaf : MapNode(k, v), path : List(Int),
+                      level : Int, cmp : k -> k -> Bool, i : Int)
+    : {Unit | i < 0 || i > 32 || slot < 0 || slot >= 32 || Hamt.bitmap_has(bitmap, slot)
+              || !wf_from(MapBranch(bitmap, children), path, level, i, cmp)
+              || !wf_from(leaf, Cons(slot, path), level + 1, 0, cmp)
+              || wf_from(MapBranch(Hamt.bitmap_set(bitmap, slot), Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), leaf)),
+                         path, level, i, cmp)} when Hash(k) do
+    if i < 0 || i > 32 || slot < 0 || slot >= 32 || Hamt.bitmap_has(bitmap, slot) do ()
+    else if !wf_from(MapBranch(bitmap, children), path, level, i, cmp) || !wf_from(leaf, Cons(slot, path), level + 1, 0, cmp) do ()
+    else
+      let wide = Hamt.bitmap_set(bitmap, slot)
+      let wider = Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), leaf)
+      wf_shape(bitmap, children, path, level, i, cmp)
+      Hamt.branch_insert_keeps_shape(bitmap, children, slot, leaf)
+      Hamt.bitmap_set_nonneg(bitmap, slot)
+      Hamt.bitmap_set_32(bitmap, slot)
+      if i >= 32 do wf_end(wide, wider, path, level, i, cmp)
+      else
+        wf_widened_from(bitmap, children, slot, leaf, path, level, cmp, i + 1)
+        if i == slot do
+          Hamt.branch_insert_then_get(bitmap, children, slot, leaf)
+          child_at_of_opt(wider, Hamt.bitmap_rank(wide, slot), leaf)
+          wf_in(wide, wider, path, level, i, cmp)
+          wf_out(bitmap, children, path, level, i, cmp)
+        else
+          branch_insert_others(bitmap, children, slot, leaf, i)
+          if Hamt.bitmap_has(bitmap, i) do
+            child_in_range(bitmap, children, i)
+            child_at_of_opt(wider, Hamt.bitmap_rank(wide, i), child_at(children, Hamt.bitmap_rank(bitmap, i)))
+            wf_in(bitmap, children, path, level, i, cmp)
+            wf_in(wide, wider, path, level, i, cmp)
+          else
+            wf_out(bitmap, children, path, level, i, cmp)
+            wf_out(wide, wider, path, level, i, cmp)
+          end
+        end
+      end
+    end end
+  end
+
+  -- Taking the child of an occupied slot away keeps the invariant of the branch.
+  @[lemma]
+  @[decreases(33 - i)]
+  pfn wf_narrowed_from(bitmap : Int, children : List(MapNode(k, v)), slot : Int, path : List(Int),
+                       level : Int, cmp : k -> k -> Bool, i : Int)
+    : {Unit | i < 0 || i > 32 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot)
+              || !wf_from(MapBranch(bitmap, children), path, level, i, cmp)
+              || wf_from(MapBranch(Hamt.bitmap_clear(bitmap, slot), Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot))),
+                         path, level, i, cmp)} when Hash(k) do
+    if i < 0 || i > 32 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot) do ()
+    else if !wf_from(MapBranch(bitmap, children), path, level, i, cmp) do ()
+    else
+      let less = Hamt.bitmap_clear(bitmap, slot)
+      let fewer = Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot))
+      wf_shape(bitmap, children, path, level, i, cmp)
+      branch_delete_shape(bitmap, children, slot, level)
+      if i >= 32 do wf_end(less, fewer, path, level, i, cmp)
+      else
+        wf_narrowed_from(bitmap, children, slot, path, level, cmp, i + 1)
+        if i == slot do
+          wf_in(bitmap, children, path, level, i, cmp)
+          wf_out(less, fewer, path, level, i, cmp)
+        else
+          branch_delete_others(bitmap, children, slot, i)
+          if Hamt.bitmap_has(bitmap, i) do
+            child_in_range(bitmap, children, i)
+            child_at_of_opt(fewer, Hamt.bitmap_rank(less, i), child_at(children, Hamt.bitmap_rank(bitmap, i)))
+            wf_in(bitmap, children, path, level, i, cmp)
+            wf_in(less, fewer, path, level, i, cmp)
+          else
+            wf_out(bitmap, children, path, level, i, cmp)
+            wf_out(less, fewer, path, level, i, cmp)
+          end
+        end
+      end
+    end end
+  end
+
+  -- ── Buckets ──
+
+  -- The two parts of an entry, as functions: a lemma that takes a bucket
+  -- apart names the head's key and value with them.
+  ghost pfn pair_key(pair : (k, v)) : k do
+    let (a, _) = pair
+    a
+  end
+
+  ghost pfn pair_val(pair : (k, v)) : v do
+    let (_, b) = pair
+    b
+  end
+
+  @[lemma]
+  pfn pair_parts(pair : (k, v)) : {Unit | pair == (pair_key(pair), pair_val(pair))} do () end
+
+  @[lemma]
+  pfn bucket_ok_nil(ch : Int, cmp : k -> k -> Bool, none : List((k, v)))
+    : {Unit | none != Nil || bucket_ok(none, ch, cmp)} when Hash(k) do () end
+
+  @[lemma]
+  pfn bucket_ok_cons(k1 : k, v1 : v, rest : List((k, v)), ch : Int, cmp : k -> k -> Bool)
+    : {Unit | bucket_ok(Cons((k1, v1), rest), ch, cmp)
+              == (key_hash(k1) == ch && absent(rest, k1, cmp) && bucket_ok(rest, ch, cmp))} when Hash(k) do () end
+
+  @[lemma]
+  pfn absent_cons(k1 : k, v1 : v, rest : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | absent(Cons((k1, v1), rest), key, cmp) == (!cmp_eq(cmp, k1, key) && absent(rest, key, cmp))} do () end
+
+  @[lemma]
+  pfn at_most_one_cons(k1 : k, v1 : v, rest : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | (!cmp_eq(cmp, k1, key) || at_most_one(Cons((k1, v1), rest), key, cmp) == absent(rest, key, cmp))
+              && (cmp_eq(cmp, k1, key) || at_most_one(Cons((k1, v1), rest), key, cmp) == at_most_one(rest, key, cmp))} do () end
+
+  @[lemma]
+  pfn coll_insert_nil(key : k, val : v, cmp : k -> k -> Bool, none : List((k, v)))
+    : {Unit | none != Nil || coll_insert(none, key, val, cmp) == Cons((key, val), Nil)} do () end
+
+  @[lemma]
+  pfn coll_insert_cons(k1 : k, v1 : v, rest : List((k, v)), key : k, val : v, cmp : k -> k -> Bool)
+    : {Unit | (!cmp_eq(cmp, k1, key) || coll_insert(Cons((k1, v1), rest), key, val, cmp) == Cons((key, val), rest))
+              && (cmp_eq(cmp, k1, key)
+                  || coll_insert(Cons((k1, v1), rest), key, val, cmp) == Cons((k1, v1), coll_insert(rest, key, val, cmp)))} do () end
+
+  @[lemma]
+  pfn coll_remove_cons(k1 : k, v1 : v, rest : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | (!cmp_eq(cmp, k1, key) || coll_remove(Cons((k1, v1), rest), key, cmp) == rest)
+              && (cmp_eq(cmp, k1, key)
+                  || coll_remove(Cons((k1, v1), rest), key, cmp) == Cons((k1, v1), coll_remove(rest, key, cmp)))} do () end
+
+  @[lemma]
+  pfn absent_insert(ps : List((k, v)), key : k, val : v, k1 : k, cmp : k -> k -> Bool)
+    : {Unit | !absent(ps, k1, cmp) || cmp_eq(cmp, key, k1) || absent(coll_insert(ps, key, val, cmp), k1, cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> absent_insert(rest, key, val, k1, cmp)
+    end
+  end
+
+  -- Putting `key` in a bucket keeps its keys different from each other,
+  -- when `key` was equal to at most one of them.
+  @[lemma]
+  pfn bucket_insert_ok(ps : List((k, v)), key : k, val : v, ch : Int, cmp : k -> k -> Bool)
+    : {Unit | !bucket_ok(ps, ch, cmp) || key_hash(key) != ch || !at_most_one(ps, key, cmp)
+              || bucket_ok(coll_insert(ps, key, val, cmp), ch, cmp)} when Hash(k) do
+    match ps do
+    Nil ->
+      coll_insert_nil(key, val, cmp, ps)
+      bucket_ok_cons(key, val, Nil, ch, cmp)
+      bucket_ok_nil(ch, cmp, Nil)
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      let k1 = pair_key(pair)
+      let v1 = pair_val(pair)
+      bucket_ok_cons(k1, v1, rest, ch, cmp)
+      at_most_one_cons(k1, v1, rest, key, cmp)
+      coll_insert_cons(k1, v1, rest, key, val, cmp)
+      if cmp_eq(cmp, k1, key) do
+        bucket_ok_cons(key, val, rest, ch, cmp)
+      else
+        absent_insert(rest, key, val, k1, cmp)
+        cmp_eq_symmetric(k1, key, cmp)
+        bucket_insert_ok(rest, key, val, ch, cmp)
+        bucket_ok_cons(k1, v1, coll_insert(rest, key, val, cmp), ch, cmp)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn absent_remove(ps : List((k, v)), key : k, k1 : k, cmp : k -> k -> Bool)
+    : {Unit | !absent(ps, k1, cmp) || absent(coll_remove(ps, key, cmp), k1, cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> absent_remove(rest, key, k1, cmp)
+    end
+  end
+
+  -- Taking a key out of a bucket keeps the others different from each other.
+  @[lemma]
+  pfn bucket_remove_ok(ps : List((k, v)), key : k, ch : Int, cmp : k -> k -> Bool)
+    : {Unit | !bucket_ok(ps, ch, cmp) || bucket_ok(coll_remove(ps, key, cmp), ch, cmp)} when Hash(k) do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      let k1 = pair_key(pair)
+      let v1 = pair_val(pair)
+      bucket_ok_cons(k1, v1, rest, ch, cmp)
+      coll_remove_cons(k1, v1, rest, key, cmp)
+      if cmp_eq(cmp, k1, key) do ()
+      else
+        absent_remove(rest, key, k1, cmp)
+        bucket_remove_ok(rest, key, ch, cmp)
+        bucket_ok_cons(k1, v1, coll_remove(rest, key, cmp), ch, cmp)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn bucket_ok_pair(k1 : k, v1 : v, k2 : k, v2 : v, ch : Int, cmp : k -> k -> Bool)
+    : {Unit | bucket_ok(Cons((k1, v1), Cons((k2, v2), Nil)), ch, cmp)
+              == (key_hash(k1) == ch && key_hash(k2) == ch && !cmp_eq(cmp, k2, k1))} when Hash(k) do
+    bucket_ok_cons(k1, v1, Cons((k2, v2), Nil), ch, cmp)
+    bucket_ok_cons(k2, v2, Nil, ch, cmp)
+    bucket_ok_nil(ch, cmp, Nil)
+    absent_cons(k2, v2, Nil, k1, cmp)
+  end
+
+  -- ── A leaf or a bucket, at any place its hash leads to ──
+
+  -- What the invariant says of a leaf or a bucket apart from its place.
+  ghost pfn tag_ok(node : MapNode(k, v), cmp : k -> k -> Bool) : Bool when Hash(k) do
+    match node do
+    MapLeaf(lh, lk, _) -> lh == key_hash(lk)
+    MapBucket(ch, ps) -> ch >= 0 && ch < 1073741824 && bucket_ok(ps, ch, cmp)
+    _ -> false
+    end
+  end
+
+  @[lemma]
+  pfn wf_tagged(n : MapNode(k, v), t : Int, path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool)
+    : {Unit | !tagged(n, t) || wf_from(n, path, level, slot, cmp) == (on_path(t, path, level) && tag_ok(n, cmp))} when Hash(k) do () end
+
+  -- ── Branches of no, one and two children ──
+
+  @[lemma]
+  @[decreases(33 - i)]
+  pfn wf_hollow_from(path : List(Int), level : Int, cmp : k -> k -> Bool, i : Int, none : List(MapNode(k, v)))
+    : {Unit | none != Nil || level < 0 || level >= 6 || i < 0 || i > 32 || wf_from(MapBranch(0, none), path, level, i, cmp)} when Hash(k) do
+    match none do
+    Cons(_, _) -> ()
+    Nil ->
+      if level < 0 || level >= 6 || i < 0 || i > 32 do ()
+      else if i >= 32 do wf_end(0, none, path, level, i, cmp)
+      else
+        empty_bitmap(i)
+        wf_out(0, none, path, level, i, cmp)
+        wf_hollow_from(path, level, cmp, i + 1, none)
+      end end
+    end
+  end
+
+  -- A branch with one child satisfies the invariant when the child does.
+  @[lemma]
+  pfn wf_single(c : MapNode(k, v), s1 : Int, path : List(Int), level : Int, cmp : k -> k -> Bool)
+    : {Unit | level < 0 || level >= 6 || s1 < 0 || s1 >= 32 || !wf_from(c, Cons(s1, path), level + 1, 0, cmp)
+              || wf_from(MapBranch(Hamt.bitmap_set(0, s1), Cons(c, Nil)), path, level, 0, cmp)} when Hash(k) do
+    if level < 0 || level >= 6 || s1 < 0 || s1 >= 32 do () else
+      empty_bitmap(s1)
+      wf_hollow_from(path, level, cmp, 0, Nil)
+      Hamt.list_insert_at_nil(c, Nil)
+      wf_widened_from(0, Nil, s1, c, path, level, cmp, 0)
+    end
+  end
+
+  -- A branch with two children, `lo` in the lower slot: the same.
+  @[lemma]
+  pfn wf_pair(lo : MapNode(k, v), hi : MapNode(k, v), s_lo : Int, s_hi : Int, path : List(Int), level : Int, cmp : k -> k -> Bool)
+    : {Unit | level < 0 || level >= 6 || s_lo < 0 || s_hi >= 32 || s_lo >= s_hi
+              || !wf_from(lo, Cons(s_lo, path), level + 1, 0, cmp) || !wf_from(hi, Cons(s_hi, path), level + 1, 0, cmp)
+              || (wf_from(MapBranch(Hamt.bitmap_set(Hamt.bitmap_set(0, s_lo), s_hi), Cons(lo, Cons(hi, Nil))), path, level, 0, cmp)
+                  && wf_from(MapBranch(Hamt.bitmap_set(Hamt.bitmap_set(0, s_hi), s_lo), Cons(lo, Cons(hi, Nil))), path, level, 0, cmp))} when Hash(k) do
+    if level < 0 || level >= 6 || s_lo < 0 || s_hi >= 32 || s_lo >= s_hi do () else
+      empty_bitmap(s_lo)
+      empty_bitmap(s_hi)
+      wf_single(lo, s_lo, path, level, cmp)
+      wf_single(hi, s_hi, path, level, cmp)
+      one_slot(s_lo, s_hi)
+      one_slot(s_hi, s_lo)
+      Hamt.bitmap_rank_set_lower(0, s_lo, s_hi)
+      Hamt.bitmap_rank_set_higher(0, s_hi, s_lo)
+      Hamt.list_insert_at_back(hi, lo)
+      Hamt.list_insert_at_front(lo, hi)
+      wf_widened_from(Hamt.bitmap_set(0, s_lo), Cons(lo, Nil), s_hi, hi, path, level, cmp, 0)
+      wf_widened_from(Hamt.bitmap_set(0, s_hi), Cons(hi, Nil), s_lo, lo, path, level, cmp, 0)
+    end
+  end
+
+  -- The branch `split` builds satisfies the invariant.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn split_wf(n1 : MapNode(k, v), h1 : Int, n2 : MapNode(k, v), h2 : Int, path : List(Int), level : Int, cmp : k -> k -> Bool)
+    : {Unit | !tagged(n1, h1) || !tagged(n2, h2) || !tag_ok(n1, cmp) || !tag_ok(n2, cmp)
+              || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2 || level < 0 || level > 6
+              || !apart_from(h1, h2, level) || !on_path(h1, path, level) || !on_path(h2, path, level)
+              || wf_from(split(n1, h1, n2, h2, level), path, level, 0, cmp)} when Hash(k) do
+    if level < 0 do ()
+    else if level >= 6 do apart_end_at(h1, h2, level)
+    else if !tagged(n1, h1) || !tagged(n2, h2) || !tag_ok(n1, cmp) || !tag_ok(n2, cmp)
+            || h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+            || !apart_from(h1, h2, level) || !on_path(h1, path, level) || !on_path(h2, path, level) do ()
+    else
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      Hamt.hash_slot_range(h1, level)
+      Hamt.hash_slot_range(h2, level)
+      on_path_step(h1, s1, path, level)
+      on_path_step(h2, s2, path, level)
+      if s1 == s2 do
+        apart_step(h1, h2, level)
+        split_same(n1, h1, n2, h2, level)
+        split_wf(n1, h1, n2, h2, Cons(s1, path), level + 1, cmp)
+        wf_single(split(n1, h1, n2, h2, level + 1), s1, path, level, cmp)
+      else
+        wf_tagged(n1, h1, Cons(s1, path), level + 1, 0, cmp)
+        wf_tagged(n2, h2, Cons(s2, path), level + 1, 0, cmp)
+        if s1 < s2 do
+          split_low(n1, h1, n2, h2, level)
+          wf_pair(n1, n2, s1, s2, path, level, cmp)
+        else
+          split_high(n1, h1, n2, h2, level)
+          wf_pair(n2, n1, s2, s1, path, level, cmp)
+        end
+      end
+    end end end
+  end
+
+  -- ── Insert keeps the invariant ──
+
+  -- Along the path of `h`: `key` is equal to at most one key of the bucket
+  -- that holds the hash `h`. An equality that is transitive makes this hold
+  -- in every trie that satisfies the invariant.
+  @[decreases(7 - level)]
+  ghost pfn single_on_path(node : MapNode(k, v), key : k, h : Int, cmp : k -> k -> Bool, level : Int) : Bool do
+    match node do
+    MapEmpty -> true
+    MapLeaf(_, _, _) -> true
+    MapBucket(ch, ps) -> ch != h || at_most_one(ps, key, cmp)
+    MapBranch(bitmap, children) ->
+      if level >= 6 do true
+      else
+        if Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level)) do
+          single_on_path(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level + 1)
+        else true end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn single_branch(bitmap : Int, children : List(MapNode(k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | level >= 6 || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || single_on_path(MapBranch(bitmap, children), key, h, cmp, level)
+                 == single_on_path(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level + 1)} do () end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn insert_keeps_wf(node : MapNode(k, v), key : k, val : v, h : Int, cmp : k -> k -> Bool, level : Int, path : List(Int))
+    : {Unit | level < 0 || level > 6 || h != key_hash(key) || !on_path(h, path, level)
+              || !wf_from(node, path, level, 0, cmp) || !single_on_path(node, key, h, cmp, level)
+              || wf_from(node_insert(node, key, val, h, cmp, level), path, level, 0, cmp)} when Hash(k) do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if h != key_hash(key) || !on_path(h, path, level)
+            || !wf_from(node, path, level, 0, cmp) || !single_on_path(node, key, h, cmp, level) do ()
+    else
+      key_hash_range(key)
+      match node do
+      MapEmpty ->
+        insert_empty(key, val, h, cmp, level)
+        wf_leaf(h, key, val, path, level, 0, cmp)
+      MapLeaf(lh, lk, lv) ->
+        wf_leaf(lh, lk, lv, path, level, 0, cmp)
+        key_hash_range(lk)
+        if lh == h do
+          if cmp_eq(cmp, lk, key) do
+            insert_leaf_same(lh, lk, lv, key, val, h, cmp, level)
+            wf_leaf(h, key, val, path, level, 0, cmp)
+          else
+            insert_leaf_bucket(lh, lk, lv, key, val, h, cmp, level)
+            cmp_eq_symmetric(lk, key, cmp)
+            bucket_ok_pair(lk, lv, key, val, h, cmp)
+            wf_bucket(h, Cons((lk, lv), Cons((key, val), Nil)), path, level, 0, cmp)
+          end
+        else
+          insert_leaf_split(lh, lk, lv, key, val, h, cmp, level)
+          on_path_apart(lh, h, path, level)
+          split_wf(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, path, level, cmp)
+        end
+      MapBucket(ch, ps) ->
+        wf_bucket(ch, ps, path, level, 0, cmp)
+        if ch == h do
+          insert_bucket_same(ch, ps, key, val, h, cmp, level)
+          bucket_insert_ok(ps, key, val, ch, cmp)
+          wf_bucket(ch, coll_insert(ps, key, val, cmp), path, level, 0, cmp)
+        else
+          insert_bucket_split(ch, ps, key, val, h, cmp, level)
+          on_path_apart(ch, h, path, level)
+          split_wf(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, path, level, cmp)
+        end
+      MapBranch(bitmap, children) ->
+        wf_shape(bitmap, children, path, level, 0, cmp)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        on_path_step(h, slot, path, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let r = Hamt.bitmap_rank(bitmap, slot)
+          insert_branch_old(bitmap, children, key, val, h, cmp, level)
+          wf_child_from(bitmap, children, path, level, cmp, 0, slot)
+          single_branch(bitmap, children, key, h, cmp, level)
+          insert_keeps_wf(child_at(children, r), key, val, h, cmp, level + 1, Cons(slot, path))
+          wf_replaced_from(bitmap, children, slot, node_insert(child_at(children, r), key, val, h, cmp, level + 1), path, level, cmp, 0)
+        else
+          insert_branch_new(bitmap, children, key, val, h, cmp, level)
+          wf_leaf(h, key, val, Cons(slot, path), level + 1, 0, cmp)
+          wf_widened_from(bitmap, children, slot, MapLeaf(h, key, val), path, level, cmp, 0)
+        end
+      end
+    end end end
+  end
+
+  -- ── Remove keeps the invariant ──
+
+  -- The first occupied slot from `s` up (32 when there is none).
+  @[decreases(33 - s)]
+  ghost pfn low_slot(b : Int, s : Int) : Int do
+    if s < 0 do 32
+    else if s >= 32 do 32
+    else if Hamt.bitmap_has(b, s) do s
+    else low_slot(b, s + 1) end end end
+  end
+
+  -- A 32-slot bitmap with more occupied slots than there are below `s` has
+  -- one from `s` up, and no occupied slot lies between.
+  @[lemma]
+  @[decreases(33 - s)]
+  pfn low_slot_found(b : Int, s : Int)
+    : {Unit | s < 0 || s > 32 || b < 0 || b >= 65536 * 65536 || Hamt.bitmap_rank(b, s) >= int_popcount(b)
+              || (low_slot(b, s) >= s && low_slot(b, s) < 32 && Hamt.bitmap_has(b, low_slot(b, s))
+                  && Hamt.bitmap_rank(b, low_slot(b, s)) == Hamt.bitmap_rank(b, s))} do
+    if s < 0 || s > 32 do ()
+    else if s >= 32 do Hamt.bitmap_rank_top(b)
+    else
+      Hamt.bitmap_rank_step(b, s)
+      if Hamt.bitmap_has(b, s) do () else low_slot_found(b, s + 1) end
+    end end
+  end
+
+  -- The only child of a branch, when it is a leaf or a bucket, satisfies
+  -- the invariant one level up: its hash took the slots that lead to the
+  -- branch. (`node_remove` puts such a child in the place of its branch.)
+  @[lemma]
+  pfn wf_lone(b : Int, sole : MapNode(k, v), tg : Int, path : List(Int), level : Int, cmp : k -> k -> Bool)
+    : {Unit | !tagged(sole, tg) || !wf_from(MapBranch(b, Cons(sole, Nil)), path, level, 0, cmp)
+              || wf_from(sole, path, level, 0, cmp)} when Hash(k) do
+    if !tagged(sole, tg) || !wf_from(MapBranch(b, Cons(sole, Nil)), path, level, 0, cmp) do ()
+    else
+      let t = low_slot(b, 0)
+      wf_shape(b, Cons(sole, Nil), path, level, 0, cmp)
+      Hamt.bitmap_rank_range(b, 0)
+      low_slot_found(b, 0)
+      wf_child_from(b, Cons(sole, Nil), path, level, cmp, 0, t)
+      wf_tagged(sole, tg, Cons(t, path), level + 1, 0, cmp)
+      wf_tagged(sole, tg, path, level, 0, cmp)
+      on_path_step(tg, t, path, level)
+    end
+  end
+
+  -- A bucket after a removal with its own hash: empty, a leaf or a bucket.
+  @[lemma]
+  pfn remove_bucket_wf(ch : Int, ps : List((k, v)), key : k, cmp : k -> k -> Bool, level : Int, path : List(Int),
+                       np : List((k, v)))
+    : {Unit | np != coll_remove(ps, key, cmp) || !wf_from(MapBucket(ch, ps), path, level, 0, cmp)
+              || wf_from(node_remove(MapBucket(ch, ps), key, ch, cmp, level), path, level, 0, cmp)} when Hash(k) do
+    wf_bucket(ch, ps, path, level, 0, cmp)
+    bucket_remove_ok(ps, key, ch, cmp)
+    match np do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      match rest do
+      Nil ->
+        bucket_ok_cons(pair_key(pair), pair_val(pair), Nil, ch, cmp)
+        wf_leaf(ch, pair_key(pair), pair_val(pair), path, level, 0, cmp)
+      Cons(_, _) -> wf_bucket(ch, np, path, level, 0, cmp)
+      end
+    end
+  end
+
+  -- A branch whose child for the removed key's slot became `nc`.
+  @[lemma]
+  pfn remove_branch_wf(bitmap : Int, children : List(MapNode(k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int,
+                       path : List(Int), nc : MapNode(k, v), ncs : List(MapNode(k, v)))
+    : {Unit | nc != node_remove(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level + 1)
+              || ncs != Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)))
+              || level < 0 || level >= 6 || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || !wf_from(MapBranch(bitmap, children), path, level, 0, cmp)
+              || !wf_from(nc, Cons(Hamt.hash_slot(h, level), path), level + 1, 0, cmp)
+              || wf_from(node_remove(MapBranch(bitmap, children), key, h, cmp, level), path, level, 0, cmp)} when Hash(k) do
+    let slot = Hamt.hash_slot(h, level)
+    Hamt.hash_slot_range(h, level)
+    if level < 0 || level >= 6 || !Hamt.bitmap_has(bitmap, slot)
+       || !wf_from(MapBranch(bitmap, children), path, level, 0, cmp) do ()
+    else
+      match nc do
+      MapEmpty ->
+        wf_narrowed_from(bitmap, children, slot, path, level, cmp, 0)
+        match ncs do
+        Nil -> ()
+        Cons(sole, more) ->
+          match more do
+          Cons(_, _) -> ()
+          Nil ->
+            match sole do
+            MapLeaf(lh, _, _) -> wf_lone(Hamt.bitmap_clear(bitmap, slot), sole, lh, path, level, cmp)
+            MapBucket(ch, _) -> wf_lone(Hamt.bitmap_clear(bitmap, slot), sole, ch, path, level, cmp)
+            MapEmpty -> ()
+            MapBranch(_, _) -> ()
+            end
+          end
+        end
+      MapLeaf(_, _, _) -> wf_replaced_from(bitmap, children, slot, nc, path, level, cmp, 0)
+      MapBucket(_, _) -> wf_replaced_from(bitmap, children, slot, nc, path, level, cmp, 0)
+      MapBranch(_, _) -> wf_replaced_from(bitmap, children, slot, nc, path, level, cmp, 0)
+      end
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn remove_keeps_wf(node : MapNode(k, v), key : k, h : Int, cmp : k -> k -> Bool, level : Int, path : List(Int))
+    : {Unit | level < 0 || level > 6 || !wf_from(node, path, level, 0, cmp)
+              || wf_from(node_remove(node, key, h, cmp, level), path, level, 0, cmp)} when Hash(k) do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if !wf_from(node, path, level, 0, cmp) do ()
+    else
+      match node do
+      MapEmpty -> ()
+      MapLeaf(_, _, _) -> ()
+      MapBucket(ch, ps) ->
+        if ch == h do remove_bucket_wf(ch, ps, key, cmp, level, path, coll_remove(ps, key, cmp)) else () end
+      MapBranch(bitmap, children) ->
+        wf_shape(bitmap, children, path, level, 0, cmp)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let r = Hamt.bitmap_rank(bitmap, slot)
+          wf_child_from(bitmap, children, path, level, cmp, 0, slot)
+          remove_keeps_wf(child_at(children, r), key, h, cmp, level + 1, Cons(slot, path))
+          remove_branch_wf(bitmap, children, key, h, cmp, level, path,
+                           node_remove(child_at(children, r), key, h, cmp, level + 1), Hamt.list_delete_at(children, r))
+        else () end
+      end
+    end end end
+  end
+
+  -- ── The invariant of a map ──
+
+  doc """
+  The invariant of a map: every leaf and bucket is where the hash of its
+  keys puts it, every branch has one child per occupied slot, and no bucket
+  holds two keys that are equal under `cmp`. It holds of the empty map
+  (`empty_well_formed`), `insert` keeps it for a key that is equal to at
+  most one stored key (`insert_keeps_well_formed`), and `remove` keeps it
+  (`remove_keeps_well_formed`).
+  """
+  ghost fn well_formed(m : Map(k, v), cmp : k -> k -> Bool) : Bool when Hash(k) do
+    match m do
+    HamtMap(node) -> wf_from(node, Nil, 0, 0, cmp)
+    end
+  end
+
+  doc """
+  `key` is equal under `cmp` to at most one of the stored keys that have its
+  hash. An equality that is transitive makes this hold of every key, in
+  every map that satisfies the invariant.
+  """
+  ghost fn one_match(m : Map(k, v), key : k, cmp : k -> k -> Bool) : Bool when Hash(k) do
+    match m do
+    HamtMap(node) -> single_on_path(node, key, key_hash(key), cmp, 0)
+    end
+  end
+
+  @[lemma]
+  pfn wf_empty(path : List(Int), level : Int, slot : Int, cmp : k -> k -> Bool, node : MapNode(k, v))
+    : {Unit | node != MapEmpty || wf_from(node, path, level, slot, cmp)} when Hash(k) do () end
+
+  doc "The empty map satisfies the invariant."
+  @[lemma]
+  fn empty_well_formed(cmp : k -> k -> Bool, m : Map(k, v))
+    : {Unit | m != HamtMap(MapEmpty) || well_formed(m, cmp)} when Hash(k) do
+    match m do
+    HamtMap(node) -> wf_empty(Nil, 0, 0, cmp, node)
+    end
+  end
+
+  doc "`insert` keeps the invariant, for a key that is equal to at most one stored key."
+  @[lemma]
+  fn insert_keeps_well_formed(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(m, cmp) || !one_match(m, key, cmp) || well_formed(raw_insert(m, key, val, cmp), cmp)} when Hash(k) do
+    match m do
+    HamtMap(node) -> insert_keeps_wf(node, key, val, key_hash(key), cmp, 0, Nil)
+    end
+  end
+
+  doc "`remove` keeps the invariant."
+  @[lemma]
+  fn remove_keeps_well_formed(m : Map(k, v), key : k, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(m, cmp) || well_formed(raw_remove(m, key, cmp), cmp)} when Hash(k) do
+    match m do
+    HamtMap(node) -> remove_keeps_wf(node, key, key_hash(key), cmp, 0, Nil)
+    end
+  end
+
+  doc "In a map that satisfies the invariant, the path of every key is well formed."
+  @[lemma]
+  fn well_formed_paths(m : Map(k, v), cmp : k -> k -> Bool, key : k)
+    : {Unit | !well_formed(m, cmp) || path_valid(m, key)} when Hash(k) do
+    match m do
+    HamtMap(node) ->
+      key_hash_range(key)
+      wf_path_ok(node, Nil, 0, key_hash(key), cmp)
+    end
+  end
+
+  -- ── Lookup after remove, in a whole trie ──
+
+  @[lemma]
+  pfn remove_leaf(lh : Int, lk : k, lv : v, key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | node_remove(MapLeaf(lh, lk, lv), key, h, cmp, level)
+              == (if lh == h && cmp_eq(cmp, lk, key) do MapEmpty else MapLeaf(lh, lk, lv) end)} do () end
+
+  @[lemma]
+  pfn remove_bucket_miss(ch : Int, ps : List((k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | ch == h || node_remove(MapBucket(ch, ps), key, h, cmp, level) == MapBucket(ch, ps)} do () end
+
+  @[lemma]
+  pfn remove_branch_miss(bitmap : Int, children : List(MapNode(k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int)
+    : {Unit | Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || node_remove(MapBranch(bitmap, children), key, h, cmp, level) == MapBranch(bitmap, children)} do () end
+
+  -- A bucket after a removal with its own hash holds nothing for another hash.
+  @[lemma]
+  pfn remove_bucket_other_hash(ch : Int, ps : List((k, v)), key : k, other : k, h2 : Int, cmp : k -> k -> Bool, level : Int,
+                               np : List((k, v)))
+    : {Unit | np != coll_remove(ps, key, cmp) || h2 == ch
+              || node_get(node_remove(MapBucket(ch, ps), key, ch, cmp, level), other, h2, cmp, level) == None} do
+    match np do
+    Nil -> get_empty_node(other, h2, cmp, level, None)
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      match rest do
+      Nil -> get_leaf(ch, pair_key(pair), pair_val(pair), other, h2, cmp, level)
+      Cons(_, _) -> get_bucket(ch, np, other, h2, cmp, level)
+      end
+    end
+  end
+
+  -- The lone child of a branch, a leaf or a bucket: its hash has the first
+  -- occupied slot of the branch at this depth.
+  @[lemma]
+  pfn lone_slot(b : Int, sole : MapNode(k, v), tg : Int, path : List(Int), level : Int, cmp : k -> k -> Bool)
+    : {Unit | !tagged(sole, tg) || !wf_from(MapBranch(b, Cons(sole, Nil)), path, level, 0, cmp)
+              || (low_slot(b, 0) >= 0 && low_slot(b, 0) < 32 && Hamt.bitmap_has(b, low_slot(b, 0))
+                  && Hamt.bitmap_rank(b, low_slot(b, 0)) == 0 && Hamt.hash_slot(tg, level) == low_slot(b, 0))} when Hash(k) do
+    if !tagged(sole, tg) || !wf_from(MapBranch(b, Cons(sole, Nil)), path, level, 0, cmp) do ()
+    else
+      let t = low_slot(b, 0)
+      wf_shape(b, Cons(sole, Nil), path, level, 0, cmp)
+      Hamt.bitmap_rank_range(b, 0)
+      low_slot_found(b, 0)
+      wf_child_from(b, Cons(sole, Nil), path, level, cmp, 0, t)
+      wf_tagged(sole, tg, Cons(t, path), level + 1, 0, cmp)
+      on_path_step(tg, t, path, level)
+    end
+  end
+
+  -- After the child of a slot is taken away, a lookup through any other
+  -- slot goes where it went.
+  @[lemma]
+  pfn get_beside_deleted(bitmap : Int, children : List(MapNode(k, v)), slot : Int, key : k, h : Int,
+                         cmp : k -> k -> Bool, level : Int)
+    : {Unit | level < 0 || level >= 7 || bitmap < 0 || len(children) != int_popcount(bitmap)
+              || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot) || slot == Hamt.hash_slot(h, level)
+              || node_get(MapBranch(Hamt.bitmap_clear(bitmap, slot), Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot))),
+                          key, h, cmp, level)
+                 == node_get(MapBranch(bitmap, children), key, h, cmp, level)} do
+    if level < 0 || level >= 7 || bitmap < 0 || List.length(children) != int_popcount(bitmap)
+       || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot) || slot == Hamt.hash_slot(h, level) do ()
+    else
+      let slot2 = Hamt.hash_slot(h, level)
+      let less = Hamt.bitmap_clear(bitmap, slot)
+      let fewer = Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot))
+      Hamt.hash_slot_range(h, level)
+      branch_delete_others(bitmap, children, slot, slot2)
+      if Hamt.bitmap_has(bitmap, slot2) do
+        child_in_range(bitmap, children, slot2)
+        get_branch(less, fewer, child_at(children, Hamt.bitmap_rank(bitmap, slot2)), key, h, cmp, level)
+        get_branch(bitmap, children, child_at(children, Hamt.bitmap_rank(bitmap, slot2)), key, h, cmp, level)
+      else
+        get_branch_miss(less, fewer, key, h, cmp, level)
+        get_branch_miss(bitmap, children, key, h, cmp, level)
+      end
+    end
+  end
+
+  -- What a lookup of any key `q` finds in a branch after a removal that
+  -- went through the slot of `h`. `nc` is what the child of that slot
+  -- became. Case 1: the child is still there.
+  @[lemma]
+  pfn remove_branch_get_kept(bitmap : Int, children : List(MapNode(k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int,
+                             q : k, hq : Int, nc : MapNode(k, v))
+    : {Unit | nc != node_remove(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level + 1)
+              || nc == MapEmpty || level < 0 || level >= 6 || bitmap < 0 || len(children) != int_popcount(bitmap)
+              || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || (Hamt.hash_slot(hq, level) == Hamt.hash_slot(h, level)
+                  && node_get(node_remove(MapBranch(bitmap, children), key, h, cmp, level), q, hq, cmp, level)
+                     == node_get(nc, q, hq, cmp, level + 1))
+              || (Hamt.hash_slot(hq, level) != Hamt.hash_slot(h, level)
+                  && node_get(node_remove(MapBranch(bitmap, children), key, h, cmp, level), q, hq, cmp, level)
+                     == node_get(MapBranch(bitmap, children), q, hq, cmp, level))} do
+    let slot = Hamt.hash_slot(h, level)
+    Hamt.hash_slot_range(h, level)
+    if level < 0 || level >= 6 || bitmap < 0 || List.length(children) != int_popcount(bitmap) || !Hamt.bitmap_has(bitmap, slot) do ()
+    else
+      match nc do
+      MapEmpty -> ()
+      MapLeaf(_, _, _) ->
+        if Hamt.hash_slot(hq, level) == slot do get_replaced_child(bitmap, children, nc, q, hq, cmp, level)
+        else get_beside_replaced(bitmap, children, slot, nc, q, hq, cmp, level) end
+      MapBucket(_, _) ->
+        if Hamt.hash_slot(hq, level) == slot do get_replaced_child(bitmap, children, nc, q, hq, cmp, level)
+        else get_beside_replaced(bitmap, children, slot, nc, q, hq, cmp, level) end
+      MapBranch(_, _) ->
+        if Hamt.hash_slot(hq, level) == slot do get_replaced_child(bitmap, children, nc, q, hq, cmp, level)
+        else get_beside_replaced(bitmap, children, slot, nc, q, hq, cmp, level) end
+      end
+    end
+  end
+
+  -- Two occupied slots: at least two children.
+  @[lemma]
+  pfn two_occupied(bitmap : Int, s1 : Int, s2 : Int)
+    : {Unit | bitmap < 0 || s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2
+              || !Hamt.bitmap_has(bitmap, s1) || !Hamt.bitmap_has(bitmap, s2) || int_popcount(bitmap) >= 2} do
+    if bitmap < 0 || s1 < 0 || s1 >= 32 || s2 < 0 || s2 >= 32 || s1 == s2 do ()
+    else
+      rank_distinct(bitmap, s1, s2)
+      Hamt.bitmap_rank_range(bitmap, s1)
+      Hamt.bitmap_rank_range(bitmap, s2)
+      Hamt.bitmap_rank_below_popcount(bitmap, s1)
+      Hamt.bitmap_rank_below_popcount(bitmap, s2)
+    end
+  end
+
+  -- The lone leaf or bucket that takes the place of its branch answers
+  -- every lookup as the branch did, and has nothing for the removed slot.
+  @[lemma]
+  pfn remove_branch_get_lone(bitmap : Int, children : List(MapNode(k, v)), slot : Int, sole : MapNode(k, v), tg : Int,
+                             path : List(Int), level : Int, cmp : k -> k -> Bool, q : k, hq : Int)
+    : {Unit | !tagged(sole, tg) || level < 0 || level >= 6 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot)
+              || !wf_from(MapBranch(bitmap, children), path, level, 0, cmp)
+              || Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot)) != Cons(sole, Nil)
+              || (Hamt.hash_slot(hq, level) == slot && node_get(sole, q, hq, cmp, level) == None)
+              || (Hamt.hash_slot(hq, level) != slot
+                  && node_get(sole, q, hq, cmp, level) == node_get(MapBranch(bitmap, children), q, hq, cmp, level))} when Hash(k) do
+    if !tagged(sole, tg) || level < 0 || level >= 6 || slot < 0 || slot >= 32 || !Hamt.bitmap_has(bitmap, slot)
+       || !wf_from(MapBranch(bitmap, children), path, level, 0, cmp) do ()
+    else
+      let less = Hamt.bitmap_clear(bitmap, slot)
+      let t = low_slot(less, 0)
+      let sq = Hamt.hash_slot(hq, level)
+      Hamt.hash_slot_range(hq, level)
+      wf_shape(bitmap, children, path, level, 0, cmp)
+      branch_delete_shape(bitmap, children, slot, level)
+      wf_narrowed_from(bitmap, children, slot, path, level, cmp, 0)
+      lone_slot(less, sole, tg, path, level, cmp)
+      branch_delete_others(bitmap, children, slot, t)
+      child_at_of_opt(children, Hamt.bitmap_rank(bitmap, t), sole)
+      child_in_range(bitmap, children, t)
+      if sq == slot do get_tagged_miss(sole, tg, q, hq, cmp, level)
+      else if sq == t do
+        get_branch(bitmap, children, sole, q, hq, cmp, level)
+        get_tagged_level(sole, tg, q, hq, cmp, level + 1, level)
+      else
+        if Hamt.bitmap_has(bitmap, sq) do
+          branch_delete_others(bitmap, children, slot, sq)
+          two_occupied(less, t, sq)
+        else
+          get_branch_miss(bitmap, children, q, hq, cmp, level)
+          get_tagged_miss(sole, tg, q, hq, cmp, level)
+        end
+      end end
+    end
+  end
+
+  -- Case 2: the child is gone. The branch becomes empty, or its lone leaf
+  -- or bucket, or a branch with one child less.
+  @[lemma]
+  pfn remove_branch_get_gone(bitmap : Int, children : List(MapNode(k, v)), key : k, h : Int, cmp : k -> k -> Bool, level : Int,
+                             path : List(Int), q : k, hq : Int, ncs : List(MapNode(k, v)))
+    : {Unit | node_remove(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level + 1) != MapEmpty
+              || ncs != Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)))
+              || level < 0 || level >= 6 || !Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level))
+              || !wf_from(MapBranch(bitmap, children), path, level, 0, cmp)
+              || (Hamt.hash_slot(hq, level) == Hamt.hash_slot(h, level)
+                  && node_get(node_remove(MapBranch(bitmap, children), key, h, cmp, level), q, hq, cmp, level) == None)
+              || (Hamt.hash_slot(hq, level) != Hamt.hash_slot(h, level)
+                  && node_get(node_remove(MapBranch(bitmap, children), key, h, cmp, level), q, hq, cmp, level)
+                     == node_get(MapBranch(bitmap, children), q, hq, cmp, level))} when Hash(k) do
+    let slot = Hamt.hash_slot(h, level)
+    let sq = Hamt.hash_slot(hq, level)
+    let less = Hamt.bitmap_clear(bitmap, slot)
+    Hamt.hash_slot_range(h, level)
+    Hamt.hash_slot_range(hq, level)
+    if level < 0 || level >= 6 || !Hamt.bitmap_has(bitmap, slot)
+       || !wf_from(MapBranch(bitmap, children), path, level, 0, cmp) do ()
+    else
+      wf_shape(bitmap, children, path, level, 0, cmp)
+      branch_delete_shape(bitmap, children, slot, level)
+      wf_narrowed_from(bitmap, children, slot, path, level, cmp, 0)
+      match ncs do
+      Nil ->
+        get_empty_node(q, hq, cmp, level, None)
+        if sq == slot do ()
+        else
+          if Hamt.bitmap_has(bitmap, sq) do two_occupied(bitmap, slot, sq)
+          else get_branch_miss(bitmap, children, q, hq, cmp, level) end
+        end
+      Cons(sole, more) ->
+        match more do
+        Cons(_, _) ->
+          if sq == slot do get_branch_miss(less, ncs, q, hq, cmp, level)
+          else get_beside_deleted(bitmap, children, slot, q, hq, cmp, level) end
+        Nil ->
+          match sole do
+          MapEmpty ->
+            if sq == slot do get_branch_miss(less, ncs, q, hq, cmp, level)
+            else get_beside_deleted(bitmap, children, slot, q, hq, cmp, level) end
+          MapBranch(_, _) ->
+            if sq == slot do get_branch_miss(less, ncs, q, hq, cmp, level)
+            else get_beside_deleted(bitmap, children, slot, q, hq, cmp, level) end
+          MapLeaf(lh, _, _) -> remove_branch_get_lone(bitmap, children, slot, sole, lh, path, level, cmp, q, hq)
+          MapBucket(ch, _) -> remove_branch_get_lone(bitmap, children, slot, sole, ch, path, level, cmp, q, hq)
+          end
+        end
+      end
+    end
+  end
+
+  -- A removed key is gone from the whole subtree, when it was equal to at
+  -- most one stored key.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn remove_then_get(node : MapNode(k, v), key : k, h : Int, cmp : k -> k -> Bool, level : Int, path : List(Int))
+    : {Unit | level < 0 || level > 6 || !wf_from(node, path, level, 0, cmp) || !single_on_path(node, key, h, cmp, level)
+              || node_get(node_remove(node, key, h, cmp, level), key, h, cmp, level) == None} when Hash(k) do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if !wf_from(node, path, level, 0, cmp) || !single_on_path(node, key, h, cmp, level) do ()
+    else
+      match node do
+      MapEmpty -> get_empty_node(key, h, cmp, level, None)
+      MapLeaf(lh, lk, lv) -> remove_leaf_get(lh, lk, lv, key, h, cmp, level)
+      MapBucket(ch, ps) ->
+        if ch == h do remove_bucket_hit(ch, ps, key, h, cmp, level)
+        else
+          remove_bucket_miss(ch, ps, key, h, cmp, level)
+          get_bucket(ch, ps, key, h, cmp, level)
+        end
+      MapBranch(bitmap, children) ->
+        wf_shape(bitmap, children, path, level, 0, cmp)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let child = child_at(children, Hamt.bitmap_rank(bitmap, slot))
+          wf_child_from(bitmap, children, path, level, cmp, 0, slot)
+          single_branch(bitmap, children, key, h, cmp, level)
+          remove_then_get(child, key, h, cmp, level + 1, Cons(slot, path))
+          remove_branch_get_kept(bitmap, children, key, h, cmp, level, key, h, node_remove(child, key, h, cmp, level + 1))
+          remove_branch_get_gone(bitmap, children, key, h, cmp, level, path, key, h,
+                                 Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot)))
+        else
+          remove_branch_miss(bitmap, children, key, h, cmp, level)
+          get_branch_miss(bitmap, children, key, h, cmp, level)
+        end
+      end
+    end end end
+  end
+
+  -- Every other key keeps its answer: a key with another hash, or one that
+  -- is not equal to the removed key when no stored key is equal to both.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn remove_other(node : MapNode(k, v), key : k, h : Int, other : k, h2 : Int, cmp : k -> k -> Bool, level : Int,
+                   path : List(Int))
+    : {Unit | level < 0 || level > 6 || !wf_from(node, path, level, 0, cmp)
+              || (h2 == h && (cmp_eq(cmp, key, other) || !no_bridge_on_path(node, key, other, h, cmp, level)))
+              || node_get(node_remove(node, key, h, cmp, level), other, h2, cmp, level) == node_get(node, other, h2, cmp, level)} when Hash(k) do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if !wf_from(node, path, level, 0, cmp)
+            || (h2 == h && (cmp_eq(cmp, key, other) || !no_bridge_on_path(node, key, other, h, cmp, level))) do ()
+    else
+      match node do
+      MapEmpty -> ()
+      MapLeaf(lh, lk, lv) ->
+        remove_leaf(lh, lk, lv, key, h, cmp, level)
+        get_leaf(lh, lk, lv, other, h2, cmp, level)
+        get_empty_node(other, h2, cmp, level, None)
+      MapBucket(ch, ps) ->
+        if ch == h do
+          if h2 == h do remove_bucket_other(ch, ps, key, other, cmp, level)
+          else
+            remove_bucket_other_hash(ch, ps, key, other, h2, cmp, level, coll_remove(ps, key, cmp))
+            get_bucket(ch, ps, other, h2, cmp, level)
+          end
+        else remove_bucket_miss(ch, ps, key, h, cmp, level) end
+      MapBranch(bitmap, children) ->
+        wf_shape(bitmap, children, path, level, 0, cmp)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let child = child_at(children, Hamt.bitmap_rank(bitmap, slot))
+          wf_child_from(bitmap, children, path, level, cmp, 0, slot)
+          bridge_branch(bitmap, children, key, other, h, cmp, level)
+          remove_other(child, key, h, other, h2, cmp, level + 1, Cons(slot, path))
+          get_child(bitmap, children, other, h2, cmp, level)
+          get_empty_node(other, h2, cmp, level + 1, None)
+          remove_branch_get_kept(bitmap, children, key, h, cmp, level, other, h2, node_remove(child, key, h, cmp, level + 1))
+          remove_branch_get_gone(bitmap, children, key, h, cmp, level, path, other, h2,
+                                 Hamt.list_delete_at(children, Hamt.bitmap_rank(bitmap, slot)))
+        else remove_branch_miss(bitmap, children, key, h, cmp, level) end
+      end
+    end end end
+  end
+
+  doc """
+  `get` after `remove` of the same key finds nothing, in a map that
+  satisfies the invariant, for a key that is equal to at most one stored key.
+  """
+  @[lemma]
+  fn get_after_remove(m : Map(k, v), key : k, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(m, cmp) || !one_match(m, key, cmp)
+              || raw_get(raw_remove(m, key, cmp), key, cmp) == None} when Hash(k) do
+    match m do
+    HamtMap(node) -> remove_then_get(node, key, key_hash(key), cmp, 0, Nil)
+    end
+  end
+
+  doc """
+  `remove` leaves every other key's answer alone: a key with another hash,
+  or one that is not equal to the removed key when no stored key is equal
+  to both.
+  """
+  @[lemma]
+  fn get_after_remove_other(m : Map(k, v), key : k, other : k, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(m, cmp)
+              || (key_hash(other) == key_hash(key) && (cmp_eq(cmp, key, other) || !unbridged(m, key, other, cmp)))
+              || raw_get(raw_remove(m, key, cmp), other, cmp) == raw_get(m, other, cmp)} when Hash(k) do
+    match m do
+    HamtMap(node) -> remove_other(node, key, key_hash(key), other, key_hash(other), cmp, 0, Nil)
+    end
+  end
+
+  -- ── The entries of a map against lookup ──
+  --
+  -- `entries` walks the child lists; the invariant and `get` go by slots.
+  -- `entries_from(node, slot, tail)` is the walk from the child of slot
+  -- `slot` on: the children from index `bitmap_rank(bitmap, slot)`.
+
+  doc """
+  The values of the entries of `es` that `key` matches: those whose key has
+  the hash of `key` and is equal to it under `cmp`. In order.
+  """
+  ghost fn matching(es : List((k, v)), key : k, cmp : k -> k -> Bool) : List(v) when Hash(k) do
+    match es do
+    Nil -> Nil
+    Cons(pair, rest) -> do
+      let (k1, v1) = pair
+      if key_hash(k1) == key_hash(key) do
+        if cmp_eq(cmp, k1, key) do Cons(v1, matching(rest, key, cmp)) else matching(rest, key, cmp) end
+      else matching(rest, key, cmp) end
+    end
+    end
+  end
+
+  doc "A list with the value of `o` in front, when there is one."
+  ghost fn opt_cons(o : Option(v), rest : List(v)) : List(v) do
+    match o do
+    Some(x) -> Cons(x, rest)
+    None -> rest
+    end
+  end
+
+  @[lemma]
+  pfn matching_nil(key : k, cmp : k -> k -> Bool, none : List((k, v)), out : List(v))
+    : {Unit | none != Nil || out != Nil || matching(none, key, cmp) == out} when Hash(k) do () end
+
+  @[lemma]
+  pfn matching_cons(k1 : k, v1 : v, rest : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | (key_hash(k1) != key_hash(key) || !cmp_eq(cmp, k1, key)
+               || matching(Cons((k1, v1), rest), key, cmp) == Cons(v1, matching(rest, key, cmp)))
+              && ((key_hash(k1) == key_hash(key) && cmp_eq(cmp, k1, key))
+                  || matching(Cons((k1, v1), rest), key, cmp) == matching(rest, key, cmp))} when Hash(k) do () end
+
+  @[lemma]
+  pfn pairs_onto_cons(k1 : k, v1 : v, rest : List((k, v)), tail : List((k, v)))
+    : {Unit | pairs_onto(Cons((k1, v1), rest), tail) == Cons((k1, v1), pairs_onto(rest, tail))} do () end
+
+  -- A bucket of another hash has no match.
+  @[lemma]
+  pfn matching_bucket_miss(ps : List((k, v)), tail : List((k, v)), key : k, ch : Int, cmp : k -> k -> Bool)
+    : {Unit | !bucket_ok(ps, ch, cmp) || ch == key_hash(key)
+              || matching(pairs_onto(ps, tail), key, cmp) == matching(tail, key, cmp)} when Hash(k) do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      bucket_ok_cons(pair_key(pair), pair_val(pair), rest, ch, cmp)
+      pairs_onto_cons(pair_key(pair), pair_val(pair), rest, tail)
+      matching_cons(pair_key(pair), pair_val(pair), pairs_onto(rest, tail), key, cmp)
+      matching_bucket_miss(rest, tail, key, ch, cmp)
+    end
+  end
+
+  -- Entries that are not equal to the key do not match.
+  @[lemma]
+  pfn matching_absent(ps : List((k, v)), tail : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | !absent(ps, key, cmp) || matching(pairs_onto(ps, tail), key, cmp) == matching(tail, key, cmp)} when Hash(k) do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      absent_cons(pair_key(pair), pair_val(pair), rest, key, cmp)
+      pairs_onto_cons(pair_key(pair), pair_val(pair), rest, tail)
+      matching_cons(pair_key(pair), pair_val(pair), pairs_onto(rest, tail), key, cmp)
+      matching_absent(rest, tail, key, cmp)
+    end
+  end
+
+  -- The bucket of the key's hash: the match is what `coll_find` finds.
+  @[lemma]
+  pfn matching_bucket_hit(ps : List((k, v)), tail : List((k, v)), key : k, ch : Int, cmp : k -> k -> Bool)
+    : {Unit | !bucket_ok(ps, ch, cmp) || ch != key_hash(key) || !at_most_one(ps, key, cmp)
+              || matching(pairs_onto(ps, tail), key, cmp) == opt_cons(coll_find(ps, key, cmp), matching(tail, key, cmp))} when Hash(k) do
+    match ps do
+    Nil -> find_nil(key, cmp, None)
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      let k1 = pair_key(pair)
+      let v1 = pair_val(pair)
+      bucket_ok_cons(k1, v1, rest, ch, cmp)
+      at_most_one_cons(k1, v1, rest, key, cmp)
+      pairs_onto_cons(k1, v1, rest, tail)
+      matching_cons(k1, v1, pairs_onto(rest, tail), key, cmp)
+      find_cons(k1, v1, rest, key, cmp)
+      if cmp_eq(cmp, k1, key) do matching_absent(rest, tail, key, cmp)
+      else matching_bucket_hit(rest, tail, key, ch, cmp) end
+    end
+  end
+
+  -- The children from index `n` on.
+  ghost pfn kids_from(cs : List(MapNode(k, v)), n : Int) : List(MapNode(k, v)) do
+    match cs do
+    Nil -> Nil
+    Cons(_, t) -> if n <= 0 do cs else kids_from(t, n - 1) end
+    end
+  end
+
+  @[lemma]
+  pfn kids_zero(cs : List(MapNode(k, v))) : {Unit | kids_from(cs, 0) == cs} do
+    match cs do
+    Nil -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  @[lemma]
+  pfn kids_step(cs : List(MapNode(k, v)), n : Int)
+    : {Unit | n < 0 || n >= len(cs) || kids_from(cs, n) == Cons(child_at(cs, n), kids_from(cs, n + 1))} do
+    match cs do
+    Nil -> ()
+    Cons(_, t) ->
+      if n <= 0 do kids_zero(t) else kids_step(t, n - 1) end
+    end
+  end
+
+  @[lemma]
+  pfn kids_end(cs : List(MapNode(k, v)), n : Int) : {Unit | n < len(cs) || kids_from(cs, n) == Nil} do
+    match cs do
+    Nil -> ()
+    Cons(_, t) -> if n <= 0 do () else kids_end(t, n - 1) end
+    end
+  end
+
+  ghost pfn entries_from(node : MapNode(k, v), slot : Int, tail : List((k, v))) : List((k, v)) do
+    match node do
+    MapBranch(bitmap, children) -> children_entries(kids_from(children, Hamt.bitmap_rank(bitmap, slot)), tail)
+    _ -> node_entries(node, tail)
+    end
+  end
+
+  @[lemma]
+  pfn entries_from_zero(node : MapNode(k, v), tail : List((k, v)))
+    : {Unit | entries_from(node, 0, tail) == node_entries(node, tail)} do
+    match node do
+    MapBranch(bitmap, children) ->
+      Hamt.bitmap_rank_range(bitmap, 0)
+      kids_zero(children)
+    _ -> ()
+    end
+  end
+
+  @[lemma]
+  pfn shape_parts(bitmap : Int, children : List(MapNode(k, v)), level : Int)
+    : {Unit | !shape_ok(bitmap, children, level)
+              || (level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536 && len(children) == int_popcount(bitmap))} do () end
+
+  @[lemma]
+  pfn children_entries_nil(tail : List((k, v)), none : List(MapNode(k, v)))
+    : {Unit | none != Nil || children_entries(none, tail) == tail} do () end
+
+  @[lemma]
+  pfn children_entries_cons(c : MapNode(k, v), rest : List(MapNode(k, v)), tail : List((k, v)))
+    : {Unit | children_entries(Cons(c, rest), tail) == node_entries(c, children_entries(rest, tail))} do () end
+
+  -- An occupied slot: its child's entries, then those of the later slots.
+  @[lemma]
+  pfn entries_step_in(bitmap : Int, children : List(MapNode(k, v)), slot : Int, tail : List((k, v)), level : Int)
+    : {Unit | slot < 0 || slot >= 32 || !shape_ok(bitmap, children, level) || !Hamt.bitmap_has(bitmap, slot)
+              || entries_from(MapBranch(bitmap, children), slot, tail)
+                 == node_entries(child_at(children, Hamt.bitmap_rank(bitmap, slot)),
+                                 entries_from(MapBranch(bitmap, children), slot + 1, tail))} do
+    if slot < 0 || slot >= 32 || !shape_ok(bitmap, children, level) || !Hamt.bitmap_has(bitmap, slot) do ()
+    else
+      let r = Hamt.bitmap_rank(bitmap, slot)
+      Hamt.bitmap_rank_step(bitmap, slot)
+      child_in_range(bitmap, children, slot)
+      kids_step(children, r)
+      children_entries_cons(child_at(children, r), kids_from(children, r + 1), tail)
+    end
+  end
+
+  @[lemma]
+  pfn entries_step_out(bitmap : Int, children : List(MapNode(k, v)), slot : Int, tail : List((k, v)))
+    : {Unit | slot < 0 || slot >= 32 || Hamt.bitmap_has(bitmap, slot)
+              || entries_from(MapBranch(bitmap, children), slot, tail)
+                 == entries_from(MapBranch(bitmap, children), slot + 1, tail)} do
+    if slot < 0 || slot >= 32 do () else Hamt.bitmap_rank_step(bitmap, slot) end
+  end
+
+  @[lemma]
+  pfn entries_end(bitmap : Int, children : List(MapNode(k, v)), tail : List((k, v)), level : Int)
+    : {Unit | !shape_ok(bitmap, children, level) || entries_from(MapBranch(bitmap, children), 32, tail) == tail} do
+    if !shape_ok(bitmap, children, level) do ()
+    else
+      shape_parts(bitmap, children, level)
+      Hamt.bitmap_rank_top(bitmap)
+      kids_end(children, Hamt.bitmap_rank(bitmap, 32))
+      children_entries_nil(tail, kids_from(children, Hamt.bitmap_rank(bitmap, 32)))
+    end
+  end
+
+  -- A subtree that the key's hash does not lead to holds no match.
+  @[lemma]
+  @[decreases((7 - level) * 33 + 32 - i)]
+  pfn off_path_from(node : MapNode(k, v), path : List(Int), level : Int, i : Int, tail : List((k, v)), key : k,
+                    cmp : k -> k -> Bool)
+    : {Unit | level < 0 || level > 6 || i < 0 || i > 32 || !wf_from(node, path, level, i, cmp)
+              || on_path(key_hash(key), path, level)
+              || matching(entries_from(node, i, tail), key, cmp) == matching(tail, key, cmp)} when Hash(k) do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if i < 0 do ()
+    else if i > 32 do ()
+    else if !wf_from(node, path, level, i, cmp) || on_path(key_hash(key), path, level) do ()
+    else
+      match node do
+      MapEmpty -> ()
+      MapLeaf(lh, lk, lv) ->
+        wf_leaf(lh, lk, lv, path, level, i, cmp)
+        matching_cons(lk, lv, tail, key, cmp)
+      MapBucket(ch, ps) ->
+        wf_bucket(ch, ps, path, level, i, cmp)
+        matching_bucket_miss(ps, tail, key, ch, cmp)
+      MapBranch(bitmap, children) ->
+        wf_shape(bitmap, children, path, level, i, cmp)
+        if i >= 32 do entries_end(bitmap, children, tail, level)
+        else
+          let rest = entries_from(node, i + 1, tail)
+          if Hamt.bitmap_has(bitmap, i) do
+            let child = child_at(children, Hamt.bitmap_rank(bitmap, i))
+            wf_in(bitmap, children, path, level, i, cmp)
+            entries_step_in(bitmap, children, i, tail, level)
+            on_path_step(key_hash(key), i, path, level)
+            off_path_from(child, Cons(i, path), level + 1, 0, rest, key, cmp)
+            entries_from_zero(child, rest)
+            off_path_from(node, path, level, i + 1, tail, key, cmp)
+          else
+            wf_out(bitmap, children, path, level, i, cmp)
+            entries_step_out(bitmap, children, i, tail)
+            off_path_from(node, path, level, i + 1, tail, key, cmp)
+          end
+        end
+      end
+    end end end end end
+  end
+
+  -- The slots above the one the key's hash picks hold no match.
+  @[lemma]
+  @[decreases(33 - i)]
+  pfn after_from(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, i : Int, tail : List((k, v)),
+                 key : k, cmp : k -> k -> Bool)
+    : {Unit | i < 0 || i > 32 || i <= Hamt.hash_slot(key_hash(key), level)
+              || !wf_from(MapBranch(bitmap, children), path, level, i, cmp) || !on_path(key_hash(key), path, level)
+              || matching(entries_from(MapBranch(bitmap, children), i, tail), key, cmp) == matching(tail, key, cmp)} when Hash(k) do
+    if i < 0 || i > 32 || i <= Hamt.hash_slot(key_hash(key), level) do ()
+    else if !wf_from(MapBranch(bitmap, children), path, level, i, cmp) || !on_path(key_hash(key), path, level) do ()
+    else
+      wf_shape(bitmap, children, path, level, i, cmp)
+      if i >= 32 do entries_end(bitmap, children, tail, level)
+      else
+        let rest = entries_from(MapBranch(bitmap, children), i + 1, tail)
+        after_from(bitmap, children, path, level, i + 1, tail, key, cmp)
+        if Hamt.bitmap_has(bitmap, i) do
+          let child = child_at(children, Hamt.bitmap_rank(bitmap, i))
+          wf_in(bitmap, children, path, level, i, cmp)
+          entries_step_in(bitmap, children, i, tail, level)
+          entries_from_zero(child, rest)
+          on_path_step(key_hash(key), i, path, level)
+          off_path_from(child, Cons(i, path), level + 1, 0, rest, key, cmp)
+        else
+          wf_out(bitmap, children, path, level, i, cmp)
+          entries_step_out(bitmap, children, i, tail)
+        end
+      end
+    end end
+  end
+
+  -- The slots up to the one the key's hash picks: the match is the one in
+  -- that slot's child, given that the child's entries hold what `get` finds
+  -- in the child.
+  @[lemma]
+  @[decreases(33 - i)]
+  pfn before_from(bitmap : Int, children : List(MapNode(k, v)), path : List(Int), level : Int, i : Int, tail : List((k, v)),
+                  key : k, cmp : k -> k -> Bool)
+    : {Unit | i < 0 || i > Hamt.hash_slot(key_hash(key), level)
+              || !wf_from(MapBranch(bitmap, children), path, level, i, cmp) || !on_path(key_hash(key), path, level)
+              || (Hamt.bitmap_has(bitmap, Hamt.hash_slot(key_hash(key), level))
+                  && matching(node_entries(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(key_hash(key), level))),
+                                           entries_from(MapBranch(bitmap, children), Hamt.hash_slot(key_hash(key), level) + 1, tail)),
+                              key, cmp)
+                     != opt_cons(node_get(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(key_hash(key), level))),
+                                          key, key_hash(key), cmp, level + 1),
+                                 matching(entries_from(MapBranch(bitmap, children), Hamt.hash_slot(key_hash(key), level) + 1, tail),
+                                          key, cmp)))
+              || matching(entries_from(MapBranch(bitmap, children), i, tail), key, cmp)
+                 == opt_cons(node_get(MapBranch(bitmap, children), key, key_hash(key), cmp, level), matching(tail, key, cmp))} when Hash(k) do
+    let h = key_hash(key)
+    let sk = Hamt.hash_slot(h, level)
+    Hamt.hash_slot_range(h, level)
+    if i < 0 || i > sk do ()
+    else if !wf_from(MapBranch(bitmap, children), path, level, i, cmp) || !on_path(h, path, level) do ()
+    else
+      wf_shape(bitmap, children, path, level, i, cmp)
+      let rest = entries_from(MapBranch(bitmap, children), i + 1, tail)
+      if i == sk do
+        if Hamt.bitmap_has(bitmap, i) do
+          wf_in(bitmap, children, path, level, i, cmp)
+          after_from(bitmap, children, path, level, i + 1, tail, key, cmp)
+          entries_step_in(bitmap, children, i, tail, level)
+          get_child(bitmap, children, key, h, cmp, level)
+        else
+          wf_out(bitmap, children, path, level, i, cmp)
+          after_from(bitmap, children, path, level, i + 1, tail, key, cmp)
+          entries_step_out(bitmap, children, i, tail)
+          get_branch_miss(bitmap, children, key, h, cmp, level)
+        end
+      else
+        before_from(bitmap, children, path, level, i + 1, tail, key, cmp)
+        if Hamt.bitmap_has(bitmap, i) do
+          let child = child_at(children, Hamt.bitmap_rank(bitmap, i))
+          wf_in(bitmap, children, path, level, i, cmp)
+          entries_step_in(bitmap, children, i, tail, level)
+          entries_from_zero(child, rest)
+          on_path_step(h, i, path, level)
+          off_path_from(child, Cons(i, path), level + 1, 0, rest, key, cmp)
+        else
+          wf_out(bitmap, children, path, level, i, cmp)
+          entries_step_out(bitmap, children, i, tail)
+        end
+      end
+    end end
+  end
+
+  -- The matches of `key` among the entries of a subtree its hash leads to:
+  -- the one `get` finds, when `key` is equal to at most one stored key.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn matching_node(node : MapNode(k, v), path : List(Int), level : Int, tail : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | level < 0 || level > 6 || !wf_from(node, path, level, 0, cmp)
+              || !on_path(key_hash(key), path, level) || !single_on_path(node, key, key_hash(key), cmp, level)
+              || matching(node_entries(node, tail), key, cmp)
+                 == opt_cons(node_get(node, key, key_hash(key), cmp, level), matching(tail, key, cmp))} when Hash(k) do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if !wf_from(node, path, level, 0, cmp) || !on_path(key_hash(key), path, level)
+            || !single_on_path(node, key, key_hash(key), cmp, level) do ()
+    else
+      let h = key_hash(key)
+      match node do
+      MapEmpty -> get_empty_node(key, h, cmp, level, None)
+      MapLeaf(lh, lk, lv) ->
+        wf_leaf(lh, lk, lv, path, level, 0, cmp)
+        get_leaf(lh, lk, lv, key, h, cmp, level)
+        matching_cons(lk, lv, tail, key, cmp)
+      MapBucket(ch, ps) ->
+        wf_bucket(ch, ps, path, level, 0, cmp)
+        get_bucket(ch, ps, key, h, cmp, level)
+        if ch == h do matching_bucket_hit(ps, tail, key, ch, cmp)
+        else matching_bucket_miss(ps, tail, key, ch, cmp) end
+      MapBranch(bitmap, children) ->
+        wf_shape(bitmap, children, path, level, 0, cmp)
+        let sk = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        entries_from_zero(node, tail)
+        if Hamt.bitmap_has(bitmap, sk) do
+          wf_child_from(bitmap, children, path, level, cmp, 0, sk)
+          on_path_step(h, sk, path, level)
+          single_branch(bitmap, children, key, h, cmp, level)
+          matching_node(child_at(children, Hamt.bitmap_rank(bitmap, sk)), Cons(sk, path), level + 1,
+                        entries_from(node, sk + 1, tail), key, cmp)
+          before_from(bitmap, children, path, level, 0, tail, key, cmp)
+        else
+          before_from(bitmap, children, path, level, 0, tail, key, cmp)
+        end
+      end
+    end end end
+  end
+
+  doc """
+  The entries of a map against lookup: the entries that `key` matches (same
+  hash, equal under `cmp`) are exactly the one `get` finds, with its value,
+  and none when `get` finds nothing. For a map that satisfies the invariant
+  and a key that is equal to at most one stored key.
+  """
+  @[lemma]
+  fn entries_match_get(m : Map(k, v), key : k, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(m, cmp) || !one_match(m, key, cmp)
+              || matching(entries(m), key, cmp) == opt_cons(raw_get(m, key, cmp), Nil)} when Hash(k) do
+    match m do
+    HamtMap(node) ->
+      matching_node(node, Nil, 0, Nil, key, cmp)
+      matching_nil(key, cmp, Nil, Nil)
+    end
+  end
+
+  doc "The same for `to_list`, which is `entries`."
+  @[lemma]
+  fn to_list_match_get(m : Map(k, v), key : k, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(m, cmp) || !one_match(m, key, cmp)
+              || matching(to_list(m), key, cmp) == opt_cons(raw_get(m, key, cmp), Nil)} when Hash(k) do
+    entries_match_get(m, key, cmp)
+  end
+
+  -- ── `fold` against `entries` ──
+
+  @[lemma]
+  pfn fold_pairs_onto(ps : List((k, v)), acc : b, tail : List((k, v)), f : b -> k -> v -> b)
+    : {Unit | fold_pairs(acc, pairs_onto(ps, tail), f) == fold_pairs(fold_pairs(acc, ps, f), tail, f)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      fold_pairs_onto(rest, f(acc, pair_key(pair), pair_val(pair)), tail, f)
+    end
+  end
+
+  @[lemma]
+  pfn fold_node_entries(node : MapNode(k, v), acc : b, tail : List((k, v)), f : b -> k -> v -> b)
+    : {Unit | fold_pairs(acc, node_entries(node, tail), f) == fold_pairs(node_fold(acc, node, f), tail, f)} do
+    match node do
+    MapEmpty -> ()
+    MapLeaf(_, _, _) -> ()
+    MapBucket(_, ps) -> fold_pairs_onto(ps, acc, tail, f)
+    MapBranch(_, children) -> fold_children_entries(children, acc, tail, f)
+    end
+  end
+
+  @[lemma]
+  pfn fold_children_entries(cs : List(MapNode(k, v)), acc : b, tail : List((k, v)), f : b -> k -> v -> b)
+    : {Unit | fold_pairs(acc, children_entries(cs, tail), f) == fold_pairs(fold_children(acc, cs, f), tail, f)} do
+    match cs do
+    Nil -> ()
+    Cons(c, rest) ->
+      fold_node_entries(c, acc, children_entries(rest, tail), f)
+      fold_children_entries(rest, node_fold(acc, c, f), tail, f)
+    end
+  end
+
+  doc """
+  `fold` is a fold over the entries, in the order of `entries`:
+  `fold(m, acc, f)` is `fold_pairs(acc, entries(m), f)`. No condition.
+  """
+  @[lemma]
+  fn fold_over_entries(m : Map(k, v), acc : b, f : b -> k -> v -> b)
+    : {Unit | fold(m, acc, f) == fold_pairs(acc, entries(m), f)} do
+    match m do
+    HamtMap(node) -> fold_node_entries(node, acc, Nil, f)
+    end
+  end
+
+  -- ── `merge_with` ──
+  --
+  -- `merge_with(a, b, f, cmp)` puts the entries of `b` into `a` one by one
+  -- (`merge_go`). The laws follow one key `q` through that loop.
+
+  doc "The key of the first entry of `es` that `key` matches (same hash, equal under `cmp`)."
+  ghost fn first_key(es : List((k, v)), key : k, cmp : k -> k -> Bool) : Option(k) when Hash(k) do
+    match es do
+    Nil -> None
+    Cons(pair, rest) -> do
+      let (k1, _) = pair
+      if key_hash(k1) == key_hash(key) do
+        if cmp_eq(cmp, k1, key) do Some(k1) else first_key(rest, key, cmp) end
+      else first_key(rest, key, cmp) end
+    end
+    end
+  end
+
+  doc """
+  What the merge laws need of each step of the loop that puts the entries
+  `es` into `acc`, for the key `q`: the entry's key is equal to at most one
+  key stored so far (`one_match`), and when it has the hash of `q` and is not
+  equal to `q`, no key stored so far is equal to both (`unbridged`). An
+  equality that is transitive makes every step satisfy this.
+  """
+  ghost fn merge_steps(es : List((k, v)), acc : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool) : Bool when Hash(k) do
+    match es do
+    Nil -> true
+    Cons(pair, rest) -> do
+      let (k1, v1) = pair
+      if one_match(acc, k1, cmp) do
+        if key_hash(k1) != key_hash(q) || cmp_eq(cmp, k1, q) || unbridged(acc, k1, q, cmp) do
+          merge_steps(rest, raw_insert(acc, k1, merge_val(raw_get(acc, k1, cmp), v1, f), cmp), q, f, cmp)
+        else false end
+      else false end
+    end
+    end
+  end
+
+  doc "The value `merge_with` stores for a key the first map lacks: the second map's value."
+  @[lemma]
+  fn merge_val_new(new_v : v, f : v -> v -> v, none : Option(v))
+    : {Unit | none != None || merge_val(none, new_v, f) == new_v} do () end
+
+  doc "The value `merge_with` stores for a key both maps hold: `f(old)(new)`."
+  @[lemma]
+  fn merge_val_both(old : v, new_v : v, f : v -> v -> v)
+    : {Unit | merge_val(Some(old), new_v, f) == f(old, new_v)} do () end
+
+  @[lemma]
+  pfn merge_go_cons(k1 : k, v1 : v, rest : List((k, v)), acc : Map(k, v), f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | merge_go(Cons((k1, v1), rest), acc, f, cmp)
+              == merge_go(rest, raw_insert(acc, k1, merge_val(raw_get(acc, k1, cmp), v1, f), cmp), f, cmp)} when Hash(k) do () end
+
+  @[lemma]
+  pfn merge_steps_cons(k1 : k, v1 : v, rest : List((k, v)), acc : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | merge_steps(Cons((k1, v1), rest), acc, q, f, cmp)
+              == (one_match(acc, k1, cmp)
+                  && (key_hash(k1) != key_hash(q) || cmp_eq(cmp, k1, q) || unbridged(acc, k1, q, cmp))
+                  && merge_steps(rest, raw_insert(acc, k1, merge_val(raw_get(acc, k1, cmp), v1, f), cmp), q, f, cmp))} when Hash(k) do () end
+
+  @[lemma]
+  pfn first_key_cons(k1 : k, v1 : v, rest : List((k, v)), key : k, cmp : k -> k -> Bool)
+    : {Unit | (key_hash(k1) != key_hash(key) || !cmp_eq(cmp, k1, key) || first_key(Cons((k1, v1), rest), key, cmp) == Some(k1))
+              && ((key_hash(k1) == key_hash(key) && cmp_eq(cmp, k1, key))
+                  || first_key(Cons((k1, v1), rest), key, cmp) == first_key(rest, key, cmp))} when Hash(k) do () end
+
+  -- The loop keeps the invariant.
+  @[lemma]
+  pfn merge_go_wf(es : List((k, v)), acc : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(acc, cmp) || !merge_steps(es, acc, q, f, cmp)
+              || well_formed(merge_go(es, acc, f, cmp), cmp)} when Hash(k) do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      let k1 = pair_key(pair)
+      let v1 = pair_val(pair)
+      let nv = merge_val(raw_get(acc, k1, cmp), v1, f)
+      merge_go_cons(k1, v1, rest, acc, f, cmp)
+      merge_steps_cons(k1, v1, rest, acc, q, f, cmp)
+      insert_keeps_well_formed(acc, k1, nv, cmp)
+      merge_go_wf(rest, raw_insert(acc, k1, nv, cmp), q, f, cmp)
+    end
+  end
+
+  -- A key that no entry matches keeps its answer.
+  @[lemma]
+  pfn merge_go_miss(es : List((k, v)), acc : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(acc, cmp) || !merge_steps(es, acc, q, f, cmp) || matching(es, q, cmp) != Nil
+              || raw_get(merge_go(es, acc, f, cmp), q, cmp) == raw_get(acc, q, cmp)} when Hash(k) do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      let k1 = pair_key(pair)
+      let v1 = pair_val(pair)
+      let nv = merge_val(raw_get(acc, k1, cmp), v1, f)
+      merge_go_cons(k1, v1, rest, acc, f, cmp)
+      merge_steps_cons(k1, v1, rest, acc, q, f, cmp)
+      matching_cons(k1, v1, rest, q, cmp)
+      well_formed_paths(acc, cmp, k1)
+      get_after_insert_other(acc, k1, nv, q, cmp)
+      insert_keeps_well_formed(acc, k1, nv, cmp)
+      merge_go_miss(rest, raw_insert(acc, k1, nv, cmp), q, f, cmp)
+    end
+  end
+
+  -- A key that one entry matches, stored there as the key itself, gets that
+  -- entry's value, combined with the value it had.
+  @[lemma]
+  pfn merge_go_hit(es : List((k, v)), acc : Map(k, v), q : k, vq : v, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(acc, cmp) || !merge_steps(es, acc, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || first_key(es, q, cmp) != Some(q) || matching(es, q, cmp) != Cons(vq, Nil)
+              || raw_get(merge_go(es, acc, f, cmp), q, cmp) == Some(merge_val(raw_get(acc, q, cmp), vq, f))} when Hash(k) do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      pair_parts(pair)
+      let k1 = pair_key(pair)
+      let v1 = pair_val(pair)
+      let nv = merge_val(raw_get(acc, k1, cmp), v1, f)
+      merge_go_cons(k1, v1, rest, acc, f, cmp)
+      merge_steps_cons(k1, v1, rest, acc, q, f, cmp)
+      matching_cons(k1, v1, rest, q, cmp)
+      first_key_cons(k1, v1, rest, q, cmp)
+      well_formed_paths(acc, cmp, k1)
+      insert_keeps_well_formed(acc, k1, nv, cmp)
+      if key_hash(k1) == key_hash(q) && cmp_eq(cmp, k1, q) do
+        get_after_insert(acc, k1, nv, cmp)
+        merge_go_miss(rest, raw_insert(acc, k1, nv, cmp), q, f, cmp)
+      else
+        get_after_insert_other(acc, k1, nv, q, cmp)
+        merge_go_hit(rest, raw_insert(acc, k1, nv, cmp), q, vq, f, cmp)
+      end
+    end
+  end
+
+  doc "`merge_with` keeps the invariant, when every step of the merge is as `merge_steps` says."
+  @[lemma]
+  fn merge_with_keeps_well_formed(a : Map(k, v), b : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !merge_steps(entries(b), a, q, f, cmp)
+              || well_formed(merge_with(a, b, f, cmp), cmp)} when Hash(k) do
+    merge_go_wf(entries(b), a, q, f, cmp)
+  end
+
+  doc """
+  Lookup after `merge_with`, for a key the second map does not hold: the
+  answer of the first map.
+  """
+  @[lemma]
+  fn get_after_merge_with_absent(a : Map(k, v), b : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !well_formed(b, cmp) || !one_match(b, q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || raw_get(b, q, cmp) != None
+              || raw_get(merge_with(a, b, f, cmp), q, cmp) == raw_get(a, q, cmp)} when Hash(k) do
+    entries_match_get(b, q, cmp)
+    merge_go_miss(entries(b), a, q, f, cmp)
+  end
+
+  doc """
+  Lookup after `merge_with`, for a key the second map holds with the value
+  `vq`: that value, or `f(x)(vq)` when the first map holds `x` for the key.
+  The key has to be equal to itself, and to be the very key the second map
+  stores (`first_key`): a stored key that is only equal to it under `cmp` is
+  put into the first map in its place.
+  """
+  @[lemma]
+  fn get_after_merge_with_present(a : Map(k, v), b : Map(k, v), q : k, vq : v, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !well_formed(b, cmp) || !one_match(b, q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || raw_get(b, q, cmp) != Some(vq) || first_key(entries(b), q, cmp) != Some(q)
+              || raw_get(merge_with(a, b, f, cmp), q, cmp) == Some(merge_val(raw_get(a, q, cmp), vq, f))} when Hash(k) do
+    entries_match_get(b, q, cmp)
+    merge_go_hit(entries(b), a, q, vq, f, cmp)
+  end
+
+  doc """
+  The two lookups combined as `merge_with` combines them: the answer of the
+  first map when the second has none, else the second map's value, joined
+  with `f` to the first map's value when it has one.
+  """
+  ghost fn merge_opt(ga : Option(v), gb : Option(v), f : v -> v -> v) : Option(v) do
+    match gb do
+    None -> ga
+    Some(y) -> Some(merge_val(ga, y, f))
+    end
+  end
+
+  @[lemma]
+  pfn get_after_merge_with_at(a : Map(k, v), b : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool, gb : Option(v))
+    : {Unit | gb != raw_get(b, q, cmp)
+              || !well_formed(a, cmp) || !well_formed(b, cmp) || !one_match(b, q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || (gb != None && first_key(entries(b), q, cmp) != Some(q))
+              || raw_get(merge_with(a, b, f, cmp), q, cmp) == merge_opt(raw_get(a, q, cmp), gb, f)} when Hash(k) do
+    match gb do
+    None -> get_after_merge_with_absent(a, b, q, f, cmp)
+    Some(vb) -> get_after_merge_with_present(a, b, q, vb, f, cmp)
+    end
+  end
+
+  doc """
+  Lookup after `merge_with`: looking a key up in the merge gives the
+  combination of the two lookups (`merge_opt`). The two laws above, as one.
+  """
+  @[lemma]
+  fn get_after_merge_with(a : Map(k, v), b : Map(k, v), q : k, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !well_formed(b, cmp) || !one_match(b, q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || (raw_get(b, q, cmp) != None && first_key(entries(b), q, cmp) != Some(q))
+              || raw_get(merge_with(a, b, f, cmp), q, cmp)
+                 == merge_opt(raw_get(a, q, cmp), raw_get(b, q, cmp), f)} when Hash(k) do
+    get_after_merge_with_at(a, b, q, f, cmp, raw_get(b, q, cmp))
+  end
+
+  -- ── The algebra of `merge_with`, one key at a time ──
+  --
+  -- Two maps with the same entries can differ as tries (the order inside a
+  -- bucket depends on the order of the inserts), so these laws compare
+  -- lookups, not maps. Each is a fact about `merge_opt`, carried to the maps
+  -- by `get_after_merge_with`.
+
+  @[lemma]
+  fn merge_opt_commutes(ga : Option(v), gb : Option(v), x : v, y : v, f : v -> v -> v)
+    : {Unit | (ga != None && ga != Some(x)) || (gb != None && gb != Some(y))
+              || (ga == Some(x) && gb == Some(y) && f(x, y) != f(y, x))
+              || merge_opt(ga, gb, f) == merge_opt(gb, ga, f)} do
+    match ga do
+    None ->
+      match gb do
+      None -> ()
+      Some(vb) -> merge_val_new(vb, f, ga)
+      end
+    Some(va) ->
+      match gb do
+      None -> merge_val_new(va, f, gb)
+      Some(vb) ->
+        merge_val_both(va, vb, f)
+        merge_val_both(vb, va, f)
+      end
+    end
+  end
+
+  @[lemma]
+  fn merge_opt_idempotent(ga : Option(v), x : v, f : v -> v -> v)
+    : {Unit | (ga != None && ga != Some(x)) || (ga == Some(x) && f(x, x) != x) || merge_opt(ga, ga, f) == ga} do
+    match ga do
+    None -> ()
+    Some(va) -> merge_val_both(va, va, f)
+    end
+  end
+
+  @[lemma]
+  fn merge_opt_associative(ga : Option(v), gb : Option(v), gc : Option(v), x : v, y : v, z : v, f : v -> v -> v)
+    : {Unit | (ga != None && ga != Some(x)) || (gb != None && gb != Some(y)) || (gc != None && gc != Some(z))
+              || (ga == Some(x) && gb == Some(y) && gc == Some(z) && f(f(x, y), z) != f(x, f(y, z)))
+              || merge_opt(merge_opt(ga, gb, f), gc, f) == merge_opt(ga, merge_opt(gb, gc, f), f)} do
+    match gc do
+    None -> ()
+    Some(vc) ->
+      match gb do
+      None -> merge_val_new(vc, f, gb)
+      Some(vb) ->
+        merge_val_both(vb, vc, f)
+        match ga do
+        None ->
+          merge_val_new(vb, f, ga)
+          merge_val_new(merge_val(Some(vb), vc, f), f, ga)
+        Some(va) ->
+          merge_val_both(va, vb, f)
+          merge_val_both(merge_val(Some(va), vb, f), vc, f)
+          merge_val_both(va, merge_val(Some(vb), vc, f), f)
+        end
+      end
+    end
+  end
+
+  doc """
+  `merge_with` is commutative at a key `q` where `f` is: looking `q` up in
+  `merge_with(a, b, f, cmp)` and in `merge_with(b, a, f, cmp)` gives the same
+  answer. `x` is the value `a` holds for `q` when it holds one, and `y` the
+  value `b` holds; `f(x)(y)` has to be `f(y)(x)` when both do. Each map that
+  holds `q` has to store it as the key itself, and both merges have to be as
+  `merge_steps` says.
+  """
+  @[lemma]
+  fn merge_with_commutes(a : Map(k, v), b : Map(k, v), q : k, x : v, y : v, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !well_formed(b, cmp) || !one_match(a, q, cmp) || !one_match(b, q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || !merge_steps(entries(a), b, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || (raw_get(a, q, cmp) != None && first_key(entries(a), q, cmp) != Some(q))
+              || (raw_get(b, q, cmp) != None && first_key(entries(b), q, cmp) != Some(q))
+              || (raw_get(a, q, cmp) != None && raw_get(a, q, cmp) != Some(x))
+              || (raw_get(b, q, cmp) != None && raw_get(b, q, cmp) != Some(y))
+              || (raw_get(a, q, cmp) == Some(x) && raw_get(b, q, cmp) == Some(y) && f(x, y) != f(y, x))
+              || raw_get(merge_with(a, b, f, cmp), q, cmp) == raw_get(merge_with(b, a, f, cmp), q, cmp)} when Hash(k) do
+    get_after_merge_with(a, b, q, f, cmp)
+    get_after_merge_with(b, a, q, f, cmp)
+    merge_opt_commutes(raw_get(a, q, cmp), raw_get(b, q, cmp), x, y, f)
+  end
+
+  doc """
+  `merge_with` is idempotent at a key `q` where `f` is: merging a map with
+  itself leaves the answer for `q` alone, when `f(x)(x)` is `x` for the value
+  `x` the map holds.
+  """
+  @[lemma]
+  fn merge_with_idempotent(a : Map(k, v), q : k, x : v, f : v -> v -> v, cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !one_match(a, q, cmp) || !merge_steps(entries(a), a, q, f, cmp) || !cmp_eq(cmp, q, q)
+              || (raw_get(a, q, cmp) != None && first_key(entries(a), q, cmp) != Some(q))
+              || (raw_get(a, q, cmp) != None && raw_get(a, q, cmp) != Some(x))
+              || (raw_get(a, q, cmp) == Some(x) && f(x, x) != x)
+              || raw_get(merge_with(a, a, f, cmp), q, cmp) == raw_get(a, q, cmp)} when Hash(k) do
+    get_after_merge_with(a, a, q, f, cmp)
+    merge_opt_idempotent(raw_get(a, q, cmp), x, f)
+  end
+
+  doc """
+  `merge_with` is associative at a key `q` where `f` is: merging `c` into
+  the merge of `a` and `b`, or the merge of `b` and `c` into `a`, gives the
+  same answer for `q`. `x`, `y` and `z` are the values the three maps hold
+  for `q` (for those that hold one). All four merges have to be as
+  `merge_steps` says, and `b`, `c` and the merge of `b` and `c` have to
+  store `q` as the key itself when they hold it.
+  """
+  @[lemma]
+  fn merge_with_associative(a : Map(k, v), b : Map(k, v), c : Map(k, v), q : k, x : v, y : v, z : v, f : v -> v -> v,
+                            cmp : k -> k -> Bool)
+    : {Unit | !well_formed(a, cmp) || !well_formed(b, cmp) || !well_formed(c, cmp) || !cmp_eq(cmp, q, q)
+              || !one_match(b, q, cmp) || !one_match(c, q, cmp) || !one_match(merge_with(b, c, f, cmp), q, cmp)
+              || !merge_steps(entries(b), a, q, f, cmp) || !merge_steps(entries(c), merge_with(a, b, f, cmp), q, f, cmp)
+              || !merge_steps(entries(c), b, q, f, cmp) || !merge_steps(entries(merge_with(b, c, f, cmp)), a, q, f, cmp)
+              || (raw_get(b, q, cmp) != None && first_key(entries(b), q, cmp) != Some(q))
+              || (raw_get(c, q, cmp) != None && first_key(entries(c), q, cmp) != Some(q))
+              || (raw_get(merge_with(b, c, f, cmp), q, cmp) != None
+                  && first_key(entries(merge_with(b, c, f, cmp)), q, cmp) != Some(q))
+              || (raw_get(a, q, cmp) != None && raw_get(a, q, cmp) != Some(x))
+              || (raw_get(b, q, cmp) != None && raw_get(b, q, cmp) != Some(y))
+              || (raw_get(c, q, cmp) != None && raw_get(c, q, cmp) != Some(z))
+              || (raw_get(a, q, cmp) == Some(x) && raw_get(b, q, cmp) == Some(y) && raw_get(c, q, cmp) == Some(z)
+                  && f(f(x, y), z) != f(x, f(y, z)))
+              || raw_get(merge_with(merge_with(a, b, f, cmp), c, f, cmp), q, cmp)
+                 == raw_get(merge_with(a, merge_with(b, c, f, cmp), f, cmp), q, cmp)} when Hash(k) do
+    merge_with_keeps_well_formed(a, b, q, f, cmp)
+    merge_with_keeps_well_formed(b, c, q, f, cmp)
+    get_after_merge_with(a, b, q, f, cmp)
+    get_after_merge_with(merge_with(a, b, f, cmp), c, q, f, cmp)
+    get_after_merge_with(b, c, q, f, cmp)
+    get_after_merge_with(a, merge_with(b, c, f, cmp), q, f, cmp)
+    merge_opt_associative(raw_get(a, q, cmp), raw_get(b, q, cmp), raw_get(c, q, cmp), x, y, z, f)
+  end
+
+  -- ── The default String comparator (`str_cmp`) ──
+  --
+  -- Two strings neither of which is less than the other are the same
+  -- string, so the equality `str_cmp` gives is `==`. The conditions the laws
+  -- above put on the comparator then hold in every well-formed map with
+  -- String keys, and the laws can be stated without them.
+
+  @[lemma]
+  pfn str_eq_same(a : String, b : String) : {Unit | !cmp_eq(str_cmp, a, b) || a == b} do () end
+
+  @[lemma]
+  pfn str_same_eq(a : String, b : String) : {Unit | a != b || cmp_eq(str_cmp, a, b)} do () end
+
+  -- The key of an entry, at String: the checker reads a projection at a
+  -- type variable as of an unknown sort, and drops a fact that compares it
+  -- with a String.
+  ghost pfn str_key(pair : (String, v)) : String do
+    let (a, _) = pair
+    a
+  end
+
+  @[lemma]
+  pfn str_parts(pair : (String, v)) : {Unit | pair == (str_key(pair), pair_val(pair))} do () end
+
+  @[lemma]
+  pfn str_bucket_single(ps : List((String, v)), ch : Int, key : String)
+    : {Unit | !bucket_ok(ps, ch, str_cmp) || at_most_one(ps, key, str_cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      bucket_ok_cons(str_key(pair), pair_val(pair), rest, ch, str_cmp)
+      at_most_one_cons(str_key(pair), pair_val(pair), rest, key, str_cmp)
+      str_eq_same(str_key(pair), key)
+      str_bucket_single(rest, ch, key)
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn str_single(node : MapNode(String, v), key : String, h : Int, path : List(Int), level : Int)
+    : {Unit | level < 0 || !wf_from(node, path, level, 0, str_cmp) || single_on_path(node, key, h, str_cmp, level)} do
+    match node do
+    MapEmpty -> ()
+    MapLeaf(_, _, _) -> ()
+    MapBucket(ch, ps) ->
+      wf_bucket(ch, ps, path, level, 0, str_cmp)
+      str_bucket_single(ps, ch, key)
+    MapBranch(bitmap, children) ->
+      if level < 0 do ()
+      else if level >= 6 do ()
+      else if !wf_from(node, path, level, 0, str_cmp) do ()
+      else
+        if Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level)) do
+          Hamt.hash_slot_range(h, level)
+          wf_child_from(bitmap, children, path, level, str_cmp, 0, Hamt.hash_slot(h, level))
+          single_branch(bitmap, children, key, h, str_cmp, level)
+          str_single(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h,
+                     Cons(Hamt.hash_slot(h, level), path), level + 1)
+        else () end
+      end end end
+    end
+  end
+
+  doc """
+  With `str_cmp`, a key is equal to at most one stored key of its hash, in
+  every well-formed map. This is the condition `one_match` of the laws
+  above.
+  """
+  @[lemma]
+  fn str_one_match(m : Map(String, v), key : String) : {Unit | !well_formed(m, str_cmp) || one_match(m, key, str_cmp)} do
+    match m do
+    HamtMap(node) -> str_single(node, key, key_hash(key), Nil, 0)
+    end
+  end
+
+  @[lemma]
+  pfn no_bridge_cons(k1 : k, v1 : v, rest : List((k, v)), a : k, b : k, cmp : k -> k -> Bool)
+    : {Unit | no_bridge(Cons((k1, v1), rest), a, b, cmp)
+              == (!(cmp_eq(cmp, k1, a) && cmp_eq(cmp, k1, b)) && no_bridge(rest, a, b, cmp))} do () end
+
+  @[lemma]
+  pfn str_no_bridge(ps : List((String, v)), a : String, b : String) : {Unit | a == b || no_bridge(ps, a, b, str_cmp)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      no_bridge_cons(str_key(pair), pair_val(pair), rest, a, b, str_cmp)
+      str_eq_same(str_key(pair), a)
+      str_eq_same(str_key(pair), b)
+      str_no_bridge(rest, a, b)
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn str_bridge_path(node : MapNode(String, v), a : String, b : String, h : Int, level : Int)
+    : {Unit | level < 0 || a == b || no_bridge_on_path(node, a, b, h, str_cmp, level)} do
+    match node do
+    MapEmpty -> ()
+    MapLeaf(_, lk, _) ->
+      str_eq_same(lk, a)
+      str_eq_same(lk, b)
+    MapBucket(_, ps) -> str_no_bridge(ps, a, b)
+    MapBranch(bitmap, children) ->
+      if level < 0 do ()
+      else if level >= 6 do ()
+      else
+        if Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level)) do
+          bridge_branch(bitmap, children, a, b, h, str_cmp, level)
+          str_bridge_path(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), a, b, h, level + 1)
+        else () end
+      end end
+    end
+  end
+
+  doc "With `str_cmp`, no stored key is equal to two different strings (`unbridged`)."
+  @[lemma]
+  fn str_unbridged(m : Map(String, v), a : String, b : String) : {Unit | a == b || unbridged(m, a, b, str_cmp)} do
+    match m do
+    HamtMap(node) -> str_bridge_path(node, a, b, key_hash(a), 0)
+    end
+  end
+
+  doc "With `str_cmp`, every step of a merge into a well-formed map satisfies `merge_steps`."
+  @[lemma]
+  fn str_merge_steps(es : List((String, v)), acc : Map(String, v), q : String, f : v -> v -> v)
+    : {Unit | !well_formed(acc, str_cmp) || merge_steps(es, acc, q, f, str_cmp)} do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      let k1 = str_key(pair)
+      let v1 = pair_val(pair)
+      let nv = merge_val(raw_get(acc, k1, str_cmp), v1, f)
+      merge_steps_cons(k1, v1, rest, acc, q, f, str_cmp)
+      str_one_match(acc, k1)
+      str_unbridged(acc, k1, q)
+      str_same_eq(k1, q)
+      insert_keeps_well_formed(acc, k1, nv, str_cmp)
+      str_merge_steps(rest, raw_insert(acc, k1, nv, str_cmp), q, f)
+    end
+  end
+
+  @[lemma]
+  pfn str_first_of_matching(es : List((String, v)), q : String)
+    : {Unit | matching(es, q, str_cmp) == Nil || first_key(es, q, str_cmp) == Some(q)} do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      matching_cons(str_key(pair), pair_val(pair), rest, q, str_cmp)
+      first_key_cons(str_key(pair), pair_val(pair), rest, q, str_cmp)
+      str_eq_same(str_key(pair), q)
+      str_first_of_matching(rest, q)
+    end
+  end
+
+  doc "With `str_cmp`, the stored key that a found key matches is that key itself."
+  @[lemma]
+  fn str_first_key(m : Map(String, v), q : String)
+    : {Unit | !well_formed(m, str_cmp) || raw_get(m, q, str_cmp) == None || first_key(entries(m), q, str_cmp) == Some(q)} do
+    str_one_match(m, q)
+    entries_match_get(m, q, str_cmp)
+    str_first_of_matching(entries(m), q)
+  end
+
+  doc """
+  Lookup after `merge_with` in a map with String keys and `str_cmp`: the
+  combination of the two lookups (`merge_opt`), for every joining function
+  and every key. `get_after_merge_with` with its conditions discharged.
+  """
+  @[lemma]
+  fn str_get_after_merge_with(a : Map(String, v), b : Map(String, v), q : String, f : v -> v -> v)
+    : {Unit | !well_formed(a, str_cmp) || !well_formed(b, str_cmp)
+              || raw_get(merge_with(a, b, f, str_cmp), q, str_cmp)
+                 == merge_opt(raw_get(a, q, str_cmp), raw_get(b, q, str_cmp), f)} do
+    str_one_match(b, q)
+    str_merge_steps(entries(b), a, q, f)
+    str_same_eq(q, q)
+    str_first_key(b, q)
+    get_after_merge_with(a, b, q, f, str_cmp)
+  end
+
+  doc "`merge_with` of two well-formed maps with String keys and `str_cmp` is well formed."
+  @[lemma]
+  fn str_merge_with_keeps_well_formed(a : Map(String, v), b : Map(String, v), f : v -> v -> v)
+    : {Unit | !well_formed(a, str_cmp) || well_formed(merge_with(a, b, f, str_cmp), str_cmp)} do
+    str_merge_steps(entries(b), a, "", f)
+    merge_with_keeps_well_formed(a, b, "", f, str_cmp)
   end
 end

@@ -1,0 +1,73 @@
+-- native only: JavaScript cannot tell the two `Box` apart
+-- Types that share a short name with each other, with a builtin or with a
+-- standard library type, and constructors that share a name too.
+mod SameNames do
+  needs IO.Console
+
+  type Note = Top(Int)
+  derive Eq, Show for Note
+
+  type Box = Box(Int) | Shut
+  derive Eq, Show for Box
+
+  -- Named like the builtin and like OrderedMap's own type.
+  type Option = Absent | Present(Int)
+  derive Eq, Show for Option
+  type Tree = Leaf | Node(Tree, Tree)
+  derive Eq, Show for Tree
+
+  mod A do
+    type Note = NA(Int) | NB(String)
+    derive Eq, Show, Json for Note
+    type Box = Box(String) | Open
+    derive Eq, Show for Box
+    fn box(s : String) : Box do Box(s) end
+  end
+
+  mod B do
+    type Note = NC(Int) | ND(Int, Int)
+    derive Eq, Ord, Show, Json for Note
+    -- The outer module's Box.
+    fn grow(b : Box) : Box do
+      match b do
+      Box(n) -> Box(n + 1)
+      Shut -> Shut
+      end
+    end
+  end
+
+  -- One constructor name in two modules' own types: no ambiguity hint.
+  mod P do
+    type Safe = Safe(Int)
+    fn get(s : Safe) : Int do match s do Safe(n) -> n end end
+    fn make() : Safe do Safe(1) end
+  end
+  mod Q do
+    type Safe = Safe(String)
+    fn get(s : Safe) : String do match s do Safe(t) -> t end end
+    fn make() : Safe do Safe("q") end
+  end
+
+  fn yes(b : Bool) do println(if b do "yes" else "no" end) end
+
+  fn main() do
+    println(show(A.NA(3)) ++ " " ++ show(B.ND(1, 2)) ++ " " ++ show(Top(7)))
+    yes(A.NB("x") == A.NB("x"))
+    yes(A.NA(1) != A.NA(2))
+    yes(B.NC(1) == B.NC(2))
+    yes(B.ND(1, 2) < B.ND(1, 3))
+    yes(B.grow(Box(1)) == Box(2))
+    yes(A.Box("s") == A.box("s"))
+    yes(A.Open == A.Open)
+    match A.box("inner") do
+    A.Box(s) -> println(s)
+    A.Open -> println("open")
+    end
+    println(show(B.grow(Box(4))) ++ " " ++ show(A.box("t")) ++ " " ++ show(Shut))
+    yes(Present(1) == Present(1))
+    yes(Some(1) == Some(1))
+    println(show(Present(3)) ++ " " ++ show(Some(3)) ++ " " ++ show(Absent))
+    yes(Node(Leaf, Leaf) == Node(Leaf, Leaf))
+    println(int_to_string(P.get(P.make())) ++ Q.get(Q.make()))
+  end
+end

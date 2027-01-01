@@ -1,0 +1,34 @@
+-- A library's function with default arguments, called through each kind of
+-- import.  The entry's own `plain` has another default and is not the
+-- library's.
+mod Main do
+  needs IO.Console
+
+  fn plain(a : Int, b : Int \\ 100) : Int do a + b end
+
+  mod All do
+    import Defaulted
+    fn go() : Int do plain(1) + Inner.deep(1, false) end
+  end
+  mod Only do
+    import Defaulted, only: [plain]
+    fn go() : Int do plain(2) + plain(2, 3) end
+  end
+  mod Except do
+    import Defaulted, except: [plain]
+    -- the entry's
+    fn go() : Int do plain(3) + other() end
+  end
+  mod Renamed do
+    alias Defaulted, as: D
+    fn go() : Int do D.plain(4) + D.Inner.deep(4) end
+  end
+
+  fn main() needs IO.Console do
+    println(int_to_string(All.go()))
+    println(int_to_string(Only.go()))
+    println(int_to_string(Except.go()))
+    println(int_to_string(Renamed.go()))
+    println(int_to_string(plain(5) + Defaulted.plain(5)))
+  end
+end

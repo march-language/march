@@ -187,3 +187,6 @@ val solve_fixpoint :
 (** [solve] by sweeping every function until nothing changes: the only solver
     for [deps] and [unknown], and the reference [solve_caps_once] is tested
     against ([MARCH_CAP_MEMO_VERIFY=1], test/test_compiler.ml). *)
+
+val pat_binders : March_ast.Ast.pattern -> string list
+(** The names a pattern binds. *)

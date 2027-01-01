@@ -2,11 +2,21 @@
 
 After `specs/progress/2026-12-30-lemmas-over-functions.md`.
 
-1. **A law cannot be applied to one function.** `Sort.insertion_sort_in_order(xs, my_cmp)` gives a
-   program no facts. It needs a constant for a named reflected function, the equation
-   `apply(const, x) == my_cmp(x)`, and an equation between a specialised call `g[site](xs)` and
-   `g(xs, const)`. The termination graph must count naming a function as calling it, or
-   `h(n) = g(n, h) + 1` gets an equation although it never returns.
+1. **A law can be applied to one function only inside a lemma.** Done 2027-01-01 for a name
+   written in a lemma (`specs/progress/2027-01-01-named-function-values.md`): a reflected
+   function's name, or the name of a function that only curries one, is a constant whose
+   applications are the function's calls. Still missing, and what keeps the `Map` laws away
+   from `VectorClock` and `CRDT`:
+   - ~~**A name in a reflected function's body.**~~ Done 2027-01-01
+     (`specs/progress/2027-01-01-named-functions-in-bodies.md`): a function blocked only by
+     a call that passes named, reflected functions to a function defined for any function
+     is reflected. A lambda there still blocks it; lift it to a named function.
+   - **A program's call of a lemma with a function** still gives no facts (needs an equation
+     between a specialised call `g[site](xs)` and `g(xs, const)`).
+   - ~~**`Map.str_cmp` and `Map.int_cmp` have no parameter types**~~ and ~~the inductions over
+     the trie for one comparator~~: done 2027-01-01 for `Map.str_cmp`
+     (`specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`). What is left is in
+     `specs/todos/2027-01-01-clock-and-crdt-laws-open.md`.
 2. **A theorem cannot hold a lambda** (`map(map(xs, f), g) == map(xs, fn x -> g(f(x)))`).
 3. **A local `fn` that captures a function and also anything of a polymorphic type** stays out: a
    capture's type must be `Int`, `Bool`, `String`, a list of those, or a function
@@ -25,9 +35,13 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
 8. ~~**`Hash(k)`** has no meaning in the logic~~ Done 2026-12-31: `hash(x)` is an unknown
    function of `x`, and a `when Hash(k)` clause no longer keeps a function out
    (`specs/progress/2026-12-31-map-lookup-laws.md`).
-9. **A polymorphic function at `String`.** `fn zero(x : a) : Int do 0 end` with
-   `zero(s) == 0` for `s : String` is `unreflectable-predicate` (found 2026-12-31). A
-   function written at `String` works.
+9. ~~**A polymorphic function at `String`.**~~ Done 2027-01-01
+   (`specs/progress/2027-01-01-string-at-type-variable.md`): the sort guard reads a type
+   variable that the arguments put at `String` as a `String` position, and a constructor
+   term that holds a `String` as a datatype value. Still not read as a `String`: the
+   result of a polymorphic projection (`fn key(p : (k, v)) : k` on a pair with a `String`
+   key), because the guard sees no sort for the pair. A fact that compares it with a
+   `String` is dropped; write the projection at `String`.
 10. **A tuple bound by `let` or by a nested pattern in a lemma body** gives the proof no
     equation between the tuple and its parts (`let (k, v) = pair`, `Cons((k, v), rest) ->`),
     and a `match` on a call gives none between the call and the pattern. Workaround: take the
@@ -43,12 +57,6 @@ After `specs/progress/2026-12-30-lemmas-over-functions.md`.
     writes the manifest). `Hamt.bitmap_set_nonneg` was written as an induction and kept
     `Map.split_path` and `Map.insert_keeps_path` out of the manifest until its body became
     `()`. `MARCH_REFLECT_DEBUG=ih` names the lemma.
-13. **A lemma that reaches `hash` is proved again in a program with its own `Hash` impl.**
-    The manifest's digest of a lemma covers every file its calls can reach, and a call of
-    `hash` reaches every `impl Hash` (and, in an entry module that declares a function named
-    `hash`, that function: there the call is ambiguous, `Map.key_hash` is not reflected and
-    the six `Map` laws that name it are skipped, as when `stdlib/iolist.march` is the entry).
-    `hash` is an unknown function in the logic, so no impl's body can matter to the proof:
-    the digest could leave those edges out. Cost today: six lemmas, about 0.1 s of a 6 s
-    `--check`.
+13. **Done 2027-01-01** (`specs/progress/2027-01-01-lemma-digest-skips-hash-impls.md`): a
+    lemma that reaches `hash` is no longer proved again in a program with its own `Hash` impl.
 
