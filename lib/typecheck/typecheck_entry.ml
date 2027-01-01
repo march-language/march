@@ -369,8 +369,11 @@ let run_at_start ~iter_scoped (decls : Ast.decl list) : Ast.decl -> bool =
 
 (** The references to the entry in the program built from it: [decls] are the
     entry's. *)
-let program_references ~iter_scoped ~(refs : Ast.decl list -> string -> bool) (p : program)
-    (decls : Ast.decl list) : reference list =
+let program_references ~iter_scoped ~(refs : within:string list -> Ast.decl list -> string -> bool)
+    (p : program) (decls : Ast.decl list) : reference list =
+  (* `App.Config.port` is a use of the module `App.Config`, when there is one,
+     and not of a module `App` beside it. *)
+  let refs = refs ~within:(p.p_entry :: List.map fst p.p_modules) in
   (* An `impl` of the entry's interface, or for its type, applies without
      anything naming its module. *)
   let extends_entry m =
@@ -400,10 +403,11 @@ let program_references ~iter_scoped ~(refs : Ast.decl list -> string -> bool) (p
 
 (** The refused references of a check, in source order per module.
     [iter_scoped f locals e] calls [f is_local e'] on every sub-expression of
-    [e]; [refs ds] is every dotted prefix [ds] mentions; [seeded kind n] says
+    [e]; [refs ~within ds n]: [ds] mentions a name whose longest dotted prefix in
+    [within] is [n]; [seeded kind n] says
     whether the builtins and the standard library declare [n]. *)
 let find ~(iter_scoped : ((string -> bool) -> Ast.expr -> unit) -> string list -> Ast.expr -> unit)
-    ~(refs : Ast.decl list -> string -> bool) ~(seeded : kind -> string -> bool)
+    ~(refs : within:string list -> Ast.decl list -> string -> bool) ~(seeded : kind -> string -> bool)
     (m : Ast.module_) : reference list =
   let file = Typecheck_layer.decl_file in
   let entry_file = m.Ast.mod_name.Ast.span.Ast.file in

@@ -433,6 +433,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **`march check`, `forge check` and `forge build` no longer refuse an app that imports one of its own tasks.**
+  A task with a `main` that uses `App.Config` was taken to load the module `App` too, so `App` importing the
+  task was reported as `entry_module_reference`.
+
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
