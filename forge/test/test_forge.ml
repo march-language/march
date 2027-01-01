@@ -1456,7 +1456,7 @@ let test_ffi_gen_c_raises () =
 let test_ffi_add_rust () =
   let dir = Filename.temp_file "march_addrust" "" in
   Sys.remove dir; Unix.mkdir dir 0o755;
-  (match Cmd_ffi.add_rust ~name:"mylib" ~dir ~march_path:"/path/to/march" with
+  (match Cmd_ffi.add_rust_here ~name:"mylib" ~dir ~march_path:"/path/to/march" with
    | Error e -> Alcotest.failf "add-rust failed: %s" e
    | Ok () -> ());
   let read p = let ic = open_in p in

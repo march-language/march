@@ -997,6 +997,14 @@ let update_baseline ~inferred path (updates : dep_caps list) =
     [Error] means the caller must undo the add.  [on_refused] and
     [on_accepted] are told [touched] while the new code is still in place
     ([Cmd_audit_paths]: this module cannot call it). *)
+let say_not_checked ~touched (c : collected) =
+  let looked_at n = List.exists (fun d -> d.dc_name = n) c.deps || List.mem_assoc n c.unanalyzable in
+  match List.filter (fun n -> not (looked_at n)) touched with
+  | [] -> ()
+  | skipped ->
+    Printf.printf "capabilities: not checked: %s (the audit reads [deps], not packages for development or tests)\n"
+      (String.concat ", " skipped)
+
 let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
     ?(on_accepted = fun _ -> ()) ~(accept : bool)
     ~(touched : string list) (proj : Project.project) : (unit, string) result =
@@ -1020,6 +1028,7 @@ let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
                Printf.printf "capabilities: %s — %s\n" d.dc_name
                  (if d.dc_caps = [] then "none declared" else String.concat ", " d.dc_caps))
           c.deps;
+        say_not_checked ~touched c;
         print_endline
           "(no forge.caps.lock: record one with `forge audit --record` to have \
            `forge add` refuse a dependency that asks for new capabilities)";
@@ -1042,9 +1051,12 @@ let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
           |> List.filter (function Removed _ -> false | _ -> true)
         in
         let escalations = List.filter is_escalation changes in
+        say_not_checked ~touched c;
         if escalations = [] && c.unanalyzable = [] then begin
-          Printf.printf "capabilities: no new authority requested (%s)\n"
-            (String.concat ", " touched);
+          (match List.filter (fun n -> List.exists (fun d -> d.dc_name = n) c.deps) touched with
+           | [] -> ()
+           | looked_at ->
+             Printf.printf "capabilities: no new authority requested (%s)\n" (String.concat ", " looked_at));
           Ok ()
         end
         else begin

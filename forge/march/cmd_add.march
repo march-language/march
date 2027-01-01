@@ -10,7 +10,8 @@ mod ForgeCmdAdd do
   needs IO.FileWrite
   needs IO.Process
 
-  type FaAsk = { name : String, git : Option(String), tag : Option(String), branch : Option(String), rev : Option(String), path : Option(String),
+  -- `want`: the requirement of `forge add NAME@REQUIREMENT`.
+  type FaAsk = { name : String, want : Option(String), git : Option(String), tag : Option(String), branch : Option(String), rev : Option(String), path : Option(String),
                  dev : Bool, dev_only : Bool, tests : Bool, force : Bool, accept : Bool }
 
   -- FaUnresolved: the line is in forge.toml, but `forge deps` failed; that was
@@ -58,7 +59,232 @@ mod ForgeCmdAdd do
     string_join(insert(ForgeText.split_on(text, 10), "[" ++ section ++ "]", name ++ " = " ++ inline_toml(dep), false, Nil), "\n")
   end
 
-  pfn source(ask : FaAsk) : ForgeProject.FpDep do
+  -- ── An entry that is there already (--force) ──────────────────────────
+
+  pfn toml_string(s : String) : String do
+    "\"" ++ string_replace_all(string_replace_all(s, "\\", "\\\\"), "\"", "\\\"") ++ "\""
+  end
+
+  pfn a_string(v : ForgeToml.FtValue) : Option(String) do
+    match v do
+      FtStr(s) -> Some(s)
+      _ -> None
+    end
+  end
+
+  -- The new entry, with the `grant` of the old one.
+  pfn with_grant(entry : String, old : ForgeToml.FtValue) : String do
+    let grant = match old do
+      FtTable(pairs) -> ForgeToml.find(pairs, "grant")
+      _ -> None
+    end
+    match grant do
+      Some(FtArray(items)) ->
+        let caps = List.map(List.filter_map(items, fn i -> a_string(i)), fn c -> toml_string(c))
+        string_slice(entry, 0, string_byte_length(entry) - 2) ++ ", grant = [" ++ string_join(caps, ", ") ++ "] }"
+      _ -> entry
+    end
+  end
+
+  -- The entry of `name` in [section]: its value and its line.
+  pfn entry_at(text : String, section : String, name : String) : Option((ForgeToml.FtValue, Int)) do
+    match ForgeToml.parse(text) do
+      Ok(toml) ->
+        match List.filter_map(ForgeToml.sections_named(toml, section), fn s -> ForgeToml.find_at(s, name)) do
+          Cons(found, _) -> Some(found)
+          Nil -> None
+        end
+      Err(_) -> None
+    end
+  end
+
+  pfn replace_line(lines : List(String), n : Int, line : String) : List(String) do
+    match lines do
+      Nil -> Nil
+      Cons(l, rest) -> if n == 1 do Cons(line, rest) else Cons(l, replace_line(rest, n - 1, line)) end
+    end
+  end
+
+  doc """
+  The manifest with the entry of `name` in [section] replaced by one for the
+  dependency; its `grant` stays.  An entry that is not one line is left to the
+  author.
+  """
+  fn replace_entry(text : String, section : String, name : String, dep : ForgeProject.FpDep) : Result(String, String) do
+    let by_hand = "[" ++ section ++ "] has '" ++ name ++ "' on more than one line: edit forge.toml yourself"
+    match entry_at(text, section, name) do
+      None -> Err(by_hand)
+      Some((old, n)) ->
+        let line = name ++ " = " ++ with_grant(inline_toml(dep), old)
+        let edited = string_join(replace_line(ForgeText.split_on(text, 10), n, line), "\n")
+        match ForgeToml.parse(edited) do
+          Ok(_) -> Ok(edited)
+          Err(_) -> Err(by_hand)
+        end
+    end
+  end
+
+  -- ── Which release ─────────────────────────────────────────────────────
+
+  -- A requirement on the package that is there already: who has it, and what.
+  type FaNeed = FaNeed(String, String)
+
+  pfn allows(want : String, v : ForgeVersion.FvVersion) : Bool do
+    match ForgeConstraint.parse(want) do
+      Ok(c) -> ForgeConstraint.satisfies(v, c)
+      -- `forge deps` says what is wrong with it.
+      Err(_) -> true
+    end
+  end
+
+  pfn newest(vs : List(ForgeVersion.FvVersion)) : Option(ForgeVersion.FvVersion) do
+    List.fold_left(vs, None, fn (best, v) ->
+      match best do
+        None -> Some(v)
+        Some(b) -> if ForgeVersion.order(v, b) > 0 do Some(v) else best end
+      end)
+  end
+
+  pfn same(a : Option(ForgeVersion.FvVersion), b : ForgeVersion.FvVersion) : Bool do
+    match a do
+      Some(v) -> ForgeVersion.order(v, b) == 0
+      None -> false
+    end
+  end
+
+  -- `~> 1.2`, unless `forge deps` would then take another release.
+  pfn requirement(chosen : ForgeVersion.FvVersion, stable : List(ForgeVersion.FvVersion)) : String do
+    let minor = "~> " ++ int_to_string(chosen.major) ++ "." ++ int_to_string(chosen.minor)
+    let exact = ForgeVersion.to_string(chosen)
+    let takes_it = fn want -> same(newest(List.filter(stable, fn v -> allows(want, v))), chosen)
+    if takes_it(minor) do minor else if takes_it("~> " ++ exact) do "~> " ++ exact else exact end end
+  end
+
+  pfn told_one(n : FaNeed) : String do
+    match n do FaNeed(who, want) -> who ++ " asks for " ++ want end
+  end
+
+  pfn told(needs_it : List(FaNeed)) : String do string_join(List.map(needs_it, fn n -> told_one(n)), ", ") end
+
+  pfn refuses(n : FaNeed, v : ForgeVersion.FvVersion) : Bool do
+    match n do FaNeed(_, want) -> !allows(want, v) end
+  end
+
+  pfn live_version(v : ForgeRegistry.FrVersion) : Option(ForgeVersion.FvVersion) do
+    if v.retired do None else Result.to_option(ForgeVersion.parse(v.version)) end
+  end
+
+  doc """
+  The requirement to write for a package, given its releases and what is asked
+  of it already: the newest stable release that fits.  With it, what to say when
+  that is not the newest one.
+  """
+  fn pick_release(name : String, versions : List(ForgeRegistry.FrVersion), needs_it : List(FaNeed)) : Result((String, Option(String)), String) do
+    let live = List.filter_map(versions, fn v -> live_version(v))
+    let stable = List.filter(live, fn v -> List.is_empty(v.pre))
+    let example = fn v -> "name one, as in `forge add " ++ name ++ "@" ++ ForgeVersion.to_string(v) ++ "`"
+    match (newest(stable), newest(live)) do
+      (None, None) -> Err("the registry lists no release of `" ++ name ++ "`")
+      (None, Some(pre)) -> Err("`" ++ name ++ "` has no stable release; " ++ example(pre))
+      (Some(top), _) ->
+        let refusing = fn v -> List.filter(needs_it, fn n -> refuses(n, v))
+        match newest(List.filter(stable, fn v -> List.is_empty(refusing(v)))) do
+          None -> Err("no stable release of `" ++ name ++ "` fits what is asked of it already (" ++ told(needs_it) ++ "); " ++ example(top))
+          Some(v) ->
+            let said = if ForgeVersion.order(v, top) == 0 do None
+              else Some(name ++ " " ++ ForgeVersion.to_string(top) ++ " is the newest release, but " ++ told(refusing(top))) end
+            Ok((requirement(v, stable), said))
+        end
+    end
+  end
+
+  doc "Is there a release for a requirement the user wrote?"
+  fn check_wanted(name : String, want : String, versions : List(ForgeRegistry.FrVersion)) : Result(String, String) do
+    match ForgeConstraint.parse(want) do
+      Err(e) -> Err(name ++ ": invalid version requirement \"" ++ want ++ "\": " ++ e)
+      Ok(c) ->
+        if List.any(versions, fn v -> !v.retired && satisfied(v.version, c)) do Ok(want)
+        else Err("no release of `" ++ name ++ "` fits " ++ want) end
+    end
+  end
+
+  pfn satisfied(version : String, c : ForgeConstraint.FcConstraint) : Bool do
+    match ForgeVersion.parse(version) do
+      Ok(v) -> ForgeConstraint.satisfies(v, c)
+      Err(_) -> false
+    end
+  end
+
+  pfn needs_in(who : String, name : String, deps : List((String, ForgeProject.FpDep))) : List(FaNeed) do
+    List.filter_map(deps, fn d ->
+      match d do
+        (n, ForgeProject.FpRegistry(want)) -> if n == name do Some(FaNeed(who, want)) else None end
+        _ -> None
+      end)
+  end
+
+  -- What the other sections of forge.toml and the installed packages ask of it.
+  pfn needs_of(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, section : String, name : String) : List(FaNeed) do
+    let sections = [("deps", proj.deps), ("dev-deps", proj.dev_deps), ("dev-only-deps", proj.dev_only_deps), ("test-deps", proj.test_deps)]
+    let own = List.flat_map(List.filter(sections, fn s -> Tuple.first(s) != section), fn s -> needs_in("[" ++ Tuple.first(s) ++ "]", name, Tuple.second(s)))
+    let coords = ForgeBuildPaths.coords_of(proj.root)
+    let roots = List.flat_map(sections, fn s -> Tuple.second(s))
+    let below = List.flat_map(Tuple.first(ForgeBuildPaths.collect_transitive_deps(world, coords, proj.root, roots)), fn e ->
+      match e do
+        ForgeBuildPaths.FbDep(root, n, dep) ->
+          let dir = ForgeBuildPaths.installed_dep_root(world, coords, root, n, dep)
+          needs_in(n, name, manifest_deps(dir))
+      end)
+    List.append(own, below)
+  end
+
+  pfn manifest_deps(dir : Option(String)) : List((String, ForgeProject.FpDep)) do
+    match dir do
+      None -> Nil
+      Some(d) ->
+        match ForgeProject.load_from_dir(d) do
+          (_, _, Ok(p)) -> p.deps
+          _ -> Nil
+        end
+    end
+  end
+
+  pfn versions_of(world : ForgeProject.FpWorld, name : String) : Result(List(ForgeRegistry.FrVersion), String) do
+    let? client = ForgeRegistry.client_path(world)
+    match ForgeArchives.temp_dir() do
+      None -> Err("no directory for temporary files")
+      Some(dir) ->
+        let found = ForgeRegistry.versions_of(ForgeRegistry.client_at(world, client), dir, Nil, name)
+        ForgeArchives.rm_rf(dir)
+        match found do
+          Ok(vs) -> Ok(vs)
+          Err(e) -> Err(name ++ ": " ++ e)
+        end
+    end
+  end
+
+  -- The dependency to write.  Only the registry is asked anything.
+  pfn source(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, section : String, ask : FaAsk) : Result(ForgeProject.FpDep, String) do
+    match (ask.git, ask.path) do
+      (None, None) ->
+        let? versions = versions_of(world, ask.name)
+        match ask.want do
+          Some(want) ->
+            let? checked = check_wanted(ask.name, want, versions)
+            Ok(ForgeProject.FpRegistry(checked))
+          None ->
+            let? picked = pick_release(ask.name, versions, needs_of(world, proj, section, ask.name))
+            match Tuple.second(picked) do
+              Some(said) -> out(said)
+              None -> ()
+            end
+            Ok(ForgeProject.FpRegistry(Tuple.first(picked)))
+        end
+      _ -> Ok(elsewhere(ask))
+    end
+  end
+
+  pfn elsewhere(ask : FaAsk) : ForgeProject.FpDep do
     match (ask.git, ask.path) do
       (Some(url), _) ->
         match (ask.tag, ask.branch, ask.rev) do
@@ -67,8 +293,7 @@ mod ForgeCmdAdd do
           (_, _, Some(r)) -> ForgeProject.FpGitRev(url, r)
           _ -> ForgeProject.FpGitBranch(url, "main")
         end
-      (None, Some(p)) -> ForgeProject.FpPath(p)
-      (None, None) -> ForgeProject.FpRegistry("*")
+      (None, p) -> ForgeProject.FpPath(Option.unwrap_or(p, ""))
     end
   end
 
@@ -104,26 +329,42 @@ mod ForgeCmdAdd do
 
   pfn add_to(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : FaAsk, proj : ForgeProject.FpProject, printed : List(String))
       : (List(String), Result(FaOutcome, String)) do
-    let dep = source(ask)
     match section_of(ask, proj) do
       (section, there) ->
-        if List.any(there, fn d -> Tuple.first(d) == ask.name) && !ask.force do
+        let exists = List.any(there, fn d -> Tuple.first(d) == ask.name)
+        if exists && !ask.force do
           (printed, Err("dependency '" ++ ask.name ++ "' already exists in [" ++ section ++ "] (use --force to overwrite)"))
         else
           let file = ForgeProject.concat(proj.root, "forge.toml")
-          let before = ForgeGate.lock_entries(proj.root)
-          Authority.ignore(File.write(file, insert_line(read(file), section, ask.name, dep)))
-          out("added " ++ ask.name ++ " to [" ++ section ++ "]: " ++ inline_toml(dep))
-          out("resolving dependencies...")
-          -- What it prints about the project's own manifest was printed.
-          match ForgeCmdDeps.run_after(world, env.march_home, cwd, printed) do
-            (printed2, Err(e)) ->
-              Authority.ignore(IO.warn("warning: dep resolution failed: " ++ e))
-              out("the entry was added to forge.toml — run `forge deps` to retry.")
-              (printed2, Ok(FaUnresolved))
-            (printed2, Ok(_)) -> resolved(world, env, cwd, ask, before, printed2)
+          match edited(world, proj, section, ask, exists, read(file)) do
+            Err(e) -> (printed, Err(e))
+            Ok((dep, text)) ->
+              Authority.ignore(File.write(file, text))
+              after_edit(world, env, cwd, ask, proj, printed, section, dep)
           end
         end
+    end
+  end
+
+  pfn edited(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, section : String, ask : FaAsk, exists : Bool, text : String) : Result((ForgeProject.FpDep, String), String) do
+    let? dep = source(world, proj, section, ask)
+    let? new = if exists do replace_entry(text, section, ask.name, dep) else Ok(insert_line(text, section, ask.name, dep)) end
+    Ok((dep, new))
+  end
+
+  -- The line is in forge.toml: install it, and look at what it asks for.
+  pfn after_edit(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : FaAsk, proj : ForgeProject.FpProject, printed : List(String),
+                 section : String, dep : ForgeProject.FpDep) : (List(String), Result(FaOutcome, String)) do
+    let before = ForgeGate.lock_entries(proj.root)
+    out("added " ++ ask.name ++ " to [" ++ section ++ "]: " ++ inline_toml(dep))
+    out("resolving dependencies...")
+    -- What it prints about the project's own manifest was printed.
+    match ForgeCmdDeps.run_after(world, env.march_home, cwd, printed) do
+      (printed2, Err(e)) ->
+        Authority.ignore(IO.warn("warning: dep resolution failed: " ++ e))
+        out("the entry was added to forge.toml — run `forge deps` to retry.")
+        (printed2, Ok(FaUnresolved))
+      (printed2, Ok(_)) -> resolved(world, env, cwd, ask, before, printed2)
     end
   end
 

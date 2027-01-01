@@ -625,19 +625,26 @@ let write_file path contents : (unit, string) result =
 (* Scaffold a Rust `staticlib` binding crate under <dir>/<name> using the `march`
    crate (#[march] / #[derive] / init!).  The Rust side is the only thing the
    author writes; `march::init!` generates the March extern block (run the
-   `gen_extern` bin), and the staticlib links through forge.toml's [ffi] link. *)
-let add_rust ~name ~dir ~march_path : (unit, string) result =
+   `gen_extern` bin), and `forge build` builds and links it when forge.toml has
+   an [ffi.rust] section for it.  A crate that is there already is not touched. *)
+let add_rust_here ~name ~dir ~march_path : (unit, string) result =
   let crate_dir = Filename.concat dir name in
   let lib_ident = String.map (fun c -> if c = '-' then '_' else c) name in
   let ( let* ) = Result.bind in
-  let mkdir d = if not (Sys.file_exists d) then Unix.mkdir d 0o755 in
+  let rec mkdir d =
+    if not (Sys.file_exists d) then begin
+      mkdir (Filename.dirname d);
+      Unix.mkdir d 0o755
+    end in
+  let files = [ "Cargo.toml"; "src/lib.rs"; "src/bin/gen_extern.rs" ] in
+  let* () =
+    match List.find_opt (fun f -> Sys.file_exists (Filename.concat crate_dir f)) files with
+    | Some f -> Error (Printf.sprintf "%s already exists" (Filename.concat crate_dir f))
+    | None -> Ok () in
   let setup =
-    try
-      mkdir dir; mkdir crate_dir;
-      mkdir (Filename.concat crate_dir "src");
-      mkdir (Filename.concat crate_dir "src/bin");
-      Ok ()
-    with Unix.Unix_error (e, _, _) -> Error (Unix.error_message e) in
+    let src = Filename.concat crate_dir "src/bin" in
+    try mkdir src; Ok ()
+    with Unix.Unix_error (e, _, _) -> Error (Printf.sprintf "could not create %s: %s" src (Unix.error_message e)) in
   let* () = setup in
   let cargo_toml = Printf.sprintf
     "[package]\n\
@@ -688,8 +695,15 @@ let add_rust ~name ~dir ~march_path : (unit, string) result =
     \       [ffi.rust]\n\
     \       crate = \"%s\"\n\
     \       lib   = \"%s\"\n"
-    crate_dir crate_dir crate_dir name lib_ident;
+    crate_dir crate_dir crate_dir crate_dir lib_ident;
   Ok ()
+
+(* The March program does it when there is one (forge/march/cmd_ffi.march). *)
+let add_rust ~name ~dir ~march_path : (unit, string) result =
+  match March_program.run [ "ffi-add-rust"; "--dir"; dir; "--march-path"; march_path; "--"; name ] with
+  | Some 0 -> Ok ()
+  | None -> add_rust_here ~name ~dir ~march_path
+  | Some status -> exit status
 
 let run ~file ~out : (unit, string) result =
   match parse_file file with
