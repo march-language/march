@@ -18,6 +18,7 @@
 --   forge-march outdated FACTS_FILE
 --   forge-march deps-clashes
 --   forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]
+--   forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
@@ -43,6 +44,9 @@
 -- warnings it printed.  forge compiles the registry client and runs the
 -- program again with `--client PATH`, or `--no-client WHY` when it could not.
 -- `--quiet`: what is said about downloads goes to stderr.
+--
+-- `--topology-checked` in front of build, run or run-compiled: forge has checked
+-- topology.toml and written its digest.  Without it the program does.
 --
 -- It reads $HOME, FORGE_OFFLINE, and FORGE_MARCH_WARNED: the manifests, joined
 -- by `:`, whose unknown-key warnings OCaml forge has already printed.
@@ -101,11 +105,13 @@ mod ForgeMain do
                  | FmHeldBack(String) | FmClashes
                   -- FmTopology(command, old file, env, out, release dir, target)
                   | FmTopology(String, String, Option(String), Option(String), Option(String), String)
+                 -- FmPlan(what to run, the file for the plan, for an error)
+                 | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
 
-  -- build [--release] [--hot-reload] [--dump-phases] [--target T] [--suffix S] [--flags FLAGS] --started MS --error-file FILE
+  -- build [--release] [--hot-reload] [--dump-phases] [--target T] [--suffix S] [--topology-env NAME] [--topology-pools POOLS] --started MS --error-file FILE
   -- facts [--explain] [--all] [--from FN] --why-cap CAPABILITY
   pfn facts_args(args : List(String), explain : Bool, all : Bool, from : Option(String)) : FmCommand do
     match args do
@@ -150,12 +156,26 @@ mod ForgeMain do
 
   pfn plain_build() : ForgeCmdBuild.FbOptions do
     { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
-      pmap_threshold: None, js_int_check: None }
+      pmap_threshold: None, js_int_check: None, overlay: None, pools: None }
   end
 
   pfn plain_test() : ForgeCmdTest.FtOptions do
     { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
       flags: "", files: Nil, interpreter: false, grant: "", affected: None }
+  end
+
+  -- topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
+  pfn plan_args(args : List(String), ask : ForgeTopologyRun.TrAsk, file : String) : FmCommand do
+    let o = ask.build
+    match args do
+      Cons("--processes", rest) -> plan_args(rest, { ask with processes: true }, file)
+      Cons("--env", Cons(e, rest)) -> plan_args(rest, { ask with overlay: Some(e) }, file)
+      Cons("--dump-phases", rest) -> plan_args(rest, { ask with build: { o with dump_phases: true } }, file)
+      Cons("--after-flags", Cons(f, rest)) -> plan_args(rest, { ask with build: { o with after: f } }, file)
+      Cons("--plan-file", Cons(f, rest)) -> plan_args(rest, ask, f)
+      Cons("--error-file", Cons(f, Nil)) -> if file == "" do FmUsage else FmPlan(ask, file, f) end
+      _ -> FmUsage
+    end
   end
 
   -- run-compiled [--dump-phases] [--target T] [--file FILE] -- ARGS...
@@ -191,7 +211,8 @@ mod ForgeMain do
       Cons("--dump-phases", rest) -> build_args(rest, { o with dump_phases: true }, error_file)
       Cons("--target", Cons(t, rest)) -> build_args(rest, { o with target: Some(t) }, error_file)
       Cons("--suffix", Cons(s, rest)) -> build_args(rest, { o with suffix: s }, error_file)
-      Cons("--flags", Cons(f, rest)) -> build_args(rest, { o with flags: f }, error_file)
+      Cons("--topology-env", Cons(e, rest)) -> build_args(rest, { o with overlay: Some(e) }, error_file)
+      Cons("--topology-pools", Cons(ps, rest)) -> build_args(rest, { o with pools: Some(ps) }, error_file)
       Cons("--after-flags", Cons(f, rest)) -> build_args(rest, { o with after: f }, error_file)
       Cons("--protocol-flags", Cons(f, rest)) -> build_args(rest, { o with protocols: Some(f) }, error_file)
       Cons("--frozen", rest) -> build_args(rest, { o with frozen: true }, error_file)
@@ -531,6 +552,7 @@ mod ForgeMain do
       Cons("impact", rest) -> impact_args(rest, { name: "", wanted: None, path: None, all: false })
       Cons("outdated", Cons(facts, Nil)) -> FmHeldBack(facts)
       Cons("deps-clashes", Nil) -> FmClashes
+      Cons("topology-plan", rest) -> plan_args(rest, { overlay: None, processes: false, build: plain_build() }, "")
       Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
@@ -661,6 +683,7 @@ mod ForgeMain do
   pfn before_command(args : List(String), w : ForgeProject.FpWorld) : (ForgeProject.FpWorld, List(String)) do
     match args do
       Cons("--check-deps", rest) -> before_command(rest, { w with check_deps: true })
+      Cons("--topology-checked", rest) -> before_command(rest, { w with topology_checked: true })
       Cons("--client", Cons(path, rest)) -> before_command(rest, { w with client: ForgeProject.FpClient(path) })
       Cons("--quiet", rest) -> before_command(rest, { w with quiet: true })
       _ -> (w, args)
@@ -676,7 +699,7 @@ mod ForgeMain do
       Some(forge) -> ForgeProject.FpForge(forge)
       None -> ForgeProject.FpNoClient
     end
-    let start = { home: Authority.must(Process.env("HOME")), offline: false, warned: Nil, check_deps: false, client: client,
+    let start = { home: Authority.must(Process.env("HOME")), offline: false, warned: Nil, check_deps: false, topology_checked: false, client: client,
                   registry: "https://forgepm.org", quiet: false, swap: None }
     let split = before_command(args, start)
     let given = Tuple.first(split)
@@ -778,7 +801,7 @@ mod ForgeMain do
         finish_to(error_file, ForgeCmdInteractive.run(world, env.march_home, grant, cwd))
       FmBench(json, pattern, error_file) ->
         let o = { release: true, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", after: "", protocols: None, frozen: false, started: 0,
-                  pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None }
+                  pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None, overlay: None, pools: None }
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
       FmRefine(o, name) ->
@@ -856,6 +879,8 @@ mod ForgeMain do
           Ok(None) -> Authority.ignore(File.write(old, "old"))
           Err(m) -> finish(Err(m))
         end
+      FmPlan(ask, file, error_file) ->
+        finish_to(error_file, ForgeTopologyRun.run(world, outside(), cwd, { ask with build: build_env(ask.build) }, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -911,6 +936,7 @@ mod ForgeMain do
         IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march deps-clashes")
         IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
+        IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

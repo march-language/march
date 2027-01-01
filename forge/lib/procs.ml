@@ -237,17 +237,30 @@ let supervise ?(fail_fast = false) ~grace_ms procs =
    hands out the same port twice: bind-read-close one at a time lets the kernel
    give the just-closed port straight back (seen on Linux CI, where two pools
    of one [forge run --processes] both got the same port and one failed to bind). *)
-let free_ports n =
-  let socks = ref [] in
-  Fun.protect ~finally:(fun () -> List.iter Unix.close !socks) (fun () ->
-      List.init n (fun _ ->
-          let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-          socks := s :: !socks;
-          Unix.setsockopt s Unix.SO_REUSEADDR true;
-          Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
-          match Unix.getsockname s with
-          | Unix.ADDR_INET (_, port) -> port
-          | Unix.ADDR_UNIX _ -> failwith "Procs.free_ports: not an inet socket"))
+let free_ports ?also n =
+  let socks = ref [] and taken = Hashtbl.create 16 in
+  let socket () =
+    let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    socks := s :: !socks; s in
+  let any () =
+    let s = socket () in
+    Unix.setsockopt s Unix.SO_REUSEADDR true;
+    Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+    match Unix.getsockname s with
+    | Unix.ADDR_INET (_, port) -> port
+    | Unix.ADDR_UNIX _ -> failwith "Procs.free_ports: not an inet socket" in
+  (* Without SO_REUSEADDR, so that a port someone holds is refused. *)
+  let hold port =
+    port <= 65535 && not (Hashtbl.mem taken port)
+    && (match Unix.bind (socket ()) (Unix.ADDR_INET (Unix.inet_addr_loopback, port)) with
+        | () -> true | exception Unix.Unix_error _ -> false) in
+  let rec pick tries =
+    if tries = 0 then failwith "Procs.free_ports: no free ports";
+    let port = any () in
+    let above = match also with None -> [] | Some offset -> [ port + offset ] in
+    if Hashtbl.mem taken port || not (List.for_all hold above) then pick (tries - 1)
+    else (List.iter (fun p -> Hashtbl.replace taken p ()) (port :: above); port) in
+  Fun.protect ~finally:(fun () -> List.iter Unix.close !socks) (fun () -> List.init n (fun _ -> pick 50))
 
 let free_port () = List.hd (free_ports 1)
 
