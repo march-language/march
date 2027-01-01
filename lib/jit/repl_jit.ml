@@ -1440,6 +1440,44 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
 let declare_if_absent (ir : string) (decl : string) : string =
   if contains_sub ir decl then "" else decl ^ "\n"
 
+(** The full names of the types [decls] declares, as the TIR has them: bare at
+    the top level, [A.B.T] in a nested module. *)
+let declared_types (decls : March_ast.Ast.decl list) : string list =
+  let rec walk prefix acc = function
+    | March_ast.Ast.DType (_, n, _, _, _) | DAlwaysLinearType (_, _, n, _, _, _) ->
+      (prefix ^ n.March_ast.Ast.txt) :: acc
+    | DMod (n, _, inner, _) -> List.fold_left (walk (prefix ^ n.txt ^ ".")) acc inner
+    | _ -> acc in
+  List.fold_left (walk "") [] decls
+
+(** The short name of a type that [decls], a program, declares twice or more
+    and [stdlib] declares as a variant, if there is one.  The prelude is
+    compiled, so its type keeps its layout and the program's types of that
+    name cannot be told from it or from each other: [run_program] would run
+    such a program wrong. *)
+let doubly_shadowed_variant ~(stdlib : March_ast.Ast.decl list)
+    (decls : March_ast.Ast.decl list) : string option =
+  let short = March_tir.Collision_set.short_name in
+  let twice =
+    List.sort_uniq String.compare (declared_types decls) |> List.map short
+    |> List.sort String.compare
+    |> let rec dups = function
+        | a :: (b :: _ as tl) -> if String.equal a b then a :: dups tl else dups tl
+        | _ -> [] in dups in
+  if twice = [] then None
+  else begin
+    let variants = Hashtbl.create 256 in
+    let rec walk = function
+      | March_ast.Ast.DType (_, n, _, TDVariant _, _)
+      | DAlwaysLinearType (_, _, n, _, TDVariant _, _) -> Hashtbl.replace variants n.txt ()
+      | DMod (_, _, inner, _) -> List.iter walk inner
+      | _ -> () in
+    List.iter walk stdlib;
+    List.find_opt (fun n ->
+        Hashtbl.mem variants n
+        && not (List.mem n March_tir.Collision_set.builtin_adt_names)) twice
+  end
+
 (** Whole-program JIT: lower [m] (the user module only — the stdlib prelude is
     already compiled and recorded in [ctx.stdlib_decls] / [ctx.compiled_fns] by
     [precompile_stdlib]) and run its [main].
@@ -1461,12 +1499,16 @@ let declare_if_absent (ir : string) (decl : string) : string =
     result: [march_spawn_main]'s void ABI drops it and native `@main` returns
     a hard 0. *)
 let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
-  let errors = March_errors.Errors.create () in
-  let env = { tc_env with March_typecheck.Typecheck.errors;
-    (* Same per-call reset as [register_module_decl]/[run_expr]: [tc_env] is a
-       long-lived, reused environment. *)
-    refs = ref []; current_decl = ref "" } in
-  let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
+  (* Every type of the program is known here, so two of its modules may have
+     a type of one name, as in a native build. *)
+  March_tir.Collision_set.with_program ~prelude:ctx.loaded_tir_types
+    (declared_types m.March_ast.Ast.mod_decls) @@ fun () ->
+  (* The same check the driver ran: [check_module_with_env], the REPL's, does
+     not bind the entry module's own types under its name.  `App.Shade(7)`
+     written inside [App] then had an error for its type, and was built with
+     another layout than the one its match read. *)
+  let errors, type_map, _ = March_typecheck.Typecheck.check_module_full ~seed_env:tc_env m in
+  let type_map = checked_type_map (errors, type_map) in
   (* A whole program: its `main` launches the authority (ocap phase 4). *)
   (* [with_prior_fns], as [run_expr] does: Mono routes `==` through an
      `Eq` impl the precompiled prelude holds (`Eq$Decimal.eq`) only when it

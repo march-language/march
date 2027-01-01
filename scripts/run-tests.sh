@@ -221,7 +221,9 @@ for r in "${RUNNERS[@]}"; do
     "test/native/shadowed_builtin_cross_module.march" "test/native/shadowed_builtin_cross_module.expected"
     "test/native/user_eq_dispatch.march" "test/native/user_eq_dispatch.expected"
     "test/imports/later_import_wins.expected" "test/imports/later_import_wins/main.march"
-    "test/imports/later_import_wins/lib/aa.march" "test/imports/later_import_wins/lib/bb.march")
+    "test/imports/later_import_wins/lib/aa.march" "test/imports/later_import_wins/lib/bb.march"
+    "test/imports/imported_constructor.expected" "test/imports/imported_constructor/main.march"
+    "test/imports/imported_constructor/lib/own.march" "test/imports/imported_constructor/lib/third.march")
 done
 if [[ -n "${MARCH_TEST_SKIP_BUILD:-}" ]]; then
   echo "(skipped: MARCH_TEST_SKIP_BUILD set)"

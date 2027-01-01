@@ -1831,7 +1831,8 @@
        native/shadowed_negate_not.march native/shadowed_negate_not.expected
        native/shadowed_builtin_cross_module.march native/shadowed_builtin_cross_module.expected
        native/user_eq_dispatch.march native/user_eq_dispatch.expected
-       (glob_files_rec imports/later_import_wins/*.march) imports/later_import_wins.expected)
+       (glob_files_rec imports/later_import_wins/*.march) imports/later_import_wins.expected
+       (glob_files_rec imports/imported_constructor/*.march) imports/imported_constructor.expected)
  (action (setenv HOME %{project_root}/_build/jit_home
           (setenv MARCH_BIN %{exe:../bin/main.exe} (run %{test})))))
 
@@ -20654,6 +20655,58 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff imports/default_args.expected js_default_args_import.out)))
+
+; A bare constructor a library module imports, when the entry has a type of the
+; same name: specs/progress/2026-12-31-jit-constructor-tag-same-name-types.md
+(rule
+ (targets imported_constructor.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files_rec imports/imported_constructor/*.march))
+ (action
+  (with-stdout-to imported_constructor.interp.out
+   (setenv MARCH_LIB_PATH imports/imported_constructor/lib
+    (run %{exe:../bin/main.exe} imports/imported_constructor/main.march)))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/imported_constructor.expected imported_constructor.interp.out)))
+
+(rule
+ (targets imported_constructor_bin imported_constructor.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (glob_files_rec imports/imported_constructor/*.march))
+ (action
+  (progn
+   (setenv MARCH_LIB_PATH imports/imported_constructor/lib
+    (run %{exe:../bin/main.exe} --compile -o imported_constructor_bin
+         imports/imported_constructor/main.march))
+   (with-stdout-to imported_constructor.compiled.out
+    (system "./imported_constructor_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/imported_constructor.expected imported_constructor.compiled.out)))
+
+(rule
+ (targets js_imported_constructor.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files_rec imports/imported_constructor/*.march) march_runtime.mjs)
+ (action
+  (setenv MARCH_LIB_PATH imports/imported_constructor/lib
+   (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+        -o js_imported_constructor.mjs imports/imported_constructor/main.march))))
+
+(rule
+ (targets js_imported_constructor.out)
+ (deps js_imported_constructor.mjs march_runtime.mjs)
+ (action (with-stdout-to js_imported_constructor.out (run node js_imported_constructor.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/imported_constructor.expected js_imported_constructor.out)))
 
 
 ; ── Order-dependence fixtures (E2 audit, A9) ─────────────────────────────

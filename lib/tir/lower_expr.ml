@@ -1395,7 +1395,7 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
      result type from the typechecker; when it is TCon(type_name, _) we use
      "type_name.ctor_name" as the key, otherwise fall back to the bare name. *)
   | Ast.ECon ({ txt = written; _ }, args, span) ->
-    let tag = Lower_state.absolute_ctor_name env written
+    let tag = Lower_state.absolute_ctor_name env written ~span
         ~type_name:(match ty_of_span env span with Tir.TCon (n, _) -> Some n | _ -> None) in
     lower_atoms_k env args (fun arg_atoms ->
       (* The reference itself may be module- or type-qualified

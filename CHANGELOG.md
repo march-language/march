@@ -439,6 +439,13 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A constructor taken from an import is the imported one, also when the entry file has a type of the same
+  name.** With `type Colour = Red | Blue` in `Own` and another `Colour` with a `Red` in the entry, a third
+  module's `Own.code(Red)` under `import Own` built the entry's `Red`. A compiled program stopped with "no
+  pattern of this `match` matched", and `--jit` took a wrong arm.
+- **`march --jit`: `App.Shade(7)`, a constructor of the entry module named in full, gives the right value.**
+  Matching it printed an address. A program with two types named like one of the standard library's
+  (`Tree`) now runs interpreted, with a message.
 - **Parameter types count in a function with several heads or a value guard.** With
   `fn g(x : Int, n : Int) : Int when n > 0`, the call `g("x", 1)` typechecked: the annotations of such a
   function were ignored, and so was a bound in brackets (`fn f[a : Eq](Nil, y : a)`). Two heads that give

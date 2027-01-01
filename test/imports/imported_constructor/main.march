@@ -1,0 +1,24 @@
+-- A module's bare constructor comes from the module it imports, also when this
+-- file has a type of the same name with the same constructor.
+mod App do
+  needs IO.Console
+  import Third
+  type Colour = Shade(Int) | Red | Blue(String)
+  fn say(c : Colour) : String do
+    match c do
+      Red -> "app red"
+      Blue(s) -> s
+      Shade(n) -> int_to_string(n)
+    end
+  end
+  mod Inner do
+    fn paint(n : Int) : App.Colour do App.Shade(n) end
+  end
+  fn main() needs IO.Console do
+    println(int_to_string(Third.blue()) ++ int_to_string(Third.red()))
+    println(int_to_string(Third.nest(Some(Own.Red))))
+    println(int_to_string(Third.nest(Some(Third.Deep.flip(Own.Red)))))
+    println(to_string(Third.Deep.flip(Own.Blue)) ++ " " ++ to_string(App.Blue("y")))
+    println(say(Red) ++ " " ++ say(Blue("x")) ++ " " ++ say(Inner.paint(7)))
+  end
+end

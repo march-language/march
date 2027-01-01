@@ -1,0 +1,9 @@
+mod Own do
+  type Colour = Red | Blue
+  fn code(c : Colour) : Int do
+    match c do
+      Red -> 1
+      Blue -> 2
+    end
+  end
+end

@@ -678,8 +678,31 @@ let own_module_ctor_key ?prefix (env : env) (type_name : string)
     several types have the name [type_name], so any other program's keys stay
     as they were.  Without this, code in a library was keyed as another
     module's same-named type, or by no type at all, while the same code in the
-    entry file found the right one. *)
-let absolute_ctor_name (env : env) ~(type_name : string option) (name : string) : string =
+    entry file found the right one.
+
+    [span] is where the constructor is written.  A bare `Red` that an import
+    brought in is [Own.Red] when the typechecker recorded the type of a module
+    [Own] there ([Typecheck_nominal]'s identity, which the [Tir.ty] has lost).
+    Keyed bare, it was the entry's `Red` if the entry has a type of that name. *)
+let absolute_ctor_name (env : env) ~(type_name : string option) ~(span : Ast.span)
+    (name : string) : string =
+  let home =
+    if String.contains name '.' then None
+    else match Option.bind env.type_map (fun tbl -> Hashtbl.find_opt tbl span) with
+      | None -> None
+      | Some t ->
+        match Typecheck.repr t with
+        | Typecheck.TCon (id, _) ->
+          (match String.rindex_opt id '.' with
+           | Some i ->
+             let p = String.sub id 0 (i + 1) in
+             if String.equal p env.mod_prefix || module_ctor_type p name = None then None
+             else Some p
+           | None -> None)
+        | _ -> None in
+  match home with
+  | Some p -> p ^ name
+  | None ->
   if env.mod_prefix = "" then name
   else
     let rec around p =

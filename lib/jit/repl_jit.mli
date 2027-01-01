@@ -121,6 +121,11 @@ val run_program :
   March_ast.Ast.module_ ->
   unit
 
+(** A type name the program [decls] declares twice or more that is also a
+    variant of the standard library: [run_program] must not run that program. *)
+val doubly_shadowed_variant :
+  stdlib:March_ast.Ast.decl list -> March_ast.Ast.decl list -> string option
+
 (** Clean up: close all open dl handles, remove temp files. *)
 val cleanup : t -> unit
 

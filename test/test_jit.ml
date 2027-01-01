@@ -1563,6 +1563,45 @@ let test_jit_file_later_import_wins () =
     Alcotest.(check string) "later_import_wins --jit output equals its golden" want out
   end
 
+(* Two types named `Colour`, one in a library and one in the entry, which is
+   also named in full (`App.Shade`) from a nested module: the program of the
+   imported_constructor rules in test/dune.  --jit built a value with one
+   type's layout and matched it with the other's.  Two types named like a
+   variant of the stdlib run interpreted, and say so. *)
+let test_jit_file_same_named_types () =
+  if not (clang_available ()) then ()
+  else begin
+    let imports = Filename.concat (Filename.dirname Sys.executable_name) "imports" in
+    let dir = Filename.concat imports "imported_constructor" in
+    let read p =
+      let ic = open_in_bin p in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic; s in
+    let want = read (Filename.concat imports "imported_constructor.expected") in
+    let run rename =
+      let tmp = Filename.temp_file "march_jit_types" "" in
+      Sys.remove tmp; Unix.mkdir tmp 0o755;
+      let copy m =
+        let oc = open_out_bin (Filename.concat tmp m) in
+        output_string oc (rename (read (Filename.concat (Filename.concat dir "lib") m)));
+        close_out oc in
+      copy "own.march"; copy "third.march";
+      Fun.protect
+        ~finally:(fun () -> ignore (Sys.command ("rm -rf " ^ Filename.quote tmp)))
+        (fun () ->
+           run_jit_file ~in_dir:tmp ~env_prefix:"MARCH_JIT_BACKEND=clang"
+             (rename (read (Filename.concat dir "main.march")))) in
+    let (out, code) = run Fun.id in
+    Alcotest.(check int) ("same-named types --jit exit code; " ^ out) 0 code;
+    Alcotest.(check string) "same-named types --jit output equals its golden" want out;
+    let (out, code) =
+      run (fun s -> Str.global_replace (Str.regexp_string "Colour") "Tree" s) in
+    Alcotest.(check int) ("types named like a stdlib variant, exit code; " ^ out) 0 code;
+    Alcotest.(check bool) "it says that it runs interpreted" true
+      (contains ~needle:"two types named `Tree`" out);
+    Alcotest.(check bool) "and the output is right" true (contains ~needle:want out)
+  end
+
 (* The first --jit run after a rebuild, with no cached prelude.  Compiling the
    prelude checks the stdlib between the program's check and its lowering,
    which reset the identities of the program's own types: a user `Option` was
@@ -3090,6 +3129,8 @@ let () =
         (test_jit_file_shadowed_builtin "shadowed_builtin_cross_module");
       Alcotest.test_case "the later of two imports wins under --jit" `Slow
         test_jit_file_later_import_wins;
+      Alcotest.test_case "same-named types of two modules under --jit" `Slow
+        test_jit_file_same_named_types;
       Alcotest.test_case "a user type keeps its identity on a cold cache under --jit" `Slow
         test_jit_file_cold_user_type;
       Alcotest.test_case "Node.schema_of on a cold cache under --jit" `Slow

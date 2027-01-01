@@ -128,6 +128,27 @@ let keeps_declared_tags (name : string) : bool = List.mem name runtime_built_typ
     ordinary compile. *)
 let frozen : (string, string list) Hashtbl.t option ref = ref None
 
+(** Run [f] with [frozen] also holding the collisions among [declared], the
+    full names of every type a whole program declares (`march --jit FILE`).
+    Only short names that no variant of [prelude] has are added: the prelude's
+    layouts stay as it was compiled (a record has no tags to change).  A session that compiles one input after
+    another cannot do this, because code compiled before the second
+    declaration has already laid the first type out as not colliding. *)
+let with_program ~(prelude : Tir.type_def list) (declared : string list) (f : unit -> 'a) : 'a =
+  match !frozen with
+  | None -> f ()
+  | Some cs as saved ->
+    let taken = Hashtbl.create 256 in
+    List.iter (function
+        | Tir.TDVariant (n, _) -> Hashtbl.replace taken (short_name n) ()
+        | Tir.TDRecord _ | Tir.TDClosure _ -> ()) prelude;
+    let own = compute_from (List.map (fun n -> Tir.TDVariant (n, [])) declared) in
+    let cs = Hashtbl.copy cs in
+    Hashtbl.iter (fun sn names ->
+        if not (Hashtbl.mem taken sn) then Hashtbl.replace cs sn names) own;
+    frozen := Some cs;
+    Fun.protect ~finally:(fun () -> frozen := saved) f
+
 let compute (type_defs : Tir.type_def list) : (string, string list) Hashtbl.t =
   match !frozen with
   | Some cs -> cs

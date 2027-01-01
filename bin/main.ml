@@ -5135,6 +5135,16 @@ let compile filename =
             "march: --jit does not support actor programs yet; running interpreted\n%!";
           false
         end else true)
+    (* Two types of the program named like one variant of the stdlib, whose
+       layout the compiled prelude has fixed. *)
+    && (match March_jit.Repl_jit.doubly_shadowed_variant ~stdlib:stdlib_decls
+                user_only_desugared.March_ast.Ast.mod_decls with
+        | None -> true
+        | Some n ->
+          Printf.eprintf
+            "march: --jit does not support two types named `%s`, which the standard library \
+             also has; running interpreted\n%!" n;
+          false)
   in
   (* In compile mode, abort on user-file errors only.  Stdlib errors
      (e.g. http_client) are tolerated since those modules are WIP. *)
@@ -6743,8 +6753,8 @@ let compile filename =
     (* Whole-program JIT.  Reuses the REPL's machinery wholesale: the same
        runtime .so, the same cached stdlib prelude .so, and the same
        [get_stdlib_tc_env] seed environment the typecheck above ran against —
-       so [run_program]'s internal re-check of the user module is the exact
-       check_module_full call made at the top of this function, just re-run to
+       so [run_program]'s internal re-check of the user module is the
+       check_module_full call made at the top of this function, re-run to
        produce the type_map that lowering needs. *)
     let runtime_so = ensure_runtime_so () in
     (* Build the --ffi-c / --ffi-link shim .so, as the interpreter and the

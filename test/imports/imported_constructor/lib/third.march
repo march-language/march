@@ -1,0 +1,21 @@
+-- `Red` and `Blue` here are Own's, through the import.
+mod Third do
+  import Own
+  fn blue() : Int do code(Blue) end
+  fn red() : Int do code(Red) end
+  fn nest(o : Option(Own.Colour)) : Int do
+    match o do
+      Some(Red) -> 1
+      Some(Blue) -> 2
+      None -> 0
+    end
+  end
+  mod Deep do
+    fn flip(c : Own.Colour) : Own.Colour do
+      match c do
+        Red -> Blue
+        Blue -> Red
+      end
+    end
+  end
+end
