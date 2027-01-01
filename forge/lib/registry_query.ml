@@ -185,6 +185,37 @@ let parse_versions body =
         ) (List.rev !objs)
     end
 
+let is_pre vs = match Resolver_version.parse vs with Ok v -> v.Resolver_version.pre <> [] | Error _ -> false
+
+(** Newest non-retired, parseable version in [versions], by semver order.  A
+    pre-release only when [pre] is set or there is nothing else: no ordinary
+    requirement selects one ({!Resolver_constraint.satisfies}).
+    Pure — the core comparison logic, unit-tested independently of the network. *)
+let pick_latest ?(pre = false) (versions : reg_version list) : string option =
+  let live = List.filter (fun v -> not v.rv_retired) versions in
+  let stable = List.filter (fun v -> not (is_pre v.rv_version)) live in
+  let comparable v = Result.is_ok (Resolver_version.parse v.rv_version) in
+  (if pre || not (List.exists comparable stable) then live else stable)
+  |> List.filter_map (fun v ->
+       match Resolver_version.parse v.rv_version with Ok _ -> Some v.rv_version | Error _ -> None)
+  |> List.fold_left (fun acc vs ->
+       match acc with
+       | None -> Some vs
+       | Some best ->
+         (match Resolver_version.parse best, Resolver_version.parse vs with
+          | Ok b, Ok c -> if Resolver_version.compare c b > 0 then Some vs else acc
+          | _ -> acc)) None
+
+(** What to ask for when [latest] is the newest release: it and the later
+    releases that should not break the project (`~> 1.4`; below 1.0 only the
+    same minor, `~> 0.4`).  A pre-release is written in full, because an
+    ordinary requirement does not select one. *)
+let requirement_for latest =
+  match Resolver_version.parse latest with
+  | Error _ as e -> e
+  | Ok v when v.Resolver_version.pre <> [] -> Ok ("~> " ^ Resolver_version.to_string v)
+  | Ok v -> Ok (Printf.sprintf "~> %d.%d" v.Resolver_version.major v.Resolver_version.minor)
+
 (* Answers of the registry in this run, by metadata URL. *)
 let prefetched : (string, reg_version list) Hashtbl.t = Hashtbl.create 16
 

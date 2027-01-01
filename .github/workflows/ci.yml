@@ -236,7 +236,7 @@ jobs:
       # Test step raises the core limit and tees its output there; on failure
       # the two steps after it add backtraces, the crashing binaries, macOS
       # crash reports and dune's log, and upload the lot.
-      # specs/todos/2026-10-07-flake-bare-sigsegv-native-fixtures-linux.md
+      # specs/progress/2026-10-07-flake-bare-sigsegv-native-fixtures-linux.md
       - name: Set up failure evidence
         run: scripts/ci-evidence.sh setup
 

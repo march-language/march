@@ -490,6 +490,27 @@
  (action  (setenv MARCH_NUM_SCHEDULERS ""
            (run ./test_scheduler_churn_runner))))
 
+; The daemon does not signal a worker that has exited; the delay makes the
+; window wide enough to hit in every run (see the test's header).
+(rule
+ (targets test_scheduler_exit_kill_runner)
+ (deps    test_scheduler_exit_kill.c
+          ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_reclaim.h
+          ../runtime/march_scheduler.h
+          ../runtime/march_deque.h)
+ (action  (run %{cc} -std=gnu11 -Wall -Wextra -I../runtime
+               -DMARCH_NUM_SCHEDULERS=4
+               -DMARCH_TEST_PREEMPT_KILL_DELAY_US=5000
+               -o %{targets}
+               test_scheduler_exit_kill.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
+               -lpthread)))
+(rule
+ (alias   runtest)
+ (deps    (file test_scheduler_exit_kill_runner))
+ ; MARCH_NUM_SCHEDULERS="" — see test_scheduler_runner above.
+ (action  (setenv MARCH_NUM_SCHEDULERS ""
+           (run ./test_scheduler_exit_kill_runner))))
+
 ; ── C scheduler: a spawn before march_sched_init gets a whole stack ──────
 ; march_hcr_drain spawns its hard-deadline proc from the reload server's
 ; thread, and test_reload_activate4 never inits the scheduler: with the page
