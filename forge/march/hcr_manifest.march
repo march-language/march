@@ -1,0 +1,281 @@
+-- ForgeManifest: the `.hcr_manifest` the compiler writes beside a hot-reload
+-- patch, and what follows from two of them: which functions a patch can
+-- deliver, how many one deploy activates, which capabilities are new.
+--
+-- A port of the rules in forge/lib/cmd_deploy_hot.ml that need no server (see
+-- forge/march/README.md); its comments say why each rule is as it is.
+-- forge/test/test_deploy_plan.ml holds the two equal.
+mod ForgeManifest do
+  needs IO.FileRead
+
+  -- `has_caps`: the line had a `caps=` field, even an empty one.
+  type HmFn = { name : String, code : String, sig_hash : String, callers : List(String), caps : List(String), has_caps : Bool }
+
+  type HmRole = { role : String, closure : List(String) }
+
+  type HmManifest = { target : Option(String), abi : Option(String), module_prefix : Option(String), stdlib : Option(String),
+                      slots : Option(List(String)), fns : List(HmFn), roles : List(HmRole) }
+
+  -- What a deploy activates on a node: the functions it has a slot for that
+  -- changed, those it gets a slot for now, and the callers that carry what has
+  -- none (carrier, what it carries).
+  type HmActivation = { changed : List(String), registered : List(String), carriers : List((String, String)) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn after(s : String, n : Int) : String do string_slice(s, n, len(s) - n) end
+  pfn has(s : Set(String), x : String) : Bool do Set.contains(s, x, Map.str_cmp) end
+
+  fn names_set(xs : List(String)) : Set(String) do Set.from_list(xs, Map.str_cmp) end
+
+  -- ── Reading ───────────────────────────────────────────────────────────
+
+  pfn is_blank(b : Int) : Bool do b == 32 || b == 9 || b == 10 || b == 12 || b == 13 end
+
+  pfn from_left(s : String, i : Int) : Int do
+    if i < len(s) && is_blank(string_byte_at(s, i)) do from_left(s, i + 1) else i end
+  end
+
+  pfn from_right(s : String, i : Int, stop : Int) : Int do
+    if i > stop && is_blank(string_byte_at(s, i - 1)) do from_right(s, i - 1, stop) else i end
+  end
+
+  pfn trimmed(s : String) : String do
+    let a = from_left(s, 0)
+    let b = from_right(s, len(s), a)
+    if a == 0 && b == len(s) do s else string_slice(s, a, b - a) end
+  end
+
+  pfn csv(s : String) : List(String) do if s == "" do Nil else ForgeText.split_on(s, 44) end end
+
+  -- The rest of the first field that starts with `prefix`.
+  pfn field(fields : List(String), prefix : String) : Option(String) do
+    match List.find(fields, fn f -> string_starts_with(f, prefix)) do
+      Some(f) -> Some(after(f, len(prefix)))
+      None -> None
+    end
+  end
+
+  pfn csv_field(fields : List(String), prefix : String) : List(String) do csv(Option.unwrap_or(field(fields, prefix), "")) end
+
+  -- A header line names its key right after "# ".
+  pfn header(line : String, key : String) : Option(String) do
+    if len(line) > len(key) && string_starts_with(line, key) do Some(trimmed(after(line, len(key)))) else None end
+  end
+
+  -- The keys are tried in this order, and one of them may start another.
+  pfn read_header(m : HmManifest, line : String) : HmManifest do
+    match header(line, "# target") do
+      Some(v) -> { m with target: Some(v) }
+      None ->
+        match header(line, "# hcr_abi") do
+          Some(v) -> { m with abi: Some(v) }
+          None ->
+            match header(line, "# module_prefix") do
+              Some(v) -> { m with module_prefix: Some(v) }
+              None ->
+                match header(line, "# stdlib_hash") do
+                  Some(v) -> { m with stdlib: Some(v) }
+                  None -> if string_starts_with(line, "# slots") do { m with slots: Some(csv(trimmed(after(line, 7)))) } else m end
+                end
+            end
+        end
+    end
+  end
+
+  pfn read_fn(m : HmManifest, line : String) : HmManifest do
+    match ForgeText.split_on(line, 32) do
+      Cons(name, Cons(code, rest)) ->
+        let f = match rest do
+          Nil -> { name: name, code: code, sig_hash: "", callers: Nil, caps: Nil, has_caps: false }
+          Cons(s, tail) ->
+            { name: name, code: code, sig_hash: s, callers: csv_field(tail, "callers:"), caps: csv_field(tail, "caps="),
+              has_caps: field(tail, "caps=") != None }
+        end
+        { m with fns: Cons(f, m.fns) }
+      _ -> m
+    end
+  end
+
+  pfn read_role(m : HmManifest, line : String) : HmManifest do
+    match ForgeText.split_on(line, 32) do
+      Cons(_, Cons(name, rest)) ->
+        if name == "" do m else { m with roles: Cons({ role: name, closure: csv_field(rest, "caps=") }, m.roles) } end
+      _ -> m
+    end
+  end
+
+  pfn read_line(acc : (Bool, HmManifest), raw : String) : (Bool, HmManifest) do
+    let (known, m) = acc
+    let line = trimmed(raw)
+    if line == "" do (known, m)
+    else if string_starts_with(line, "#") do
+      match header(line, "# cas_hash") do
+        Some(h) -> (h != "", m)
+        None -> (known, read_header(m, line))
+      end
+    else if string_starts_with(line, "ROOT ") do (known, m)
+    else if string_starts_with(line, "ROLE ") do (known, read_role(m, line))
+    else (known, read_fn(m, line)) end end end end
+  end
+
+  fn empty() : HmManifest do { target: None, abi: None, module_prefix: None, stdlib: None, slots: None, fns: Nil, roles: Nil } end
+
+  doc "The manifest a text holds; None when it has no `# cas_hash` line."
+  fn of_text(text : String) : Option(HmManifest) do
+    let (known, m) = List.fold_left(ForgeText.split_on(text, 10), (false, empty()), fn (acc, l) -> read_line(acc, l))
+    if known do Some({ m with fns: List.reverse(m.fns), roles: List.reverse(m.roles) }) else None end
+  end
+
+  doc "The manifest in a file; None when it is missing or is not one."
+  fn read(path : String) : Option(HmManifest) do
+    match File.read(path) do
+      Ok(Ok(text)) -> of_text(text)
+      _ -> None
+    end
+  end
+
+  -- ── What a patch can deliver ──────────────────────────────────────────
+
+  doc "Each function's implementation hash."
+  fn hashes(m : HmManifest) : Map(String, String) do
+    List.fold_left(m.fns, Map.empty(), fn (acc, f) -> Map.insert(acc, f.name, f.code, Map.str_cmp))
+  end
+
+  fn callers_of(m : HmManifest) : Map(String, List(String)) do
+    List.fold_left(m.fns, Map.empty(), fn (acc, f) -> Map.insert(acc, f.name, f.callers, Map.str_cmp))
+  end
+
+  -- The slots met on the way up from `queue`, through functions with none.
+  pfn up(callers : Map(String, List(String)), slots : Set(String), queue : List(String), seen : Set(String), out : List(String)) : List(String) do
+    match queue do
+      Nil -> out
+      Cons(n, rest) ->
+        if has(seen, n) do up(callers, slots, rest, seen, out)
+        else
+          let seen = Set.insert(seen, n, Map.str_cmp)
+          if has(slots, n) do up(callers, slots, rest, seen, Cons(n, out))
+          else up(callers, slots, List.append(Option.unwrap_or(Map.get(callers, n, Map.str_cmp), Nil), rest), seen, out) end
+        end
+    end
+  end
+
+  pfn slots_above(callers : Map(String, List(String)), slots : Set(String), f : String) : List(String) do
+    up(callers, slots, Option.unwrap_or(Map.get(callers, f, Map.str_cmp), Nil), Set.empty(), Nil)
+  end
+
+  doc """
+  The changed functions no hot patch can bring to a program that runs with
+  `slots`: they have no slot, and no slot above them changes too.
+  """
+  fn undeliverable(new_slots : Bool, slots : List(String), changed : List(String), m : HmManifest) : List(String) do
+    let running = names_set(slots)
+    let moved = names_set(changed)
+    let fresh = names_set(Option.unwrap_or(m.slots, Nil))
+    let callers = callers_of(m)
+    List.filter(changed, fn f ->
+      let carried = has(fresh, f)
+      !has(running, f) && !(new_slots && carried)
+        && !List.any(slots_above(callers, running, f), fn s -> carried || has(moved, s)))
+  end
+
+  doc "Is it from before functions listed their capabilities?  Such a patch registers no new slot."
+  fn is_legacy(m : HmManifest) : Bool do !List.any(m.fns, fn f -> f.has_caps) end
+
+  pfn carried_by(callers : Map(String, List(String)), slots : Set(String), f : String) : List((String, String)) do
+    List.map(slots_above(callers, slots, f), fn c -> (c, f))
+  end
+
+  doc "What a deploy of `m` activates on a node that runs `old` with `slots`."
+  fn activation(new_slots : Bool, slots : List(String), old : HmManifest, m : HmManifest) : HmActivation do
+    let running = names_set(slots)
+    let own = Option.unwrap_or(m.slots, Nil)
+    let own_set = names_set(own)
+    let before = hashes(old)
+    let now = hashes(m)
+    let changed = List.filter(m.fns, fn f -> has(running, f.name) && Option.unwrap_or(Map.get(before, f.name, Map.str_cmp), "") != f.code)
+    let registered = if new_slots do List.filter(m.fns, fn f -> !has(running, f.name) && has(own_set, f.name)) else Nil end
+    let registered_names = List.map(registered, fn f -> f.name)
+    let slotted = List.fold_left(registered_names, running, fn (acc, n) -> Set.insert(acc, n, Map.str_cmp))
+    let callers = callers_of(m)
+    let inside = List.filter(own, fn f ->
+      match Map.get(now, f, Map.str_cmp) do
+        None -> false
+        Some(h) -> !has(slotted, f) && Map.get(before, f, Map.str_cmp) != Some(h)
+      end)
+    let changed_names = List.map(changed, fn f -> f.name)
+    let batch = names_set(List.append(changed_names, registered_names))
+    let carriers = List.filter(List.flat_map(List.append(registered_names, inside), fn f -> carried_by(callers, slotted, f)),
+                               fn c -> !has(batch, Tuple.first(c)))
+    { changed: changed_names, registered: registered_names, carriers: carriers }
+  end
+
+  pfn size(a : HmActivation) : Int do
+    Set.size(names_set(List.append(a.changed, List.append(a.registered, List.map(a.carriers, fn c -> Tuple.first(c))))))
+  end
+
+  -- The server's MARCH_MAX_BATCH (runtime/march_reload.c).
+  pfn max_batch() : Int do 256 end
+
+  doc "Why one batch cannot hold the deploy; None when it can."
+  fn too_many(a : HmActivation) : Option(String) do
+    let n = size(a)
+    if n <= max_batch() do None
+    else
+      let fresh = names_set(a.registered)
+      let without = size({ a with registered: Nil, carriers: List.filter(a.carriers, fn c -> !has(fresh, Tuple.second(c))) })
+      let advice = if a.registered != Nil && without <= max_batch() do "Deploy with --no-new-slots, or by restart." else "Deploy by restart." end
+      Some("this deploy activates " ++ int_to_string(n) ++ " functions; one batch holds " ++ int_to_string(max_batch()) ++ ". " ++ advice)
+    end
+  end
+
+  fn first_bytes(s : String, n : Int) : String do if len(s) > n do string_slice(s, 0, n) else s end end
+
+  doc "Why a changed standard library needs a restart; None when both manifests name the same one, or one names none."
+  fn stdlib_change(old : HmManifest, now : HmManifest) : Option(String) do
+    match (old.stdlib, now.stdlib) do
+      (Some(o), Some(n)) ->
+        if o == n do None
+        else
+          Some("the standard library changed (stdlib " ++ first_bytes(o, 12) ++ " -> " ++ first_bytes(n, 12)
+            ++ "): stdlib code, its actors included, has no hot-reload slot, so a patch cannot deliver it; a stdlib change ships with a toolchain change and deploys by restart")
+        end
+      _ -> None
+    end
+  end
+
+  -- ── Capabilities ──────────────────────────────────────────────────────
+
+  doc "The capabilities in `caps` that none in `held` covers.  `parents`: each capability and the one above it."
+  fn widening(parents : List((String, String)), held : List(String), caps : List(String)) : List(String) do
+    List.filter(caps, fn c -> !List.any(held, fn h -> ForgeCapSandbox.subsumes(parents, h, c)))
+  end
+
+  pfn once(xs : List(String), seen : Set(String), acc : List(String)) : List(String) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(x, rest) -> if has(seen, x) do once(rest, seen, acc) else once(rest, Set.insert(seen, x, Map.str_cmp), Cons(x, acc)) end
+    end
+  end
+
+  doc "Each capability once, without those another one covers."
+  fn normalized(parents : List((String, String)), caps : List(String)) : List(String) do
+    let all = once(caps, Set.empty(), Nil)
+    List.filter(all, fn c -> !List.any(all, fn o -> o != c && ForgeCapSandbox.subsumes(parents, o, c)))
+  end
+
+  doc "Each role whose code reaches capabilities it did not reach in `old`, with those.  Nil when `old` is from before manifests listed roles."
+  fn role_widening(parents : List((String, String)), old : HmManifest, now : HmManifest) : List((String, List(String))) do
+    if List.is_empty(old.roles) do Nil
+    else
+      List.filter_map(now.roles, fn r ->
+        let held = match List.find(old.roles, fn o -> o.role == r.role) do
+          Some(o) -> normalized(parents, o.closure)
+          None -> Nil
+        end
+        match widening(parents, held, normalized(parents, r.closure)) do
+          Nil -> None
+          w -> Some((r.role, w))
+        end)
+    end
+  end
+end
