@@ -523,7 +523,9 @@ ghost when it is written in the file that declares ghost `f` and no local of tha
 it. So a ghost function's name must not also be a function, value or import visible there, nor
 a global or builtin (`map`, for one). Another file's names do not count when the ghost
 function sits directly in a module that is its whole file, as a stdlib module is: your own
-`fn count` never clashes with a ghost `count` inside a module you load. A qualified call `M.f(…)` is ghost when the program's
+`fn count` never clashes with a ghost `count` inside a module you load. The same holds for a
+ghost function in a module nested in that one (`CRDT.ORSet.kept`), as long as the file names
+it bare only inside a module that declares it, or inside one nested in such a module. A qualified call `M.f(…)` is ghost when the program's
 module `M` declares ghost `f`, so `List.member(…)` is never confused with a user's ghost
 `member`. A name that breaks this is
 [`ghost_misuse`]({{ site.baseurl }}/docs/errors/ghost_misuse/).
@@ -1098,9 +1100,88 @@ after a merge no actor's count (`VectorClock.value_at`, what `get` answers) is l
 either clock, when no stored count is negative (`VectorClock.counts_at`, which
 `merge_keeps_counts` says `merge` keeps). `CRDT.max_merge`, the join `GCounter.merge` and
 `PNCounter.merge` apply to their maps, has the same three laws (`CRDT.max_merge_commutes`,
-`max_merge_associative`, `max_merge_idempotent`). They are stated of `max_merge` and not of the
-counters' `merge`, because the checker cannot yet tell apart the four types named `T` in
-`CRDT`.
+`max_merge_associative`, `max_merge_idempotent`).
+
+**The counters.** `CRDT.GCounter` and `CRDT.PNCounter` state the same laws of their own `merge`,
+one actor at a time: `GCounter.merge_commutes`, `merge_associative`, `merge_idempotent` (about
+`GCounter.slot(c, id)`, the count stored for an actor), `merge_takes_larger` (after a merge an
+actor's count is the larger of the two, so not lower than either), and the same four for
+`PNCounter` about its increments and decrements (`up_slot`, `down_slot`). For `value`:
+`GCounter.value_after_increment` (`value` goes up by one), `value_after_add`, and
+`value_after_merge`: `value(merge(a, b)) >= value(a)` when `b` holds no negative count
+(`GCounter.non_negative`, which `new` establishes and `increment`, `add` and `merge` keep).
+`PNCounter.value_after_step`: an increment raises `value` by one and a decrement lowers it by
+one. An increment does not commute with `merge` in general: `merge(increment(a, id), b)` keeps
+the larger count for `id`, so an increment is absorbed when `b` already counts more for `id`
+than `a`. `GCounter.increment_commutes_with_merge` is the law with its condition (`b` counts no
+more for `id` than `a`, which holds when only one replica counts under each actor name), and
+`increment_survives_merge` says the count after the merge is at least the incremented one.
+
+**The register.** `CRDT.LWWRegister.merge(a, b)` keeps the later of two writes in an order
+given by three functions: the clock's sum, the clock's entries as one string, and `to_string`
+of the value. The checker reads none of the three, so the laws are stated of
+`LWWRegister.merge_by(a, b, weigh, key, text)`, which takes them as arguments, for every
+choice of the three; `merge(a, b)` is `merge_by(a, b, VectorClock.sum, ..)` with its own `key`
+and `text`. `merge_by_associative` and `merge_by_idempotent` hold with no condition.
+`merge_by_commutes` holds for two registers that are not TIED (`tied_by`: the three functions
+agree on them), and `merge_by_tied` says what happens when they are: each order keeps the
+register it was given first. So the two orders always give a value with the same `text`
+(`merge_by_commutes_in_text`), and the same value when `text` tells any two values apart.
+`to_string` does not for every type: two `Float`s can print alike, and then
+`get(merge(a, b))` and `get(merge(b, a))` differ. `LWWRegister.merge_ord(a, b)` (the value
+type has `Ord`) breaks that tie with `compare` instead. Its laws are stated of
+`merge_ord_by(a, b, weigh, key, above)` for any `above`: `merge_ord_by_commutes_in_get` (the
+two orders read the same value when, of the two values, at most one is above the other and
+two with neither above are equal), `merge_ord_by_commutes_in_clock` (the two orders keep
+clocks with the same key and total), `merge_ord_by_idempotent`. Not proved: associativity,
+and that `merge_ord` is `merge_ord_by` with `compare`. `set_wins`: a write made on top of a
+register wins a merge with it, in either order.
+
+**The set.** `CRDT.ORSet.merge` is described one key at a time. `ORSet.tags_at(s, k)` is the
+list of live tags stored for a key, `holds(s, k)` says it is not empty (what `contains` answers
+for an element with that key), and `buried(s, t)` that a tag is tombstoned.
+`tags_after_merge`: the tags of a key after a merge are the tags of both sets, without
+duplicates and without any tag tombstoned in either. `buried_after_merge`: a tag is tombstoned
+in the merge exactly when it is in one of the sets. From these: `merge_commutes` (a key is in
+`merge(a, b)` exactly when it is in `merge(b, a)`), `unseen_tag_survives` (add wins: a tag that
+neither set has tombstoned keeps its key in the merge), `buried_after_remove` with
+`remove_spares_unseen_add` (a remove tombstones exactly the tags its key held, so an add it had
+not seen survives the merge), `gone_after_remove`, `holds_after_add`, and `merge_self`: `merge(s, s)` holds exactly the keys that have a tag that is
+not tombstoned. That is every key of `s` unless a tombstoned tag is still stored, which
+happens when one tag was given to two elements and one of them was removed; for a set whose
+adds used a tag of their own, `merge_idempotent`. The laws are about membership, not about
+`elements`: when the two sets hold different elements under one key, `merge(a, b)` keeps the
+element of `a` and `merge(b, a)` that of `b`.
+
+Under `value` is `Map.total(m)`, the sum of the values of a map from String to `Int`:
+`Map.str_total_after_insert` (an insert moves the sum by the new value less the one it
+replaced), `Map.fold_add_value` (`fold(m, acc, Map.add_value)` is `acc + total(m)`), and
+`Map.max_merge_total` (a merge that keeps the larger value does not lower the sum of the first
+map, when the second holds no negative value: `Map.values_nonneg`).
+
+**Every clock and count map the API builds.** The laws above carry conditions
+(`VectorClock.well_formed`, `counts_at`). The functions that make a clock keep them:
+`VectorClock.new_well_formed` and `new_has_no_slot` for the empty clock, and for `increment`
+and `advance` the laws `increment_keeps_well_formed`, `increment_keeps_counts`,
+`advance_keeps_well_formed` and `advance_keeps_counts` (`merge_keeps_well_formed` and
+`merge_keeps_counts` for `merge`). So the conditions hold of every clock made with `new`,
+`increment`, `advance` and `merge`; only a clock written with the constructor around a map made
+elsewhere can fail them. The same laws say what the operations do:
+`value_after_increment` (the actor's count goes up by one), `value_after_advance` (it becomes
+the larger of the old count and the timestamp), `slot_after_increment_other` and
+`slot_after_advance_other` (no other actor's slot changes), and `get_reads_slot` (`get` is
+`value_at`). For the counters, `CRDT.add_count(m, actor, n)` is the step `GCounter.increment`,
+`GCounter.add` and the two `PNCounter` operations apply to a count map, with
+`add_count_keeps_ok`, `count_after_add`, `count_after_add_other` and
+`add_count_keeps_count_ok` (for an `n` that is not negative), `empty_counts` for the empty map
+and `max_merge_takes_larger` for the join.
+
+These functions call `Map.raw_empty`, `Map.raw_get_or` and `Map.raw_insert`, the code of
+`Map.empty`, `Map.get_or` and `Map.insert`, so that they have definitions in the logic.
+`Map.str_empty_well_formed`, `str_get_empty`, `str_insert_keeps_well_formed`,
+`str_get_after_insert` and `str_get_after_insert_other` are the laws of those three at String
+keys. `Map`'s own contracts about `keys` stay assumed: `get`'s contract holds only of a
+well-formed map, and a contract has no way yet to say that every `Map` a program holds is one.
 
 ## Which lemma to call: `--refine-infer`
 
@@ -1390,9 +1471,13 @@ build checks it, so a reviewer doesn't have to.
   `need(cnt(l), cnt_nn(l))`, the fact from `cnt_nn(l)` reaches the statements after this one,
   not `need`'s own precondition: the checker reads a call's precondition before its
   arguments. Call the lemma on the line before.
-- **A user type named like a stdlib type can't be used in a theorem.** A user `type Tree`
-  shares its short name with `OrderedMap.Tree`, and the checker cannot yet tell the two
-  apart, so a function over it isn't used in a theorem (the warning says so). Rename the type.
+- **A user type named like a stdlib type can't always be used in a theorem.** A user
+  `type Tree` shares its short name with `OrderedMap.Tree`, and the checker cannot yet tell the
+  two apart, so a function over it isn't used in a theorem (the warning says so). Rename the
+  type. Two types of one name that are each declared inside a module of their own (`A.T` and
+  `B.T`, or yours beside the library's `CRDT.GCounter.T`) ARE told apart, when every type of
+  that name is: a type at the top level of the entry module, or one the library declares only
+  once, still needs the rename.
   A user function or constructor named like a stdlib one (`fn unwrap`, a `Reply`
   constructor) is fine: the call resolves to your own.
 - **`String` and `Bytes` theorems are limited, and `Float` ones need a NaN hypothesis.** The

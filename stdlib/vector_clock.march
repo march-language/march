@@ -51,7 +51,7 @@ mod VectorClock do
       0
   """
   fn new() : VectorClock do
-    VectorClock(Map.empty())
+    VectorClock(Map.raw_empty())
   end
 
   doc """
@@ -70,7 +70,7 @@ mod VectorClock do
   """
   fn get(vc : VectorClock, actor_id : String) : Int do
     match vc do
-    VectorClock(m) -> Map.get_or(m, actor_id, 0, Map.str_cmp)
+    VectorClock(m) -> Map.raw_get_or(m, actor_id, 0, Map.str_cmp)
     end
   end
 
@@ -86,8 +86,8 @@ mod VectorClock do
   fn increment(vc : VectorClock, actor_id : String) : VectorClock do
     match vc do
     VectorClock(m) ->
-      let current = Map.get_or(m, actor_id, 0, Map.str_cmp)
-      VectorClock(Map.insert(m, actor_id, current + 1, Map.str_cmp))
+      let current = Map.raw_get_or(m, actor_id, 0, Map.str_cmp)
+      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))
     end
   end
 
@@ -212,9 +212,9 @@ mod VectorClock do
   fn advance(vc : VectorClock, actor_id : String, ts : Int) : VectorClock do
     match vc do
     VectorClock(m) ->
-      let current = Map.get_or(m, actor_id, 0, Map.str_cmp)
+      let current = Map.raw_get_or(m, actor_id, 0, Map.str_cmp)
       if ts > current do
-        VectorClock(Map.insert(m, actor_id, ts, Map.str_cmp))
+        VectorClock(Map.raw_insert(m, actor_id, ts, Map.str_cmp))
       else
         vc
       end
@@ -249,7 +249,7 @@ mod VectorClock do
   """
   fn sum(vc : VectorClock) : Int do
     match vc do
-    VectorClock(m) -> Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
+    VectorClock(m) -> Map.fold(m, 0, Map.add_value)
     end
   end
 
@@ -438,5 +438,243 @@ mod VectorClock do
               || counts_at(merge(a, b), id)} do
     slot_after_merge(a, b, id)
     join_value(slot(a, id), slot(b, id))
+  end
+
+  -- ── Every clock this module builds ──
+  --
+  -- `new`, `increment`, `advance` and `merge` are the only functions here
+  -- that make a clock. `new` gives a well-formed clock with no slot, and
+  -- the other three keep `well_formed` and `counts_at`. So the laws above
+  -- hold of every clock made with them; only a clock written with the
+  -- constructor around a hand-made map can fail their conditions.
+
+  -- The functions over a clock whose map is in hand, one step each: the
+  -- checker then never has to open the trie code under `Map.raw_get`.
+
+  @[lemma]
+  pfn slot_of_map(m : Map(String, Int), id : String)
+    : {Unit | slot(VectorClock(m), id) == Map.raw_get(m, id, Map.str_cmp)} do () end
+
+  @[lemma]
+  pfn value_of_map(m : Map(String, Int), id : String)
+    : {Unit | value_at(VectorClock(m), id) == Map.raw_get_or(m, id, 0, Map.str_cmp)} do
+    slot_of_map(m, id)
+    value_of_slot(Map.raw_get(m, id, Map.str_cmp), m, id)
+  end
+
+  @[lemma]
+  pfn value_of_slot(g : Option(Int), m : Map(String, Int), id : String)
+    : {Unit | g != Map.raw_get(m, id, Map.str_cmp) || slot_value(g) == Map.raw_get_or(m, id, 0, Map.str_cmp)} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  @[lemma]
+  pfn get_of_map(m : Map(String, Int), id : String)
+    : {Unit | get(VectorClock(m), id) == Map.raw_get_or(m, id, 0, Map.str_cmp)} do () end
+
+  @[lemma]
+  pfn increment_of_map(m : Map(String, Int), who : String)
+    : {Unit | increment(VectorClock(m), who)
+              == VectorClock(Map.raw_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1, Map.str_cmp))} do () end
+
+  @[lemma]
+  pfn advance_of_map(m : Map(String, Int), who : String, ts : Int)
+    : {Unit | advance(VectorClock(m), who, ts)
+              == (if ts > Map.raw_get_or(m, who, 0, Map.str_cmp) do VectorClock(Map.raw_insert(m, who, ts, Map.str_cmp))
+                  else VectorClock(m) end)} do () end
+
+  @[lemma]
+  pfn counts_of_slot(g : Option(Int), v : Int) : {Unit | g != Some(v) || (slot_value(g) == v && slot_counts(g) == (v >= 0))} do () end
+
+  @[lemma]
+  pfn new_of_map() : {Unit | new() == VectorClock(Map.raw_empty())} do () end
+
+  @[lemma]
+  pfn none_counts(g : Option(Int)) : {Unit | g != None || (slot_value(g) == 0 && slot_counts(g))} do () end
+
+  doc "The new clock is well formed."
+  @[lemma]
+  fn new_well_formed() : {Unit | well_formed(new())} do
+    Map.str_empty_well_formed(Map.raw_empty())
+  end
+
+  doc "The new clock has no slot: every count reads 0."
+  @[lemma]
+  fn new_has_no_slot(id : String) : {Unit | slot(new(), id) == None && value_at(new(), id) == 0 && counts_at(new(), id)} do
+    new_of_map()
+    Map.str_get_empty(Map.raw_empty(), id)
+    slot_of_map(Map.raw_empty(), id)
+    none_counts(slot(new(), id))
+  end
+
+  doc "`get` answers the stored count, or 0: it is `value_at`."
+  @[lemma]
+  fn get_reads_slot(vc : VectorClock, id : String) : {Unit | get(vc, id) == value_at(vc, id)} do
+    match vc do
+    VectorClock(m) ->
+      get_of_map(m, id)
+      value_of_map(m, id)
+    end
+  end
+
+  doc "`increment` keeps the map's invariant."
+  @[lemma]
+  fn increment_keeps_well_formed(vc : VectorClock, who : String)
+    : {Unit | !well_formed(vc) || well_formed(increment(vc, who))} do
+    match vc do
+    VectorClock(m) -> Map.str_insert_keeps_well_formed(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1)
+    end
+  end
+
+  doc "`increment` raises the actor's count by one."
+  @[lemma]
+  fn value_after_increment(vc : VectorClock, who : String)
+    : {Unit | !well_formed(vc)
+              || (slot(increment(vc, who), who) == Some(value_at(vc, who) + 1)
+                  && value_at(increment(vc, who), who) == value_at(vc, who) + 1)} do
+    match vc do
+    VectorClock(m) ->
+      value_of_map(m, who)
+      increment_of_map(m, who)
+      Map.str_get_after_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1)
+      slot_of_map(Map.raw_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1, Map.str_cmp), who)
+      counts_of_slot(slot(increment(vc, who), who), Map.raw_get_or(m, who, 0, Map.str_cmp) + 1)
+    end
+  end
+
+  doc "`increment` leaves every other actor's slot alone."
+  @[lemma]
+  fn slot_after_increment_other(vc : VectorClock, who : String, id : String)
+    : {Unit | !well_formed(vc) || id == who || slot(increment(vc, who), id) == slot(vc, id)} do
+    match vc do
+    VectorClock(m) ->
+      increment_of_map(m, who)
+      Map.str_get_after_insert_other(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1, id)
+      slot_of_map(Map.raw_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1, Map.str_cmp), id)
+      slot_of_map(m, id)
+    end
+  end
+
+  doc "`increment` keeps counts non-negative."
+  @[lemma]
+  fn increment_keeps_counts(vc : VectorClock, who : String, id : String)
+    : {Unit | !well_formed(vc) || !counts_at(vc, id) || counts_at(increment(vc, who), id)} do
+    if id == who do
+      value_after_increment(vc, who)
+      counts_of_slot(slot(increment(vc, who), who), value_at(vc, who) + 1)
+      counts_value(slot(vc, who))
+    else
+      slot_after_increment_other(vc, who, id)
+    end
+  end
+
+  @[lemma]
+  pfn counts_value(g : Option(Int)) : {Unit | !slot_counts(g) || slot_value(g) >= 0} do () end
+
+  doc "`advance` keeps the map's invariant."
+  @[lemma]
+  fn advance_keeps_well_formed(vc : VectorClock, who : String, ts : Int)
+    : {Unit | !well_formed(vc) || well_formed(advance(vc, who, ts))} do
+    match vc do
+    VectorClock(m) ->
+      advance_of_map(m, who, ts)
+      Map.str_insert_keeps_well_formed(m, who, ts)
+    end
+  end
+
+  doc "After `advance`, the actor's count is the larger of its old count and `ts`."
+  @[lemma]
+  fn value_after_advance(vc : VectorClock, who : String, ts : Int)
+    : {Unit | !well_formed(vc) || value_at(advance(vc, who, ts), who) == Math.max_int(value_at(vc, who), ts)} do
+    match vc do
+    VectorClock(m) ->
+      value_of_map(m, who)
+      advance_of_map(m, who, ts)
+      Map.str_get_after_insert(m, who, ts)
+      slot_of_map(Map.raw_insert(m, who, ts, Map.str_cmp), who)
+      counts_of_slot(slot(VectorClock(Map.raw_insert(m, who, ts, Map.str_cmp)), who), ts)
+    end
+  end
+
+  doc "`advance` leaves every other actor's slot alone."
+  @[lemma]
+  fn slot_after_advance_other(vc : VectorClock, who : String, ts : Int, id : String)
+    : {Unit | !well_formed(vc) || id == who || slot(advance(vc, who, ts), id) == slot(vc, id)} do
+    match vc do
+    VectorClock(m) ->
+      advance_of_map(m, who, ts)
+      Map.str_get_after_insert_other(m, who, ts, id)
+      slot_of_map(Map.raw_insert(m, who, ts, Map.str_cmp), id)
+      slot_of_map(m, id)
+    end
+  end
+
+  doc "`advance` keeps counts non-negative."
+  @[lemma]
+  fn advance_keeps_counts(vc : VectorClock, who : String, ts : Int, id : String)
+    : {Unit | !well_formed(vc) || !counts_at(vc, id) || counts_at(advance(vc, who, ts), id)} do
+    if id == who do
+      match vc do
+      VectorClock(m) ->
+        value_of_map(m, who)
+        advance_of_map(m, who, ts)
+        Map.str_get_after_insert(m, who, ts)
+        slot_of_map(Map.raw_insert(m, who, ts, Map.str_cmp), who)
+        counts_of_slot(slot(VectorClock(Map.raw_insert(m, who, ts, Map.str_cmp)), who), ts)
+        counts_value(slot(vc, who))
+      end
+    else
+      slot_after_advance_other(vc, who, ts, id)
+    end
+  end
+
+  -- ── `sum` ──
+
+  doc "The map inside the clock."
+  ghost fn counts(vc : VectorClock) : Map(String, Int) do
+    match vc do
+    VectorClock(m) -> m
+    end
+  end
+
+  doc "`sum` is the sum of the stored counts (`Map.total`)."
+  @[lemma]
+  fn sum_is_total(vc : VectorClock) : {Unit | sum(vc) == Map.total(counts(vc))} do
+    match vc do
+    VectorClock(m) -> Map.fold_add_value(m, 0)
+    end
+  end
+
+  doc "The new clock sums to 0."
+  @[lemma]
+  fn sum_of_new() : {Unit | sum(new()) == 0} do
+    new_of_map()
+    Map.fold_add_value(Map.raw_empty(), 0)
+    Map.total_empty(Map.raw_empty())
+  end
+
+  @[lemma]
+  pfn found_is_slot(g : Option(Int)) : {Unit | Map.found_total(g) == slot_value(g)} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  doc "`increment` raises `sum` by one: a write made on top of a clock has a larger sum."
+  @[lemma]
+  fn sum_after_increment(vc : VectorClock, who : String) : {Unit | !well_formed(vc) || sum(increment(vc, who)) == sum(vc) + 1} do
+    match vc do
+    VectorClock(m) ->
+      increment_of_map(m, who)
+      Map.fold_add_value(m, 0)
+      Map.fold_add_value(Map.raw_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1, Map.str_cmp), 0)
+      Map.str_total_after_insert(m, who, Map.raw_get_or(m, who, 0, Map.str_cmp) + 1)
+      found_is_slot(Map.raw_get(m, who, Map.str_cmp))
+      value_of_slot(Map.raw_get(m, who, Map.str_cmp), m, who)
+    end
   end
 end

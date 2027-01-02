@@ -473,11 +473,71 @@ git log is authoritative for exact commits.
   maps are well formed. `CRDT.max_merge`, the join that `GCounter.merge` and `PNCounter.merge`
   apply to their maps, has the same three laws. They rest on new laws of `Map.merge_with` at
   String keys (`Map.str_get_after_merge_with`), which need no condition on the comparator.
+- **Every vector clock and counter map the API builds satisfies the conditions of the merge
+  laws.** `VectorClock.new`, `increment`, `advance` and `merge` keep the map well formed and the
+  counts non-negative (`new_well_formed`, `increment_keeps_well_formed`,
+  `increment_keeps_counts`, `advance_keeps_well_formed`, `advance_keeps_counts`), so
+  `merge_dominates` and the other laws hold of every clock made with them.
+  `value_after_increment`: an increment raises the actor's count by one and changes no other
+  slot. `value_after_advance`: the count becomes the larger of the old count and the timestamp.
+  The same for the step the counters apply to a count map (`CRDT.add_count_keeps_ok`,
+  `count_after_add`, `count_after_add_other`, `add_count_keeps_count_ok`).
+- `CRDT.add_count(m, actor, n)`: adds `n` to one actor's count in a count map.
+- **`CRDT.GCounter` and `CRDT.PNCounter` are proved to converge, and `value` to count.**
+  `merge` is commutative, associative and idempotent for each actor's count
+  (`GCounter.merge_commutes`, `merge_associative`, `merge_idempotent`, and the same for
+  `PNCounter`), and never lowers a count (`merge_takes_larger`). `increment` raises `value` by
+  one (`value_after_increment`; `PNCounter.value_after_step` for increment and decrement), and
+  `value(merge(a, b)) >= value(a)` (`GCounter.value_after_merge`). An increment commutes with a
+  merge when the other replica counts no more for that actor
+  (`increment_commutes_with_merge`); without that condition it does not, and
+  `increment_survives_merge` says what holds.
+- **`CRDT.LWWRegister.merge_ord(a, b)`: the register merge for a value type with an order.**
+  It is `merge` except that two writes at clocks with the same counts are decided by `compare`
+  on the values, not by their `to_string`, so two values that print alike (two `Float`s can)
+  no longer make `merge(a, b)` and `merge(b, a)` read different values. Proved for any order
+  (`merge_ord_by_commutes_in_get`, `merge_ord_by_commutes_in_clock`,
+  `merge_ord_by_idempotent`); not proved: associativity. `merge` itself is unchanged, and its
+  doc now states when it converges.
+- **`CRDT.LWWRegister.merge` is proved associative and idempotent, and commutative except for
+  two writes its order cannot tell apart.** The laws are stated of the new
+  `LWWRegister.merge_by(a, b, weigh, key, text)`, the merge for any three ranking functions
+  (`merge_by_associative`, `merge_by_idempotent`, `merge_by_commutes`, `merge_by_tied`,
+  `set_wins`); `merge` is `merge_by` with the clock's sum, its entries as a string and
+  `to_string`. Two cases where `merge(a, b)` and `merge(b, a)` differ were found: two `Float`s that
+  print alike at tied clocks (use the new `merge_ord`, see Added), and actor
+  names that contain `:` or `,` (fixed, see Fixed below).
+- `VectorClock.sum_after_increment`: an increment raises `sum` by one.
+- **`CRDT.ORSet.merge` is proved commutative in membership, and add wins.**
+  `ORSet.tags_after_merge` says which tags a key has after a merge, `merge_commutes` that a key
+  is in `merge(a, b)` exactly when it is in `merge(b, a)`, and `unseen_tag_survives` that a tag
+  neither side has tombstoned keeps its key. `merge_self` says what `merge(s, s)` holds; two
+  cases where the documented laws do not hold were found and are open
+  (`specs/todos/2027-01-01-orset-reused-tags.md`).
+- `Map.total(m)`: the sum of the values of a map from String to `Int`, with its laws
+  (`Map.str_total_after_insert`, `Map.fold_add_value`, `Map.max_merge_total`).
+  `Map.add_value`: the step of a `fold` that sums a map's values.
 - `Math.max_of(a)`: `max_int` one argument at a time, the joining function the clocks and
   counters pass to `Map.merge_with`. `Map.int_lt` and `Map.str_lt`: the orders `Map.int_cmp` and
   `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.
 
 ### Fixed
+
+- **`CRDT.LWWRegister.merge` keeps the same clock in both orders when actor names contain
+  `:` or `,`.** The order that decides between two concurrent writes compared the clocks as one
+  string, `actor:count,actor:count`, with the names written as they are, so an actor named
+  `p:1,q` with count 2 read as two actors. Two different clocks could then look equal, and
+  `merge(a, b)` kept `a`'s clock where `merge(b, a)` kept `b`'s. The names are now written with
+  `%`, `:` and `,` escaped. Clocks whose actor names contain none of the three compare as
+  before.
+
+- **Two types of one name in two modules can both be used in a theorem.** A function over
+  `CRDT.GCounter.T`, or over a program's own `A.T` beside `B.T`, was refused in every
+  refinement predicate ("the checker cannot tell them apart. Rename your type."). The checker
+  now reads each written type name as the declaration the typechecker resolved it to, so a
+  law about one of the types is checked against that type and says nothing about the other. A
+  type at the top level of the entry module that shares its name still needs the rename.
+
 - **A program with its own `Hash` impl no longer proves the stdlib's `Map` laws again.** The
   proved-lemma manifest treated every `impl Hash` as a dependency of each lemma that calls `hash`,
   so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
@@ -752,6 +812,12 @@ git log is authoritative for exact commits.
   an `impl`, a test, a module-level `let`, a function above such a `let`, or a nested
   module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
+- **Your function can share a name with a ghost function in a nested module you load.** A ghost function
+  declared in a nested module of a library file (`mod Lib do mod Box do ghost fn held … end end`) made any
+  program with its own top-level `fn held` fail with `ghost_misuse`, reported inside the library file. The name
+  check now accepts such a ghost function when every bare `held` of that file is written in a module that
+  declares ghost `held`, or in a module nested in one. A sibling module, or the file's own module, that names it
+  bare is still refused.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **Code in a library, or in a second test file, behaves as it does in the file you build.** Several programs worked
   only at the top level of the entry file:
@@ -1268,6 +1334,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- `CRDT.ORSet` stores each element with its tags in a private constructor where it used a
+  pair, and its loops are named functions where they were closures. Nothing a program can
+  observe changes (same results, same order of `elements`).
 
 - **`forge cluster keygen`, `cert` and `revoke` run in March**, in `forge-march`, unless `--deliver` is given.
 - **`forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` run in March**, in `forge-march`.

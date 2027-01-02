@@ -252,4 +252,134 @@ let arity =
         let out = U.run leak3 in
         Alcotest.(check bool) ("rename message:\n" ^ out) true (U.contains out "has the same name as a type declared in")) ]
 
-let suite : unit Alcotest.test_case list = parens @ resolution @ shadowing @ arity
+(* 2027-01-01: two types of one short name, each in a module of its own, are
+   two sorts (specs/progress/2027-01-01-same-named-types-resolved.md).  A
+   written type name is read as the declaration the typechecker resolved it to,
+   when every declarant of the short name has an identity of its own.  These
+   cases hold the two apart: different fields, same-named functions, and the
+   standard library's four `T`s of `CRDT`. *)
+let two_ts =
+  "mod P do\n\
+  \  mod A do\n\
+  \    type T = MkA(Int)\n\
+  \    fn val(x : T) : Int do\n      match x do\n        MkA(n) -> n\n      end\n    end\n\
+  \    @[lemma]\n    fn val_of(n : Int) : {Unit | val(MkA(n)) == n} do () end\n\
+  \    @[lemma]\n    fn val_same(x : T) : {Unit | val(x) == val(x)} do () end\n\
+  \  end\n\
+  \  mod B do\n\
+  \    type T = MkB(Int, Int)\n\
+  \    fn val(x : T) : Int do\n      match x do\n        MkB(n, _) -> n + 1\n      end\n    end\n\
+  \    @[lemma]\n    fn val_of(n : Int, k : Int) : {Unit | val(MkB(n, k)) == %s} do () end\n\
+  \  end\n\
+  \  fn main() : Int do 0 end\n\
+  end\n"
+
+let verdicts out ~callee ~line =
+  List.filter_map
+    (fun l ->
+      match String.split_on_char '\t' l with
+      | v :: "user" :: loc :: rest when List.mem callee rest -> (
+        match String.split_on_char ':' loc with
+        | [ _; ln; _ ] when int_of_string_opt ln = Some line -> Some v
+        | _ -> None)
+      | _ -> None)
+    (U.lines out)
+
+let expect_verdict out ~callee ~line want =
+  match verdicts out ~callee ~line with
+  | [] -> Alcotest.failf "no %s row at line %d:\n%s" callee line out
+  | vs -> if not (List.for_all (fun v -> List.mem v want) vs) then
+      Alcotest.failf "%s at line %d: expected %s, got %s:\n%s" callee line (String.concat "/" want)
+        (String.concat "," vs) out
+
+let counter_law ~ty ~slot =
+  Printf.sprintf
+    "    : {Unit | !CRDT.%s.well_formed(a) || !CRDT.%s.well_formed(b)\n\
+    \              || CRDT.%s.%s(CRDT.%s.merge(a, b), id) == CRDT.%s.%s(CRDT.%s.merge(b, a), id)} do\n"
+    ty ty ty slot ty ty slot ty
+
+let nominal =
+  [ gated "two user types named T in two modules: each law is checked against its own type" (fun () ->
+        let out = U.run (Printf.sprintf (Scanf.format_from_string two_ts "%s") "n + 1") in
+        expect_verdict out ~callee:"val_of" ~line:10 [ "proved" ];
+        expect_verdict out ~callee:"val_same" ~line:12 [ "proved" ];
+        expect_verdict out ~callee:"val_of" ~line:22 [ "proved" ];
+        if U.contains out "has the same name as a type declared in" then
+          Alcotest.failf "the two types are told apart, so no rename warning:\n%s" out);
+    gated "two user types named T: A's law is not B's (B.val is n + 1, not n)" (fun () ->
+        (* `val(MkB(n, k)) == n` is A's law said of B.  Read against A's
+           datatype it would be proved; against B's it is false. *)
+        let out = U.run (Printf.sprintf (Scanf.format_from_string two_ts "%s") "n") in
+        expect_verdict out ~callee:"val_of" ~line:10 [ "proved" ];
+        expect_verdict out ~callee:"val_of" ~line:22 [ "violated"; "skip" ]);
+    gated "two user types named T: a value of one is not accepted as the other" (fun () ->
+        let src =
+          "mod P do\n  mod A do\n    type T = MkA(Int)\n    fn val(x : T) : Int do\n      match x do\n        MkA(n) -> n\n      end\n    end\n  end\n\
+          \  mod B do\n    type T = MkB(Int, Int)\n  end\n  fn main() : Int do A.val(B.MkB(1, 2)) end\nend\n"
+        in
+        let out = U.run ~args:"--check" src in
+        Alcotest.(check bool) ("type error:\n" ^ out) true (U.contains out "expected `A.T` but got `B.T`"));
+    gated "CRDT: a GCounter law is usable from a program, and only with its lemma" (fun () ->
+        let law = counter_law ~ty:"GCounter" ~slot:"slot" in
+        let src =
+          "mod U do\n  @[lemma]\n  fn helped(a : CRDT.GCounter.T, b : CRDT.GCounter.T, id : String)\n" ^ law
+          ^ "    CRDT.GCounter.merge_commutes(a, b, id)\n  end\n\
+            \  @[lemma]\n  fn unhelped(a : CRDT.GCounter.T, b : CRDT.GCounter.T, id : String)\n" ^ law
+          ^ "    ()\n  end\n  fn main() : Int do 0 end\nend\n"
+        in
+        let out = U.run src in
+        (* The library itself must check cleanly from a program: a ghost
+           function of `CRDT` once clashed with another name and every
+           program that used `CRDT` failed with `ghost_misuse`, while the
+           rows below were still right. *)
+        if U.contains out "error:" || U.contains out "[ghost_misuse]" then
+          Alcotest.failf "a program that uses CRDT does not check cleanly:\n%s" out;
+        expect_verdict out ~callee:"helped" ~line:6 [ "proved" ];
+        expect_verdict out ~callee:"unhelped" ~line:12 [ "skip" ]);
+    gated "CRDT: a GCounter law proves nothing about a PNCounter" (fun () ->
+        (* The GCounter lemma is called; the theorem is PNCounter's.  With one
+           sort for both `T`s the lemma's fact would be about `a` and `b`. *)
+        let src =
+          "mod U do\n  @[lemma]\n\
+          \  fn other(g : CRDT.GCounter.T, h : CRDT.GCounter.T, a : CRDT.PNCounter.T, b : CRDT.PNCounter.T, id : String)\n"
+          ^ counter_law ~ty:"PNCounter" ~slot:"up_slot"
+          ^ "    CRDT.GCounter.merge_commutes(g, h, id)\n  end\n\
+            \  @[lemma]\n\
+            \  fn own(a : CRDT.PNCounter.T, b : CRDT.PNCounter.T, id : String)\n"
+          ^ counter_law ~ty:"PNCounter" ~slot:"up_slot"
+          ^ "    CRDT.PNCounter.merge_commutes(a, b, id)\n  end\n  fn main() : Int do 0 end\nend\n"
+        in
+        let out = U.run src in
+        expect_verdict out ~callee:"other" ~line:6 [ "skip" ];
+        expect_verdict out ~callee:"own" ~line:12 [ "proved" ]);
+    gated "CRDT: a false law about a GCounter is not proved" (fun () ->
+        let src =
+          "mod U do\n  @[lemma]\n  fn wrong(a : CRDT.GCounter.T, b : CRDT.GCounter.T, id : String)\n\
+          \    : {Unit | !CRDT.GCounter.well_formed(a) || !CRDT.GCounter.well_formed(b)\n\
+          \              || CRDT.GCounter.slot(CRDT.GCounter.merge(a, b), id) == CRDT.GCounter.slot(a, id)} do\n\
+          \    CRDT.GCounter.merge_commutes(a, b, id)\n  end\n  fn main() : Int do 0 end\nend\n"
+        in
+        expect_verdict (U.run src) ~callee:"wrong" ~line:6 [ "skip"; "violated" ]);
+    gated "a program's own T beside the library's: both keep their laws" (fun () ->
+        let law = counter_law ~ty:"GCounter" ~slot:"slot" in
+        let src =
+          "mod U do\n  mod A do\n    type T = MkA(Int)\n    fn val(x : T) : Int do\n      match x do\n        MkA(n) -> n\n      end\n    end\n\
+          \    @[lemma]\n    fn val_of(n : Int) : {Unit | val(MkA(n)) == n} do () end\n  end\n\
+          \  @[lemma]\n  fn helped(a : CRDT.GCounter.T, b : CRDT.GCounter.T, id : String)\n" ^ law
+          ^ "    CRDT.GCounter.merge_commutes(a, b, id)\n  end\n  fn main() : Int do 0 end\nend\n"
+        in
+        let out = U.run src in
+        expect_verdict out ~callee:"val_of" ~line:10 [ "proved" ];
+        expect_verdict out ~callee:"helped" ~line:16 [ "proved" ]);
+    gated "a top-level T beside the library's is still refused, with the rename message" (fun () ->
+        (* A type at the entry module's top level has no module path of its
+           own, so a bare `T` still names it and the library's: unchanged. *)
+        let src =
+          "mod U do\n  type T = MkA(Int)\n  fn val(x : T) : Int do\n    match x do\n      MkA(n) -> n\n    end\n  end\n\
+          \  @[lemma]\n  fn val_of(n : Int) : {Unit | val(MkA(n)) == n} do () end\n  fn main() : Int do 0 end\nend\n"
+        in
+        let out = U.run src in
+        expect_verdict out ~callee:"val_of" ~line:9 [ "skip" ];
+        Alcotest.(check bool) ("rename message:\n" ^ out) true (U.contains out "has the same name as a type declared in")) ]
+
+let suite : unit Alcotest.test_case list = parens @ resolution @ shadowing @ arity @ nominal

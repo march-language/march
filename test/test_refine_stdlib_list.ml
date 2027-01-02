@@ -1096,6 +1096,272 @@ let impl_mutation_tests =
       ~module_file:"crdt.march" ~lemmas:[ "pointwise_max" ]
       ~target:"        GCounter(CRDT.max_merge(ma, mb))"
       ~replacement:"        GCounter(CRDT.max_merge(ma, ma))";
+    (* 2027-01-01: the clocks and count maps the API builds
+       (specs/progress/2027-01-01-clock-and-counter-construction-laws.md). *)
+    (* Under `<=` no string is equal to itself, so the inserted key is not
+       found; the other two laws stay true (no two keys are ever equal).
+       They break under an order that makes two different strings equal. *)
+    law_mutation "Map: a String order that is not strict loses the inserted key"
+      ~module_file:"map.march" ~lemmas:[ "str_get_after_insert" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "Map: a String order that takes two strings of one length as equal breaks the laws of building a map"
+      ~module_file:"map.march" ~lemmas:[ "str_eq_same"; "str_insert_keeps_well_formed"; "str_get_after_insert_other" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
+    law_mutation "Map: an empty map that is not the empty trie breaks its two laws"
+      ~module_file:"map.march" ~lemmas:[ "raw_empty_is"; "str_empty_well_formed"; "str_get_empty" ]
+      ~target:"  fn raw_empty() : Map(k, v) do"
+      ~replacement:"  fn raw_empty() : Map(k, v) do\n    let _ = 0\n    HamtMap(MapBranch(1, Nil))\n  end\n  pfn raw_empty_was() : Map(k, v) do";
+    law_mutation "VectorClock: a non-strict String order loses the count an increment or an advance wrote"
+      ~rows_file:"vector_clock.march" ~module_file:"map.march" ~lemmas:[ "value_after_increment"; "value_after_advance" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "VectorClock: an order that takes two actors as one breaks what increment and advance keep"
+      ~rows_file:"vector_clock.march" ~module_file:"map.march"
+      ~lemmas:[ "increment_keeps_well_formed"; "slot_after_increment_other"; "advance_keeps_well_formed";
+                "slot_after_advance_other" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
+    law_mutation "VectorClock: a new clock that already has a slot breaks new_has_no_slot"
+      ~module_file:"vector_clock.march" ~lemmas:[ "new_of_map"; "new_has_no_slot" ]
+      ~target:"    VectorClock(Map.raw_empty())"
+      ~replacement:"    VectorClock(Map.raw_insert(Map.raw_empty(), \"a\", -1, Map.str_cmp))";
+    law_mutation "VectorClock: a get that reads a missing slot as 1 is not value_at"
+      ~module_file:"vector_clock.march" ~lemmas:[ "get_of_map"; "get_reads_slot" ]
+      ~target:"    VectorClock(m) -> Map.raw_get_or(m, actor_id, 0, Map.str_cmp)"
+      ~replacement:"    VectorClock(m) -> Map.raw_get_or(m, actor_id, 1, Map.str_cmp)";
+    law_mutation "VectorClock: an increment that counts down breaks its value and the non-negative counts"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_increment"; "increment_keeps_counts" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, actor_id, current - 1, Map.str_cmp))";
+    law_mutation "VectorClock: an increment that writes another actor's slot breaks the frame law"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_increment"; "slot_after_increment_other" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, \"a\", current + 1, Map.str_cmp))";
+    law_mutation "VectorClock: an advance that lowers a slot breaks its value and the non-negative counts"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_advance"; "advance_keeps_counts" ]
+      ~target:"      if ts > current do"
+      ~replacement:"      if ts < current do";
+    law_mutation "VectorClock: an advance that writes another actor's slot breaks the frame law"
+      ~module_file:"vector_clock.march" ~lemmas:[ "value_after_advance"; "slot_after_advance_other" ]
+      ~target:"        VectorClock(Map.raw_insert(m, actor_id, ts, Map.str_cmp))"
+      ~replacement:"        VectorClock(Map.raw_insert(m, \"a\", ts, Map.str_cmp))";
+    law_mutation "CRDT: a non-strict String order loses the count add_count wrote" ~rows_file:"crdt.march"
+      ~module_file:"map.march" ~lemmas:[ "count_after_add" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "CRDT: an order that takes two actors as one breaks what add_count keeps" ~rows_file:"crdt.march"
+      ~module_file:"map.march" ~lemmas:[ "add_count_keeps_ok"; "count_after_add_other" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
+    law_mutation "CRDT: an add_count that subtracts breaks its value and the non-negative counts"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_add"; "add_count_keeps_count_ok" ]
+      ~target:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)"
+      ~replacement:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) - n, Map.str_cmp)";
+    law_mutation "CRDT: an add_count that forgets the other actors breaks the frame law"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_add_other" ]
+      ~target:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)"
+      ~replacement:"    Map.raw_insert(Map.raw_empty(), actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)";
+    law_mutation "CRDT: an empty map with a count in it breaks empty_counts" ~rows_file:"crdt.march"
+      ~module_file:"map.march" ~lemmas:[ "empty_counts" ]
+      ~target:"  fn raw_empty() : Map(k, v) do"
+      ~replacement:"  fn raw_empty() : Map(k, v) do\n    let _ = 0\n    HamtMap(MapBranch(1, Nil))\n  end\n  pfn raw_empty_was() : Map(k, v) do";
+    law_mutation "CRDT: a join that keeps the smaller count breaks max_merge_takes_larger" ~rows_file:"crdt.march"
+      ~module_file:"math.march" ~lemmas:[ "max_merge_takes_larger" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    (* 2027-01-01: the counters' own laws, over `GCounter.T` and `PNCounter.T`,
+       and the sum of a count map (specs/progress/2027-01-01-counter-laws.md). *)
+    law_mutation "GCounter: a merge that ignores its second counter breaks its laws"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_counts"; "merge_commutes"; "merge_takes_larger" ]
+      ~target:"        GCounter(CRDT.max_merge(ma, mb))"
+      ~replacement:"        GCounter(CRDT.max_merge(ma, ma))";
+    law_mutation "GCounter: an increment by two breaks its count and its value"
+      ~module_file:"crdt.march"
+      ~lemmas:[ "increment_counts"; "count_after_increment"; "value_after_increment"; "increment_commutes_with_merge" ]
+      ~target:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 1))"
+      ~replacement:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 2))";
+    law_mutation "GCounter: an increment that counts nothing is lost in a merge"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_increment"; "increment_survives_merge" ]
+      ~target:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 1))"
+      ~replacement:"      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 0))";
+    law_mutation "GCounter: an add that takes a negative amount breaks the non-negative counts"
+      ~module_file:"crdt.march" ~lemmas:[ "add_counts"; "add_keeps_count_ok"; "steps_keep_non_negative"; "value_after_add" ]
+      ~target:"      if n < 0 do c"
+      ~replacement:"      if n < 0 - 5 do c";
+    law_mutation "GCounter: a new counter that already counts breaks new_is_empty and value_of_new"
+      ~module_file:"crdt.march" ~lemmas:[ "new_counts"; "new_is_empty"; "value_of_new" ]
+      ~target:"      GCounter(Map.raw_empty())"
+      ~replacement:"      GCounter(Map.raw_insert(Map.raw_empty(), \"a\", 1, Map.str_cmp))";
+    law_mutation "GCounter: a value that starts at one is not the sum of the counts"
+      ~module_file:"crdt.march" ~lemmas:[ "value_is_total"; "value_of_new" ]
+      ~target:"      GCounter(m) -> Map.fold(m, 0, Map.add_value)"
+      ~replacement:"      GCounter(m) -> Map.fold(m, 1, Map.add_value)";
+    law_mutation "PNCounter: a merge that joins the decrements with the other increments breaks its laws"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_parts"; "merge_takes_larger" ]
+      ~target:"        PNCounter(CRDT.max_merge(pa, pb), CRDT.max_merge(na, nb))"
+      ~replacement:"        PNCounter(CRDT.max_merge(pa, pb), CRDT.max_merge(na, pb))";
+    law_mutation "PNCounter: a decrement that counts up breaks its parts and its value"
+      ~module_file:"crdt.march" ~lemmas:[ "decrement_parts"; "decrement_keeps"; "count_after_decrement"; "value_after_step" ]
+      ~target:"      PNCounter(pm, nm) -> PNCounter(pm, CRDT.add_count(nm, actor_id, 1))"
+      ~replacement:"      PNCounter(pm, nm) -> PNCounter(CRDT.add_count(pm, actor_id, 1), nm)";
+    law_mutation "PNCounter: a new counter with a decrement in it breaks new_is_empty and value_of_new"
+      ~module_file:"crdt.march" ~lemmas:[ "new_parts"; "new_is_empty"; "value_of_new" ]
+      ~target:"      PNCounter(Map.raw_empty(), Map.raw_empty())"
+      ~replacement:"      PNCounter(Map.raw_empty(), Map.raw_insert(Map.raw_empty(), \"a\", 1, Map.str_cmp))";
+    law_mutation "PNCounter: a value that adds the decrements is not the difference of the sums"
+      ~module_file:"crdt.march" ~lemmas:[ "value_is_total"; "value_after_step" ]
+      ~target:"      PNCounter(pm, nm) -> map_sum(pm) - map_sum(nm)"
+      ~replacement:"      PNCounter(pm, nm) -> map_sum(pm) + map_sum(nm)";
+    law_mutation "CRDT: an add_count that subtracts breaks the sum and the non-negative counts"
+      ~module_file:"crdt.march" ~lemmas:[ "total_after_add"; "add_count_keeps_nonneg" ]
+      ~target:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)"
+      ~replacement:"    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) - n, Map.str_cmp)";
+    law_mutation "Map: a join that keeps the smaller value can lower the sum"
+      ~rows_file:"map.march" ~module_file:"math.march" ~lemmas:[ "max_val"; "max_merge_go"; "max_merge_total" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    law_mutation "CRDT: a join that keeps the smaller count breaks max_merge_total" ~rows_file:"crdt.march"
+      ~module_file:"math.march" ~lemmas:[ "max_merge_total"; "value_after_merge" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    law_mutation "Map: a fold step that adds one more is not the sum of the values"
+      ~module_file:"map.march" ~lemmas:[ "fold_pairs_total"; "fold_node_total"; "fold_add_value" ]
+      ~target:"    sum + val"
+      ~replacement:"    sum + val + 1";
+    law_mutation "Map: a bucket insert that keeps the old entry breaks the sum after insert"
+      ~module_file:"map.march" ~lemmas:[ "pairs_total_insert"; "insert_total"; "total_after_insert" ]
+      ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Cons((key, val), Cons(pair, rest))";
+    law_mutation "Map: a merge that overwrites can lower the sum"
+      ~module_file:"map.march" ~lemmas:[ "max_merge_go"; "max_merge_total" ]
+      ~target:"      let new_val = merge_val(raw_get(acc, k, cmp), v, f)"
+      ~replacement:"      let new_val = v";
+    law_mutation "Map: a sum that skips a bucket's values is not what fold computes"
+      ~module_file:"map.march" ~lemmas:[ "pairs_total_cons"; "fold_pairs_total"; "pairs_total_insert" ]
+      ~target:"      val + pairs_total(rest)"
+      ~replacement:"      pairs_total(rest)";
+    law_mutation "Map: a bucket check that lets minus one through does not bound what a lookup finds"
+      ~module_file:"map.march" ~lemmas:[ "pairs_nonneg_cons"; "find_nonneg"; "get_values_nonneg" ]
+      ~target:"      val >= 0 && pairs_nonneg(rest)"
+      ~replacement:"      val >= 0 - 1 && pairs_nonneg(rest)";
+    law_mutation "Hamt: a replace that keeps the old element breaks the sum over the list"
+      ~module_file:"hamt.march" ~lemmas:[ "total_replace_at_go"; "total_replace_at" ]
+      ~target:"      if i == 0 do rev_onto(acc, Cons(elem, t))"
+      ~replacement:"      if i == 0 do rev_onto(acc, Cons(elem, Cons(h, t)))";
+    law_mutation "Hamt: an insert that drops the element breaks the sum over the list"
+      ~module_file:"hamt.march" ~lemmas:[ "total_insert_at_go"; "total_insert_at" ]
+      ~target:"    if i == 0 do rev_onto(acc, Cons(elem, xs))"
+      ~replacement:"    if i == 0 do rev_onto(acc, xs)";
+    law_mutation "Hamt: a reversal that drops elements breaks the sum and the all-elements laws"
+      ~module_file:"hamt.march"
+      ~lemmas:[ "total_rev_onto"; "all_rev_onto"; "all_replace_at_go"; "all_replace_at"; "all_insert_at_go"; "all_insert_at" ]
+      ~target:"    Cons(h, t) -> rev_onto(t, Cons(h, ys))"
+      ~replacement:"    Cons(h, t) -> rev_onto(t, ys)";
+    (* 2027-01-01: the order `LWWRegister.merge` keeps the later write in
+       (specs/progress/2027-01-01-lww-register-laws.md). *)
+    law_mutation "LWWRegister: an order in which the smaller clock sum is later loses a write made on top"
+      ~module_file:"crdt.march" ~lemmas:[ "set_wins" ]
+      ~target:"        if sa != sb do sa > sb"
+      ~replacement:"        if sa != sb do sa < sb";
+    (* `merge_by_commutes` stays true under this one: two writes that differ
+       in text are still ordered one way.  The key mutation below breaks it. *)
+    law_mutation "LWWRegister: a tie-break that is not strict makes a write later than itself"
+      ~module_file:"crdt.march" ~lemmas:[ "later_asymmetric"; "later_or_tied"; "merge_by_tied" ]
+      ~target:"          else text(va) > text(vb) end"
+      ~replacement:"          else text(va) >= text(vb) end";
+    law_mutation "LWWRegister: two keys that each count as later break the order and the merge laws"
+      ~module_file:"crdt.march"
+      ~lemmas:[ "later_asymmetric"; "later_transitive"; "merge_by_commutes"; "merge_by_associative" ]
+      ~target:"          if ka != kb do ka > kb"
+      ~replacement:"          if ka != kb do true";
+    law_mutation "LWWRegister: a merge that keeps the earlier write breaks what it picks"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_by_picks"; "merge_by_tied"; "set_wins" ]
+      ~target:"      if later_by(b, a, weigh, key, text) do b else a end"
+      ~replacement:"      if later_by(b, a, weigh, key, text) do a else b end";
+    law_mutation "LWWRegister: a merge that swaps its arguments is not merge_by of them"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_is_merge_by" ]
+      ~target:"      merge_by(a, b, VectorClock.sum, clock_key, text_of)"
+      ~replacement:"      merge_by(b, a, VectorClock.sum, clock_key, text_of)";
+    law_mutation "LWWRegister: in merge_ord, two keys that each count as later make the two orders read different values"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_commutes_in_get"; "merge_ord_by_commutes_in_clock" ]
+      ~target:"          if ja != jb do ja > jb"
+      ~replacement:"          if ja != jb do true";
+    law_mutation "LWWRegister: a merge_ord that keeps the earlier write breaks what it picks"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_picks" ]
+      ~target:"      if later_ord_by(b, a, weigh, key, above) do b else a end"
+      ~replacement:"      if later_ord_by(b, a, weigh, key, above) do a else b end";
+    law_mutation "LWWRegister: a merge_ord that resets the clock it keeps is not idempotent"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_idempotent" ]
+      ~target:"      if later_ord_by(b, a, weigh, key, above) do b else a end"
+      ~replacement:"      if later_ord_by(b, a, weigh, key, above) do b else LWWRegister(get(a), VectorClock.new()) end";
+    law_mutation "VectorClock: a sum that starts at one is not the sum of the counts"
+      ~module_file:"vector_clock.march" ~lemmas:[ "sum_is_total"; "sum_of_new" ]
+      ~target:"    VectorClock(m) -> Map.fold(m, 0, Map.add_value)"
+      ~replacement:"    VectorClock(m) -> Map.fold(m, 1, Map.add_value)";
+    law_mutation "VectorClock: an increment that counts down lowers the sum"
+      ~module_file:"vector_clock.march" ~lemmas:[ "sum_after_increment" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, actor_id, current - 1, Map.str_cmp))";
+    law_mutation "LWWRegister: with an increment that counts down, a write on top does not win" ~rows_file:"crdt.march"
+      ~module_file:"vector_clock.march" ~lemmas:[ "set_wins" ]
+      ~target:"      VectorClock(Map.raw_insert(m, actor_id, current + 1, Map.str_cmp))"
+      ~replacement:"      VectorClock(Map.raw_insert(m, actor_id, current - 1, Map.str_cmp))";
+    (* 2027-01-01: `ORSet.merge`, one key at a time
+       (specs/progress/2027-01-01-orset-merge-laws.md). *)
+    law_mutation "ORSet: live tags that keep a tombstoned tag break the live-tag laws"
+      ~module_file:"crdt.march" ~lemmas:[ "live_go_cons"; "live_go_empty"; "live_tags_empty" ]
+      ~target:"        if has_tag(seen, t, cmp) || has_tag(dead, t, cmp) do"
+      ~replacement:"        if has_tag(seen, t, cmp) do";
+    law_mutation "ORSet: a join that drops the second side's tags loses an add in the merge"
+      ~module_file:"crdt.march" ~lemmas:[ "join_entry_kept"; "join_found_tags"; "tags_after_merge"; "unseen_tag_survives" ]
+      ~target:"      (Kept(elem, ta), Kept(_, tb)) -> Kept(elem, List.append(ta, tb))"
+      ~replacement:"      (Kept(elem, ta), Kept(_, _)) -> Kept(elem, ta)";
+    law_mutation "ORSet: a merge that keeps only the first side's tombstones does not commute"
+      ~module_file:"crdt.march" ~lemmas:[ "merge_parts"; "buried_after_merge"; "merge_commutes" ]
+      ~target:"        let dead = Map.merge_with(da, db, CRDT.keep_first, Map.str_cmp)"
+      ~replacement:"        let dead = da";
+    law_mutation "ORSet: a rebuild that stores an entry with no live tag is not the loop the laws read"
+      ~module_file:"crdt.march" ~lemmas:[ "rebuild_cons"; "rebuild_hit" ]
+      ~target:"        if List.is_empty(ts) do rebuild(rest, acc, dead, cmp)"
+      ~replacement:"        if false do rebuild(rest, acc, dead, cmp)";
+    law_mutation "ORSet: a join loop that overwrites instead of joining loses the first side's tags"
+      ~module_file:"crdt.march" ~lemmas:[ "join_cons"; "join_hit"; "tags_after_merge" ]
+      ~target:"        join_go(rest, Map.raw_insert(acc, k, join_found(Map.raw_get(acc, k, cmp), vb), cmp), cmp)"
+      ~replacement:"        join_go(rest, Map.raw_insert(acc, k, vb, cmp), cmp)";
+    law_mutation "ORSet: a new set with a tombstone in it is not empty"
+      ~module_file:"crdt.march" ~lemmas:[ "new_parts"; "new_is_empty" ]
+      ~target:"      ORSet(Map.raw_empty(), Map.raw_empty())"
+      ~replacement:"      ORSet(Map.raw_empty(), Map.raw_insert(Map.raw_empty(), \"t\", true, Map.str_cmp))";
+    law_mutation "ORSet: a merge that keeps only the second side's tombstones does not commute"
+      ~module_file:"crdt.march" ~lemmas:[ "alive_either_order"; "merge_commutes" ]
+      ~target:"        let dead = Map.merge_with(da, db, CRDT.keep_first, Map.str_cmp)"
+      ~replacement:"        let dead = db";
+    law_mutation "ORSet: a remove that tombstones nothing breaks what it buries"
+      ~module_file:"crdt.march" ~lemmas:[ "bury_cons"; "bury_has"; "buried_after_remove" ]
+      ~target:"      Cons(t, rest) -> bury(rest, Map.raw_insert(dead, t, true, cmp), cmp)"
+      ~replacement:"      Cons(_, rest) -> bury(rest, dead, cmp)";
+    law_mutation "ORSet: a remove that leaves the key in the map does not remove it"
+      ~module_file:"crdt.march" ~lemmas:[ "remove_parts"; "gone_after_remove" ]
+      ~target:"        Some(entry) -> ORSet(Map.raw_remove(m, k, Map.str_cmp), bury(entry_tags(entry), dead, Map.str_cmp))"
+      ~replacement:"        Some(entry) -> ORSet(m, bury(entry_tags(entry), dead, Map.str_cmp))";
+    law_mutation "ORSet: an add that drops its tag does not put the key in the set"
+      ~module_file:"crdt.march" ~lemmas:[ "add_parts"; "holds_after_add" ]
+      ~target:"        let tags = live_tags(Cons(tag, found_tags(Map.raw_get(m, k, Map.str_cmp))), dead, Map.str_cmp)"
+      ~replacement:"        let tags = live_tags(found_tags(Map.raw_get(m, k, Map.str_cmp)), dead, Map.str_cmp)";
+    law_mutation "ORSet: a contains that answers the opposite is not holds"
+      ~module_file:"crdt.march" ~lemmas:[ "holds_key_of"; "holds_key_is_holds" ]
+      ~target:"      ORSet(m, _) -> not(List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp))))"
+      ~replacement:"      ORSet(m, _) -> List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp)))";
+    law_mutation "Map: a String order that is not strict breaks what an entry matches"
+      ~module_file:"map.march" ~lemmas:[ "str_matching_cons" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "Map: an order that takes two strings of one length as equal breaks the entries a key matches"
+      ~module_file:"map.march" ~lemmas:[ "str_matching_cons"; "str_entries_match_get" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do string_byte_length(a) < string_byte_length(b) end";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2574,14 +2840,37 @@ end
             "merge_opt_commutes"; "merge_opt_idempotent"; "merge_opt_associative"; "merge_with_commutes";
             "merge_with_idempotent"; "merge_with_associative"; "str_eq_same"; "str_same_eq"; "str_bucket_single";
             "str_single"; "str_one_match"; "str_no_bridge"; "str_bridge_path"; "str_unbridged"; "str_merge_steps";
-            "str_first_of_matching"; "str_first_key"; "str_get_after_merge_with"; "str_merge_with_keeps_well_formed" ];
+            "str_first_of_matching"; "str_first_key"; "str_get_after_merge_with"; "str_merge_with_keeps_well_formed" ;
+            "raw_empty_is"; "str_empty_well_formed"; "str_get_empty"; "str_insert_keeps_well_formed";
+            "str_get_after_insert"; "str_get_after_insert_other"; "pairs_total_insert"; "split_total"; "insert_total";
+            "total_after_insert"; "total_empty"; "fold_add_value"; "str_total_after_insert"; "get_values_nonneg";
+            "insert_keeps_values_nonneg"; "entries_nonneg"; "max_merge_go"; "max_merge_total"; "str_matching_cons";
+            "str_entries_match_get" ];
         check_file "vector_clock.march"
           [ "merge_keeps_well_formed"; "slot_after_merge"; "join_commutes"; "join_idempotent"; "join_associative";
             "merge_commutes"; "merge_idempotent"; "merge_associative"; "join_value"; "merge_takes_larger";
-            "merge_dominates"; "merge_keeps_counts" ];
+            "merge_dominates"; "merge_keeps_counts"; "slot_of_map"; "value_of_map"; "value_of_slot"; "get_of_map";
+            "increment_of_map"; "advance_of_map"; "counts_of_slot"; "new_of_map"; "none_counts"; "new_well_formed";
+            "new_has_no_slot"; "get_reads_slot"; "increment_keeps_well_formed"; "value_after_increment";
+            "slot_after_increment_other"; "increment_keeps_counts"; "counts_value"; "advance_keeps_well_formed";
+            "value_after_advance"; "slot_after_advance_other"; "advance_keeps_counts"; "sum_is_total"; "sum_of_new";
+            "sum_after_increment" ];
         check_file "crdt.march"
           [ "max_merge_keeps_ok"; "count_after_max_merge"; "max_merge_commutes"; "max_merge_idempotent";
-            "max_merge_associative" ];
+            "max_merge_associative"; "empty_counts"; "none_count"; "some_count"; "count_of_get_or";
+            "add_count_keeps_ok"; "count_after_add"; "count_after_add_other"; "add_count_keeps_count_ok";
+            "max_merge_takes_larger"; "total_after_add"; "add_count_keeps_nonneg"; "nonneg_count_ok"; "max_merge_total";
+            "merge_counts"; "merge_commutes"; "merge_idempotent"; "merge_associative"; "merge_takes_larger";
+            "increment_survives_merge"; "increment_commutes_with_merge"; "value_is_total"; "value_after_increment";
+            "value_after_add"; "value_after_merge"; "merge_parts"; "value_after_step"; "later_asymmetric";
+            "later_transitive"; "later_or_tied"; "tied_same_rank"; "merge_by_picks"; "merge_by_idempotent";
+            "merge_by_commutes"; "merge_by_tied"; "merge_by_commutes_in_text"; "merge_by_associative"; "set_wins";
+            "merge_is_merge_by"; "merge_ord_by_picks"; "merge_ord_by_commutes_in_get";
+            "merge_ord_by_commutes_in_clock"; "merge_ord_by_idempotent"; "live_tags_empty"; "any_alive_append"; "rebuild_hit"; "rebuild_miss"; "join_hit";
+            "join_miss"; "tags_after_merge"; "buried_after_merge"; "holds_after_merge"; "unseen_tag_survives";
+            "merge_self"; "new_is_empty"; "holds_key_is_holds"; "bury_has"; "gone_after_remove";
+            "tags_after_remove_other"; "buried_after_remove"; "remove_spares_unseen_add"; "add_keeps_well_formed";
+            "holds_after_add" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"
@@ -2741,9 +3030,15 @@ let map_tests, tests = List.partition (in_group [ "Map" ]) tests
 let map_tests_1 = List.filteri (fun i _ -> i mod 2 = 0) map_tests
 let map_tests_2 = List.filteri (fun i _ -> i mod 2 = 1) map_tests
 
-(* `Hamt`, `VectorClock`, `CRDT`: the files `map.march` is built on and the
-   ones built on it. *)
-let trie_tests, tests = List.partition (in_group [ "Hamt"; "VectorClock"; "CRDT" ]) tests
+(* `Hamt`, `VectorClock`, `CRDT` and the four types of `crdt.march`: the files
+   `map.march` is built on and the ones built on it. *)
+let trie_tests, tests = List.partition (in_group [ "Hamt"; "VectorClock"; "CRDT"; "GCounter"; "PNCounter"; "LWWRegister"; "ORSet" ]) tests
+
+(* Two groups, alternating, as for `Map`: the clock and CRDT laws brought
+   this to about 75 cases, each of which re-proves `crdt.march` or a file
+   under it. *)
+let trie_tests_1 = List.filteri (fun i _ -> i mod 2 = 0) trie_tests
+let trie_tests_2 = List.filteri (fun i _ -> i mod 2 = 1) trie_tests
 
 (* `Authority` and the `~H` escapers: `authority.march`, `html.march`. *)
 let web_tests, tests = List.partition (in_group [ "Authority"; "Html.escape"; "CSS"; "URL"; "JS" ]) tests

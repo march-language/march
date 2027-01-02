@@ -3994,7 +3994,7 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn clock_missing_zero(clock : VectorClock, actor_id : String, reply : Option(Int))
     : {Unit | on_result(VectorClock.get(clock, actor_id),
-                Map.get(match clock do VectorClock(m) -> m end, actor_id, Map.str_cmp), reply,
+                Map.raw_get(match clock do VectorClock(m) -> m end, actor_id, Map.str_cmp), reply,
                 Option.unwrap_or(reply, 0))} do () end
 
   @[lemma]
@@ -4046,7 +4046,7 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn clock_sum(v : VectorClock, reply : Int)
     : {Unit | on_result(VectorClock.sum(v),
-                Map.fold(match v do VectorClock(m) -> m end, 0, fn (total, key, count) -> total + count), reply,
+                Map.fold(match v do VectorClock(m) -> m end, 0, Map.add_value), reply,
                 reply)} do () end
 
   @[lemma]

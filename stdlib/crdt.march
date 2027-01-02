@@ -67,6 +67,26 @@ mod CRDT do
     Map.merge_with(ma, mb, Math.max_of, Map.str_cmp)
   end
 
+  doc """
+  Adds `n` to the count of `actor_id`, which starts at 0 when the map has
+  no entry for it. The step `GCounter.increment`, `GCounter.add` and the
+  two `PNCounter` operations apply to their maps.
+
+  ## Examples
+
+      march> Map.to_list(CRDT.add_count(Map.from_list_string([("a", 2)]), "a", 3))
+      [("a", 5)]
+  """
+  fn add_count(m : Map(String, Int), actor_id : String, n : Int) : Map(String, Int) do
+    Map.raw_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)
+  end
+
+  doc "The first of two flags: the joining function `ORSet.merge` passes for its tombstones."
+  fn first_of(x : Bool, _y : Bool) : Bool do x end
+
+  doc "`first_of`, one argument at a time."
+  fn keep_first(x : Bool) : Bool -> Bool do fn y -> first_of(x, y) end
+
   doc "The count stored for `id`: `None` when the map has no entry for it."
   ghost fn count_at(m : Map(String, Int), id : String) : Option(Int) do Map.raw_get(m, id, Map.str_cmp) end
 
@@ -118,6 +138,154 @@ mod CRDT do
     VectorClock.join_associative(count_at(a, id), count_at(b, id), count_at(c, id))
   end
 
+  -- ── The count maps this module builds ──
+  --
+  -- The counters start from the empty map and change a map only with
+  -- `add_count` and `max_merge`. The empty map is well formed and holds no
+  -- negative count, and both steps keep that (`add_count` for an `n` that
+  -- is not negative, which is all the counters pass). So the laws of
+  -- `max_merge` hold of every map inside a counter the API built.
+
+  doc "The count `id` reads as: 0 when the map has no entry for it."
+  ghost fn count_of(m : Map(String, Int), id : String) : Int do VectorClock.slot_value(count_at(m, id)) end
+
+  doc "The count stored for `id`, if any, is not negative."
+  ghost fn count_ok(m : Map(String, Int), id : String) : Bool do VectorClock.slot_counts(count_at(m, id)) end
+
+  doc "The empty map is well formed and has no count."
+  @[lemma]
+  fn empty_counts(m : Map(String, Int), id : String)
+    : {Unit | m != Map.raw_empty() || (counts_ok(m) && count_of(m, id) == 0 && count_ok(m, id))} do
+    Map.str_empty_well_formed(m)
+    Map.str_get_empty(m, id)
+    none_count(count_at(m, id))
+  end
+
+  @[lemma]
+  pfn none_count(g : Option(Int)) : {Unit | g != None || (VectorClock.slot_value(g) == 0 && VectorClock.slot_counts(g))} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  @[lemma]
+  pfn some_count(g : Option(Int), v : Int)
+    : {Unit | g != Some(v) || (VectorClock.slot_value(g) == v && VectorClock.slot_counts(g) == (v >= 0))} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  @[lemma]
+  pfn count_of_get_or(g : Option(Int), m : Map(String, Int), id : String)
+    : {Unit | g != count_at(m, id) || VectorClock.slot_value(g) == Map.raw_get_or(m, id, 0, Map.str_cmp)} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  doc "`add_count` keeps the map's invariant."
+  @[lemma]
+  fn add_count_keeps_ok(m : Map(String, Int), actor_id : String, n : Int)
+    : {Unit | !counts_ok(m) || counts_ok(add_count(m, actor_id, n))} do
+    Map.str_insert_keeps_well_formed(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n)
+  end
+
+  doc "`add_count` raises the count of its actor by `n`."
+  @[lemma]
+  fn count_after_add(m : Map(String, Int), actor_id : String, n : Int)
+    : {Unit | !counts_ok(m) || count_of(add_count(m, actor_id, n), actor_id) == count_of(m, actor_id) + n} do
+    count_of_get_or(count_at(m, actor_id), m, actor_id)
+    Map.str_get_after_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n)
+    some_count(count_at(add_count(m, actor_id, n), actor_id), Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n)
+  end
+
+  doc "`add_count` leaves the count of every other actor alone."
+  @[lemma]
+  fn count_after_add_other(m : Map(String, Int), actor_id : String, n : Int, id : String)
+    : {Unit | !counts_ok(m) || id == actor_id || count_at(add_count(m, actor_id, n), id) == count_at(m, id)} do
+    Map.str_get_after_insert_other(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, id)
+  end
+
+  doc "`add_count` of an `n` that is not negative keeps counts non-negative."
+  @[lemma]
+  fn add_count_keeps_count_ok(m : Map(String, Int), actor_id : String, n : Int, id : String)
+    : {Unit | !counts_ok(m) || n < 0 || !count_ok(m, id) || count_ok(add_count(m, actor_id, n), id)} do
+    if id == actor_id do
+      count_of_get_or(count_at(m, actor_id), m, actor_id)
+      Map.str_get_after_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n)
+      some_count(count_at(add_count(m, actor_id, n), actor_id), Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n)
+      VectorClock.join_value(count_at(m, id), None)
+    else
+      count_after_add_other(m, actor_id, n, id)
+    end
+  end
+
+  doc "`max_merge` keeps counts non-negative, and the merged count is the larger one."
+  @[lemma]
+  fn max_merge_takes_larger(a : Map(String, Int), b : Map(String, Int), id : String)
+    : {Unit | !counts_ok(a) || !counts_ok(b) || !count_ok(a, id) || !count_ok(b, id)
+              || (count_ok(max_merge(a, b), id)
+                  && count_of(max_merge(a, b), id) == Math.max_int(count_of(a, id), count_of(b, id)))} do
+    count_after_max_merge(a, b, id)
+    VectorClock.join_value(count_at(a, id), count_at(b, id))
+  end
+
+  -- ── The sum of a count map ──
+  --
+  -- A counter's `value` is the sum of a count map (`Map.total`). `add_count`
+  -- raises it by `n`, and `max_merge` does not lower the sum of its first
+  -- map when the second holds no negative count (`Map.values_nonneg`, which
+  -- the empty map satisfies and both steps keep).
+
+  @[lemma]
+  pfn found_is_count(g : Option(Int))
+    : {Unit | Map.found_total(g) == VectorClock.slot_value(g) && Map.found_nonneg(g) == VectorClock.slot_counts(g)} do
+    match g do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  doc "`add_count` raises the sum of the map by `n`."
+  @[lemma]
+  fn total_after_add(m : Map(String, Int), actor_id : String, n : Int)
+    : {Unit | !counts_ok(m) || Map.total(add_count(m, actor_id, n)) == Map.total(m) + n} do
+    found_is_count(count_at(m, actor_id))
+    count_of_get_or(count_at(m, actor_id), m, actor_id)
+    Map.str_total_after_insert(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n)
+  end
+
+  doc "`add_count` of an `n` that is not negative keeps the map free of negative counts."
+  @[lemma]
+  fn add_count_keeps_nonneg(m : Map(String, Int), actor_id : String, n : Int)
+    : {Unit | !Map.values_nonneg(m) || n < 0 || Map.values_nonneg(add_count(m, actor_id, n))} do
+    Map.get_values_nonneg(m, actor_id, Map.str_cmp)
+    found_is_count(count_at(m, actor_id))
+    count_of_get_or(count_at(m, actor_id), m, actor_id)
+    VectorClock.join_value(count_at(m, actor_id), None)
+    Map.insert_keeps_values_nonneg(m, actor_id, Map.raw_get_or(m, actor_id, 0, Map.str_cmp) + n, Map.str_cmp)
+  end
+
+  doc "In a map with no negative count, no actor's count is negative."
+  @[lemma]
+  fn nonneg_count_ok(m : Map(String, Int), id : String) : {Unit | !Map.values_nonneg(m) || count_ok(m, id)} do
+    Map.get_values_nonneg(m, id, Map.str_cmp)
+    found_is_count(count_at(m, id))
+  end
+
+  doc "`max_merge` does not lower the sum of its first map, and keeps a map free of negative counts."
+  @[lemma]
+  fn max_merge_total(a : Map(String, Int), b : Map(String, Int))
+    : {Unit | !counts_ok(a) || !Map.values_nonneg(b)
+              || (Map.total(max_merge(a, b)) >= Map.total(a)
+                  && (!Map.values_nonneg(a) || Map.values_nonneg(max_merge(a, b))))} do
+    Map.max_merge_total(a, b)
+  end
+
   -- ── GCounter ──────────────────────────────────────────────────────────────
   -- Grow-only counter. Each actor has its own slot; value = sum of all slots.
 
@@ -135,7 +303,7 @@ mod CRDT do
         0
     """
     fn new() : T do
-      GCounter(Map.empty())
+      GCounter(Map.raw_empty())
     end
 
     doc """
@@ -148,9 +316,7 @@ mod CRDT do
     """
     fn increment(c : T, actor_id : String) : T do
       match c do
-      GCounter(m) ->
-        let v = Map.get_or(m, actor_id, 0, Map.str_cmp)
-        GCounter(Map.insert(m, actor_id, v + 1, Map.str_cmp))
+      GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, 1))
       end
     end
 
@@ -169,9 +335,7 @@ mod CRDT do
     fn add(c : T, actor_id : String, n : Int) : T do
       if n < 0 do c
       else match c do
-        GCounter(m) ->
-          let v = Map.get_or(m, actor_id, 0, Map.str_cmp)
-          GCounter(Map.insert(m, actor_id, v + n, Map.str_cmp))
+        GCounter(m) -> GCounter(CRDT.add_count(m, actor_id, n))
         end
       end
     end
@@ -186,7 +350,7 @@ mod CRDT do
     """
     fn value(c : T) : Int do
       match c do
-      GCounter(m) -> Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
+      GCounter(m) -> Map.fold(m, 0, Map.add_value)
       end
     end
 
@@ -251,6 +415,291 @@ mod CRDT do
     end
 
 
+    -- ── Laws ──
+    --
+    -- One actor at a time, as for `CRDT.max_merge`: two counters with the
+    -- same counts can differ as tries. `well_formed` and `count_ok` hold of
+    -- every counter made with `new`, `increment`, `add` and `merge`.
+
+    doc "The map inside the counter."
+    ghost fn counts(c : T) : Map(String, Int) do
+      match c do
+      GCounter(m) -> m
+      end
+    end
+
+    doc "The count stored for `id`: `None` when the counter has no entry for it."
+    ghost fn slot(c : T, id : String) : Option(Int) do CRDT.count_at(counts(c), id) end
+
+    doc "The count of `id`: 0 when the counter has no entry for it."
+    ghost fn tally(c : T, id : String) : Int do CRDT.count_of(counts(c), id) end
+
+    doc "The map inside the counter satisfies `Map.well_formed`."
+    ghost fn well_formed(c : T) : Bool do CRDT.counts_ok(counts(c)) end
+
+    doc "The count stored for `id`, if any, is not negative."
+    ghost fn count_ok(c : T, id : String) : Bool do CRDT.count_ok(counts(c), id) end
+
+    @[lemma]
+    pfn new_counts() : {Unit | counts(new()) == Map.raw_empty()} do () end
+
+    @[lemma]
+    pfn increment_counts(c : T, actor_id : String)
+      : {Unit | counts(increment(c, actor_id)) == CRDT.add_count(counts(c), actor_id, 1)} do
+      match c do
+      GCounter(_) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn add_counts(c : T, actor_id : String, n : Int)
+      : {Unit | counts(add(c, actor_id, n)) == (if n < 0 do counts(c) else CRDT.add_count(counts(c), actor_id, n) end)} do
+      match c do
+      GCounter(_) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn merge_counts(a : T, b : T) : {Unit | counts(merge(a, b)) == CRDT.max_merge(counts(a), counts(b))} do
+      match a do
+      GCounter(_) ->
+        match b do
+        GCounter(_) -> ()
+        end
+      end
+    end
+
+    doc "The new counter is well formed and every count is 0."
+    @[lemma]
+    fn new_is_empty(id : String) : {Unit | well_formed(new()) && tally(new(), id) == 0 && count_ok(new(), id)} do
+      new_counts()
+      CRDT.empty_counts(counts(new()), id)
+    end
+
+    doc "`increment` keeps the counter well formed."
+    @[lemma]
+    fn increment_keeps_well_formed(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || well_formed(increment(c, actor_id))} do
+      increment_counts(c, actor_id)
+      CRDT.add_count_keeps_ok(counts(c), actor_id, 1)
+    end
+
+    doc "`increment` raises the count of its actor by one."
+    @[lemma]
+    fn count_after_increment(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || tally(increment(c, actor_id), actor_id) == tally(c, actor_id) + 1} do
+      increment_counts(c, actor_id)
+      CRDT.count_after_add(counts(c), actor_id, 1)
+    end
+
+    doc "`increment` leaves the count of every other actor alone."
+    @[lemma]
+    fn slot_after_increment_other(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || id == actor_id || slot(increment(c, actor_id), id) == slot(c, id)} do
+      increment_counts(c, actor_id)
+      CRDT.count_after_add_other(counts(c), actor_id, 1, id)
+    end
+
+    doc "`increment` keeps counts non-negative."
+    @[lemma]
+    fn increment_keeps_count_ok(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || !count_ok(c, id) || count_ok(increment(c, actor_id), id)} do
+      increment_counts(c, actor_id)
+      CRDT.add_count_keeps_count_ok(counts(c), actor_id, 1, id)
+    end
+
+    doc "`add` keeps the counter well formed."
+    @[lemma]
+    fn add_keeps_well_formed(c : T, actor_id : String, n : Int)
+      : {Unit | !well_formed(c) || well_formed(add(c, actor_id, n))} do
+      add_counts(c, actor_id, n)
+      CRDT.add_count_keeps_ok(counts(c), actor_id, n)
+    end
+
+    doc "`add` raises the count of its actor by `n`, and ignores a negative `n`."
+    @[lemma]
+    fn count_after_add(c : T, actor_id : String, n : Int)
+      : {Unit | !well_formed(c)
+                || tally(add(c, actor_id, n), actor_id) == tally(c, actor_id) + (if n < 0 do 0 else n end)} do
+      add_counts(c, actor_id, n)
+      CRDT.count_after_add(counts(c), actor_id, n)
+    end
+
+    doc "`add` leaves the count of every other actor alone."
+    @[lemma]
+    fn slot_after_add_other(c : T, actor_id : String, n : Int, id : String)
+      : {Unit | !well_formed(c) || id == actor_id || slot(add(c, actor_id, n), id) == slot(c, id)} do
+      add_counts(c, actor_id, n)
+      CRDT.count_after_add_other(counts(c), actor_id, n, id)
+    end
+
+    doc "`add` keeps counts non-negative."
+    @[lemma]
+    fn add_keeps_count_ok(c : T, actor_id : String, n : Int, id : String)
+      : {Unit | !well_formed(c) || !count_ok(c, id) || count_ok(add(c, actor_id, n), id)} do
+      add_counts(c, actor_id, n)
+      CRDT.add_count_keeps_count_ok(counts(c), actor_id, n, id)
+    end
+
+    doc "`merge` keeps the counter well formed."
+    @[lemma]
+    fn merge_keeps_well_formed(a : T, b : T) : {Unit | !well_formed(a) || well_formed(merge(a, b))} do
+      merge_counts(a, b)
+      CRDT.max_merge_keeps_ok(counts(a), counts(b))
+    end
+
+    doc "`merge` is commutative, actor by actor."
+    @[lemma]
+    fn merge_commutes(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || slot(merge(a, b), id) == slot(merge(b, a), id)} do
+      merge_counts(a, b)
+      merge_counts(b, a)
+      CRDT.max_merge_commutes(counts(a), counts(b), id)
+    end
+
+    doc "`merge` is idempotent, actor by actor."
+    @[lemma]
+    fn merge_idempotent(a : T, id : String) : {Unit | !well_formed(a) || slot(merge(a, a), id) == slot(a, id)} do
+      merge_counts(a, a)
+      CRDT.max_merge_idempotent(counts(a), id)
+    end
+
+    doc "`merge` is associative, actor by actor."
+    @[lemma]
+    fn merge_associative(a : T, b : T, c : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !well_formed(c)
+                || slot(merge(merge(a, b), c), id) == slot(merge(a, merge(b, c)), id)} do
+      merge_counts(a, b)
+      merge_counts(b, c)
+      merge_counts(merge(a, b), c)
+      merge_counts(a, merge(b, c))
+      CRDT.max_merge_associative(counts(a), counts(b), counts(c), id)
+    end
+
+    doc "After `merge`, the count of an actor is the larger of its two counts, so not lower than either."
+    @[lemma]
+    fn merge_takes_larger(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, id) || !count_ok(b, id)
+                || (count_ok(merge(a, b), id)
+                    && tally(merge(a, b), id) == Math.max_int(tally(a, id), tally(b, id))
+                    && tally(merge(a, b), id) >= tally(a, id) && tally(merge(a, b), id) >= tally(b, id))} do
+      merge_counts(a, b)
+      CRDT.max_merge_takes_larger(counts(a), counts(b), id)
+    end
+
+    doc """
+    An increment on either side of a merge is not lost: the actor's count
+    after the merge is at least its count after the increment. Increments of
+    the same actor on two replicas do not add up (the merge keeps the larger
+    count), which is why each replica must count under its own actor name.
+    """
+    @[lemma]
+    fn increment_survives_merge(a : T, b : T, actor_id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, actor_id) || !count_ok(b, actor_id)
+                || tally(merge(increment(a, actor_id), b), actor_id) >= tally(a, actor_id) + 1} do
+      increment_keeps_well_formed(a, actor_id)
+      increment_keeps_count_ok(a, actor_id, actor_id)
+      count_after_increment(a, actor_id)
+      merge_takes_larger(increment(a, actor_id), b, actor_id)
+    end
+
+    doc """
+    `increment` commutes with `merge` for an actor the other replica has not
+    counted past: incrementing then merging gives that actor the same count
+    as merging then incrementing, when `b`'s count for the actor is not above
+    `a`'s. It is false without that condition (see `increment_survives_merge`).
+    """
+    @[lemma]
+    fn increment_commutes_with_merge(a : T, b : T, actor_id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, actor_id) || !count_ok(b, actor_id)
+                || tally(b, actor_id) > tally(a, actor_id)
+                || tally(merge(increment(a, actor_id), b), actor_id)
+                   == tally(increment(merge(a, b), actor_id), actor_id)} do
+      increment_keeps_well_formed(a, actor_id)
+      increment_keeps_count_ok(a, actor_id, actor_id)
+      count_after_increment(a, actor_id)
+      merge_takes_larger(increment(a, actor_id), b, actor_id)
+      merge_keeps_well_formed(a, b)
+      merge_takes_larger(a, b, actor_id)
+      count_after_increment(merge(a, b), actor_id)
+    end
+
+    -- ── `value` ──
+    --
+    -- `non_negative(c)`: no stored count is negative. It holds of `new()`
+    -- and `increment`, `add` and `merge` keep it, so it holds of every
+    -- counter the API builds; it gives `count_ok` for every actor.
+
+    doc "No count stored in the counter is negative."
+    ghost fn non_negative(c : T) : Bool do Map.values_nonneg(counts(c)) end
+
+    doc "`value` is the sum of the stored counts."
+    @[lemma]
+    fn value_is_total(c : T) : {Unit | value(c) == Map.total(counts(c))} do
+      match c do
+      GCounter(m) -> Map.fold_add_value(m, 0)
+      end
+    end
+
+    doc "The new counter has value 0 and no negative count."
+    @[lemma]
+    fn value_of_new() : {Unit | value(new()) == 0 && non_negative(new())} do
+      new_counts()
+      value_is_total(new())
+      Map.total_empty(counts(new()))
+      Map.empty_values_nonneg(counts(new()))
+    end
+
+    doc "A counter with no negative count has none for any actor."
+    @[lemma]
+    fn non_negative_count_ok(c : T, id : String) : {Unit | !non_negative(c) || count_ok(c, id)} do
+      CRDT.nonneg_count_ok(counts(c), id)
+    end
+
+    doc "`increment` raises `value` by one."
+    @[lemma]
+    fn value_after_increment(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || value(increment(c, actor_id)) == value(c) + 1} do
+      increment_counts(c, actor_id)
+      value_is_total(c)
+      value_is_total(increment(c, actor_id))
+      CRDT.total_after_add(counts(c), actor_id, 1)
+    end
+
+    doc "`add` raises `value` by `n`, and by nothing for a negative `n`."
+    @[lemma]
+    fn value_after_add(c : T, actor_id : String, n : Int)
+      : {Unit | !well_formed(c) || value(add(c, actor_id, n)) == value(c) + (if n < 0 do 0 else n end)} do
+      add_counts(c, actor_id, n)
+      value_is_total(c)
+      value_is_total(add(c, actor_id, n))
+      CRDT.total_after_add(counts(c), actor_id, n)
+    end
+
+    doc "`increment` and `add` keep the counter free of negative counts."
+    @[lemma]
+    fn steps_keep_non_negative(c : T, actor_id : String, n : Int)
+      : {Unit | !non_negative(c) || (non_negative(increment(c, actor_id)) && non_negative(add(c, actor_id, n)))} do
+      increment_counts(c, actor_id)
+      add_counts(c, actor_id, n)
+      CRDT.add_count_keeps_nonneg(counts(c), actor_id, 1)
+      CRDT.add_count_keeps_nonneg(counts(c), actor_id, n)
+    end
+
+    doc """
+    A merge does not lower the value: `value(merge(a, b)) >= value(a)`,
+    when `b` holds no negative count. It also keeps `non_negative`.
+    """
+    @[lemma]
+    fn value_after_merge(a : T, b : T)
+      : {Unit | !well_formed(a) || !non_negative(b)
+                || (value(merge(a, b)) >= value(a) && (!non_negative(a) || non_negative(merge(a, b))))} do
+      merge_counts(a, b)
+      value_is_total(a)
+      value_is_total(merge(a, b))
+      CRDT.max_merge_total(counts(a), counts(b))
+    end
+
     -- The entries are those of the map, in the map's own order
     -- (`Map.fold_over_entries` says what that order is).
     @[lemma]
@@ -264,7 +713,7 @@ mod CRDT do
     @[symbolic]
     fn sum_of_components(c : T, reply : Int)
       : {Unit | on_result(value(c),
-                  Map.fold(match c do GCounter(m) -> m end, 0, fn (total, key, count) -> total + count), reply,
+                  Map.fold(match c do GCounter(m) -> m end, 0, Map.add_value), reply,
                   reply)} do () end
 
     @[lemma]
@@ -284,11 +733,6 @@ mod CRDT do
     -- Internal: two per-actor count maps (P = increments, N = decrements).
     ptype T = PNCounter(Map(String, Int), Map(String, Int))
 
-    pfn map_inc(m : Map(String, Int), actor_id : String) : Map(String, Int) do
-      let v = Map.get_or(m, actor_id, 0, Map.str_cmp)
-      Map.insert(m, actor_id, v + 1, Map.str_cmp)
-    end
-
     -- Same count for every actor in either map; an absent slot counts as 0.
     pfn map_eq(ma : Map(String, Int), mb : Map(String, Int)) : Bool do
       let both = List.append(Map.keys(ma), Map.keys(mb))
@@ -297,7 +741,7 @@ mod CRDT do
     end
 
     pfn map_sum(m : Map(String, Int)) : Int do
-      Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
+      Map.fold(m, 0, Map.add_value)
     end
 
     doc """
@@ -309,7 +753,7 @@ mod CRDT do
         0
     """
     fn new() : T do
-      PNCounter(Map.empty(), Map.empty())
+      PNCounter(Map.raw_empty(), Map.raw_empty())
     end
 
     doc """
@@ -322,7 +766,7 @@ mod CRDT do
     """
     fn increment(c : T, actor_id : String) : T do
       match c do
-      PNCounter(pm, nm) -> PNCounter(map_inc(pm, actor_id), nm)
+      PNCounter(pm, nm) -> PNCounter(CRDT.add_count(pm, actor_id, 1), nm)
       end
     end
 
@@ -337,7 +781,7 @@ mod CRDT do
     """
     fn decrement(c : T, actor_id : String) : T do
       match c do
-      PNCounter(pm, nm) -> PNCounter(pm, map_inc(nm, actor_id))
+      PNCounter(pm, nm) -> PNCounter(pm, CRDT.add_count(nm, actor_id, 1))
       end
     end
 
@@ -391,27 +835,243 @@ mod CRDT do
     end
 
 
+    -- ── Laws ──
+    --
+    -- As for `GCounter`, one actor at a time, for the increments (`ups`)
+    -- and the decrements (`downs`). `well_formed` and `count_ok` hold of
+    -- every counter made with `new`, `increment`, `decrement` and `merge`.
+
+    doc "The map of increments."
+    ghost fn ups(c : T) : Map(String, Int) do
+      match c do
+      PNCounter(p, _) -> p
+      end
+    end
+
+    doc "The map of decrements."
+    ghost fn downs(c : T) : Map(String, Int) do
+      match c do
+      PNCounter(_, n) -> n
+      end
+    end
+
+    doc "The increments stored for `id`: `None` when there is no entry."
+    ghost fn up_slot(c : T, id : String) : Option(Int) do CRDT.count_at(ups(c), id) end
+
+    doc "The decrements stored for `id`: `None` when there is no entry."
+    ghost fn down_slot(c : T, id : String) : Option(Int) do CRDT.count_at(downs(c), id) end
+
+    doc "The increments counted for `id`."
+    ghost fn up_count(c : T, id : String) : Int do CRDT.count_of(ups(c), id) end
+
+    doc "The decrements counted for `id`."
+    ghost fn down_count(c : T, id : String) : Int do CRDT.count_of(downs(c), id) end
+
+    doc "Both maps satisfy `Map.well_formed`."
+    ghost fn well_formed(c : T) : Bool do CRDT.counts_ok(ups(c)) && CRDT.counts_ok(downs(c)) end
+
+    doc "Neither count stored for `id` is negative."
+    ghost fn count_ok(c : T, id : String) : Bool do CRDT.count_ok(ups(c), id) && CRDT.count_ok(downs(c), id) end
+
+    @[lemma]
+    pfn new_parts() : {Unit | ups(new()) == Map.raw_empty() && downs(new()) == Map.raw_empty()} do () end
+
+    @[lemma]
+    pfn increment_parts(c : T, actor_id : String)
+      : {Unit | ups(increment(c, actor_id)) == CRDT.add_count(ups(c), actor_id, 1)
+                && downs(increment(c, actor_id)) == downs(c)} do
+      match c do
+      PNCounter(_, _) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn decrement_parts(c : T, actor_id : String)
+      : {Unit | downs(decrement(c, actor_id)) == CRDT.add_count(downs(c), actor_id, 1)
+                && ups(decrement(c, actor_id)) == ups(c)} do
+      match c do
+      PNCounter(_, _) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn merge_parts(a : T, b : T)
+      : {Unit | ups(merge(a, b)) == CRDT.max_merge(ups(a), ups(b))
+                && downs(merge(a, b)) == CRDT.max_merge(downs(a), downs(b))} do
+      match a do
+      PNCounter(_, _) ->
+        match b do
+        PNCounter(_, _) -> ()
+        end
+      end
+    end
+
+    doc "The new counter is well formed and every count is 0."
+    @[lemma]
+    fn new_is_empty(id : String)
+      : {Unit | well_formed(new()) && up_count(new(), id) == 0 && down_count(new(), id) == 0 && count_ok(new(), id)} do
+      new_parts()
+      CRDT.empty_counts(ups(new()), id)
+      CRDT.empty_counts(downs(new()), id)
+    end
+
+    doc "`increment` keeps the counter well formed and its counts non-negative."
+    @[lemma]
+    fn increment_keeps(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || (well_formed(increment(c, actor_id))
+                                    && (!count_ok(c, id) || count_ok(increment(c, actor_id), id)))} do
+      increment_parts(c, actor_id)
+      CRDT.add_count_keeps_ok(ups(c), actor_id, 1)
+      CRDT.add_count_keeps_count_ok(ups(c), actor_id, 1, id)
+    end
+
+    doc "`increment` raises its actor's increments by one and leaves the decrements alone."
+    @[lemma]
+    fn count_after_increment(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c)
+                || (up_count(increment(c, actor_id), actor_id) == up_count(c, actor_id) + 1
+                    && down_slot(increment(c, actor_id), id) == down_slot(c, id)
+                    && (id == actor_id || up_slot(increment(c, actor_id), id) == up_slot(c, id)))} do
+      increment_parts(c, actor_id)
+      CRDT.count_after_add(ups(c), actor_id, 1)
+      CRDT.count_after_add_other(ups(c), actor_id, 1, id)
+    end
+
+    doc "`decrement` keeps the counter well formed and its counts non-negative."
+    @[lemma]
+    fn decrement_keeps(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c) || (well_formed(decrement(c, actor_id))
+                                    && (!count_ok(c, id) || count_ok(decrement(c, actor_id), id)))} do
+      decrement_parts(c, actor_id)
+      CRDT.add_count_keeps_ok(downs(c), actor_id, 1)
+      CRDT.add_count_keeps_count_ok(downs(c), actor_id, 1, id)
+    end
+
+    doc "`decrement` raises its actor's decrements by one and leaves the increments alone."
+    @[lemma]
+    fn count_after_decrement(c : T, actor_id : String, id : String)
+      : {Unit | !well_formed(c)
+                || (down_count(decrement(c, actor_id), actor_id) == down_count(c, actor_id) + 1
+                    && up_slot(decrement(c, actor_id), id) == up_slot(c, id)
+                    && (id == actor_id || down_slot(decrement(c, actor_id), id) == down_slot(c, id)))} do
+      decrement_parts(c, actor_id)
+      CRDT.count_after_add(downs(c), actor_id, 1)
+      CRDT.count_after_add_other(downs(c), actor_id, 1, id)
+    end
+
+    doc "`merge` keeps the counter well formed."
+    @[lemma]
+    fn merge_keeps_well_formed(a : T, b : T) : {Unit | !well_formed(a) || well_formed(merge(a, b))} do
+      merge_parts(a, b)
+      CRDT.max_merge_keeps_ok(ups(a), ups(b))
+      CRDT.max_merge_keeps_ok(downs(a), downs(b))
+    end
+
+    doc "`merge` is commutative, actor by actor."
+    @[lemma]
+    fn merge_commutes(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || (up_slot(merge(a, b), id) == up_slot(merge(b, a), id)
+                    && down_slot(merge(a, b), id) == down_slot(merge(b, a), id))} do
+      merge_parts(a, b)
+      merge_parts(b, a)
+      CRDT.max_merge_commutes(ups(a), ups(b), id)
+      CRDT.max_merge_commutes(downs(a), downs(b), id)
+    end
+
+    doc "`merge` is idempotent, actor by actor."
+    @[lemma]
+    fn merge_idempotent(a : T, id : String)
+      : {Unit | !well_formed(a)
+                || (up_slot(merge(a, a), id) == up_slot(a, id) && down_slot(merge(a, a), id) == down_slot(a, id))} do
+      merge_parts(a, a)
+      CRDT.max_merge_idempotent(ups(a), id)
+      CRDT.max_merge_idempotent(downs(a), id)
+    end
+
+    doc "`merge` is associative, actor by actor."
+    @[lemma]
+    fn merge_associative(a : T, b : T, c : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !well_formed(c)
+                || (up_slot(merge(merge(a, b), c), id) == up_slot(merge(a, merge(b, c)), id)
+                    && down_slot(merge(merge(a, b), c), id) == down_slot(merge(a, merge(b, c)), id))} do
+      merge_parts(a, b)
+      merge_parts(b, c)
+      merge_parts(merge(a, b), c)
+      merge_parts(a, merge(b, c))
+      CRDT.max_merge_associative(ups(a), ups(b), ups(c), id)
+      CRDT.max_merge_associative(downs(a), downs(b), downs(c), id)
+    end
+
+    doc "After `merge`, each of an actor's two counts is the larger of the two sides'."
+    @[lemma]
+    fn merge_takes_larger(a : T, b : T, id : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !count_ok(a, id) || !count_ok(b, id)
+                || (count_ok(merge(a, b), id)
+                    && up_count(merge(a, b), id) == Math.max_int(up_count(a, id), up_count(b, id))
+                    && down_count(merge(a, b), id) == Math.max_int(down_count(a, id), down_count(b, id)))} do
+      merge_parts(a, b)
+      CRDT.max_merge_takes_larger(ups(a), ups(b), id)
+      CRDT.max_merge_takes_larger(downs(a), downs(b), id)
+    end
+
+    doc "`value` is the sum of the increments less the sum of the decrements."
+    @[lemma]
+    fn value_is_total(c : T) : {Unit | value(c) == Map.total(ups(c)) - Map.total(downs(c))} do
+      match c do
+      PNCounter(p, n) ->
+        Map.fold_add_value(p, 0)
+        Map.fold_add_value(n, 0)
+      end
+    end
+
+    doc "The new counter has value 0."
+    @[lemma]
+    fn value_of_new() : {Unit | value(new()) == 0} do
+      new_parts()
+      value_is_total(new())
+      Map.total_empty(ups(new()))
+      Map.total_empty(downs(new()))
+    end
+
+    doc "`increment` raises `value` by one and `decrement` lowers it by one."
+    @[lemma]
+    fn value_after_step(c : T, actor_id : String)
+      : {Unit | !well_formed(c) || (value(increment(c, actor_id)) == value(c) + 1
+                                    && value(decrement(c, actor_id)) == value(c) - 1)} do
+      increment_parts(c, actor_id)
+      decrement_parts(c, actor_id)
+      value_is_total(c)
+      value_is_total(increment(c, actor_id))
+      value_is_total(decrement(c, actor_id))
+      CRDT.total_after_add(ups(c), actor_id, 1)
+      CRDT.total_after_add(downs(c), actor_id, 1)
+    end
+
     @[lemma]
     @[symbolic]
     fn increment_component(c : T, node : String, reply : Map(String, Int))
       : {Unit | on_result(increment(c, node),
-                  map_inc(match c do PNCounter(p, n) -> p end, node), reply,
+                  CRDT.add_count(match c do PNCounter(p, n) -> p end, node, 1), reply,
                   match c do PNCounter(p, n) -> PNCounter(reply, n) end)} do () end
 
     @[lemma]
     @[symbolic]
     fn decrement_component(c : T, node : String, reply : Map(String, Int))
       : {Unit | on_result(decrement(c, node),
-                  map_inc(match c do PNCounter(p, n) -> n end, node), reply,
+                  CRDT.add_count(match c do PNCounter(p, n) -> n end, node, 1), reply,
                   match c do PNCounter(p, n) -> PNCounter(p, reply) end)} do () end
   end
 
   -- ── LWWRegister ───────────────────────────────────────────────────────────
   -- Last-write-wins register: each write carries a VectorClock timestamp.
-  -- merge keeps the write that is greatest in one total order: the clock's
-  -- sum first (so a causally later write always wins), then the clock's
-  -- entries, then the value's `to_string`. A max over a total order is
-  -- commutative, associative and idempotent, so replicas converge.
+  -- merge keeps the write that is later in one order: the clock's sum first
+  -- (so a causally later write always wins), then the clock's entries, then
+  -- the value's `to_string`. It is associative and idempotent, and
+  -- commutative for two writes the order tells apart. Two different writes
+  -- it cannot tell apart (the same sum, the same entries as text and the
+  -- same `to_string`) are each kept by the merge that has them first: see
+  -- the laws at the end of the module.
 
   mod LWWRegister do
 
@@ -480,22 +1140,36 @@ mod CRDT do
     pfn clock_key(vc : VectorClock) : String do
       let es = List.filter(VectorClock.entries(vc), fn e -> match e do (_, n) -> n > 0 end)
       let sorted = List.sort_by(es, fn (p, q) -> match (p, q) do ((x, _), (y, _)) -> x < y end)
-      String.join(List.map(sorted, fn e -> match e do (k, n) -> k ++ ":" ++ int_to_string(n) end), ",")
+      String.join(List.map(sorted, fn e -> match e do (k, n) -> key_name(k) ++ ":" ++ int_to_string(n) end), ",")
     end
 
-    -- Whether `a` is later than `b` in merge's total order: clock sum, then
-    -- clock entries, then the value's `to_string`.
-    pfn later(a : T(x), b : T(x)) : Bool do
+    -- An actor name as it stands in `clock_key`: `%`, `:` and `,` are written
+    -- `%25`, `%3A` and `%2C`, so the `:` and `,` of the key are never part of
+    -- a name and two different clocks never have the same key. A name with
+    -- none of the three is written as it is.
+    pfn key_name(k : String) : String do
+      String.replace_all(String.replace_all(String.replace_all(k, "%", "%25"), ":", "%3A"), ",", "%2C")
+    end
+
+    pfn text_of(v : x) : String do to_string(v) end
+
+    doc """
+    Whether `a` is later than `b` in the order three functions give: the
+    `weigh` of the clock first, then the clock's `key`, then the `text` of
+    the value. `merge` uses `VectorClock.sum`, the clock's sorted entries as
+    one string, and `to_string`.
+    """
+    fn later_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
       match (a, b) do
       (LWWRegister(va, vca), LWWRegister(vb, vcb)) -> do
-        let sa = VectorClock.sum(vca)
-        let sb = VectorClock.sum(vcb)
+        let sa = weigh(vca)
+        let sb = weigh(vcb)
         if sa != sb do sa > sb
         else do
-          let ka = clock_key(vca)
-          let kb = clock_key(vcb)
+          let ka = key(vca)
+          let kb = key(vcb)
           if ka != kb do ka > kb
-          else to_string(va) > to_string(vb) end
+          else text(va) > text(vb) end
         end
         end
       end
@@ -503,11 +1177,30 @@ mod CRDT do
     end
 
     doc """
+    The later of two writes in the order `weigh`, `key` and `text` give
+    (`later_by`); `a` when neither is later. `merge(a, b)` is
+    `merge_by(a, b, VectorClock.sum, ..)` with its own `key` and `text`.
+
+    ## Examples
+
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge_by(CRDT.LWWRegister.new(1, VectorClock.new()), CRDT.LWWRegister.new(2, VectorClock.new()), VectorClock.sum, fn _ -> "", int_to_string))
+        2
+    """
+    fn merge_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : T(x) do
+      if later_by(b, a, weigh, key, text) do b else a end
+    end
+
+    doc """
     The later of the two writes. A causally later write (a clock that
     happened after the other) always wins. Concurrent writes, and writes at
     equal clocks, are decided the same way on every replica: the larger clock
     sum, then the larger clock entries, then the larger `to_string` of the
-    value. So `merge(a, b)` and `merge(b, a)` are the same register.
+    value. So `merge(a, b)` and `merge(b, a)` are the same register, unless
+    the two agree in all three and still differ: two values that print alike
+    (two `Float`s can) at clocks with the same counts. Then each order keeps
+    its first register. So the values of one register must print differently
+    for `merge` to converge. For a type where they may not, use `merge_ord`
+    (the type has an order), or `merge_by` with your own three functions.
 
     ## Examples
 
@@ -521,7 +1214,61 @@ mod CRDT do
         CRDT.LWWRegister.get(CRDT.LWWRegister.merge(r1, r0))   -- "v1"
     """
     fn merge(a : T(x), b : T(x)) : T(x) do
-      if later(b, a) do b else a end
+      merge_by(a, b, VectorClock.sum, clock_key, text_of)
+    end
+
+    doc """
+    Whether `a` is later than `b` when a tie in the clocks is decided by an
+    order on the values: the `weigh` of the clock first, then the clock's
+    `key`, then `above(va, vb)`, "the value of `a` is above the value of `b`".
+    `merge_ord` uses `VectorClock.sum`, the clock's sorted entries as one
+    string, and `compare(va, vb) > 0`.
+    """
+    fn later_ord_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                    above : x -> x -> Bool) : Bool do
+      match (a, b) do
+      (LWWRegister(va, vca), LWWRegister(vb, vcb)) -> do
+        let ta = weigh(vca)
+        let tb = weigh(vcb)
+        if ta != tb do ta > tb
+        else do
+          let ja = key(vca)
+          let jb = key(vcb)
+          if ja != jb do ja > jb
+          else above(va, vb) end
+        end
+        end
+      end
+      end
+    end
+
+    doc """
+    `merge_ord` for any ranking of the clocks and any order on the values:
+    `b` when `b` is later than `a` by `later_ord_by`, and `a` otherwise.
+    """
+    fn merge_ord_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                    above : x -> x -> Bool) : T(x) do
+      if later_ord_by(b, a, weigh, key, above) do b else a end
+    end
+
+    doc """
+    The later of the two writes, for a value type with an order (`Ord`). It
+    is `merge` with one difference: two writes at clocks with the same counts
+    are decided by `compare` on the values, not by their `to_string`. So two
+    values that print alike (two `Float`s can) are still told apart, and
+    `merge_ord(a, b)` and `merge_ord(b, a)` read the same value whenever
+    `compare` is an order: it answers 0 only for equal values, and says
+    "greater" one way exactly when it says "less" the other way.
+
+    ## Examples
+
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge_ord(CRDT.LWWRegister.new(0.1 + 0.2, VectorClock.new()), CRDT.LWWRegister.new(0.3, VectorClock.new()))) == CRDT.LWWRegister.get(CRDT.LWWRegister.merge_ord(CRDT.LWWRegister.new(0.3, VectorClock.new()), CRDT.LWWRegister.new(0.1 + 0.2, VectorClock.new())))
+        true
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge_ord(CRDT.LWWRegister.new("left", VectorClock.new()), CRDT.LWWRegister.new("right", VectorClock.new())))
+        "right"
+    """
+    fn merge_ord(a : T(x), b : T(x)) : T(x) when Ord(x) do
+      merge_ord_by(a, b, VectorClock.sum, clock_key, fn (p, q) -> compare(p, q) > 0)
     end
 
     doc """
@@ -546,12 +1293,265 @@ mod CRDT do
     end
 
 
+    -- ── Laws ──
+    --
+    -- Stated of `merge_by`, for every `weigh`, `key` and `text`: `merge` is
+    -- the instance with `VectorClock.sum`, the clock's entries as a string
+    -- and `to_string`, none of which the checker reads. Two registers are
+    -- TIED when the three functions agree on them. `merge_by` is
+    -- associative and idempotent, and commutative for two registers that
+    -- are not tied; two tied registers are each kept by the merge that has
+    -- them first, so the two orders agree only in the `text` of the value.
+    -- Ties between different registers exist for `merge`
+    -- (specs/progress/2027-01-01-lww-register-ties.md); `merge_ord`
+    -- breaks them on an order of the values.
+
+    doc "The three functions agree on the two registers: neither write is later."
+    ghost fn tied_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
+      match (a, b) do
+      (LWWRegister(va, vca), LWWRegister(vb, vcb)) ->
+        weigh(vca) == weigh(vcb) && key(vca) == key(vcb) && text(va) == text(vb)
+      end
+    end
+
+    doc "The `text` of the register's value."
+    ghost fn shown(r : T(x), text : x -> String) : String do
+      match r do
+      LWWRegister(v, _) -> text(v)
+      end
+    end
+
+    doc "Of two writes, at most one is later than the other."
+    @[lemma]
+    fn later_asymmetric(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | !later_by(a, b, weigh, key, text) || !later_by(b, a, weigh, key, text)} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "Two writes are tied exactly when neither is later."
+    @[lemma]
+    fn later_or_tied(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | tied_by(a, b, weigh, key, text)
+                == (!later_by(a, b, weigh, key, text) && !later_by(b, a, weigh, key, text))} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "Later than a later write is later."
+    @[lemma]
+    fn later_transitive(a : T(x), b : T(x), c : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                        text : x -> String)
+      : {Unit | !later_by(a, b, weigh, key, text) || !later_by(b, c, weigh, key, text)
+                || later_by(a, c, weigh, key, text)} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) ->
+          match c do
+          LWWRegister(_, _) -> ()
+          end
+        end
+      end
+    end
+
+    doc "A write tied with a second one stands to any third as the second does."
+    @[lemma]
+    fn tied_same_rank(a : T(x), b : T(x), c : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                      text : x -> String)
+      : {Unit | !tied_by(a, b, weigh, key, text)
+                || (later_by(a, c, weigh, key, text) == later_by(b, c, weigh, key, text)
+                    && later_by(c, a, weigh, key, text) == later_by(c, b, weigh, key, text))} do
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) ->
+          match c do
+          LWWRegister(_, _) -> ()
+          end
+        end
+      end
+    end
+
+    doc "Whether the value of `a` is above the value of `b`."
+    ghost fn value_above(a : T(x), b : T(x), above : x -> x -> Bool) : Bool do
+      match (a, b) do
+      (LWWRegister(va, _), LWWRegister(vb, _)) -> above(va, vb)
+      end
+    end
+
+    doc "Whether at most one of the two values is above the other."
+    ghost fn one_way(a : T(x), b : T(x), above : x -> x -> Bool) : Bool do
+      !value_above(a, b, above) || !value_above(b, a, above)
+    end
+
+    doc "Whether neither of the two values is above the other."
+    ghost fn level(a : T(x), b : T(x), above : x -> x -> Bool) : Bool do
+      !value_above(a, b, above) && !value_above(b, a, above)
+    end
+
+    doc "`merge_ord_by` returns one of its two registers."
+    @[lemma]
+    fn merge_ord_by_picks(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                          above : x -> x -> Bool)
+      : {Unit | merge_ord_by(a, b, weigh, key, above)
+                == (if later_ord_by(b, a, weigh, key, above) do b else a end)} do () end
+
+    doc """
+    `merge_ord_by` reads the same value in both orders, when `above` orders
+    the two values: at most one is above the other, and two values with
+    neither above are the same value. No condition on the clocks.
+    """
+    @[lemma]
+    fn merge_ord_by_commutes_in_get(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                                    above : x -> x -> Bool)
+      : {Unit | !one_way(a, b, above) || (level(a, b, above) && get(a) != get(b))
+                || get(merge_ord_by(a, b, weigh, key, above)) == get(merge_ord_by(b, a, weigh, key, above))} do
+      merge_ord_by_picks(a, b, weigh, key, above)
+      merge_ord_by_picks(b, a, weigh, key, above)
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc """
+    The two orders of `merge_ord_by` keep clocks with the same `key` and the
+    same `weigh`, whatever `above` is. (Whether two clocks
+    with one key are the same clock is a fact about `key`, not proved here.)
+    """
+    @[lemma]
+    fn merge_ord_by_commutes_in_clock(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                                      above : x -> x -> Bool)
+      : {Unit | key(clock(merge_ord_by(a, b, weigh, key, above))) == key(clock(merge_ord_by(b, a, weigh, key, above)))
+                && weigh(clock(merge_ord_by(a, b, weigh, key, above)))
+                   == weigh(clock(merge_ord_by(b, a, weigh, key, above)))} do
+      merge_ord_by_picks(a, b, weigh, key, above)
+      merge_ord_by_picks(b, a, weigh, key, above)
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "`merge_ord_by` of a register with itself is that register, whatever `above` is."
+    @[lemma]
+    fn merge_ord_by_idempotent(a : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                               above : x -> x -> Bool)
+      : {Unit | merge_ord_by(a, a, weigh, key, above) == a} do
+      merge_ord_by_picks(a, a, weigh, key, above)
+    end
+
+    doc "`merge_by` returns one of its two registers."
+    @[lemma]
+    fn merge_by_picks(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | merge_by(a, b, weigh, key, text) == (if later_by(b, a, weigh, key, text) do b else a end)} do () end
+
+    doc "`merge_by` is idempotent."
+    @[lemma]
+    fn merge_by_idempotent(a : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | merge_by(a, a, weigh, key, text) == a} do
+      merge_by_picks(a, a, weigh, key, text)
+    end
+
+    doc "`merge_by` is commutative for two registers that are not tied."
+    @[lemma]
+    fn merge_by_commutes(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | tied_by(a, b, weigh, key, text)
+                || merge_by(a, b, weigh, key, text) == merge_by(b, a, weigh, key, text)} do
+      merge_by_picks(a, b, weigh, key, text)
+      merge_by_picks(b, a, weigh, key, text)
+      later_asymmetric(a, b, weigh, key, text)
+      later_or_tied(a, b, weigh, key, text)
+    end
+
+    doc "Of two tied registers, `merge_by` keeps the one it is given first."
+    @[lemma]
+    fn merge_by_tied(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | !tied_by(a, b, weigh, key, text)
+                || (merge_by(a, b, weigh, key, text) == a && merge_by(b, a, weigh, key, text) == b)} do
+      merge_by_picks(a, b, weigh, key, text)
+      merge_by_picks(b, a, weigh, key, text)
+      later_or_tied(a, b, weigh, key, text)
+    end
+
+    doc """
+    In either order, `merge_by` gives a value with the same `text`: the two
+    orders give the same register, or two tied ones.
+    """
+    @[lemma]
+    fn merge_by_commutes_in_text(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                                 text : x -> String)
+      : {Unit | shown(merge_by(a, b, weigh, key, text), text) == shown(merge_by(b, a, weigh, key, text), text)} do
+      merge_by_commutes(a, b, weigh, key, text)
+      merge_by_tied(a, b, weigh, key, text)
+      match a do
+      LWWRegister(_, _) ->
+        match b do
+        LWWRegister(_, _) -> ()
+        end
+      end
+    end
+
+    doc "`merge_by` is associative."
+    @[lemma]
+    fn merge_by_associative(a : T(x), b : T(x), c : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
+                            text : x -> String)
+      : {Unit | merge_by(merge_by(a, b, weigh, key, text), c, weigh, key, text)
+                == merge_by(a, merge_by(b, c, weigh, key, text), weigh, key, text)} do
+      merge_by_picks(a, b, weigh, key, text)
+      merge_by_picks(b, c, weigh, key, text)
+      merge_by_picks(merge_by(a, b, weigh, key, text), c, weigh, key, text)
+      merge_by_picks(a, merge_by(b, c, weigh, key, text), weigh, key, text)
+      merge_by_picks(a, c, weigh, key, text)
+      later_asymmetric(a, b, weigh, key, text)
+      later_asymmetric(b, c, weigh, key, text)
+      later_asymmetric(a, c, weigh, key, text)
+      later_or_tied(a, b, weigh, key, text)
+      later_or_tied(b, c, weigh, key, text)
+      later_transitive(c, b, a, weigh, key, text)
+      tied_same_rank(a, b, c, weigh, key, text)
+      tied_same_rank(b, a, c, weigh, key, text)
+      tied_same_rank(b, c, a, weigh, key, text)
+      tied_same_rank(c, b, a, weigh, key, text)
+    end
+
+    doc """
+    A write made on top of a register wins a merge with it, in either order:
+    `set` raises the clock's sum by one. For the order `merge` uses
+    (`VectorClock.sum` first) and any `key` and `text`.
+    """
+    @[lemma]
+    fn set_wins(r : T(x), new_val : x, actor_id : String, key : VectorClock -> String, text : x -> String)
+      : {Unit | !VectorClock.well_formed(clock(r))
+                || (merge_by(r, set(r, new_val, actor_id), VectorClock.sum, key, text) == set(r, new_val, actor_id)
+                    && merge_by(set(r, new_val, actor_id), r, VectorClock.sum, key, text) == set(r, new_val, actor_id))} do
+      match r do
+      LWWRegister(_, vc) ->
+        VectorClock.sum_after_increment(vc, actor_id)
+        merge_by_picks(r, set(r, new_val, actor_id), VectorClock.sum, key, text)
+        merge_by_picks(set(r, new_val, actor_id), r, VectorClock.sum, key, text)
+      end
+    end
+
     @[lemma]
     @[symbolic]
-    fn later_wins(a : T(x), b : T(x), reply : Bool)
+    fn merge_is_merge_by(a : T(x), b : T(x), reply : T(x))
       : {Unit | on_result(merge(a, b),
-                  later(b, a), reply,
-                  if reply do b else a end)} do () end
+                  merge_by(a, b, VectorClock.sum, clock_key, text_of), reply,
+                  reply)} do () end
   end
 
   -- ── ORSet ─────────────────────────────────────────────────────────────────
@@ -570,9 +1570,12 @@ mod CRDT do
 
   mod ORSet do
 
-    -- Internal: map from to_key(elem) to (elem, live tags), and the set of
-    -- tombstoned tags (as map keys).
-    ptype T(a) = ORSet(Map(String, (a, List(String))), Map(String, Bool))
+    -- An element with its live tags.
+    ptype Kept(a) = Kept(a, List(String))
+
+    -- Internal: map from to_key(elem) to the element with its live tags, and
+    -- the set of tombstoned tags (as map keys).
+    ptype T(a) = ORSet(Map(String, Kept(a)), Map(String, Bool))
 
     doc """
     An empty set.
@@ -583,21 +1586,144 @@ mod CRDT do
         []
     """
     fn new() : T(a) do
-      ORSet(Map.empty(), Map.empty())
+      ORSet(Map.raw_empty(), Map.raw_empty())
+    end
+
+    -- The loops below are functions of their own (not closures), over the
+    -- code of `Map.get` and `Map.insert`, so that the laws at the end of
+    -- this module can name them. Each takes the comparator as an argument
+    -- (always `Map.str_cmp`): the checker reads a loop that is handed its
+    -- comparator, and does not read one that names it.
+
+    -- Whether `t` is a key of a set of tags.
+    pfn has_tag(m : Map(String, Bool), t : String, cmp : String -> String -> Bool) : Bool do
+      match Map.raw_get(m, t, cmp) do
+      None    -> false
+      Some(_) -> true
+      end
+    end
+
+    -- The loop of `live_tags`: `seen` holds the tags already in `acc`.
+    pfn live_go(ts : List(String), seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String),
+                cmp : String -> String -> Bool) : List(String) do
+      match ts do
+      Nil -> List.reverse(acc)
+      Cons(t, rest) ->
+        if has_tag(seen, t, cmp) || has_tag(dead, t, cmp) do
+          live_go(rest, seen, dead, acc, cmp)
+        else live_go(rest, Map.raw_insert(seen, t, true, cmp), dead, Cons(t, acc), cmp) end
+      end
     end
 
     -- `tags` without duplicates and without any tombstoned tag.
-    pfn live_tags(tags : List(String), dead : Map(String, Bool)) : List(String) do
-      fn go(ts : List(String), seen : Map(String, Bool), acc : List(String)) : List(String) do
-        match ts do
-        Nil -> List.reverse(acc)
-        Cons(t, rest) ->
-          if Map.contains_key(seen, t, Map.str_cmp) || Map.contains_key(dead, t, Map.str_cmp) do
-            go(rest, seen, acc)
-          else go(rest, Map.insert(seen, t, true, Map.str_cmp), Cons(t, acc)) end
+    pfn live_tags(tags : List(String), dead : Map(String, Bool), cmp : String -> String -> Bool) : List(String) do
+      live_go(tags, Map.raw_empty(), dead, Nil, cmp)
+    end
+
+    -- `dead` with every tag of `ts` added.
+    pfn bury(ts : List(String), dead : Map(String, Bool), cmp : String -> String -> Bool) : Map(String, Bool) do
+      match ts do
+      Nil -> dead
+      Cons(t, rest) -> bury(rest, Map.raw_insert(dead, t, true, cmp), cmp)
+      end
+    end
+
+    -- The entry `merge` stores for a key both sides hold: the first side's
+    -- element, with the tags of both.
+    pfn join_entry(va : Kept(a), vb : Kept(a)) : Kept(a) do
+      match (va, vb) do
+      (Kept(elem, ta), Kept(_, tb)) -> Kept(elem, List.append(ta, tb))
+      end
+    end
+
+    -- The entry `merge` stores for a key of the second side: joined with the
+    -- one the first side has for it, when it has one.
+    pfn join_found(g : Option(Kept(a)), vb : Kept(a)) : Kept(a) do
+      match g do
+      None     -> vb
+      Some(va) -> join_entry(va, vb)
+      end
+    end
+
+    -- The element and the tags of an entry.
+    pfn entry_elem(entry : Kept(a)) : a do
+      match entry do
+      Kept(elem, _) -> elem
+      end
+    end
+
+    pfn entry_tags(entry : Kept(a)) : List(String) do
+      match entry do
+      Kept(_, tags) -> tags
+      end
+    end
+
+    -- Put each entry of the list in `acc`, joined with the entry `acc`
+    -- already has for its key.
+    pfn join_go(es : List((String, Kept(a))), acc : Map(String, Kept(a)),
+                cmp : String -> String -> Bool) : Map(String, Kept(a)) do
+      match es do
+      Nil -> acc
+      Cons(pair, rest) -> do
+        let (k, vb) = pair
+        join_go(rest, Map.raw_insert(acc, k, join_found(Map.raw_get(acc, k, cmp), vb), cmp), cmp)
+      end
+      end
+    end
+
+    -- Put each entry of the list in `acc` with its live tags, and leave out
+    -- an entry that has none.
+    pfn rebuild(es : List((String, Kept(a))), acc : Map(String, Kept(a)), dead : Map(String, Bool),
+                cmp : String -> String -> Bool) : Map(String, Kept(a)) do
+      match es do
+      Nil -> acc
+      Cons(pair, rest) -> do
+        let (k, entry) = pair
+        let ts = live_tags(entry_tags(entry), dead, cmp)
+        if List.is_empty(ts) do rebuild(rest, acc, dead, cmp)
+        else rebuild(rest, Map.raw_insert(acc, k, Kept(entry_elem(entry), ts), cmp), dead, cmp) end
+      end
+      end
+    end
+
+    -- `add`, `remove` and `contains` for a key that is in hand. The three
+    -- public functions compute the key and call these: the laws are about
+    -- these, since a law cannot call a function that takes `to_key`.
+
+    -- The tags of what a lookup found: none when it found nothing.
+    pfn found_tags(g : Option(Kept(a))) : List(String) do
+      match g do
+      None        -> Nil
+      Some(entry) -> entry_tags(entry)
+      end
+    end
+
+    pfn add_at(s : T(a), k : String, elem : a, tag : String) : T(a) do
+      match s do
+      ORSet(m, dead) ->
+        let tags = live_tags(Cons(tag, found_tags(Map.raw_get(m, k, Map.str_cmp))), dead, Map.str_cmp)
+        if List.is_empty(tags) do s
+        else ORSet(Map.raw_insert(m, k, Kept(elem, tags), Map.str_cmp), dead) end
+      end
+    end
+
+    pfn remove_at(s : T(a), k : String) : T(a) do
+      match s do
+      ORSet(m, dead) ->
+        match Map.raw_get(m, k, Map.str_cmp) do
+        None -> s
+        -- `entry_tags(entry)`, not the pattern `Some(Kept(_, ts))`: compiled,
+        -- that pattern here left the tag list with one reference too many
+        -- (specs/todos/2027-01-01-nested-pattern-field-leak.md).
+        Some(entry) -> ORSet(Map.raw_remove(m, k, Map.str_cmp), bury(entry_tags(entry), dead, Map.str_cmp))
         end
       end
-      go(tags, Map.empty(), Nil)
+    end
+
+    pfn holds_key(s : T(a), k : String) : Bool do
+      match s do
+      ORSet(m, _) -> not(List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp))))
+      end
     end
 
     doc """
@@ -612,17 +1738,7 @@ mod CRDT do
         [1]
     """
     fn add(s : T(a), elem : a, to_key : a -> String needs c, tag : String) : T(a) needs c do
-      match s do
-      ORSet(m, dead) ->
-        let k = to_key(elem)
-        let existing_tags = match Map.get(m, k, Map.str_cmp) do
-          None         -> Nil
-          Some((_, ts)) -> ts
-          end
-        let tags = live_tags(Cons(tag, existing_tags), dead)
-        if List.is_empty(tags) do s
-        else ORSet(Map.insert(m, k, (elem, tags), Map.str_cmp), dead) end
-      end
+      add_at(s, to_key(elem), elem, tag)
     end
 
     doc """
@@ -639,18 +1755,7 @@ mod CRDT do
         0
     """
     fn remove(s : T(a), elem : a, to_key : a -> String needs c) : T(a) needs c do
-      match s do
-      ORSet(m, dead) -> do
-        let k = to_key(elem)
-        match Map.get(m, k, Map.str_cmp) do
-        None -> s
-        Some((_, ts)) -> do
-          let dead2 = List.fold_left(ts, dead, fn (d, t) -> Map.insert(d, t, true, Map.str_cmp))
-          ORSet(Map.remove(m, k, Map.str_cmp), dead2)
-        end
-        end
-      end
-      end
+      remove_at(s, to_key(elem))
     end
 
     doc """
@@ -665,13 +1770,7 @@ mod CRDT do
         CRDT.ORSet.contains(s, 1, int_to_string)   -- true
     """
     fn contains(s : T(a), elem : a, to_key : a -> String needs c) : Bool needs c do
-      match s do
-      ORSet(m, _) ->
-        match Map.get(m, to_key(elem), Map.str_cmp) do
-        None         -> false
-        Some((_, ts)) -> not(List.is_empty(ts))
-        end
-      end
+      holds_key(s, to_key(elem))
     end
 
     doc """
@@ -688,7 +1787,7 @@ mod CRDT do
       ORSet(m, _) ->
         List.filter_map(Map.to_list(m), fn pair ->
           match pair do
-          (_, (elem, tags)) ->
+          (_, Kept(elem, tags)) ->
             if List.is_empty(tags) do None
             else Some(elem)
             end
@@ -715,19 +1814,9 @@ mod CRDT do
     fn merge(a : T(x), b : T(x)) : T(x) do
       match (a, b) do
       (ORSet(ma, da), ORSet(mb, db)) -> do
-        let dead = Map.merge_with(da, db, fn x -> fn _ -> x, Map.str_cmp)
-        let joined = Map.merge_with(ma, mb, fn va -> fn vb ->
-          match (va, vb) do
-          ((elem, ta), (_, tb)) -> (elem, List.append(ta, tb))
-          end, Map.str_cmp)
-        let live = List.fold_left(Map.to_list(joined), Map.empty(), fn (acc, pair) ->
-          match pair do
-          (k, (elem, tags)) -> do
-            let ts = live_tags(tags, dead)
-            if List.is_empty(ts) do acc else Map.insert(acc, k, (elem, ts), Map.str_cmp) end
-          end
-          end)
-        ORSet(live, dead)
+        let dead = Map.merge_with(da, db, CRDT.keep_first, Map.str_cmp)
+        let joined = join_go(Map.entries(mb), ma, Map.str_cmp)
+        ORSet(rebuild(Map.entries(joined), Map.raw_empty(), dead, Map.str_cmp), dead)
       end
       end
     end
@@ -760,7 +1849,7 @@ mod CRDT do
       (ORSet(ma, da), ORSet(mb, db)) -> do
         let tags_of = fn (m, k) -> match Map.get(m, k, Map.str_cmp) do
           None -> Nil
-          Some((_, ts)) -> ts
+          Some(Kept(_, ts)) -> ts
           end
         same_keys(da, db)
           && List.all(Map.keys(ma), fn k -> Map.contains_key(mb, k, Map.str_cmp))
@@ -782,6 +1871,837 @@ mod CRDT do
       List.length(elements(s))
     end
 
+
+    -- ── Laws ──
+    --
+    -- About one key at a time (`tags_at(s, k)`: the live tags stored for
+    -- `k`, none when the set has no entry for it), never about whole sets:
+    -- two maps with the same entries can differ as tries.
+
+    doc "Some tag of `ts` is not tombstoned in `dead`."
+    ghost fn any_alive(ts : List(String), dead : Map(String, Bool), cmp : String -> String -> Bool) : Bool do
+      match ts do
+      Nil -> false
+      Cons(t, rest) -> !has_tag(dead, t, cmp) || any_alive(rest, dead, cmp)
+      end
+    end
+
+    @[lemma]
+    pfn live_go_nil(seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String), none : List(String))
+      : {Unit | none != Nil || live_go(none, seen, dead, acc, Map.str_cmp) == List.reverse(acc)} do () end
+
+    @[lemma]
+    pfn live_go_cons(t : String, rest : List(String), seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String))
+      : {Unit | live_go(Cons(t, rest), seen, dead, acc, Map.str_cmp)
+                == (if has_tag(seen, t, Map.str_cmp) || has_tag(dead, t, Map.str_cmp) do
+                      live_go(rest, seen, dead, acc, Map.str_cmp)
+                    else live_go(rest, Map.raw_insert(seen, t, true, Map.str_cmp), dead, Cons(t, acc), Map.str_cmp) end)} do () end
+
+    @[lemma]
+    pfn any_alive_cons(t : String, rest : List(String), dead : Map(String, Bool))
+      : {Unit | any_alive(Cons(t, rest), dead, Map.str_cmp)
+                == (!has_tag(dead, t, Map.str_cmp) || any_alive(rest, dead, Map.str_cmp))} do () end
+
+    @[lemma]
+    pfn empty_has_no_tag(seen : Map(String, Bool), t : String)
+      : {Unit | seen != Map.raw_empty() || !has_tag(seen, t, Map.str_cmp)} do
+      Map.str_get_empty(seen, t)
+    end
+
+    @[lemma]
+    pfn reverse_empty(acc : List(String)) : {Unit | List.is_empty(List.reverse(acc)) == List.is_empty(acc)} do
+      List.len_reverse(acc)
+      List.is_empty_len(acc)
+      List.is_empty_len(List.reverse(acc))
+    end
+
+    -- The loop ends with no tag exactly when it started with none and no
+    -- tag of the list is alive. `seen` is empty while `acc` is.
+    @[lemma]
+    pfn live_go_empty(ts : List(String), seen : Map(String, Bool), dead : Map(String, Bool), acc : List(String))
+      : {Unit | (List.is_empty(acc) && seen != Map.raw_empty())
+                || List.is_empty(live_go(ts, seen, dead, acc, Map.str_cmp))
+                   == (List.is_empty(acc) && !any_alive(ts, dead, Map.str_cmp))} do
+      match ts do
+      Nil ->
+        live_go_nil(seen, dead, acc, ts)
+        reverse_empty(acc)
+      Cons(t, rest) ->
+        live_go_cons(t, rest, seen, dead, acc)
+        any_alive_cons(t, rest, dead)
+        empty_has_no_tag(seen, t)
+        if has_tag(seen, t, Map.str_cmp) || has_tag(dead, t, Map.str_cmp) do
+          live_go_empty(rest, seen, dead, acc)
+        else
+          live_go_empty(rest, Map.raw_insert(seen, t, true, Map.str_cmp), dead, Cons(t, acc))
+        end
+      end
+    end
+
+    doc "The live tags of a list are none exactly when no tag of it is alive."
+    @[lemma]
+    fn live_tags_empty(tags : List(String), dead : Map(String, Bool))
+      : {Unit | List.is_empty(live_tags(tags, dead, Map.str_cmp)) == !any_alive(tags, dead, Map.str_cmp)} do
+      live_go_empty(tags, Map.raw_empty(), dead, Nil)
+    end
+
+    doc "A tag of either list is alive exactly when a tag of the two together is."
+    @[lemma]
+    fn any_alive_append(xs : List(String), ys : List(String), dead : Map(String, Bool))
+      : {Unit | any_alive(List.append(xs, ys), dead, Map.str_cmp)
+                == (any_alive(xs, dead, Map.str_cmp) || any_alive(ys, dead, Map.str_cmp))} do
+      match xs do
+      Nil -> ()
+      Cons(t, rest) ->
+        any_alive_cons(t, rest, dead)
+        any_alive_cons(t, List.append(rest, ys), dead)
+        any_alive_append(rest, ys, dead)
+      end
+    end
+
+    doc "The tags of an entry a lookup found: none when it found nothing."
+    ghost fn tags_of(g : Option(Kept(a))) : List(String) do
+      match g do
+      None -> Nil
+      Some(entry) -> entry_tags(entry)
+      end
+    end
+
+    @[lemma]
+    pfn tags_of_entry(elem : a, ts : List(String)) : {Unit | tags_of(Some(Kept(elem, ts))) == ts} do () end
+
+    @[lemma]
+    pfn entry_parts(entry : Kept(a)) : {Unit | entry == Kept(entry_elem(entry), tags_of(Some(entry)))} do
+      match entry do
+      Kept(_, _) -> ()
+      end
+    end
+
+    ghost pfn pair_key(pair : (String, Kept(a))) : String do
+      let (k, _) = pair
+      k
+    end
+
+    ghost pfn pair_entry(pair : (String, Kept(a))) : Kept(a) do
+      let (_, entry) = pair
+      entry
+    end
+
+    @[lemma]
+    pfn pair_parts(pair : (String, Kept(a))) : {Unit | pair == (pair_key(pair), pair_entry(pair))} do () end
+
+    -- ── `rebuild` ──
+
+    @[lemma]
+    pfn rebuild_cons(k1 : String, e1 : Kept(a), rest : List((String, Kept(a))),
+                     acc : Map(String, Kept(a)), dead : Map(String, Bool))
+      : {Unit | rebuild(Cons((k1, e1), rest), acc, dead, Map.str_cmp)
+                == (if List.is_empty(live_tags(tags_of(Some(e1)), dead, Map.str_cmp)) do rebuild(rest, acc, dead, Map.str_cmp)
+                    else rebuild(rest, Map.raw_insert(acc, k1, Kept(entry_elem(e1), live_tags(tags_of(Some(e1)), dead, Map.str_cmp)),
+                                                      Map.str_cmp), dead, Map.str_cmp) end)} do () end
+
+    @[lemma]
+    pfn rebuild_keeps_well_formed(es : List((String, Kept(a))), acc : Map(String, Kept(a)),
+                                  dead : Map(String, Bool))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.well_formed(rebuild(es, acc, dead, Map.str_cmp), Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        rebuild_cons(pair_key(pair), pair_entry(pair), rest, acc, dead)
+        if List.is_empty(live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)) do
+          rebuild_keeps_well_formed(rest, acc, dead)
+        else
+          Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+          rebuild_keeps_well_formed(rest,
+            Map.raw_insert(acc, pair_key(pair),
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+            dead)
+        end
+      end
+    end
+
+    -- A key no entry of the list has keeps the answer it had.
+    @[lemma]
+    pfn rebuild_miss(es : List((String, Kept(a))), acc : Map(String, Kept(a)), dead : Map(String, Bool),
+                     q : String)
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Nil
+                || Map.raw_get(rebuild(es, acc, dead, Map.str_cmp), q, Map.str_cmp) == Map.raw_get(acc, q, Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        rebuild_cons(pair_key(pair), pair_entry(pair), rest, acc, dead)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        if List.is_empty(live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)) do
+          rebuild_miss(rest, acc, dead, q)
+        else
+          Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+          Map.str_get_after_insert_other(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), q)
+          rebuild_miss(rest,
+            Map.raw_insert(acc, pair_key(pair),
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+            dead, q)
+        end
+      end
+    end
+
+    -- The one entry of the list with the key `q` decides its answer: its
+    -- live tags, or the answer from before when it has none.
+    @[lemma]
+    pfn rebuild_hit(es : List((String, Kept(a))), acc : Map(String, Kept(a)), dead : Map(String, Bool),
+                    q : String, entry : Kept(a))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Cons(entry, Nil)
+                || tags_of(Map.raw_get(rebuild(es, acc, dead, Map.str_cmp), q, Map.str_cmp))
+                   == (if List.is_empty(live_tags(tags_of(Some(entry)), dead, Map.str_cmp)) do
+                         tags_of(Map.raw_get(acc, q, Map.str_cmp))
+                       else live_tags(tags_of(Some(entry)), dead, Map.str_cmp) end)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        rebuild_cons(pair_key(pair), pair_entry(pair), rest, acc, dead)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        if List.is_empty(live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)) do
+          if pair_key(pair) == q do rebuild_miss(rest, acc, dead, q)
+          else rebuild_hit(rest, acc, dead, q, entry) end
+        else
+          Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+            Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+          if pair_key(pair) == q do
+            Map.str_get_after_insert(acc, q,
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)))
+            tags_of_entry(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp))
+            rebuild_miss(rest,
+              Map.raw_insert(acc, pair_key(pair),
+                Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+              dead, q)
+          else
+            Map.str_get_after_insert_other(acc, pair_key(pair),
+              Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), q)
+            rebuild_hit(rest,
+              Map.raw_insert(acc, pair_key(pair),
+                Kept(entry_elem(pair_entry(pair)), live_tags(tags_of(Some(pair_entry(pair))), dead, Map.str_cmp)), Map.str_cmp),
+              dead, q, entry)
+          end
+        end
+      end
+    end
+
+    -- ── `join_go` ──
+
+    @[lemma]
+    pfn join_cons(k1 : String, e1 : Kept(a), rest : List((String, Kept(a))), acc : Map(String, Kept(a)))
+      : {Unit | join_go(Cons((k1, e1), rest), acc, Map.str_cmp)
+                == join_go(rest, Map.raw_insert(acc, k1, join_found(Map.raw_get(acc, k1, Map.str_cmp), e1), Map.str_cmp),
+                           Map.str_cmp)} do () end
+
+    @[lemma]
+    pfn join_entry_kept(ea : a, ta : List(String), eb : a, tb : List(String))
+      : {Unit | join_entry(Kept(ea, ta), Kept(eb, tb)) == Kept(ea, List.append(ta, tb))} do () end
+
+    @[lemma]
+    pfn join_found_some(va : Kept(a), vb : Kept(a)) : {Unit | join_found(Some(va), vb) == join_entry(va, vb)} do () end
+
+    @[lemma]
+    pfn join_found_none(vb : Kept(a), none : Option(Kept(a))) : {Unit | none != None || join_found(none, vb) == vb} do () end
+
+    -- The joined entry has the tags of both, those already there first.
+    @[lemma]
+    pfn join_found_tags(g : Option(Kept(a)), vb : Kept(a))
+      : {Unit | tags_of(Some(join_found(g, vb))) == List.append(tags_of(g), tags_of(Some(vb)))} do
+      match g do
+      None -> join_found_none(vb, g)
+      Some(va) ->
+        join_found_some(va, vb)
+        match va do
+        Kept(ea, ta) ->
+          match vb do
+          Kept(eb, tb) ->
+            join_entry_kept(ea, ta, eb, tb)
+            tags_of_entry(ea, List.append(ta, tb))
+            tags_of_entry(ea, ta)
+            tags_of_entry(eb, tb)
+          end
+        end
+      end
+    end
+
+    @[lemma]
+    pfn join_keeps_well_formed(es : List((String, Kept(a))), acc : Map(String, Kept(a)))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.well_formed(join_go(es, acc, Map.str_cmp), Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        join_cons(pair_key(pair), pair_entry(pair), rest, acc)
+        Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)))
+        join_keeps_well_formed(rest,
+          Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                         Map.str_cmp))
+      end
+    end
+
+    @[lemma]
+    pfn join_miss(es : List((String, Kept(a))), acc : Map(String, Kept(a)), q : String)
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Nil
+                || Map.raw_get(join_go(es, acc, Map.str_cmp), q, Map.str_cmp) == Map.raw_get(acc, q, Map.str_cmp)} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        join_cons(pair_key(pair), pair_entry(pair), rest, acc)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)))
+        Map.str_get_after_insert_other(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)), q)
+        join_miss(rest,
+          Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                         Map.str_cmp), q)
+      end
+    end
+
+    -- The one entry of the list with the key `q` adds its tags to those
+    -- `acc` has for `q`.
+    @[lemma]
+    pfn join_hit(es : List((String, Kept(a))), acc : Map(String, Kept(a)), q : String, entry : Kept(a))
+      : {Unit | !Map.well_formed(acc, Map.str_cmp) || Map.matching(es, q, Map.str_cmp) != Cons(entry, Nil)
+                || tags_of(Map.raw_get(join_go(es, acc, Map.str_cmp), q, Map.str_cmp))
+                   == List.append(tags_of(Map.raw_get(acc, q, Map.str_cmp)), tags_of(Some(entry)))} do
+      match es do
+      Nil -> ()
+      Cons(pair, rest) ->
+        pair_parts(pair)
+        join_cons(pair_key(pair), pair_entry(pair), rest, acc)
+        Map.str_matching_cons(pair_key(pair), pair_entry(pair), rest, q)
+        Map.str_insert_keeps_well_formed(acc, pair_key(pair),
+          join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)))
+        if pair_key(pair) == q do
+          Map.str_get_after_insert(acc, q, join_found(Map.raw_get(acc, q, Map.str_cmp), pair_entry(pair)))
+          join_found_tags(Map.raw_get(acc, q, Map.str_cmp), pair_entry(pair))
+          join_miss(rest,
+            Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                           Map.str_cmp), q)
+        else
+          Map.str_get_after_insert_other(acc, pair_key(pair),
+            join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)), q)
+          join_hit(rest,
+            Map.raw_insert(acc, pair_key(pair), join_found(Map.raw_get(acc, pair_key(pair), Map.str_cmp), pair_entry(pair)),
+                           Map.str_cmp), q, entry)
+        end
+      end
+    end
+
+    -- ── The set, one key and one tag at a time ──
+
+    doc "The map from key to element and live tags."
+    ghost fn kept(s : T(a)) : Map(String, Kept(a)) do
+      match s do
+      ORSet(m, _) -> m
+      end
+    end
+
+    doc "The tombstoned tags."
+    ghost fn tombs(s : T(a)) : Map(String, Bool) do
+      match s do
+      ORSet(_, dead) -> dead
+      end
+    end
+
+    doc "The live tags stored for the key `k`: none when the set has no entry for it."
+    ghost fn tags_at(s : T(a), k : String) : List(String) do tags_of(Map.raw_get(kept(s), k, Map.str_cmp)) end
+
+    doc "The key `k` is in the set: it has a live tag. What `contains` answers for an element with that key."
+    ghost fn holds(s : T(a), k : String) : Bool do !List.is_empty(tags_at(s, k)) end
+
+    doc "The tag `t` is tombstoned."
+    ghost fn buried(s : T(a), t : String) : Bool do has_tag(tombs(s), t, Map.str_cmp) end
+
+    doc "Both maps of the set satisfy `Map.well_formed`. True of `new()`, and kept by every operation."
+    ghost fn well_formed(s : T(a)) : Bool do
+      Map.well_formed(kept(s), Map.str_cmp) && Map.well_formed(tombs(s), Map.str_cmp)
+    end
+
+    @[lemma]
+    pfn merge_parts(a : T(x), b : T(x))
+      : {Unit | tombs(merge(a, b)) == Map.merge_with(tombs(a), tombs(b), CRDT.keep_first, Map.str_cmp)
+                && kept(merge(a, b))
+                   == rebuild(Map.entries(join_go(Map.entries(kept(b)), kept(a), Map.str_cmp)), Map.raw_empty(),
+                              Map.merge_with(tombs(a), tombs(b), CRDT.keep_first, Map.str_cmp), Map.str_cmp)} do
+      match a do
+      ORSet(_, _) ->
+        match b do
+        ORSet(_, _) -> ()
+        end
+      end
+    end
+
+    doc "`merge` gives a well-formed set."
+    @[lemma]
+    fn merge_keeps_well_formed(a : T(x), b : T(x)) : {Unit | !well_formed(a) || well_formed(merge(a, b))} do
+      merge_parts(a, b)
+      Map.str_merge_with_keeps_well_formed(tombs(a), tombs(b), CRDT.keep_first)
+      Map.str_empty_well_formed(Map.raw_empty())
+      rebuild_keeps_well_formed(Map.entries(join_go(Map.entries(kept(b)), kept(a), Map.str_cmp)), Map.raw_empty(),
+                                Map.merge_with(tombs(a), tombs(b), CRDT.keep_first, Map.str_cmp))
+    end
+
+    @[lemma]
+    pfn has_tag_of_get(g : Option(Bool), m : Map(String, Bool), t : String)
+      : {Unit | g != Map.raw_get(m, t, Map.str_cmp) || has_tag(m, t, Map.str_cmp) == Option.is_some(g)} do
+      match g do
+      None -> ()
+      Some(_) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn first_kept(ga : Option(Bool), gb : Option(Bool))
+      : {Unit | Option.is_some(Map.merge_opt(ga, gb, CRDT.keep_first)) == (Option.is_some(ga) || Option.is_some(gb))} do
+      match ga do
+      None ->
+        match gb do
+        None -> ()
+        Some(_) -> ()
+        end
+      Some(_) ->
+        match gb do
+        None -> ()
+        Some(_) -> ()
+        end
+      end
+    end
+
+    doc "A tag is tombstoned in the merge exactly when it is in one of the two sets."
+    @[lemma]
+    fn buried_after_merge(a : T(x), b : T(x), t : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || buried(merge(a, b), t) == (buried(a, t) || buried(b, t))} do
+      merge_parts(a, b)
+      Map.str_get_after_merge_with(tombs(a), tombs(b), t, CRDT.keep_first)
+      first_kept(Map.raw_get(tombs(a), t, Map.str_cmp), Map.raw_get(tombs(b), t, Map.str_cmp))
+      has_tag_of_get(Map.raw_get(tombs(a), t, Map.str_cmp), tombs(a), t)
+      has_tag_of_get(Map.raw_get(tombs(b), t, Map.str_cmp), tombs(b), t)
+      has_tag_of_get(Map.raw_get(tombs(merge(a, b)), t, Map.str_cmp), tombs(merge(a, b)), t)
+    end
+
+    @[lemma]
+    pfn live_tags_is_go(tags : List(String), dead : Map(String, Bool))
+      : {Unit | live_tags(tags, dead, Map.str_cmp) == live_go(tags, Map.raw_empty(), dead, Nil, Map.str_cmp)} do () end
+
+    @[lemma]
+    pfn reverse_nil(none : List(String)) : {Unit | none != Nil || List.reverse(none) == Nil} do
+      List.len_reverse(none)
+      List.is_empty_len(List.reverse(none))
+      empty_is_nil(List.reverse(none))
+    end
+
+    @[lemma]
+    pfn live_tags_nil(dead : Map(String, Bool), none : List(String))
+      : {Unit | none != Nil || live_tags(none, dead, Map.str_cmp) == Nil} do
+      live_tags_is_go(none, dead)
+      live_go_nil(Map.raw_empty(), dead, none, none)
+      reverse_nil(none)
+    end
+
+    @[lemma]
+    pfn empty_is_nil(ts : List(String)) : {Unit | !List.is_empty(ts) || ts == Nil} do
+      match ts do
+      Nil -> ()
+      Cons(_, _) -> ()
+      end
+    end
+
+    @[lemma]
+    pfn tags_of_none(none : Option(Kept(a))) : {Unit | none != None || tags_of(none) == Nil} do () end
+
+    -- What the join of the two maps holds for `q`: the tags of both.
+    @[lemma]
+    pfn tags_in_join_at(ma : Map(String, Kept(a)), mb : Map(String, Kept(a)), q : String, g : Option(Kept(a)))
+      : {Unit | !Map.well_formed(ma, Map.str_cmp) || !Map.well_formed(mb, Map.str_cmp) || g != Map.raw_get(mb, q, Map.str_cmp)
+                || tags_of(Map.raw_get(join_go(Map.entries(mb), ma, Map.str_cmp), q, Map.str_cmp))
+                   == List.append(tags_of(Map.raw_get(ma, q, Map.str_cmp)), tags_of(g))} do
+      Map.str_entries_match_get(mb, q)
+      match g do
+      None ->
+        join_miss(Map.entries(mb), ma, q)
+        tags_of_none(g)
+        List.append_nil(tags_of(Map.raw_get(ma, q, Map.str_cmp)))
+      Some(entry) -> join_hit(Map.entries(mb), ma, q, entry)
+      end
+    end
+
+    @[lemma]
+    pfn tags_in_join(ma : Map(String, Kept(a)), mb : Map(String, Kept(a)), q : String)
+      : {Unit | !Map.well_formed(ma, Map.str_cmp) || !Map.well_formed(mb, Map.str_cmp)
+                || tags_of(Map.raw_get(join_go(Map.entries(mb), ma, Map.str_cmp), q, Map.str_cmp))
+                   == List.append(tags_of(Map.raw_get(ma, q, Map.str_cmp)), tags_of(Map.raw_get(mb, q, Map.str_cmp)))} do
+      tags_in_join_at(ma, mb, q, Map.raw_get(mb, q, Map.str_cmp))
+    end
+
+    -- What the rebuilt map holds for `q`: the live tags of what `m` holds.
+    @[lemma]
+    pfn tags_in_rebuild_at(m : Map(String, Kept(a)), dead : Map(String, Bool), q : String, g : Option(Kept(a)))
+      : {Unit | !Map.well_formed(m, Map.str_cmp) || g != Map.raw_get(m, q, Map.str_cmp)
+                || tags_of(Map.raw_get(rebuild(Map.entries(m), Map.raw_empty(), dead, Map.str_cmp), q, Map.str_cmp))
+                   == live_tags(tags_of(g), dead, Map.str_cmp)} do
+      Map.str_entries_match_get(m, q)
+      Map.str_empty_well_formed(Map.raw_empty())
+      Map.str_get_empty(Map.raw_empty(), q)
+      tags_of_none(Map.raw_get(Map.raw_empty(), q, Map.str_cmp))
+      match g do
+      None ->
+        rebuild_miss(Map.entries(m), Map.raw_empty(), dead, q)
+        tags_of_none(g)
+        live_tags_nil(dead, tags_of(g))
+      Some(entry) ->
+        rebuild_hit(Map.entries(m), Map.raw_empty(), dead, q, entry)
+        empty_is_nil(live_tags(tags_of(Some(entry)), dead, Map.str_cmp))
+      end
+    end
+
+    @[lemma]
+    pfn tags_in_rebuild(m : Map(String, Kept(a)), dead : Map(String, Bool), q : String)
+      : {Unit | !Map.well_formed(m, Map.str_cmp)
+                || tags_of(Map.raw_get(rebuild(Map.entries(m), Map.raw_empty(), dead, Map.str_cmp), q, Map.str_cmp))
+                   == live_tags(tags_of(Map.raw_get(m, q, Map.str_cmp)), dead, Map.str_cmp)} do
+      tags_in_rebuild_at(m, dead, q, Map.raw_get(m, q, Map.str_cmp))
+    end
+
+    doc """
+    The live tags of a key after `merge`: the tags the two sets hold for it,
+    those of `a` first, without duplicates and without any tag tombstoned in
+    either set.
+    """
+    @[lemma]
+    fn tags_after_merge(a : T(x), b : T(x), q : String)
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || tags_at(merge(a, b), q)
+                   == live_tags(List.append(tags_at(a, q), tags_at(b, q)), tombs(merge(a, b)), Map.str_cmp)} do
+      merge_parts(a, b)
+      join_keeps_well_formed(Map.entries(kept(b)), kept(a))
+      tags_in_join(kept(a), kept(b), q)
+      tags_in_rebuild(join_go(Map.entries(kept(b)), kept(a), Map.str_cmp), tombs(merge(a, b)), q)
+    end
+
+    doc "A key is in the merge exactly when one of its tags, from either set, is tombstoned in neither."
+    @[lemma]
+    fn holds_after_merge(a : T(x), b : T(x), q : String)
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || holds(merge(a, b), q)
+                   == (any_alive(tags_at(a, q), tombs(merge(a, b)), Map.str_cmp)
+                       || any_alive(tags_at(b, q), tombs(merge(a, b)), Map.str_cmp))} do
+      tags_after_merge(a, b, q)
+      live_tags_empty(List.append(tags_at(a, q), tags_at(b, q)), tombs(merge(a, b)))
+      any_alive_append(tags_at(a, q), tags_at(b, q), tombs(merge(a, b)))
+    end
+
+    -- A list has an alive tag under the tombstones of `merge(a, b)` exactly
+    -- when it has one under those of `merge(b, a)`.
+    @[lemma]
+    pfn alive_either_order(ts : List(String), a : T(x), b : T(x))
+      : {Unit | !well_formed(a) || !well_formed(b)
+                || any_alive(ts, tombs(merge(a, b)), Map.str_cmp) == any_alive(ts, tombs(merge(b, a)), Map.str_cmp)} do
+      match ts do
+      Nil -> ()
+      Cons(t, rest) ->
+        any_alive_cons(t, rest, tombs(merge(a, b)))
+        any_alive_cons(t, rest, tombs(merge(b, a)))
+        buried_after_merge(a, b, t)
+        buried_after_merge(b, a, t)
+        alive_either_order(rest, a, b)
+      end
+    end
+
+    doc "`merge` is commutative in membership: a key is in `merge(a, b)` exactly when it is in `merge(b, a)`."
+    @[lemma]
+    fn merge_commutes(a : T(x), b : T(x), q : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || holds(merge(a, b), q) == holds(merge(b, a), q)} do
+      holds_after_merge(a, b, q)
+      holds_after_merge(b, a, q)
+      alive_either_order(tags_at(a, q), a, b)
+      alive_either_order(tags_at(b, q), a, b)
+    end
+
+    doc "The tag `t` is one of `ts`."
+    ghost fn in_tags(ts : List(String), t : String) : Bool do
+      match ts do
+      Nil -> false
+      Cons(h, rest) -> h == t || in_tags(rest, t)
+      end
+    end
+
+    @[lemma]
+    pfn alive_tag(ts : List(String), dead : Map(String, Bool), t : String)
+      : {Unit | !in_tags(ts, t) || has_tag(dead, t, Map.str_cmp) || any_alive(ts, dead, Map.str_cmp)} do
+      match ts do
+      Nil -> ()
+      Cons(h, rest) ->
+        any_alive_cons(h, rest, dead)
+        if h == t do () else alive_tag(rest, dead, t) end
+      end
+    end
+
+    doc """
+    Add wins: a tag that neither set has tombstoned keeps its key in the
+    merge, whichever of the two sets holds it. A remove tombstones only the
+    tags its replica held, so an add it had not seen survives the merge.
+    """
+    @[lemma]
+    fn unseen_tag_survives(a : T(x), b : T(x), q : String, t : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || buried(a, t) || buried(b, t)
+                || !(in_tags(tags_at(a, q), t) || in_tags(tags_at(b, q), t))
+                || holds(merge(a, b), q)} do
+      holds_after_merge(a, b, q)
+      buried_after_merge(a, b, t)
+      alive_tag(tags_at(a, q), tombs(merge(a, b)), t)
+      alive_tag(tags_at(b, q), tombs(merge(a, b)), t)
+    end
+
+    doc "The key `k` has a tag that is not tombstoned. The same as `holds` unless a tombstoned tag is still stored."
+    ghost fn live_at(s : T(a), k : String) : Bool do any_alive(tags_at(s, k), tombs(s), Map.str_cmp) end
+
+    @[lemma]
+    pfn alive_in_self_merge(ts : List(String), a : T(x))
+      : {Unit | !well_formed(a)
+                || any_alive(ts, tombs(merge(a, a)), Map.str_cmp) == any_alive(ts, tombs(a), Map.str_cmp)} do
+      match ts do
+      Nil -> ()
+      Cons(t, rest) ->
+        any_alive_cons(t, rest, tombs(merge(a, a)))
+        any_alive_cons(t, rest, tombs(a))
+        buried_after_merge(a, a, t)
+        alive_in_self_merge(rest, a)
+      end
+    end
+
+    doc """
+    Merging a set with itself keeps exactly the keys that have a tag that
+    is not tombstoned (`live_at`). That is every key the set holds, unless
+    a tombstoned tag is still stored under a key: see
+    specs/todos/2027-01-01-orset-reused-tags.md for how one tag given to
+    two elements does that.
+    """
+    @[lemma]
+    fn merge_self(a : T(x), q : String) : {Unit | !well_formed(a) || holds(merge(a, a), q) == live_at(a, q)} do
+      holds_after_merge(a, a, q)
+      alive_in_self_merge(tags_at(a, q), a)
+    end
+
+    doc "`merge` is idempotent in membership, for a key none of whose stored tags is tombstoned."
+    @[lemma]
+    fn merge_idempotent(a : T(x), q : String)
+      : {Unit | !well_formed(a) || live_at(a, q) != holds(a, q) || holds(merge(a, a), q) == holds(a, q)} do
+      merge_self(a, q)
+    end
+
+    @[lemma]
+    pfn new_parts(s : T(x)) : {Unit | s != new() || (kept(s) == Map.raw_empty() && tombs(s) == Map.raw_empty())} do () end
+
+    doc "The new set is well formed, holds nothing and has no tombstone."
+    @[lemma]
+    fn new_is_empty(s : T(x), k : String, t : String)
+      : {Unit | s != new() || (well_formed(s) && !holds(s, k) && !buried(s, t))} do
+      new_parts(s)
+      Map.str_empty_well_formed(kept(s))
+      Map.str_empty_well_formed(tombs(s))
+      Map.str_get_empty(kept(s), k)
+      Map.str_get_empty(tombs(s), t)
+      tags_of_none(Map.raw_get(kept(s), k, Map.str_cmp))
+      empty_has_no_tag(tombs(s), t)
+      nil_is_empty(tags_at(s, k))
+    end
+
+    @[lemma]
+    pfn nil_is_empty(ts : List(String)) : {Unit | ts != Nil || List.is_empty(ts)} do () end
+
+    -- ── `add`, `remove` and `contains`, for a key ──
+    --
+    -- `add(s, e, to_key, tag)` is `add_at(s, to_key(e), e, tag)`,
+    -- `remove(s, e, to_key)` is `remove_at(s, to_key(e))` and
+    -- `contains(s, e, to_key)` is `holds_key(s, to_key(e))`: one line each.
+
+    @[lemma]
+    pfn found_is_tags_of(g : Option(Kept(a))) : {Unit | found_tags(g) == tags_of(g)} do
+      match g do
+      None -> ()
+      Some(_) -> ()
+      end
+    end
+
+    doc "`contains` answers `holds` of the element's key."
+    @[lemma]
+    fn holds_key_is_holds(s : T(x), k : String) : {Unit | holds_key(s, k) == holds(s, k)} do
+      match s do
+      ORSet(m, dead) ->
+        found_is_tags_of(Map.raw_get(m, k, Map.str_cmp))
+        holds_key_of(m, dead, k)
+        holds_of(m, dead, k)
+      end
+    end
+
+    @[lemma]
+    pfn holds_key_of(m : Map(String, Kept(x)), dead : Map(String, Bool), k : String)
+      : {Unit | holds_key(ORSet(m, dead), k) == !List.is_empty(found_tags(Map.raw_get(m, k, Map.str_cmp)))} do () end
+
+    @[lemma]
+    pfn holds_of(m : Map(String, Kept(x)), dead : Map(String, Bool), k : String)
+      : {Unit | holds(ORSet(m, dead), k) == !List.is_empty(tags_of(Map.raw_get(m, k, Map.str_cmp)))} do
+      tags_at_of(m, dead, k)
+    end
+
+    @[lemma]
+    pfn tags_at_of(m : Map(String, Kept(x)), dead : Map(String, Bool), k : String)
+      : {Unit | tags_at(ORSet(m, dead), k) == tags_of(Map.raw_get(m, k, Map.str_cmp))} do () end
+
+    @[lemma]
+    pfn bury_cons(t : String, rest : List(String), dead : Map(String, Bool))
+      : {Unit | bury(Cons(t, rest), dead, Map.str_cmp) == bury(rest, Map.raw_insert(dead, t, true, Map.str_cmp), Map.str_cmp)} do () end
+
+    -- After `bury`, a tag is tombstoned exactly when it was, or is one of the list.
+    @[lemma]
+    pfn bury_has(ts : List(String), dead : Map(String, Bool), t : String)
+      : {Unit | !Map.well_formed(dead, Map.str_cmp)
+                || (Map.well_formed(bury(ts, dead, Map.str_cmp), Map.str_cmp)
+                    && has_tag(bury(ts, dead, Map.str_cmp), t, Map.str_cmp)
+                       == (has_tag(dead, t, Map.str_cmp) || in_tags(ts, t)))} do
+      match ts do
+      Nil -> ()
+      Cons(h, rest) ->
+        bury_cons(h, rest, dead)
+        Map.str_insert_keeps_well_formed(dead, h, true)
+        Map.str_get_after_insert(dead, h, true)
+        Map.str_get_after_insert_other(dead, h, true, t)
+        has_tag_of_get(Map.raw_get(dead, t, Map.str_cmp), dead, t)
+        has_tag_of_get(Map.raw_get(Map.raw_insert(dead, h, true, Map.str_cmp), t, Map.str_cmp),
+                       Map.raw_insert(dead, h, true, Map.str_cmp), t)
+        bury_has(rest, Map.raw_insert(dead, h, true, Map.str_cmp), t)
+      end
+    end
+
+    @[lemma]
+    pfn remove_parts(s : T(x), k : String, g : Option(Kept(x)))
+      : {Unit | g != Map.raw_get(kept(s), k, Map.str_cmp)
+                || (kept(remove_at(s, k)) == (if Option.is_some(g) do Map.raw_remove(kept(s), k, Map.str_cmp) else kept(s) end)
+                    && tombs(remove_at(s, k)) == bury(tags_of(g), tombs(s), Map.str_cmp))} do
+      match s do
+      ORSet(_, dead) ->
+        match g do
+        None -> ()
+        Some(_) -> ()
+        end
+      end
+    end
+
+    doc "`remove` keeps the set well formed."
+    @[lemma]
+    fn remove_keeps_well_formed(s : T(x), k : String) : {Unit | !well_formed(s) || well_formed(remove_at(s, k))} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      Map.remove_keeps_well_formed(kept(s), k, Map.str_cmp)
+      bury_has(tags_at(s, k), tombs(s), k)
+    end
+
+    doc "After `remove`, the key is not in the set."
+    @[lemma]
+    fn gone_after_remove(s : T(x), k : String) : {Unit | !well_formed(s) || !holds(remove_at(s, k), k)} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      Map.str_one_match(kept(s), k)
+      Map.get_after_remove(kept(s), k, Map.str_cmp)
+      gone_at(Map.raw_get(kept(s), k, Map.str_cmp), Map.raw_get(kept(remove_at(s, k)), k, Map.str_cmp), s, k)
+    end
+
+    @[lemma]
+    pfn gone_at(before : Option(Kept(x)), after : Option(Kept(x)), s : T(x), k : String)
+      : {Unit | before != Map.raw_get(kept(s), k, Map.str_cmp) || after != Map.raw_get(kept(remove_at(s, k)), k, Map.str_cmp)
+                || (Option.is_some(before) && Option.is_some(after)) || !holds(remove_at(s, k), k)
+                || (!Option.is_some(before) && kept(remove_at(s, k)) != kept(s))} do
+      match before do
+      None ->
+        tags_of_none(before)
+        nil_is_empty(tags_at(s, k))
+      Some(_) ->
+        match after do
+        None ->
+          tags_of_none(after)
+          nil_is_empty(tags_at(remove_at(s, k), k))
+        Some(_) -> ()
+        end
+      end
+    end
+
+    doc "`remove` leaves every other key as it was."
+    @[lemma]
+    fn tags_after_remove_other(s : T(x), k : String, q : String)
+      : {Unit | !well_formed(s) || q == k || tags_at(remove_at(s, k), q) == tags_at(s, q)} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      Map.str_unbridged(kept(s), k, q)
+      Map.get_after_remove_other(kept(s), k, q, Map.str_cmp)
+    end
+
+    doc """
+    `remove` tombstones exactly the tags its key held: after it a tag is
+    tombstoned when it was before, or was one of the key's tags.
+    """
+    @[lemma]
+    fn buried_after_remove(s : T(x), k : String, t : String)
+      : {Unit | !well_formed(s) || buried(remove_at(s, k), t) == (buried(s, t) || in_tags(tags_at(s, k), t))} do
+      remove_parts(s, k, Map.raw_get(kept(s), k, Map.str_cmp))
+      bury_has(tags_at(s, k), tombs(s), t)
+    end
+
+    doc """
+    A remove only removes what it has seen: after `a` removes the key `k`
+    and merges with `b`, `k` is in the set when `b` holds a tag for it that
+    `a` did not hold when it removed and that neither has tombstoned.
+    """
+    @[lemma]
+    fn remove_spares_unseen_add(a : T(x), b : T(x), k : String, t : String)
+      : {Unit | !well_formed(a) || !well_formed(b) || !in_tags(tags_at(b, k), t)
+                || in_tags(tags_at(a, k), t) || buried(a, t) || buried(b, t)
+                || holds(merge(remove_at(a, k), b), k)} do
+      remove_keeps_well_formed(a, k)
+      buried_after_remove(a, k, t)
+      unseen_tag_survives(remove_at(a, k), b, k, t)
+    end
+
+    @[lemma]
+    pfn add_parts(s : T(x), k : String, elem : x, tag : String)
+      : {Unit | tombs(add_at(s, k, elem, tag)) == tombs(s)
+                && kept(add_at(s, k, elem, tag))
+                   == (if List.is_empty(live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)) do kept(s)
+                       else Map.raw_insert(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)),
+                                           Map.str_cmp) end)} do
+      match s do
+      ORSet(m, _) -> found_is_tags_of(Map.raw_get(m, k, Map.str_cmp))
+      end
+    end
+
+    doc "`add` keeps the set well formed and tombstones nothing."
+    @[lemma]
+    fn add_keeps_well_formed(s : T(x), k : String, elem : x, tag : String, t : String)
+      : {Unit | !well_formed(s)
+                || (well_formed(add_at(s, k, elem, tag)) && buried(add_at(s, k, elem, tag), t) == buried(s, t))} do
+      add_parts(s, k, elem, tag)
+      Map.str_insert_keeps_well_formed(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)))
+    end
+
+    doc "After `add` with a tag that is not tombstoned, the key is in the set; every other key is as it was."
+    @[lemma]
+    fn holds_after_add(s : T(x), k : String, elem : x, tag : String, q : String)
+      : {Unit | !well_formed(s)
+                || ((buried(s, tag) || holds(add_at(s, k, elem, tag), k))
+                    && (q == k || tags_at(add_at(s, k, elem, tag), q) == tags_at(s, q)))} do
+      add_parts(s, k, elem, tag)
+      live_tags_empty(Cons(tag, tags_at(s, k)), tombs(s))
+      any_alive_cons(tag, tags_at(s, k), tombs(s))
+      Map.str_get_after_insert(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)))
+      Map.str_get_after_insert_other(kept(s), k, Kept(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp)), q)
+      tags_of_entry(elem, live_tags(Cons(tag, tags_at(s, k)), tombs(s), Map.str_cmp))
+    end
 
     @[lemma]
     @[symbolic]

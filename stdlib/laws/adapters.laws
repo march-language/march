@@ -19,10 +19,10 @@ BigInt.lte(a,b) => $0=@bigint_cmp_core(a,b); $1=@<=($0,0); $1
 
 Bytes.decode_utf8(b) => $0=@to_string(b); Ok($0)
 
-CRDT.GCounter.new() => $0=@Map.empty(); GCounter($0)
-CRDT.ORSet.new() => $0=@Map.empty(); $1=@Map.empty(); ORSet($0,$1)
+CRDT.GCounter.new() => $0=@Map.raw_empty(); GCounter($0)
+CRDT.ORSet.new() => $0=@Map.raw_empty(); $1=@Map.raw_empty(); ORSet($0,$1)
 CRDT.ORSet.size(s) => $0=@CRDT.ORSet.elements(s); $1=@List.length($0); $1
-CRDT.PNCounter.new() => $0=@Map.empty(); $1=@Map.empty(); PNCounter($0,$1)
+CRDT.PNCounter.new() => $0=@Map.raw_empty(); $1=@Map.raw_empty(); PNCounter($0,$1)
 
 Channel.push(sock,event,payload) => $0=@socket_channel_pid(sock); $1=@ChannelSocket.push($0,event,payload); ()
 
@@ -445,7 +445,7 @@ Vault.typed_whereis(name,stamp) => $0=@acquire(name,stamp,0,false); $0
 Vault.update(table,key,f) => $0=@vault_update(table,key,f); $1=@reap(table,key); $1
 Vault.whereis(name) => $0=@typed_whereis(name,""); $0
 
-VectorClock.new() => $0=@Map.empty(); VectorClock($0)
+VectorClock.new() => $0=@Map.raw_empty(); VectorClock($0)
 
 WebSocket.close(socket,code,reason) => $0=@send_frame(socket,Close(code,reason)); $0
 

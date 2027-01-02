@@ -24,7 +24,7 @@ Bytes.to_string(b) => case b [Bytes(s) -> s]
 CRDT.GCounter.entries(c) => case c [GCounter(m) -> $0=@Map.to_list(m); $0]
 CRDT.LWWRegister.clock(r) => case r [LWWRegister(_,vc) -> vc]
 CRDT.LWWRegister.get(r) => case r [LWWRegister(v,_) -> v]
-CRDT.LWWRegister.merge(a,b) => $0=@CRDT.LWWRegister.later(b,a); case $0 [true -> b | false -> a]
+CRDT.LWWRegister.merge(a,b) => $0=@CRDT.LWWRegister.merge_by(a,b,@VectorClock.sum,@CRDT.LWWRegister.clock_key,@CRDT.LWWRegister.text_of); $0
 
 Channel.route_channel(r) => case r [ChannelRoute(_,_,h) -> h]
 Channel.route_handler(r) => case r [ChannelRoute(_,n,_) -> n]

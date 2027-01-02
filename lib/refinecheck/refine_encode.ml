@@ -2140,7 +2140,7 @@ let nominal_sorts : (string, string) Hashtbl.t = Hashtbl.create 16
 
 let adt_sort_name ?arity (march_name : string) : string =
   match Hashtbl.find_opt nominal_sorts march_name with
-  | Some key when arity = None || arity = Some 0 -> key
+  | Some key when arity = None || arity = Hashtbl.find_opt adt_arity key -> key
   | _ ->
     let bare = "M_" ^ canonical_type_name march_name in
     let preferred () = match Hashtbl.find_opt adt_canonical bare with Some key -> key | None -> bare in
@@ -2153,6 +2153,28 @@ let adt_sort_name ?arity (march_name : string) : string =
       | [ (_, key) ] -> key
       | _ -> preferred ())
     | _ -> preferred ()
+
+(* The name a WRITTEN type reference means here (todo
+   2027-01-01-same-named-types-in-predicates).  The typechecker resolves each
+   written type name once, by lexical scope, to the identity of the
+   declaration it means ([Typecheck_nominal.ref_identity]: `T` inside `mod
+   GCounter` is `GCounter.T`).  When that identity has a sort of its own
+   ([nominal_sorts]), the reference is read as the identity, so it resolves
+   to that declaration exactly; every other reference is read as written. *)
+let written_type_name (n : A.name) : string =
+  if Hashtbl.length nominal_sorts = 0 then n.A.txt
+  else
+    match March_typecheck.Typecheck_nominal.ref_identity n with
+    | Some id when Hashtbl.mem nominal_sorts id -> id
+    | _ -> n.A.txt
+
+(* [t] with its head type name read by [written_type_name]. *)
+let nominal_head (t : A.ty) : A.ty =
+  match t with
+  | A.TyCon (n, args) when Hashtbl.length nominal_sorts > 0 ->
+    let txt = written_type_name n in
+    if txt == n.A.txt then t else A.TyCon ({ n with A.txt = txt }, args)
+  | _ -> t
 
 (* Is the type a reference to [name] resolves to opaque?  Only when EVERY
    declaration of that bare name is ([adt_decl_paths]): the checker's bare
@@ -2344,7 +2366,7 @@ let finalize_ctor_names () : unit =
            constructors stay usable; two declarants of one arity are. *)
         let ambiguous path key =
           match Hashtbl.find_opt adt_arity key with
-          | Some 0 when Hashtbl.find_opt nominal_sorts (path ^ "." ^ short) = Some key -> false
+          | Some _ when Hashtbl.find_opt nominal_sorts (path ^ "." ^ short) = Some key -> false
           | Some n -> short_name_conflated ~arity:n short
           | None -> true
         in
@@ -2461,8 +2483,14 @@ let finalize_adt_canonical () : unit =
         let short = String.sub bare 2 (String.length bare - 2) in
         if List.length entries = List.length distinct &&
            List.for_all (fun (path, key) ->
-             path <> "" && List.assoc_opt (path ^ "." ^ short) identities = Some 0
-             && Hashtbl.find_opt adt_arity key = Some 0) entries then
+             path <> ""
+             && (let id = path ^ "." ^ short in
+                 match List.assoc_opt id identities with
+                 | Some n -> Hashtbl.find_opt adt_arity key = Some n
+                 | None -> (
+                   match March_typecheck.Typecheck_nominal.arity_of id with
+                   | Some n -> Hashtbl.find_opt adt_arity key = Some n
+                   | None -> false))) entries then
           List.iter (fun (path, key) -> Hashtbl.replace nominal_sorts (path ^ "." ^ short) key) entries
         else if preferred <> bare then Hashtbl.replace adt_canonical bare preferred)
     adt_decl_paths;
@@ -2476,7 +2504,7 @@ let meas_sort_name (march_name : string) : string =
    TDRecord sort — used to gate record-typed refinements on both the param
    and return sides. *)
 let is_record_base (t : A.ty) : bool =
-  match t with
+  match nominal_head t with
   | A.TyCon ({ A.txt = name; _ }, []) ->
     (match Hashtbl.find_opt adt_ctors (adt_sort_name name) with
      | Some [ ctor ] -> Hashtbl.mem ctor_field_names ctor
@@ -2497,7 +2525,7 @@ let is_record_sort (s : string) : bool =
    record, and (unlike [is_record_base]) whether or not it is applied to type
    arguments, e.g. `Option(Int)`.  The ADT-tag feature dispatches on this. *)
 let is_adt_base (t : A.ty) : bool =
-  match t with
+  match nominal_head t with
   | A.TyCon ({ A.txt = name; _ }, args) -> Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) name)
   | _ -> false
 
@@ -2553,7 +2581,7 @@ let fn_sorts : bool ref = Reflect_state.fn_sorts
    instance arguments, and everything else (a type variable or an arrow) the
    opaque `Elem` — "not known", which [resolve_sorts] may later refine. *)
 let rec instance_sort_of_ty (t : A.ty) : Smt.sort =
-  match t with
+  match nominal_head t with
   | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> instance_sort_of_ty b
   | A.TyCon ({ A.txt = "Int"; _ }, []) -> Smt.SInt
   | A.TyCon ({ A.txt = "Bool"; _ }, []) -> Smt.SBool
@@ -2654,7 +2682,7 @@ let caller_sort_at (sp : A.span) : Smt.sort option =
    anything that is not a registered datatype is unknown. *)
 let rec adt_of_type_name ?arity (n : string) : string option =
   match Hashtbl.find_opt nominal_sorts n with
-  | Some key when arity = None || arity = Some 0 -> Some key
+  | Some key when arity = None || arity = Hashtbl.find_opt adt_arity key -> Some key
   | _ ->
     match String.rindex_opt n '.' with
     | None -> adt_of_short_type_name ?arity n
@@ -2777,7 +2805,7 @@ let tester_ctor ?(srt : Smt.sort option) (c : string) : string option =
    each query that named such a datatype at a concrete instance (every
    lemma about a trie).  At the `Elem` instance the two readings agree. *)
 let rec nested_field_sort ~(pnames : string list) (t : A.ty) : Smt.sort =
-  match t with
+  match nominal_head t with
   | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> nested_field_sort ~pnames b
   | A.TyVar v ->
     (match List.find_index (fun n -> n = v.A.txt) pnames with
@@ -2796,7 +2824,7 @@ let rec nested_field_sort ~(pnames : string list) (t : A.ty) : Smt.sort =
   | _ -> instance_sort_of_ty t
 
 let rec smt_sort_of_field ?(pnames : string list = []) (t : A.ty) : Smt.sort =
-  match t with
+  match nominal_head t with
   | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> smt_sort_of_field ~pnames b
   (* The builtin local PID is opaque. The short name can also name the
      concrete record GlobalPid.Pid, which has a different arity. *)

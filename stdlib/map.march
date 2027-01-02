@@ -424,6 +424,21 @@ mod Map do
     end
   end
 
+  doc "The code of `empty`, without its assumed contract. Internal to the standard library."
+  @[stdlib_internal]
+  fn raw_empty() : Map(k, v) do
+    HamtMap(MapEmpty)
+  end
+
+  doc "The code of `get_or`, over `raw_get`. Internal to the standard library."
+  @[stdlib_internal]
+  fn raw_get_or(m : Map(k, v), key : k, default : v, cmp : k -> k -> Bool needs c) : v needs c when Hash(k) do
+    match raw_get(m, key, cmp) do
+    Some(v) -> v
+    None    -> default
+    end
+  end
+
   -- The value `merge_with` stores for a key of the second map: the new
   -- value, combined with the one already there when there is one.
   pfn merge_val(old, new_v, f) do
@@ -4666,5 +4681,774 @@ mod Map do
     : {Unit | !well_formed(a, str_cmp) || well_formed(merge_with(a, b, f, str_cmp), str_cmp)} do
     str_merge_steps(entries(b), a, "", f)
     merge_with_keeps_well_formed(a, b, "", f, str_cmp)
+  end
+
+  -- ── Building a map with String keys ──
+  --
+  -- `raw_empty`, `raw_insert` and `raw_get_or` are the code of `empty`,
+  -- `insert` and `get_or`. A module that builds its maps with them, from
+  -- the empty map on, only ever holds well-formed maps, and these laws say
+  -- what it then reads back.
+
+  @[lemma]
+  pfn raw_empty_is(m : Map(k, v)) : {Unit | m != raw_empty() || m == HamtMap(MapEmpty)} do () end
+
+  doc "The empty map is well formed."
+  @[lemma]
+  fn str_empty_well_formed(m : Map(String, v)) : {Unit | m != raw_empty() || well_formed(m, str_cmp)} do
+    raw_empty_is(m)
+    empty_well_formed(str_cmp, m)
+  end
+
+  doc "Nothing is found in the empty map."
+  @[lemma]
+  fn str_get_empty(m : Map(String, v), key : String) : {Unit | m != raw_empty() || raw_get(m, key, str_cmp) == None} do
+    raw_empty_is(m)
+    get_empty(key, str_cmp)
+  end
+
+  doc "`raw_insert` keeps a map with String keys well formed."
+  @[lemma]
+  fn str_insert_keeps_well_formed(m : Map(String, v), key : String, val : v)
+    : {Unit | !well_formed(m, str_cmp) || well_formed(raw_insert(m, key, val, str_cmp), str_cmp)} do
+    str_one_match(m, key)
+    insert_keeps_well_formed(m, key, val, str_cmp)
+  end
+
+  doc "Lookup of the inserted key finds the new value."
+  @[lemma]
+  fn str_get_after_insert(m : Map(String, v), key : String, val : v)
+    : {Unit | !well_formed(m, str_cmp) || raw_get(raw_insert(m, key, val, str_cmp), key, str_cmp) == Some(val)} do
+    str_same_eq(key, key)
+    well_formed_paths(m, str_cmp, key)
+    get_after_insert(m, key, val, str_cmp)
+  end
+
+  doc "`raw_insert` leaves the lookup of every other key alone."
+  @[lemma]
+  fn str_get_after_insert_other(m : Map(String, v), key : String, val : v, other : String)
+    : {Unit | !well_formed(m, str_cmp) || key == other
+              || raw_get(raw_insert(m, key, val, str_cmp), other, str_cmp) == raw_get(m, other, str_cmp)} do
+    well_formed_paths(m, str_cmp, key)
+    str_eq_same(key, other)
+    str_unbridged(m, key, other)
+    get_after_insert_other(m, key, val, other, str_cmp)
+  end
+
+  -- ── The sum of the values ──
+  --
+  -- For a map from String to `Int`: `total(m)` is the sum of every stored
+  -- value, and `fold(m, acc, add_value)` computes `acc + total(m)`. An
+  -- insert moves it by the difference between the new value and the one it
+  -- replaces. The counters of `CRDT` state their `value` with these. (At
+  -- String keys, because a law cannot name a function that is generic in
+  -- the key type as a value: `node_total` and `add_value` have to be
+  -- functions of one type.)
+
+  doc "Adds a value to a running sum: the step of a `fold` that sums a map's values."
+  fn add_value(sum : Int, _key : String, val : Int) : Int do
+    sum + val
+  end
+
+  ghost pfn pairs_total(ps : List((String, Int))) : Int do
+    match ps do
+    Nil -> 0
+    Cons(pair, rest) ->
+      let (_, val) = pair
+      val + pairs_total(rest)
+    end
+  end
+
+  ghost pfn node_total(node : MapNode(String, Int)) : Int do
+    match node do
+    MapEmpty -> 0
+    MapLeaf(_, _, val) -> val
+    MapBucket(_, ps) -> pairs_total(ps)
+    MapBranch(_, children) -> kids_total(children)
+    end
+  end
+
+  ghost pfn kids_total(cs : List(MapNode(String, Int))) : Int do
+    match cs do
+    Nil -> 0
+    Cons(c, rest) -> node_total(c) + kids_total(rest)
+    end
+  end
+
+  doc "The sum of every value the map holds."
+  ghost fn total(m : Map(String, Int)) : Int do
+    match m do
+    HamtMap(node) -> node_total(node)
+    end
+  end
+
+  doc "What a lookup adds to the sum: the value found, or 0."
+  ghost fn found_total(g : Option(Int)) : Int do
+    match g do
+    None -> 0
+    Some(val) -> val
+    end
+  end
+
+  @[lemma]
+  pfn total_of_node(m : Map(String, Int), node : MapNode(String, Int))
+    : {Unit | m != HamtMap(node) || total(m) == node_total(node)} do () end
+
+  @[lemma]
+  pfn pairs_total_nil(none : List((String, Int))) : {Unit | none != Nil || pairs_total(none) == 0} do () end
+
+  @[lemma]
+  pfn pairs_total_cons(k1 : String, v1 : Int, rest : List((String, Int)))
+    : {Unit | pairs_total(Cons((k1, v1), rest)) == v1 + pairs_total(rest)} do () end
+
+  @[lemma]
+  pfn kids_total_by(cs : List(MapNode(String, Int))) : {Unit | kids_total(cs) == Hamt.total_by(cs, node_total)} do
+    match cs do
+    Nil -> ()
+    Cons(_, rest) -> kids_total_by(rest)
+    end
+  end
+
+  @[lemma]
+  pfn total_leaf(lh : Int, lk : String, lv : Int) : {Unit | node_total(MapLeaf(lh, lk, lv)) == lv} do () end
+
+  @[lemma]
+  pfn total_bucket(ch : Int, ps : List((String, Int))) : {Unit | node_total(MapBucket(ch, ps)) == pairs_total(ps)} do () end
+
+  @[lemma]
+  pfn total_branch(bitmap : Int, children : List(MapNode(String, Int)))
+    : {Unit | node_total(MapBranch(bitmap, children)) == kids_total(children)} do () end
+
+  @[lemma]
+  pfn total_two(a : MapNode(String, Int), b : MapNode(String, Int))
+    : {Unit | kids_total(Cons(a, Cons(b, Nil))) == node_total(a) + node_total(b)
+              && kids_total(Cons(a, Nil)) == node_total(a)} do () end
+
+  -- A bucket after `coll_insert`: the new value in, the one it replaced out.
+  @[lemma]
+  pfn pairs_total_insert(ps : List((String, Int)), key : String, val : Int, cmp : String -> String -> Bool)
+    : {Unit | pairs_total(coll_insert(ps, key, val, cmp))
+              == pairs_total(ps) - found_total(coll_find(ps, key, cmp)) + val} do
+    match ps do
+    Nil ->
+      coll_insert_nil(key, val, cmp, ps)
+      find_nil(key, cmp, None)
+      pairs_total_cons(key, val, Nil)
+    Cons(pair, rest) ->
+      str_parts(pair)
+      coll_insert_cons(str_key(pair), pair_val(pair), rest, key, val, cmp)
+      find_cons(str_key(pair), pair_val(pair), rest, key, cmp)
+      pairs_total_cons(str_key(pair), pair_val(pair), rest)
+      if cmp_eq(cmp, str_key(pair), key) do
+        pairs_total_cons(key, val, rest)
+      else
+        pairs_total_insert(rest, key, val, cmp)
+        pairs_total_cons(str_key(pair), pair_val(pair), coll_insert(rest, key, val, cmp))
+      end
+    end
+  end
+
+  -- `split` keeps both nodes, so the sums add up.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn split_total(n1 : MapNode(String, Int), h1 : Int, n2 : MapNode(String, Int), h2 : Int, level : Int)
+    : {Unit | h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2
+              || level < 0 || level > 6 || !apart_from(h1, h2, level)
+              || node_total(split(n1, h1, n2, h2, level)) == node_total(n1) + node_total(n2)} do
+    if level < 0 do ()
+    else if level >= 6 do apart_end_at(h1, h2, level)
+    else if h1 < 0 || h1 >= 1073741824 || h2 < 0 || h2 >= 1073741824 || h1 == h2 || !apart_from(h1, h2, level) do ()
+    else
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      if s1 == s2 do
+        apart_step(h1, h2, level)
+        split_same(n1, h1, n2, h2, level)
+        split_total(n1, h1, n2, h2, level + 1)
+        total_branch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil))
+        total_two(split(n1, h1, n2, h2, level + 1), n1)
+      else
+        if s1 < s2 do
+          split_low(n1, h1, n2, h2, level)
+          total_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n1, Cons(n2, Nil)))
+          total_two(n1, n2)
+        else
+          split_high(n1, h1, n2, h2, level)
+          total_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n2, Cons(n1, Nil)))
+          total_two(n2, n1)
+        end
+      end
+    end end end
+  end
+
+  -- The sum after `node_insert`, along a well-formed path.
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn insert_total(node : MapNode(String, Int), key : String, val : Int, h : Int, cmp : String -> String -> Bool, level : Int)
+    : {Unit | level < 0 || level > 6 || h < 0 || h >= 1073741824 || !path_ok(node, h, level)
+              || node_total(node_insert(node, key, val, h, cmp, level))
+                 == node_total(node) - found_total(node_get(node, key, h, cmp, level)) + val} do
+    if level < 0 do ()
+    else if level > 6 do ()
+    else if h < 0 || h >= 1073741824 || !path_ok(node, h, level) do ()
+    else
+      match node do
+      MapEmpty ->
+        insert_empty(key, val, h, cmp, level)
+        get_empty_node(key, h, cmp, level, None)
+        total_leaf(h, key, val)
+      MapLeaf(lh, lk, lv) ->
+        path_leaf(lh, lk, lv, h, level)
+        get_leaf(lh, lk, lv, key, h, cmp, level)
+        total_leaf(lh, lk, lv)
+        total_leaf(h, key, val)
+        if lh == h do
+          if cmp_eq(cmp, lk, key) do insert_leaf_same(lh, lk, lv, key, val, h, cmp, level)
+          else
+            insert_leaf_bucket(lh, lk, lv, key, val, h, cmp, level)
+            total_bucket(h, Cons((lk, lv), Cons((key, val), Nil)))
+            pairs_total_cons(lk, lv, Cons((key, val), Nil))
+            pairs_total_cons(key, val, Nil)
+          end
+        else
+          insert_leaf_split(lh, lk, lv, key, val, h, cmp, level)
+          split_total(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, level)
+        end
+      MapBucket(ch, ps) ->
+        path_bucket(ch, ps, h, level)
+        get_bucket(ch, ps, key, h, cmp, level)
+        total_bucket(ch, ps)
+        if ch == h do
+          insert_bucket_same(ch, ps, key, val, h, cmp, level)
+          total_bucket(ch, coll_insert(ps, key, val, cmp))
+          pairs_total_insert(ps, key, val, cmp)
+        else
+          insert_bucket_split(ch, ps, key, val, h, cmp, level)
+          total_leaf(h, key, val)
+          split_total(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, level)
+        end
+      MapBranch(bitmap, children) ->
+        path_branch_shape(bitmap, children, h, level)
+        let slot = Hamt.hash_slot(h, level)
+        Hamt.hash_slot_range(h, level)
+        total_branch(bitmap, children)
+        kids_total_by(children)
+        if Hamt.bitmap_has(bitmap, slot) do
+          let r = Hamt.bitmap_rank(bitmap, slot)
+          child_in_range(bitmap, children, slot)
+          path_branch_in(bitmap, children, h, level)
+          insert_total(child_at(children, r), key, val, h, cmp, level + 1)
+          insert_branch_old(bitmap, children, key, val, h, cmp, level)
+          get_branch(bitmap, children, child_at(children, r), key, h, cmp, level)
+          Hamt.total_replace_at(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1),
+                                child_at(children, r), node_total)
+          total_branch(bitmap, Hamt.list_replace_at(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1)))
+          kids_total_by(Hamt.list_replace_at(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1)))
+        else
+          insert_branch_new(bitmap, children, key, val, h, cmp, level)
+          get_branch_miss(bitmap, children, key, h, cmp, level)
+          total_leaf(h, key, val)
+          Hamt.total_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val), node_total)
+          total_branch(Hamt.bitmap_set(bitmap, slot),
+                       Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val)))
+          kids_total_by(Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val)))
+        end
+      end
+    end end end
+  end
+
+  doc """
+  The sum of the values after an insert: the new value in, and the value
+  the key had, if any, out. For a key whose path is well formed, which
+  `well_formed` gives for every key.
+  """
+  @[lemma]
+  fn total_after_insert(m : Map(String, Int), key : String, val : Int, cmp : String -> String -> Bool)
+    : {Unit | !path_valid(m, key)
+              || total(raw_insert(m, key, val, cmp)) == total(m) - found_total(raw_get(m, key, cmp)) + val} do
+    match m do
+    HamtMap(node) ->
+      key_hash_range(key)
+      insert_total(node, key, val, key_hash(key), cmp, 0)
+      total_of_node(m, node)
+      total_of_node(raw_insert(m, key, val, cmp), node_insert(node, key, val, key_hash(key), cmp, 0))
+    end
+  end
+
+  doc "The empty map sums to 0."
+  @[lemma]
+  fn total_empty(m : Map(String, Int)) : {Unit | m != raw_empty() || total(m) == 0} do
+    raw_empty_is(m)
+    total_of_node(m, MapEmpty)
+  end
+
+  @[lemma]
+  pfn fold_pairs_total(ps : List((String, Int)), acc : Int)
+    : {Unit | fold_pairs(acc, ps, add_value) == acc + pairs_total(ps)} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      pairs_total_cons(str_key(pair), pair_val(pair), rest)
+      fold_pairs_total(rest, acc + pair_val(pair))
+    end
+  end
+
+  @[lemma]
+  pfn fold_node_total(node : MapNode(String, Int), acc : Int)
+    : {Unit | node_fold(acc, node, add_value) == acc + node_total(node)} do
+    match node do
+    MapEmpty -> ()
+    MapLeaf(_, _, _) -> ()
+    MapBucket(_, ps) -> fold_pairs_total(ps, acc)
+    MapBranch(_, children) -> fold_kids_total(children, acc)
+    end
+  end
+
+  @[lemma]
+  pfn fold_kids_total(cs : List(MapNode(String, Int)), acc : Int)
+    : {Unit | fold_children(acc, cs, add_value) == acc + kids_total(cs)} do
+    match cs do
+    Nil -> ()
+    Cons(c, rest) ->
+      fold_node_total(c, acc)
+      fold_kids_total(rest, acc + node_total(c))
+    end
+  end
+
+  doc "A `fold` with `add_value` adds the sum of the map's values to its start."
+  @[lemma]
+  fn fold_add_value(m : Map(String, Int), acc : Int) : {Unit | fold(m, acc, add_value) == acc + total(m)} do
+    match m do
+    HamtMap(node) ->
+      fold_node_total(node, acc)
+      total_of_node(m, node)
+    end
+  end
+
+  doc "The sum after an insert into a well-formed map with String keys."
+  @[lemma]
+  fn str_total_after_insert(m : Map(String, Int), key : String, val : Int)
+    : {Unit | !well_formed(m, str_cmp)
+              || total(raw_insert(m, key, val, str_cmp)) == total(m) - found_total(raw_get(m, key, str_cmp)) + val} do
+    well_formed_paths(m, str_cmp, key)
+    total_after_insert(m, key, val, str_cmp)
+  end
+
+  -- ── No negative value ──
+  --
+  -- `values_nonneg(m)`: no value stored in `m` is negative. True of the
+  -- empty map, kept by an insert of a value that is not negative and by a
+  -- merge that keeps the larger value. Under it, that merge never lowers
+  -- the sum of the first map (`max_merge_total`).
+
+  ghost pfn pairs_nonneg(ps : List((String, Int))) : Bool do
+    match ps do
+    Nil -> true
+    Cons(pair, rest) ->
+      let (_, val) = pair
+      val >= 0 && pairs_nonneg(rest)
+    end
+  end
+
+  ghost pfn node_nonneg(node : MapNode(String, Int)) : Bool do
+    match node do
+    MapEmpty -> true
+    MapLeaf(_, _, val) -> val >= 0
+    MapBucket(_, ps) -> pairs_nonneg(ps)
+    MapBranch(_, children) -> kids_nonneg(children)
+    end
+  end
+
+  ghost pfn kids_nonneg(cs : List(MapNode(String, Int))) : Bool do
+    match cs do
+    Nil -> true
+    Cons(c, rest) -> node_nonneg(c) && kids_nonneg(rest)
+    end
+  end
+
+  doc "No value stored in the map is negative."
+  ghost fn values_nonneg(m : Map(String, Int)) : Bool do
+    match m do
+    HamtMap(node) -> node_nonneg(node)
+    end
+  end
+
+  doc "The value a lookup found, if any, is not negative."
+  ghost fn found_nonneg(g : Option(Int)) : Bool do
+    match g do
+    None -> true
+    Some(val) -> val >= 0
+    end
+  end
+
+  @[lemma]
+  pfn nonneg_of_node(m : Map(String, Int), node : MapNode(String, Int))
+    : {Unit | m != HamtMap(node) || values_nonneg(m) == node_nonneg(node)} do () end
+
+  @[lemma]
+  pfn pairs_nonneg_cons(k1 : String, v1 : Int, rest : List((String, Int)))
+    : {Unit | pairs_nonneg(Cons((k1, v1), rest)) == (v1 >= 0 && pairs_nonneg(rest))} do () end
+
+  @[lemma]
+  pfn nonneg_leaf(lh : Int, lk : String, lv : Int) : {Unit | node_nonneg(MapLeaf(lh, lk, lv)) == (lv >= 0)} do () end
+
+  @[lemma]
+  pfn nonneg_bucket(ch : Int, ps : List((String, Int))) : {Unit | node_nonneg(MapBucket(ch, ps)) == pairs_nonneg(ps)} do () end
+
+  @[lemma]
+  pfn nonneg_branch(bitmap : Int, children : List(MapNode(String, Int)))
+    : {Unit | node_nonneg(MapBranch(bitmap, children)) == kids_nonneg(children)} do () end
+
+  @[lemma]
+  pfn nonneg_two(a : MapNode(String, Int), b : MapNode(String, Int))
+    : {Unit | kids_nonneg(Cons(a, Cons(b, Nil))) == (node_nonneg(a) && node_nonneg(b))
+              && kids_nonneg(Cons(a, Nil)) == node_nonneg(a)} do () end
+
+  @[lemma]
+  pfn kids_nonneg_by(cs : List(MapNode(String, Int))) : {Unit | kids_nonneg(cs) == Hamt.all_by(cs, node_nonneg)} do
+    match cs do
+    Nil -> ()
+    Cons(_, rest) -> kids_nonneg_by(rest)
+    end
+  end
+
+  @[lemma]
+  pfn child_nonneg(cs : List(MapNode(String, Int)), i : Int) : {Unit | !kids_nonneg(cs) || node_nonneg(child_at(cs, i))} do
+    match cs do
+    Nil -> ()
+    Cons(_, t) -> if i == 0 do () else child_nonneg(t, i - 1) end
+    end
+  end
+
+  -- What a bucket finds is one of its values.
+  @[lemma]
+  pfn find_nonneg(ps : List((String, Int)), key : String, cmp : String -> String -> Bool)
+    : {Unit | !pairs_nonneg(ps) || found_nonneg(coll_find(ps, key, cmp))} do
+    match ps do
+    Nil -> find_nil(key, cmp, None)
+    Cons(pair, rest) ->
+      str_parts(pair)
+      pairs_nonneg_cons(str_key(pair), pair_val(pair), rest)
+      find_cons(str_key(pair), pair_val(pair), rest, key, cmp)
+      find_nonneg(rest, key, cmp)
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn get_nonneg(node : MapNode(String, Int), key : String, h : Int, cmp : String -> String -> Bool, level : Int)
+    : {Unit | !node_nonneg(node) || found_nonneg(node_get(node, key, h, cmp, level))} do
+    match node do
+    MapEmpty -> get_empty_node(key, h, cmp, level, None)
+    MapLeaf(lh, lk, lv) ->
+      get_leaf(lh, lk, lv, key, h, cmp, level)
+      nonneg_leaf(lh, lk, lv)
+    MapBucket(ch, ps) ->
+      get_bucket(ch, ps, key, h, cmp, level)
+      nonneg_bucket(ch, ps)
+      find_nonneg(ps, key, cmp)
+    MapBranch(bitmap, children) ->
+      nonneg_branch(bitmap, children)
+      if level >= 7 do ()
+      else
+        if Hamt.bitmap_has(bitmap, Hamt.hash_slot(h, level)) do
+          child_nonneg(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level)))
+          get_nonneg(child_at(children, Hamt.bitmap_rank(bitmap, Hamt.hash_slot(h, level))), key, h, cmp, level + 1)
+        else get_branch_miss(bitmap, children, key, h, cmp, level) end
+      end
+    end
+  end
+
+  doc "In a map with no negative value, a lookup finds none."
+  @[lemma]
+  fn get_values_nonneg(m : Map(String, Int), key : String, cmp : String -> String -> Bool)
+    : {Unit | !values_nonneg(m) || found_nonneg(raw_get(m, key, cmp))} do
+    match m do
+    HamtMap(node) ->
+      nonneg_of_node(m, node)
+      get_nonneg(node, key, key_hash(key), cmp, 0)
+    end
+  end
+
+  @[lemma]
+  pfn pairs_nonneg_insert(ps : List((String, Int)), key : String, val : Int, cmp : String -> String -> Bool)
+    : {Unit | !pairs_nonneg(ps) || val < 0 || pairs_nonneg(coll_insert(ps, key, val, cmp))} do
+    match ps do
+    Nil ->
+      coll_insert_nil(key, val, cmp, ps)
+      pairs_nonneg_cons(key, val, Nil)
+    Cons(pair, rest) ->
+      str_parts(pair)
+      coll_insert_cons(str_key(pair), pair_val(pair), rest, key, val, cmp)
+      pairs_nonneg_cons(str_key(pair), pair_val(pair), rest)
+      if cmp_eq(cmp, str_key(pair), key) do
+        pairs_nonneg_cons(key, val, rest)
+      else
+        pairs_nonneg_insert(rest, key, val, cmp)
+        pairs_nonneg_cons(str_key(pair), pair_val(pair), coll_insert(rest, key, val, cmp))
+      end
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn split_nonneg(n1 : MapNode(String, Int), h1 : Int, n2 : MapNode(String, Int), h2 : Int, level : Int)
+    : {Unit | !node_nonneg(n1) || !node_nonneg(n2) || node_nonneg(split(n1, h1, n2, h2, level))} do
+    if level >= 7 do ()
+    else
+      let s1 = Hamt.hash_slot(h1, level)
+      let s2 = Hamt.hash_slot(h2, level)
+      if s1 == s2 do
+        split_same(n1, h1, n2, h2, level)
+        split_nonneg(n1, h1, n2, h2, level + 1)
+        nonneg_branch(Hamt.bitmap_set(0, s1), Cons(split(n1, h1, n2, h2, level + 1), Nil))
+        nonneg_two(split(n1, h1, n2, h2, level + 1), n1)
+      else
+        if s1 < s2 do
+          split_low(n1, h1, n2, h2, level)
+          nonneg_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n1, Cons(n2, Nil)))
+          nonneg_two(n1, n2)
+        else
+          split_high(n1, h1, n2, h2, level)
+          nonneg_branch(Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2), Cons(n2, Cons(n1, Nil)))
+          nonneg_two(n2, n1)
+        end
+      end
+    end
+  end
+
+  @[lemma]
+  @[decreases(7 - level)]
+  pfn insert_nonneg(node : MapNode(String, Int), key : String, val : Int, h : Int, cmp : String -> String -> Bool, level : Int)
+    : {Unit | !node_nonneg(node) || val < 0 || node_nonneg(node_insert(node, key, val, h, cmp, level))} do
+    if val < 0 do ()
+    else
+      match node do
+      MapEmpty ->
+        insert_empty(key, val, h, cmp, level)
+        nonneg_leaf(h, key, val)
+      MapLeaf(lh, lk, lv) ->
+        nonneg_leaf(lh, lk, lv)
+        nonneg_leaf(h, key, val)
+        if lh == h do
+          if cmp_eq(cmp, lk, key) do insert_leaf_same(lh, lk, lv, key, val, h, cmp, level)
+          else
+            insert_leaf_bucket(lh, lk, lv, key, val, h, cmp, level)
+            nonneg_bucket(h, Cons((lk, lv), Cons((key, val), Nil)))
+            pairs_nonneg_cons(lk, lv, Cons((key, val), Nil))
+            pairs_nonneg_cons(key, val, Nil)
+          end
+        else
+          insert_leaf_split(lh, lk, lv, key, val, h, cmp, level)
+          split_nonneg(MapLeaf(lh, lk, lv), lh, MapLeaf(h, key, val), h, level)
+        end
+      MapBucket(ch, ps) ->
+        nonneg_bucket(ch, ps)
+        if ch == h do
+          insert_bucket_same(ch, ps, key, val, h, cmp, level)
+          nonneg_bucket(ch, coll_insert(ps, key, val, cmp))
+          pairs_nonneg_insert(ps, key, val, cmp)
+        else
+          insert_bucket_split(ch, ps, key, val, h, cmp, level)
+          nonneg_leaf(h, key, val)
+          split_nonneg(MapBucket(ch, ps), ch, MapLeaf(h, key, val), h, level)
+        end
+      MapBranch(bitmap, children) ->
+        nonneg_branch(bitmap, children)
+        kids_nonneg_by(children)
+        if level >= 7 do ()
+        else
+          let slot = Hamt.hash_slot(h, level)
+          if Hamt.bitmap_has(bitmap, slot) do
+            let r = Hamt.bitmap_rank(bitmap, slot)
+            child_nonneg(children, r)
+            insert_nonneg(child_at(children, r), key, val, h, cmp, level + 1)
+            insert_branch_old(bitmap, children, key, val, h, cmp, level)
+            nonneg_two(node_insert(child_at(children, r), key, val, h, cmp, level + 1), MapEmpty)
+            kids_nonneg_by(Cons(node_insert(child_at(children, r), key, val, h, cmp, level + 1), Nil))
+            Hamt.all_replace_at(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1), node_nonneg)
+            nonneg_branch(bitmap, Hamt.list_replace_at(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1)))
+            kids_nonneg_by(Hamt.list_replace_at(children, r, node_insert(child_at(children, r), key, val, h, cmp, level + 1)))
+          else
+            insert_branch_new(bitmap, children, key, val, h, cmp, level)
+            nonneg_leaf(h, key, val)
+            nonneg_two(MapLeaf(h, key, val), MapEmpty)
+            kids_nonneg_by(Cons(MapLeaf(h, key, val), Nil))
+            Hamt.all_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val), node_nonneg)
+            nonneg_branch(Hamt.bitmap_set(bitmap, slot),
+                          Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val)))
+            kids_nonneg_by(Hamt.list_insert_at(children, Hamt.bitmap_rank(bitmap, slot), MapLeaf(h, key, val)))
+          end
+        end
+      end
+    end
+  end
+
+  doc "The empty map has no negative value."
+  @[lemma]
+  fn empty_values_nonneg(m : Map(String, Int)) : {Unit | m != raw_empty() || values_nonneg(m)} do
+    raw_empty_is(m)
+    nonneg_of_node(m, MapEmpty)
+  end
+
+  doc "An insert of a value that is not negative keeps the map free of negative values."
+  @[lemma]
+  fn insert_keeps_values_nonneg(m : Map(String, Int), key : String, val : Int, cmp : String -> String -> Bool)
+    : {Unit | !values_nonneg(m) || val < 0 || values_nonneg(raw_insert(m, key, val, cmp))} do
+    match m do
+    HamtMap(node) ->
+      nonneg_of_node(m, node)
+      insert_nonneg(node, key, val, key_hash(key), cmp, 0)
+      nonneg_of_node(raw_insert(m, key, val, cmp), node_insert(node, key, val, key_hash(key), cmp, 0))
+    end
+  end
+
+  -- The entries of a subtree with no negative value have none.
+  @[lemma]
+  pfn pairs_onto_nonneg(ps : List((String, Int)), tail : List((String, Int)))
+    : {Unit | !pairs_nonneg(ps) || !pairs_nonneg(tail) || pairs_nonneg(pairs_onto(ps, tail))} do
+    match ps do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      pairs_nonneg_cons(str_key(pair), pair_val(pair), rest)
+      pairs_onto_cons(str_key(pair), pair_val(pair), rest, tail)
+      pairs_onto_nonneg(rest, tail)
+      pairs_nonneg_cons(str_key(pair), pair_val(pair), pairs_onto(rest, tail))
+    end
+  end
+
+  @[lemma]
+  pfn node_entries_nonneg(node : MapNode(String, Int), tail : List((String, Int)))
+    : {Unit | !node_nonneg(node) || !pairs_nonneg(tail) || pairs_nonneg(node_entries(node, tail))} do
+    match node do
+    MapEmpty -> ()
+    MapLeaf(lh, lk, lv) ->
+      nonneg_leaf(lh, lk, lv)
+      pairs_nonneg_cons(lk, lv, tail)
+    MapBucket(ch, ps) ->
+      nonneg_bucket(ch, ps)
+      pairs_onto_nonneg(ps, tail)
+    MapBranch(bitmap, children) ->
+      nonneg_branch(bitmap, children)
+      kids_entries_nonneg(children, tail)
+    end
+  end
+
+  @[lemma]
+  pfn kids_entries_nonneg(cs : List(MapNode(String, Int)), tail : List((String, Int)))
+    : {Unit | !kids_nonneg(cs) || !pairs_nonneg(tail) || pairs_nonneg(children_entries(cs, tail))} do
+    match cs do
+    Nil -> children_entries_nil(tail, cs)
+    Cons(c, rest) ->
+      children_entries_cons(c, rest, tail)
+      kids_entries_nonneg(rest, tail)
+      node_entries_nonneg(c, children_entries(rest, tail))
+    end
+  end
+
+  @[lemma]
+  pfn entries_nonneg(m : Map(String, Int)) : {Unit | !values_nonneg(m) || pairs_nonneg(entries(m))} do
+    match m do
+    HamtMap(node) ->
+      nonneg_of_node(m, node)
+      node_entries_nonneg(node, Nil)
+    end
+  end
+
+  -- ── A merge that keeps the larger value ──
+
+  -- The value a step of the merge stores: not below the new value, and not
+  -- below the one it replaces.
+  ghost pfn max_stored(g : Option(Int), v1 : Int) : Int do
+    match g do
+    None -> v1
+    Some(x) -> Math.max_int(x, v1)
+    end
+  end
+
+  @[lemma]
+  pfn max_val(g : Option(Int), v1 : Int) : {Unit | merge_val(g, v1, Math.max_of) == max_stored(g, v1)} do
+    match g do
+    None -> merge_val_new(v1, Math.max_of, g)
+    Some(x) -> merge_val_both(x, v1, Math.max_of)
+    end
+  end
+
+  @[lemma]
+  pfn max_int_bounds(x : Int, y : Int) : {Unit | Math.max_int(x, y) >= x && Math.max_int(x, y) >= y} do () end
+
+  @[lemma]
+  pfn max_stored_some(x : Int, v1 : Int) : {Unit | max_stored(Some(x), v1) == Math.max_int(x, v1)} do () end
+
+  @[lemma]
+  pfn max_stored_bounds(g : Option(Int), v1 : Int)
+    : {Unit | max_stored(g, v1) >= v1 && (v1 < 0 || max_stored(g, v1) - found_total(g) >= 0)} do
+    match g do
+    None -> ()
+    Some(x) ->
+      max_stored_some(x, v1)
+      max_int_bounds(x, v1)
+    end
+  end
+
+  @[lemma]
+  pfn max_merge_go(es : List((String, Int)), acc : Map(String, Int))
+    : {Unit | !well_formed(acc, str_cmp) || !pairs_nonneg(es)
+              || (total(merge_go(es, acc, Math.max_of, str_cmp)) >= total(acc)
+                  && (!values_nonneg(acc) || values_nonneg(merge_go(es, acc, Math.max_of, str_cmp))))} do
+    match es do
+    Nil -> ()
+    Cons(pair, rest) ->
+      str_parts(pair)
+      pairs_nonneg_cons(str_key(pair), pair_val(pair), rest)
+      merge_go_cons(str_key(pair), pair_val(pair), rest, acc, Math.max_of, str_cmp)
+      max_val(raw_get(acc, str_key(pair), str_cmp), pair_val(pair))
+      max_stored_bounds(raw_get(acc, str_key(pair), str_cmp), pair_val(pair))
+      str_total_after_insert(acc, str_key(pair), max_stored(raw_get(acc, str_key(pair), str_cmp), pair_val(pair)))
+      str_insert_keeps_well_formed(acc, str_key(pair), max_stored(raw_get(acc, str_key(pair), str_cmp), pair_val(pair)))
+      insert_keeps_values_nonneg(acc, str_key(pair), max_stored(raw_get(acc, str_key(pair), str_cmp), pair_val(pair)), str_cmp)
+      max_merge_go(rest, raw_insert(acc, str_key(pair), max_stored(raw_get(acc, str_key(pair), str_cmp), pair_val(pair)), str_cmp))
+    end
+  end
+
+  doc """
+  Merging with `Math.max_of` (each key keeps its larger value) does not
+  lower the sum of the first map, when no value of the second is negative,
+  and keeps a map free of negative values.
+  """
+  @[lemma]
+  fn max_merge_total(a : Map(String, Int), b : Map(String, Int))
+    : {Unit | !well_formed(a, str_cmp) || !values_nonneg(b)
+              || (total(merge_with(a, b, Math.max_of, str_cmp)) >= total(a)
+                  && (!values_nonneg(a) || values_nonneg(merge_with(a, b, Math.max_of, str_cmp))))} do
+    entries_nonneg(b)
+    max_merge_go(entries(b), a)
+  end
+
+  -- ── The entries of a map with String keys ──
+  --
+  -- `matching(es, q, str_cmp)` is the values of the entries whose key is
+  -- `q`. In the entries of a well-formed map that is the value `get` finds,
+  -- or nothing: what a loop over `entries(m)` needs to say which step sets
+  -- the answer for `q`.
+
+  doc "An entry matches the key `q` exactly when its key is `q`."
+  @[lemma]
+  fn str_matching_cons(k1 : String, v1 : v, rest : List((String, v)), q : String)
+    : {Unit | (k1 != q || matching(Cons((k1, v1), rest), q, str_cmp) == Cons(v1, matching(rest, q, str_cmp)))
+              && (k1 == q || matching(Cons((k1, v1), rest), q, str_cmp) == matching(rest, q, str_cmp))} do
+    matching_cons(k1, v1, rest, q, str_cmp)
+    str_eq_same(k1, q)
+    str_same_eq(k1, q)
+  end
+
+  doc "The entries of a well-formed map that match `q`: the value `get` finds, or none."
+  @[lemma]
+  fn str_entries_match_get(m : Map(String, v), q : String)
+    : {Unit | !well_formed(m, str_cmp) || matching(entries(m), q, str_cmp) == opt_cons(raw_get(m, q, str_cmp), Nil)} do
+    str_one_match(m, q)
+    entries_match_get(m, q, str_cmp)
   end
 end

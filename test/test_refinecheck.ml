@@ -32102,7 +32102,7 @@ end
         hcr_expect ~rc:1 ~has:[ "Tally.state: REFUSED, a counterexample exists" ]
           (hcr_check ~src:(src "{ count: old.count, history: Nil }") prior next)) ]
 
-(* ~first: the slowest groups start before the rest.  The five
+(* ~first: the slowest groups start before the rest.  The six
    `reflect-stdlib-*` groups of planted-bug cases lead (2027-01-01: as one
    group they ran 83 min, started late and finished alone; see
    [Test_refine_stdlib_list.map_tests]).  Then the five that were slowest in
@@ -32112,7 +32112,7 @@ end
 let () =
   Test_helpers.run_groups "march-refinecheck"
     ~first:[ "reflect-stdlib-map-1"; "reflect-stdlib-map-2"; "reflect-stdlib-web"; "reflect-stdlib-list";
-             "reflect-stdlib-trie"; "audit-baseline"; "reflect-lemma"; "reflect-unfold"; "reflect-report"; "infer-apply" ]
+             "reflect-stdlib-trie-1"; "reflect-stdlib-trie-2"; "audit-baseline"; "reflect-lemma"; "reflect-unfold"; "reflect-report"; "infer-apply" ]
     [ ("refinecheck", suite);
       ("hcr-variance", hcr_variance_suite);
       ("bounds-a2", a2_suite);
@@ -32274,7 +32274,8 @@ let () =
       ("reflect-stdlib-list", Test_refine_stdlib_list.tests);
       ("reflect-stdlib-map-1", Test_refine_stdlib_list.map_tests_1);
       ("reflect-stdlib-map-2", Test_refine_stdlib_list.map_tests_2);
-      ("reflect-stdlib-trie", Test_refine_stdlib_list.trie_tests);
+      ("reflect-stdlib-trie-1", Test_refine_stdlib_list.trie_tests_1);
+      ("reflect-stdlib-trie-2", Test_refine_stdlib_list.trie_tests_2);
       ("reflect-stdlib-web", Test_refine_stdlib_list.web_tests);
       ("reflect-stdlib-values", Test_refine_stdlib_list.value_tests);
       ("reflect-stdlib-data", Test_refine_stdlib_list.data_tests);

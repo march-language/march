@@ -5330,7 +5330,7 @@ let conflated_param_type ?decl_span (f : string) : (string * string list) option
     in
     let rec tys (t : A.ty) : string list =
       match t with
-      | A.TyCon (n, args) -> n.A.txt :: List.concat_map tys args
+      | A.TyCon (n, args) -> Refine_encode.written_type_name n :: List.concat_map tys args
       | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> tys b
       | A.TyTuple ts -> List.concat_map tys ts
       | _ -> []
