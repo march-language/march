@@ -43,7 +43,8 @@ mod MarchFilter do
 
   type FilterState = {
     src : String,
-    lex : LexState,
+    -- the last token of the lexer, or its error
+    lex : LexToken,
     -- the soft-keyword layer
     pending : Option(LexToken),
     prev1 : Tok,
@@ -61,27 +62,26 @@ mod MarchFilter do
     -- the parenthesis guard
     paren_kinds : List(Bool),
     last_closed_call : Bool,
-    prev_significant : Option(Tok),
+    -- `TkEof` before the first token
+    prev_significant : Tok,
     saw_nl : Bool,
-    -- the length of the lexer's last match (see `lexemes`)
-    lexeme : Int
+    -- a `(` that would call the result of a call on its own line
+    curried : Bool
   }
 
   -- Why the filter stopped, with the line and column: the lexer's error, or
   -- `f(...)(...)` on one line.
   type FilterError = FilterLexError(LexError, Int, Int) | FilterCurriedCall(Int, Int)
 
-  type FilterStep = FilterTok(LexToken, FilterState) | FilterErr(FilterError)
-
   type FilterResult = FilterDone(List(LexToken)) | FilterFailed(List(LexToken), FilterError)
 
   doc "The state at the start of a text."
   fn start(src : String) : FilterState do
-    let none = { tok: TkEof, start_line: 1, start_col: 0, end_line: 1, end_col: 0, start_off: 0, end_off: 0 }
-    { src: src, lex: MarchLexer.start(), pending: None, prev1: TkEof, prev2: TkEof, cur: none,
+    let none = MarchLexer.start()
+    { src: src, lex: none, pending: None, prev1: TkEof, prev2: TkEof, cur: none,
       buffer: Nil, stack: Nil, match_depths: Nil, match_conds: Nil, with_depths: Nil, paren_depth: 0,
-      matches: Nil, paren_kinds: Nil, last_closed_call: false, prev_significant: None, saw_nl: false,
-      lexeme: 1 }
+      matches: Nil, paren_kinds: Nil, last_closed_call: false, prev_significant: TkEof, saw_nl: false,
+      curried: false }
   end
 
   doc "The error as the OCaml frontend words it."
@@ -153,27 +153,21 @@ mod MarchFilter do
     end
   end
 
-  -- ── setters ───────────────────────────────────────────────────────────
+  -- ── the state ─────────────────────────────────────────────────────────
   --
-  -- A state bound by `let? st = ...` has no known record type at a
-  -- `{ st with ... }` written right there, so those updates go through
-  -- these.  An update of a state nothing else holds writes its own cell, so
-  -- the state is passed along, never kept in two places.
+  -- Every layer takes a state and gives the next one; the token it read is
+  -- that state's `cur`.  An update of a state nothing else holds writes its
+  -- own cell, so the state is passed along, never kept in two places.
+  --
+  -- A lexer error is a state too (`stopped`).  Its `cur` is `EOF`, which
+  -- every lookahead stops at, and `next` turns it into the answer.
 
-  pfn set_pending(st : FilterState, p : Option(LexToken)) : FilterState do
-    { st with pending: p }
-  end
-
-  pfn set_prev(st : FilterState, tok : Tok) : FilterState do
-    { st with prev2: st.prev1, prev1: tok }
+  pfn stopped(st : FilterState) : Bool do
+    MarchLexer.failed(st.lex)
   end
 
   pfn set_cur(st : FilterState, t : LexToken) : FilterState do
     { st with cur: t }
-  end
-
-  pfn cur_of(st : FilterState) : LexToken do
-    st.cur
   end
 
   -- The token just read.
@@ -206,42 +200,43 @@ mod MarchFilter do
   -- text of the LAST rule that matched.  For a string that is its closing
   -- quote (or the `${` it stops at), for a newline the line break alone even
   -- after a comment, and for the end of the input nothing.
-  pfn lexeme_length(src : String, t : LexToken, lex : LexState) : Int do
+  pfn lexeme_length(src : String, t : LexToken) : Int do
     match t.tok do
       TkString(_) ->
         if string_byte_at(src, t.start_off + 1) == 34 && string_byte_at(src, t.start_off + 2) == 34 do 3 else 1 end
       TkInterpStart(_) -> 2
       TkInterpMid(_) -> 2
-      TkInterpEnd(_) -> if lex.triple do 3 else 1 end
+      TkInterpEnd(_) -> if int_mod(t.mode, 2) == 1 do 3 else 1 end
       TkNl -> if string_byte_at(src, t.end_off - 2) == 13 && string_byte_at(src, t.end_off - 1) == 10 do 2 else 1 end
       TkEof -> 0
       _ -> t.end_off - t.start_off
     end
   end
 
-  -- Most layers below answer with a state alone: the token they read is
-  -- its `cur`.
-
   -- One token from the lexer.
-  pfn read_lexer(st : FilterState) : Result(FilterState, FilterError) do
-    match MarchLexer.next(st.src, st.lex) do
-      LexTok(t, lex2) ->
-        Ok({ st with lex: lex2, cur: t, lexeme: lexeme_length(st.src, t, st.lex) })
-      LexErr(e, line, col) -> Err(FilterLexError(e, line, col))
-    end
+  pfn read_lexer(st : FilterState) : FilterState do
+    let t = MarchLexer.next(st.src, st.lex)
+    if MarchLexer.failed(t) do { st with lex: t, cur: retag(t, TkEof) }
+    else { st with lex: t, cur: t } end
   end
 
-  -- Read the token after this one, keep it for the next call, and give
-  -- `yes` if it passes `pred`, else `no`.
-  pfn decide(st : FilterState, pred : Tok -> Bool, yes : Tok, no : Tok) : Result((Tok, FilterState), FilterError) do
-    let? st1 = read_lexer(st)
-    let chosen = if pred(tok_of(st1)) do yes else no end
-    let nxt = cur_of(st1)
-    Ok((chosen, set_pending(st1, Some(nxt))))
+  -- Give the current token as `tok`.
+  pfn settle(st : FilterState, tok : Tok) : FilterState do
+    { st with prev2: st.prev1, prev1: tok, cur: retag(st.cur, tok) }
+  end
+
+  -- Read the token after this one, keep it for the next call, and give this
+  -- one as `yes` if that passes `pred`, else as `no`.
+  pfn decide(st : FilterState, pred : Tok -> Bool, yes : Tok, no : Tok) : FilterState do
+    let here = st.cur
+    let st1 = read_lexer(st)
+    let after = st1.cur
+    let chosen = if pred(after.tok) do yes else no end
+    settle({ st1 with pending: Some(after), cur: here }, chosen)
   end
 
   -- A name that becomes a keyword before the right token.
-  pfn soften_name(name : String, tok : Tok, st : FilterState) : Result((Tok, FilterState), FilterError) do
+  pfn soften_name(name : String, tok : Tok, st : FilterState) : FilterState do
     match name do
       "forall" -> decide(st, fn t -> is_lower_ident(t), TkForall, tok)
       "exists" -> decide(st, fn t -> is_lower_ident(t), TkExists, tok)
@@ -266,15 +261,30 @@ mod MarchFilter do
       "elif" -> decide(st, fn t -> starts_condition(t), TkElif, tok)
       "elsif" -> decide(st, fn t -> starts_condition(t), TkElif, tok)
       "not" -> decide(st, fn t -> starts_condition(t), TkBang, tok)
-      _ -> Ok((tok, st))
+      _ -> settle(st, tok)
     end
   end
 
   -- Whether `soften` has to look at a token at all: most pass through.
+  -- One arm per token here and in the other tests made for every token: the
+  -- body of an `A | B` arm is a closure built before the match.
   pfn is_soft(tok : Tok) : Bool do
     match tok do
-      TkRole | TkInit | TkMay | TkOrword | TkTest | TkDescribe | TkSetup | TkSetupAll | TkRestart -> true
-      TkBackoff | TkShutdown | TkOn | TkLoop | TkBy | TkOpaque -> true
+      TkRole -> true
+      TkInit -> true
+      TkMay -> true
+      TkOrword -> true
+      TkTest -> true
+      TkDescribe -> true
+      TkSetup -> true
+      TkSetupAll -> true
+      TkRestart -> true
+      TkBackoff -> true
+      TkShutdown -> true
+      TkOn -> true
+      TkLoop -> true
+      TkBy -> true
+      TkOpaque -> true
       TkLowerIdent(name) -> is_soft_name(name)
       _ -> false
     end
@@ -300,7 +310,7 @@ mod MarchFilter do
 
   -- One token of the lexer as the newline layer sees it: a soft keyword
   -- kept or turned back into a name, a name promoted to a keyword.
-  pfn soften(tok : Tok, st : FilterState) : Result((Tok, FilterState), FilterError) do
+  pfn soften(tok : Tok, st : FilterState) : FilterState do
     let cond_head = is_cond_head(st.prev1)
     let in_attr = match (st.prev1, st.prev2) do
       (TkLbracket, TkAt) -> true
@@ -357,37 +367,32 @@ mod MarchFilter do
           TkRbracket -> in_attr
           _ -> false
         end, tok, TkLowerIdent("opaque"))
-      _ -> Ok((tok, st))
+      _ -> settle(st, tok)
     end
   end
 
   -- The next token of the soft-keyword layer, with the position the lexer
   -- gave it, is `cur` of the state.  A token held over from the last call
   -- (`pending`) comes first.
-  pfn soft_token(st : FilterState) : Result(FilterState, FilterError) do
+  pfn soft_token(st : FilterState) : FilterState do
     match st.pending do
       Some(saved) -> soften_cur({ st with pending: None, cur: saved })
-      None ->
-        let? st1 = read_lexer(st)
-        soften_cur(st1)
+      None -> soften_cur(read_lexer(st))
     end
   end
 
-  pfn soften_cur(st : FilterState) : Result(FilterState, FilterError) do
-    let t = st.cur
-    if is_soft(t.tok) do
-      let? (tok, st1) = soften(t.tok, st)
-      Ok(set_cur(set_prev(st1, tok), retag(t, tok)))
-    else Ok(set_prev(st, t.tok)) end
+  pfn soften_cur(st : FilterState) : FilterState do
+    let tok = tok_of(st)
+    if is_soft(tok) do soften(tok, st) else { st with prev2: st.prev1, prev1: tok } end
   end
 
   -- ── reading, and the lookahead queue ──────────────────────────────────
 
   -- The next token: from the queue if it holds one, else from the layer
   -- below.  Either way `cur` is now that token.
-  pfn raw(st : FilterState) : Result(FilterState, FilterError) do
+  pfn raw(st : FilterState) : FilterState do
     match st.buffer do
-      Cons(t, rest) -> Ok({ st with buffer: rest, cur: t })
+      Cons(t, rest) -> { st with buffer: rest, cur: t }
       Nil -> soft_token(st)
     end
   end
@@ -399,18 +404,17 @@ mod MarchFilter do
   end
 
   -- Look at the next token and put it back, leaving `cur` where it was.
-  pfn peek(st : FilterState) : Result((Tok, FilterState), FilterError) do
+  pfn peek(st : FilterState) : (Tok, FilterState) do
     let here = st.cur
-    let? st1 = raw(st)
+    let st1 = raw(st)
     let tok = tok_of(st1)
-    let st2 = push_back(tok, st1)
-    Ok((tok, set_cur(st2, here)))
+    (tok, set_cur(push_back(tok, st1), here))
   end
 
   -- The first token that is not a newline.
-  pfn skip_newlines(st : FilterState) : Result(FilterState, FilterError) do
-    let? st1 = raw(st)
-    if is_nl(tok_of(st1)) do skip_newlines(st1) else Ok(st1) end
+  pfn skip_newlines(st : FilterState) : FilterState do
+    let st1 = raw(st)
+    if is_nl(tok_of(st1)) do skip_newlines(st1) else st1 end
   end
 
   -- ── is the next line a new arm? ───────────────────────────────────────
@@ -418,55 +422,100 @@ mod MarchFilter do
   -- Whether a token can start a match arm's pattern.
   pfn is_pattern_start(t : Tok) : Bool do
     match t do
-      TkUpperIdent(_) | TkLowerIdent(_) | TkUnderscore | TkInt(_) | TkFloat(_) | TkString(_) | TkBool(_) -> true
-      TkLparen | TkLbracket | TkLbrace | TkMinus | TkAtom(_) -> true
-      TkState | TkInit | TkInitParen | TkLoop | TkOn | TkProtocol | TkApp | TkAs | TkWith -> true
-      TkWhen | TkUse | TkIn | TkFor | TkTag -> true
+      TkUpperIdent(_) -> true
+      TkLowerIdent(_) -> true
+      TkUnderscore -> true
+      TkInt(_) -> true
+      TkFloat(_) -> true
+      TkString(_) -> true
+      TkBool(_) -> true
+      TkLparen -> true
+      TkLbracket -> true
+      TkLbrace -> true
+      TkMinus -> true
+      TkAtom(_) -> true
+      TkState -> true
+      TkInit -> true
+      TkInitParen -> true
+      TkLoop -> true
+      TkOn -> true
+      TkProtocol -> true
+      TkApp -> true
+      TkAs -> true
+      TkWith -> true
+      TkWhen -> true
+      TkUse -> true
+      TkIn -> true
+      TkFor -> true
+      TkTag -> true
       _ -> false
     end
   end
 
-  -- The scan's verdict on one token: decided, or carry on with this depth
-  -- and whether a guard's `when` has been seen.
-  type FilterScan = ScanDone(Bool) | ScanMore(Int, Bool)
+  -- The scan's state after a token, as one Int: -1 (a new arm) or -2 (more
+  -- of the body) once it is decided, else twice the bracket depth, plus 1 if
+  -- a guard's `when` has been seen.
 
-  pfn scan_token(tok : Tok, depth : Int, seen_when : Bool, is_cond : Bool, is_choose : Bool) : FilterScan do
-    let top = depth == 0
-    let more = ScanMore(depth, seen_when)
+  pfn scan_op(state : Int, is_cond : Bool) : Int do
+    if state == 0 && !is_cond do -2 else state end
+  end
+
+  pfn scan_token(tok : Tok, state : Int, is_cond : Bool, is_choose : Bool) : Int do
+    let top = state < 2
     match tok do
-      TkEof -> ScanDone(false)
-      TkArrow -> if top do ScanDone(true) else more end
-      TkNl -> if top do ScanDone(false) else more end
-      TkEnd -> if top do ScanDone(false) else more end
-      TkLparen | TkLbracket | TkLbrace -> ScanMore(depth + 1, seen_when)
-      TkRparen | TkRbracket | TkRbrace -> if depth > 0 do ScanMore(depth - 1, seen_when) else ScanDone(false) end
-      TkColon -> if top && is_choose do ScanDone(false) else more end
-      TkWhen -> if top do ScanMore(depth, true) else more end
-      TkEquals | TkDo | TkLet | TkIf | TkMatch | TkFn | TkPfn | TkAssert -> if top do ScanDone(false) else more end
-      TkPlus | TkStar | TkSlash | TkPercent | TkPipeArrow | TkLeq | TkGeq | TkEqeq | TkNeq | TkAnd | TkOr | TkPlusplus ->
-        if top && !is_cond && !seen_when do ScanDone(false) else more end
-      _ -> more
+      TkEof -> -2
+      TkArrow -> if top do -1 else state end
+      TkLparen -> state + 2
+      TkLbracket -> state + 2
+      TkLbrace -> state + 2
+      TkRparen -> if top do -2 else state - 2 end
+      TkRbracket -> if top do -2 else state - 2 end
+      TkRbrace -> if top do -2 else state - 2 end
+      TkColon -> if top && is_choose do -2 else state end
+      TkWhen -> if top do 1 else state end
+      TkNl -> if top do -2 else state end
+      TkEnd -> if top do -2 else state end
+      TkEquals -> if top do -2 else state end
+      TkDo -> if top do -2 else state end
+      TkLet -> if top do -2 else state end
+      TkIf -> if top do -2 else state end
+      TkMatch -> if top do -2 else state end
+      TkFn -> if top do -2 else state end
+      TkPfn -> if top do -2 else state end
+      TkAssert -> if top do -2 else state end
+      TkPlus -> scan_op(state, is_cond)
+      TkStar -> scan_op(state, is_cond)
+      TkSlash -> scan_op(state, is_cond)
+      TkPercent -> scan_op(state, is_cond)
+      TkPipeArrow -> scan_op(state, is_cond)
+      TkLeq -> scan_op(state, is_cond)
+      TkGeq -> scan_op(state, is_cond)
+      TkEqeq -> scan_op(state, is_cond)
+      TkNeq -> scan_op(state, is_cond)
+      TkAnd -> scan_op(state, is_cond)
+      TkOr -> scan_op(state, is_cond)
+      TkPlusplus -> scan_op(state, is_cond)
+      _ -> state
     end
   end
 
   -- Read on until the scan is decided: first the tokens already read
   -- ahead, then the layer below.  `seen` holds the tokens read, newest
   -- first; at the end they all go back in front of the buffer, in order.
-  pfn scan_ahead(st : FilterState, seen : List(LexToken), verdict : FilterScan, is_cond : Bool, is_choose : Bool)
-      : Result((Bool, FilterState), FilterError) do
-    match verdict do
-      ScanDone(is_new) -> Ok((is_new, { st with buffer: List.append(List.reverse(seen), st.buffer) }))
-      ScanMore(depth, seen_when) ->
-        let? st1 = raw(st)
-        scan_ahead(st1, Cons(cur_of(st1), seen), scan_token(tok_of(st1), depth, seen_when, is_cond, is_choose),
-                   is_cond, is_choose)
+  pfn scan_ahead(st : FilterState, seen : List(LexToken), state : Int, is_cond : Bool, is_choose : Bool)
+      : (Bool, FilterState) do
+    if state < 0 do (state == -1, { st with buffer: List.append(List.reverse(seen), st.buffer) })
+    else
+      let st1 = raw(st)
+      let t = st1.cur
+      scan_ahead(st1, Cons(t, seen), scan_token(t.tok, state, is_cond, is_choose), is_cond, is_choose)
     end
   end
 
   -- `first` was just read at a line start inside an arm's body.  Whether
   -- the line is a new arm (`pattern ... ->`) or more of the body.
-  pfn is_new_arm(first : Tok, st : FilterState, is_cond : Bool, is_choose : Bool) : Result((Bool, FilterState), FilterError) do
-    scan_ahead(st, Cons({ st.cur with tok: first }, Nil), scan_token(first, 0, false, is_cond, is_choose),
+  pfn is_new_arm(first : Tok, st : FilterState, is_cond : Bool, is_choose : Bool) : (Bool, FilterState) do
+    scan_ahead(st, Cons({ st.cur with tok: first }, Nil), scan_token(first, 0, is_cond, is_choose),
                is_cond, is_choose)
   end
 
@@ -567,84 +616,94 @@ mod MarchFilter do
   end
 
   -- A newline inside an arm's body: the end of the arm, or not.
-  pfn newline_in_arm(st : FilterState, ms : FilterMatch) : Result(FilterState, FilterError) do
-    let? st1 = skip_newlines(st)
+  pfn newline_in_arm(st : FilterState, is_cond : Bool, is_choose : Bool) : FilterState do
+    let st1 = skip_newlines(st)
     let after = tok_of(st1)
     match after do
       TkEnd -> dispatch(after, leave_arm_body(st1))
-      TkPipe -> Ok(leave_arm_body(st1))
+      TkPipe -> leave_arm_body(st1)
       _ ->
-        if ms.is_choose && is_upper_ident(after) do next_token(push_back(after, st1))
+        if is_choose && is_upper_ident(after) do next_token(push_back(after, st1))
         else if is_pattern_start(after) do
-          let? (is_new, st2) = is_new_arm(after, st1, ms.is_cond, ms.is_choose)
-          if is_new do Ok(give(leave_arm_body(st2), TkNl)) else next_token(st2) end
+          match is_new_arm(after, st1, is_cond, is_choose) do
+            (is_new, st2) -> if is_new do give(leave_arm_body(st2), TkNl) else next_token(st2) end
+          end
         else next_token(push_back(after, st1)) end end
     end
   end
 
   -- A newline in a match body outside any arm's body: one separator, and
   -- none before `end`.
-  pfn newline_between_arms(st : FilterState) : Result(FilterState, FilterError) do
-    let? st1 = skip_newlines(st)
+  pfn newline_between_arms(st : FilterState) : FilterState do
+    let st1 = skip_newlines(st)
     let after = tok_of(st1)
     match after do
       TkEnd -> dispatch(after, st1)
-      TkPipe -> Ok(st1)
-      _ -> Ok(give(push_back(after, st1), TkNl))
+      TkPipe -> st1
+      _ -> give(push_back(after, st1), TkNl)
     end
   end
 
-  pfn newline(st : FilterState) : Result(FilterState, FilterError) do
+  pfn newline(st : FilterState) : FilterState do
     if in_match(st) do
       match st.matches do
         Cons(ms, _) ->
           if ms.suppress_nl do next_token(st)
-          else if ms.in_arm_body do newline_in_arm(st, ms)
+          else if ms.in_arm_body do newline_in_arm(st, ms.is_cond, ms.is_choose)
           else newline_between_arms(st) end end
         Nil -> newline_between_arms(st)
       end
     else next_token(st) end
   end
 
-  -- What one token does to the state; the token handed on is its `cur`.
-  -- One arm per bracket on purpose: the body of an `A | B` arm is a closure
-  -- built before the match, so it would hold the state a second time, for
-  -- every token.
-  pfn dispatch(tok : Tok, st0 : FilterState) : Result(FilterState, FilterError) do
-    let st = if is_nl(tok) do { st0 with saw_nl: true } else enter_arm_body(st0) end
-    match tok do
-      TkMatch ->
-        let? (peeked, st1) = peek({ st with match_depths: Cons(st.paren_depth, st.match_depths) })
-        Ok(note_cond(st1, is_do(peeked)))
-      TkGets -> Ok(note_with(st))
-      TkChoose ->
-        let? (peeked, st1) = peek(st)
-        match peeked do
-          TkBy -> Ok(open_choose(st1))
-          _ -> Ok(st1)
-        end
-      TkDo -> Ok(open_do(st))
-      TkEnd -> Ok(close_end(st))
-      TkLparen -> Ok(open_bracket(st))
-      TkLbracket -> Ok(open_bracket(st))
-      TkLbrace -> Ok(open_bracket(st))
-      TkRparen -> Ok(close_paren(st))
-      TkRbracket -> Ok(close_paren(st))
-      TkRbrace -> Ok(close_paren(st))
-      TkArrow -> if in_match(st) do Ok(set_match(st, true, false)) else Ok(st) end
-      TkElse ->
-        match st.stack do
-          Cons(CtxWith, rest) ->
-            Ok({ st with stack: Cons(CtxMatch, rest), matches: Cons(new_match(false, false), st.matches) })
-          _ -> Ok(st)
-        end
-      TkNl -> newline(st)
-      _ -> Ok(st)
+  -- `match`: its `do` is the next one at this depth.
+  pfn open_match_head(st : FilterState) : FilterState do
+    match peek({ st with match_depths: Cons(st.paren_depth, st.match_depths) }) do
+      (peeked, st1) -> note_cond(st1, is_do(peeked))
     end
   end
 
-  pfn next_token(st : FilterState) : Result(FilterState, FilterError) do
-    let? st1 = raw(st)
+  pfn open_choose_by(st : FilterState) : FilterState do
+    match peek(st) do
+      (TkBy, st1) -> open_choose(st1)
+      (_, st1) -> st1
+    end
+  end
+
+  -- What one token does to the state; the token handed on is its `cur`.
+  pfn dispatch(tok : Tok, st0 : FilterState) : FilterState do
+    match tok do
+      TkNl -> newline({ st0 with saw_nl: true })
+      _ -> dispatch_token(tok, enter_arm_body(st0))
+    end
+  end
+
+  pfn dispatch_token(tok : Tok, st : FilterState) : FilterState do
+    match tok do
+      TkMatch -> open_match_head(st)
+      TkGets -> note_with(st)
+      TkChoose -> open_choose_by(st)
+      TkDo -> open_do(st)
+      TkEnd -> close_end(st)
+      TkLparen -> open_bracket(st)
+      TkLbracket -> open_bracket(st)
+      TkLbrace -> open_bracket(st)
+      TkRparen -> close_paren(st)
+      TkRbracket -> close_paren(st)
+      TkRbrace -> close_paren(st)
+      TkArrow -> if in_match(st) do set_match(st, true, false) else st end
+      TkElse ->
+        match st.stack do
+          Cons(CtxWith, rest) ->
+            { st with stack: Cons(CtxMatch, rest), matches: Cons(new_match(false, false), st.matches) }
+          _ -> st
+        end
+      _ -> st
+    end
+  end
+
+  pfn next_token(st : FilterState) : FilterState do
+    let st1 = raw(st)
     dispatch(tok_of(st1), st1)
   end
 
@@ -668,35 +727,23 @@ mod MarchFilter do
   end
 
   -- Hand on `cur`, which holds `tok`.
-  pfn hand_on(tok : Tok, st : FilterState) : FilterStep do
-    let t = st.cur
-    if is_nl(tok) do FilterTok(t, st)
-    else FilterTok(t, { st with prev_significant: Some(tok), saw_nl: false }) end
+  pfn hand_on(tok : Tok, st : FilterState) : FilterState do
+    { st with prev_significant: tok, saw_nl: false }
   end
 
   pfn open_call(st : FilterState, is_call : Bool) : FilterState do
     { st with paren_kinds: Cons(is_call, st.paren_kinds) }
   end
 
-  pfn open_paren(st : FilterState) : FilterStep do
-    let after_call = match st.prev_significant do
-      Some(TkRparen) -> !st.saw_nl && st.last_closed_call
+  pfn open_paren(st : FilterState) : FilterState do
+    let before = st.prev_significant
+    let after_call = match before do
+      TkRparen -> !st.saw_nl && st.last_closed_call
       _ -> false
     end
-    let value_ending = match st.prev_significant do
-      Some(t) -> is_value_ending(t)
-      None -> false
-    end
-    let expr_ending = match st.prev_significant do
-      Some(t) -> ends_expression(t)
-      None -> false
-    end
-    let starts_statement = expr_ending && st.saw_nl
-    if after_call do FilterErr(FilterCurriedCall(st.cur.start_line, st.cur.start_col))
-    else
-      let st1 = open_call(st, value_ending && !starts_statement)
-      if starts_statement do hand_on(TkLparenStmt, give(st1, TkLparenStmt)) else hand_on(TkLparen, st1) end
-    end
+    if after_call do { st with curried: true }
+    else if st.saw_nl && ends_expression(before) do hand_on(TkLparenStmt, give(open_call(st, false), TkLparenStmt))
+    else hand_on(TkLparen, open_call(st, is_value_ending(before))) end end
   end
 
   pfn close_call(st : FilterState) : FilterState do
@@ -706,24 +753,35 @@ mod MarchFilter do
     end
   end
 
-  doc "The next token the parser sees and the state after it, or the error that stopped the filter.  At the end of the text it gives `EOF`, again each time it is asked."
-  fn next(st : FilterState) : FilterStep do
-    match next_token(st) do
-      Err(e) -> FilterErr(e)
-      Ok(st1) ->
-        let tok = tok_of(st1)
-        match tok do
-          TkLparen -> open_paren(st1)
-          TkRparen -> hand_on(tok, close_call(st1))
-          _ -> hand_on(tok, st1)
-        end
+  doc "The state whose `cur` is the next token the parser sees, or one that `error_at` finds an error in.  At the end of the text it gives `EOF`, again each time it is asked."
+  fn next(st : FilterState) : FilterState do
+    let st1 = next_token(st)
+    let tok = tok_of(st1)
+    match tok do
+      TkLparen -> open_paren(st1)
+      TkRparen -> hand_on(tok, close_call(st1))
+      TkNl -> st1
+      _ -> hand_on(tok, st1)
     end
   end
 
+  doc "The error that stopped the filter in `next`, if one did."
+  fn error_at(st : FilterState) : Option(FilterError) do
+    if stopped(st) do
+      let t = st.lex
+      Some(FilterLexError(MarchLexer.error_of(t), t.start_line, t.start_col))
+    else if st.curried do
+      let t = st.cur
+      Some(FilterCurriedCall(t.start_line, t.start_col))
+    else None end end
+  end
+
   pfn collect(st : FilterState, acc : List(LexToken)) : FilterResult do
-    match next(st) do
-      FilterErr(e) -> FilterFailed(List.reverse(acc), e)
-      FilterTok(t, st1) ->
+    let st1 = next(st)
+    match error_at(st1) do
+      Some(e) -> FilterFailed(List.reverse(acc), e)
+      None ->
+        let t = st1.cur
         match t.tok do
           TkEof -> FilterDone(List.reverse(Cons(t, acc)))
           _ -> collect(st1, Cons(t, acc))
@@ -732,12 +790,14 @@ mod MarchFilter do
   end
 
   pfn collect_lexemes(st : FilterState, acc : List(Int)) : List(Int) do
-    match next(st) do
-      FilterErr(_) -> List.reverse(acc)
-      FilterTok(t, st1) ->
-        match t.tok do
-          TkEof -> List.reverse(Cons(st1.lexeme, acc))
-          _ -> collect_lexemes(st1, Cons(st1.lexeme, acc))
+    let st1 = next(st)
+    match error_at(st1) do
+      Some(_) -> List.reverse(acc)
+      None ->
+        let acc1 = Cons(lexeme_length(st1.src, st1.lex), acc)
+        match tok_of(st1) do
+          TkEof -> List.reverse(acc1)
+          _ -> collect_lexemes(st1, acc1)
         end
     end
   end

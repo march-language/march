@@ -287,6 +287,9 @@ let no_copy_runtime = ref false    (* --no-copy-runtime: skip auto-copy of march
    versioned dispatch table so their functions can be hot-swapped at runtime. *)
 let hot_reload_prefix : string option ref = ref None
 let compile_so = ref false   (* --compile-so: emit a shared library patch (no @main) *)
+(* --export NAME[=SYMBOL], with --compile: build a C shared library whose
+   functions are these March functions (bin/c_exports.ml).  Reversed. *)
+let c_exports : string list ref = ref []
 let signing_pubkey = ref ""  (* --signing-pubkey: base64 ed25519 public key (with --hot-reload) *)
 
 (* --target-cpu <cpu>: CPU passed to clang (-march= on x86, -mcpu= on arm64).

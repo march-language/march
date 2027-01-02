@@ -28,6 +28,10 @@ git log is authoritative for exact commits.
 
 - **`Socket.connect_unix(path)`** connects to a Unix-domain socket on this machine. It needs `IO.NetConnect`. A grant limited
   to hosts does not admit it.
+- **`march --compile --export NAME[=SYMBOL] -o libfoo.so` builds a C library.** Each named function
+  becomes a C function. `Int`, `Float`, `Bool` and `String` cross; a panic comes back to the caller
+  as an error and does not end the process; the library starts itself on the first call. See
+  "Building a C library" in the FFI guide.
 - **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
@@ -474,14 +478,22 @@ git log is authoritative for exact commits.
   `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.
 
 ### Fixed
-- **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
-  parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
-  check for it after inlining. A dev build was right.
 - **A program with its own `Hash` impl no longer proves the stdlib's `Map` laws again.** The
   proved-lemma manifest treated every `impl Hash` as a dependency of each lemma that calls `hash`,
   so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
   ran out of budget there. The checker reads `hash` as an unknown function, so the manifest now
   leaves those impls out. `--check --refine-report` of such a program: 34 s to 13 s.
+- **A generic function that compares its arguments is checked where it is called.** `fn lt(x, y) do
+  x < y end` called with a type that has no `Ord` passed `--check`; the interpreter then stopped and
+  a compiled program answered `false`. The call is now an error that names the type and offers
+  `derive Ord`, the same as `<` written directly. Applies to `<`, `<=`, `>`, `>=` and `compare`.
+
+- **`forge format` no longer hangs on a float literal that is too large.** A literal such as `2.0e400` is
+  infinity, and the formatter looked for its digits forever. It is now printed as `1.0e999`, which means the
+  same. `march --fmt` used to refuse such a file.
+- **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
+  parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
+  check for it after inlining. A dev build was right.
 - **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
   The launch check compares the grant with the request as written, and a capability check compares
   the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
@@ -502,6 +514,9 @@ git log is authoritative for exact commits.
 - **A recursive stdlib lemma that calls a recursive lemma of another stdlib file is no longer refused**
   as `invalid_lemma` ("cannot prove the recursion terminates") when the file is checked on its own.
 
+- **`march check`, `forge check` and `forge build` no longer refuse an app that imports one of its own tasks.**
+  A task with a `main` that uses `App.Config` was taken to load the module `App` too, so `App` importing the
+  task was reported as `entry_module_reference`.
 - **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
   `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released
   first, everything under the cell leaked, on every call. The reuse now decides once who owns the cell.
@@ -2145,6 +2160,9 @@ git log is authoritative for exact commits.
 - **A damaged signing key no longer crashes forge.** With a character in `~/.march/ed25519_secret.key` that is not base64,
   `forge observe --state` and `forge hot-reload show-pubkey` ended in `internal error, uncaught exception`; so did an empty file. They now say
   what is wrong with the key file.
+- **A call to a module's own `extern` function could run another module's function, compiled only.**
+  With `extern ... fn start()` in one module and `import Other` in any other module of the program,
+  `start()` called `Other.start` when `Other` had one. The interpreter was right.
 - **Compiled: a record's field as the value of a branch, in the argument of a call, was freed too early.**
   `say(if plain do r.text else "no" end)`, written as a statement, released the field that `r` still held. The
   program could abort with `local RC underflow` or read freed memory. The interpreter was right.

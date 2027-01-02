@@ -1,6 +1,9 @@
 (* Tests for the Phase 5 incremental typecheck engine:
    env-returning incremental check, cached stdlib/deps envs, run_tir_pass memo. *)
 
+(* MARCH_FRONTEND=...march-frontend.so works here as it does in march-lsp. *)
+let () = March_inproc.Inproc.register ()
+
 module Tc = March_typecheck.Typecheck
 module An = March_lsp_lib.Analysis
 module Ast = March_ast.Ast

@@ -409,6 +409,8 @@ mod MarchFormat do
 
   pfn fmt_float(f : Float) : String do
     if f == 0.0 do "0.0"
+    -- A literal too large for a Float, such as `2.0e400`, is infinity.
+    else if float_is_infinite(f) do "1.0e999"
     else
       let a = float_abs(f)
       match mantissa(a, 0) do
@@ -419,7 +421,7 @@ mod MarchFormat do
           let x = blen(digits) - 1 + (if e >= 0 do 0 else e end)
           (if f < 0.0 do "-" else "" end) ++ shortest(a, digits, x, 1)
       end
-    end
+    end end
   end
 
   pfn hex1(n : Int) : String do

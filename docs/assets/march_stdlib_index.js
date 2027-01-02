@@ -995,7 +995,9 @@ window.marchModuleIndex = {
   "Math": {
    "file": "math.march",
    "unavailable": null,
-   "uses": []
+   "uses": [
+    "Map"
+   ]
   },
   "Membership": {
    "file": "membership.march",

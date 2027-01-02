@@ -373,6 +373,9 @@ let escape_triple s =
 
 let fmt_lit = function
   | LitInt n    -> string_of_int n
+  | LitFloat f when f = Float.infinity ->
+    (* A literal too large for a Float, such as `2.0e400`, is infinity. *)
+    "1.0e999"
   | LitFloat f  ->
     (* The shortest %g form that reads back as the same float.
        [string_of_float] keeps only 12 significant digits, so formatting
