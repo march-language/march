@@ -44,6 +44,7 @@ linking, and running under the interpreter.
 - [Generating the C glue](#generating-the-c-glue)
 - [Binding a Rust crate](#binding-a-rust-crate)
 - [Building & linking](#building--linking)
+- [Building a C library](#building-a-c-library): calling March from C
 - [Interpreter mode](#interpreter-mode)
 
 **Reference**
@@ -373,6 +374,81 @@ build scripts you trust to run with the build user's permissions. Configure
 March runtime capability grants separately.
 
 ---
+
+## Building a C library
+
+`--export` goes the other way: it builds a shared library whose functions C
+code can call. Name each function to export (repeat the flag for more):
+
+```march
+mod Calc do
+  fn add(a : Int, b : Int) : Int do a + b end
+  fn greet(name : String) : String do "hello " ++ name end
+end
+```
+
+```bash
+march --compile --opt 2 --export add --export greet -o libcalc.so calc.march
+```
+
+The C symbol is the full name with `_` for `.`, here `Calc_add`. Write
+`--export add=calc_add` to choose another. The library needs no `main`.
+
+Every exported function returns `0`, or `1` when it panicked. Its result comes
+back through a pointer after the arguments, and the panic's message through the
+last one:
+
+```c
+#include <stdint.h>
+#include <stdio.h>
+
+typedef struct { int64_t rc; int64_t tag; int64_t len; char data[]; } march_string;
+march_string *march_string_lit(const char *bytes, int64_t len);  /* a new string */
+void march_decrc(void *);                                        /* release one */
+
+int Calc_add(int64_t a, int64_t b, int64_t *result, march_string **error);
+int Calc_greet(march_string *name, march_string **result, march_string **error);
+
+int main(void) {
+    int64_t sum;
+    march_string *error = NULL, *text, *name = march_string_lit("Ada", 3);
+    if (Calc_add(2, 3, &sum, &error)) {
+        printf("failed: %.*s\n", (int)error->len, error->data);
+        march_decrc(error);
+        return 1;
+    }
+    Calc_greet(name, &text, NULL);          /* NULL: I don't want the message */
+    printf("%lld, %.*s\n", (long long)sum, (int)text->len, text->data);
+    march_decrc(text);
+    march_decrc(name);
+}
+```
+
+| March | C argument | C result |
+|---|---|---|
+| `Int` | `int64_t` (63-bit range) | `int64_t *` |
+| `Float` | `double` | `double *` |
+| `Bool` | `int64_t`, 0 or 1 | `int64_t *` |
+| `String` | `march_string *` | `march_string **` |
+| `()` | | no result pointer |
+
+- **Who owns a string.** You keep the ones you pass in. Release the results and
+  the error messages with `march_decrc`.
+- **Starting up.** The library starts itself on the first call. Calls may come
+  from any thread.
+- **Panics** come back as errors, and the next call works. A stack overflow,
+  running out of memory and `Process.exit` still end the process.
+- **Preconditions are not checked for C callers.** For a parameter of type
+  `{Int | _ > 0}` the checker proves every March caller right. It cannot see
+  the C ones, so check such arguments yourself.
+- **Actors.** No scheduler runs in a library. A task runs on the calling thread
+  when it is awaited. `Actor.call` panics.
+- **Symbols.** Only the exported functions, `march_string_lit` and
+  `march_decrc` are visible, so a program can load several March libraries.
+  Each has its own runtime: don't pass a string made by one to another.
+- **Other types** (lists, tuples, records, options) are refused by the
+  compiler, and so are `--static`, `--hot-reload` and targets other than the
+  machine you build on.
 
 ## Interpreter mode
 

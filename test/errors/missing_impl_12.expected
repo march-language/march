@@ -1,0 +1,19 @@
+exit: 1
+-- INTERFACE --------------- errors/missing_impl_12.march
+
+`Hue` does not implement interface `Ord`. [missing_impl]
+The call to `smaller` needs it here.
+
+6 |     let _ = smaller(Red, Green)
+                ^^^^^^^
+
+    Add `derive Ord for Hue` after the type to get the structural one, or write `impl Ord(Hue) do ... end`.
+
+    fix (`forge fix` applies it):
+
+3 |   type Hue = Red | Green
+4 +   derive Ord for Hue
+
+
+
+after fix: exit 0

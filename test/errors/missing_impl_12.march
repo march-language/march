@@ -1,0 +1,9 @@
+-- EXPECT-ERROR: `Hue` does not implement interface `Ord`.
+mod Main do
+  type Hue = Red | Green
+  fn smaller(x, y) do if x < y do x else y end end
+  fn main() do
+    let _ = smaller(Red, Green)
+    ()
+  end
+end

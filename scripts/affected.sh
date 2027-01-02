@@ -140,6 +140,10 @@ classify() {
       # compiler.  selfhost/test compares both sides of it; lib/parser links it.
       add SUITES compiler errors; add DUNE @selfhost/runtest
       reason "$f" "compiler, errors, selfhost tests" ;;
+    lib/inproc/*)
+      # MARCH_FRONTEND naming a library: selfhost/test/test_inproc.ml.
+      add SUITES compiler; add DUNE @selfhost/runtest
+      reason "$f" "compiler, selfhost tests" ;;
     selfhost/*)
       # The frontend pieces written in March, the test that holds each equal
       # to its OCaml module, and the generators (gen/).  forge-march links the
@@ -365,6 +369,7 @@ classify() {
     test/dep_grants/*) add SUITES dep_grants; reason "$f" "dep_grants" ;;
     test/captures/*) add SUITES captures; reason "$f" "captures" ;;
     test/test_reports/*) add SUITES test_reports; reason "$f" "test_reports" ;;
+    test/export_lib/*) add DUNE @test/runtest-export-lib; reason "$f" "the C library test" ;;
     # Read by test_eval.ml's "doctests run under their module's needs".
     test/doctest_cap/*) add SUITES eval; reason "$f" "eval" ;;
     # The capture oracle runs over the conformance fixtures too.

@@ -28,15 +28,20 @@ let lexbuf_of_string ?(filename = "") src =
 
 (* With MARCH_FRONTEND set this crosses the seam too, when the lexbuf holds a
    whole unread text (see selfhost_frontend.ml). *)
-let module_of_lexbuf lexbuf =
-  let ocaml () = Parser.module_ (tokens ()) lexbuf in
-  match Selfhost_frontend.program (), Selfhost_frontend.whole_text lexbuf with
-  | Some exe, Some (filename, src) -> Selfhost_frontend.module_of_lexbuf exe ~filename src ~ocaml
-  | _ -> ocaml ()
-let repl_input_of_lexbuf lexbuf = Parser.repl_input (tokens ()) lexbuf
-let expr_of_lexbuf lexbuf       = Parser.expr_eof (tokens ()) lexbuf
-let ty_of_lexbuf lexbuf         = Parser.ty_eof (tokens ()) lexbuf
-let repl_sequence_of_lexbuf lexbuf = Parser.repl_sequence (tokens ()) lexbuf
+let of_lexbuf entry start lexbuf =
+  let ocaml () = start (tokens ()) lexbuf in
+  match Selfhost_frontend.program () with
+  | None -> ocaml ()
+  | Some exe ->
+    match Selfhost_frontend.whole_text lexbuf with
+    | Some (filename, src) -> Selfhost_frontend.of_lexbuf exe entry ~filename src ~ocaml
+    | None -> ocaml ()
+let module_of_lexbuf lexbuf     = of_lexbuf Selfhost_frontend.module_entry Parser.module_ lexbuf
+let repl_input_of_lexbuf lexbuf = of_lexbuf Selfhost_frontend.repl_input Parser.repl_input lexbuf
+let expr_of_lexbuf lexbuf       = of_lexbuf Selfhost_frontend.expr Parser.expr_eof lexbuf
+let ty_of_lexbuf lexbuf         = of_lexbuf Selfhost_frontend.ty Parser.ty_eof lexbuf
+let repl_sequence_of_lexbuf lexbuf =
+  of_lexbuf Selfhost_frontend.repl_sequence Parser.repl_sequence lexbuf
 
 (* ── D1: point a structural error at the construct that is missing its `end`
 
@@ -532,13 +537,15 @@ let run ?(filename = "") ?(stuck = "I got stuck here:") entry src =
     Error [ { (Errors.parse_error_diagnostic_at ~filename ~len:1 ~msg p)
               with code; notes = [ note ]; fix = Some (Errors.fix fix) } ]
 
-(* The seam: with MARCH_FRONTEND set, a module is parsed by the frontend
+(* The seam: with MARCH_FRONTEND set, the text is parsed by the frontend
    written in March (see selfhost_frontend.ml). *)
-let module_ ?filename ?stuck src =
+let parse entry start ?filename ?stuck src =
   match Selfhost_frontend.program () with
-  | Some exe -> Selfhost_frontend.module_ exe ~filename:(Option.value filename ~default:"") ~stuck src
-  | None -> run ?filename ?stuck Parser.module_ src
-let repl_input ?filename ?stuck src = run ?filename ?stuck Parser.repl_input src
-let expr ?filename ?stuck src       = run ?filename ?stuck Parser.expr_eof src
+  | Some exe -> Selfhost_frontend.parse exe entry ~filename:(Option.value filename ~default:"") ~stuck src
+  | None -> run ?filename ?stuck start src
+let module_ ?filename ?stuck src    = parse Selfhost_frontend.module_entry Parser.module_ ?filename ?stuck src
+let repl_input ?filename ?stuck src = parse Selfhost_frontend.repl_input Parser.repl_input ?filename ?stuck src
+let expr ?filename ?stuck src       = parse Selfhost_frontend.expr Parser.expr_eof ?filename ?stuck src
+let ty ?filename ?stuck src         = parse Selfhost_frontend.ty Parser.ty_eof ?filename ?stuck src
 let repl_sequence ?filename ?stuck src =
-  run ?filename ?stuck Parser.repl_sequence src
+  parse Selfhost_frontend.repl_sequence Parser.repl_sequence ?filename ?stuck src

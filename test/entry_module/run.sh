@@ -90,6 +90,10 @@ cd ../app_as_import || exit 1
 echo "app alone: $(quiet "$EXE" --check app.march)"
 echo "march check, the program that imports it: $(quiet "$EXE" check entry.march)"
 echo "march check, with the app listed: $(quiet "$EXE" check app.march entry.march)"
+cd ../dotted_sibling || exit 1
+# As `forge check` runs it: every file, by its full path.
+echo "march check, an app and its task: $(quiet "$EXE" check "$PWD/app.march" "$PWD/config.march" "$PWD/entry.march")"
+echo "the app: $(quiet "$EXE" app.march)"
 
 cd ../../tests || exit 1
 # A test file is not an entry for this rule: its helper and the other test file refer to it.

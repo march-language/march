@@ -3,6 +3,9 @@
    responses. This is the one layer the transport-free unit tests cannot reach
    (server.ml / main.ml dispatch, capabilities, framing). *)
 
+(* MARCH_FRONTEND=...march-frontend.so works here as it does in march-lsp. *)
+let () = March_inproc.Inproc.register ()
+
 (* Resolve the server binary relative to THIS test executable (cwd-independent,
    works under both `dune runtest` and `dune exec`): test is at
    .../lsp/test/test_jsonrpc.exe, the server at .../lsp/bin/main.exe. *)
