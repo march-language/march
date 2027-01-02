@@ -1,0 +1,127 @@
+-- ForgeCmdCluster: `forge cluster keygen`, `cert` and `revoke`.
+--
+-- A port of `run_keygen`, `run_cert` and `run_revoke` in
+-- forge/lib/cmd_cluster.ml (see forge/march/README.md).  The bytes are the
+-- stdlib's: `NodeCert` is what a node reads them with.  With `--deliver` forge
+-- also sends what it signed to a running cluster, and keeps the command.
+-- forge/test/test_cluster_march.ml holds the two equal.
+mod ForgeCmdCluster do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.Random
+
+  -- `lifetime` is in seconds.  `node_key`: renew the certificate of this key.
+  type CcCert = { name : String, roles : String, flags : String, lifetime : Int, domain : String, pool : String,
+                  operator_key : String, node_key : Option(String), out : String }
+
+  type CcRevoke = { serial : String, node : String, domain : String, pool : String, operator_key : String }
+
+  pfn say(text : String) : Result((), String) do
+    Authority.ignore(println(text))
+    Ok(())
+  end
+
+  -- ── Keys ──────────────────────────────────────────────────────────────
+
+  pfn from_hex(text : String) : Result(Bytes, String) do
+    let h = ForgeToml.trim(text)
+    if string_byte_length(h) % 2 != 0 do Err("odd-length hex")
+    else
+      match Bytes.from_hex(h) do
+        Ok(b) -> Ok(b)
+        Err(_) -> Err("not hex")
+      end
+    end
+  end
+
+  -- The 64 bytes of a secret key from the file that holds them in hex.
+  pfn load_key(path : String) : Result(Bytes, String) do
+    match File.read(path) do
+      Ok(Ok(text)) ->
+        match from_hex(text) do
+          Err(e) -> Err(path ++ ": " ++ e)
+          Ok(b) ->
+            if Bytes.length(b) == 64 do Ok(b)
+            else Err(path ++ ": expected a 64-byte ed25519 secret key, got " ++ int_to_string(Bytes.length(b)) ++ " bytes") end
+        end
+      Ok(Err(e)) -> Err("cannot read " ++ path ++ ": " ++ path ++ ": " ++ ForgeScaffold.reason(e))
+      Err(_) -> Err("cannot read " ++ path)
+    end
+  end
+
+  pfn public_hex(key : Bytes) : String do Bytes.to_hex(NodeCert.public_key(key)) end
+
+  doc "Make the operator's keypair in `out`: the key that signs certificates."
+  fn keygen(out : String, force : Bool) : Result((), String) do
+    let file = ForgeProject.concat(out, "operator.key")
+    let public_file = ForgeProject.concat(out, "operator.pub")
+    if Authority.must(File.exists(file)) && !force do
+      Err(file ++ " exists; pass --force to replace it (every certificate it signed stops verifying)")
+    else
+      let key = ForgeSigningKey.generate()
+      let? _ = ForgeSigningKey.save(file, Bytes.to_hex(key) ++ "\n")
+      let? _ = ForgeScaffold.write(public_file, public_hex(key) ++ "\n")
+      say("wrote " ++ file ++ " and " ++ public_file ++ "\nMARCH_CLUSTER_OPERATOR_PUBKEY=" ++ public_hex(key))
+    end
+  end
+
+  -- ── Certificates ──────────────────────────────────────────────────────
+
+  pfn items(list : String) : List(String) do
+    List.filter(List.map(string_split(list, ","), fn x -> ForgeToml.trim(x)), fn x -> x != "")
+  end
+
+  -- "Proto.Role:offer" or "Proto.Role:initiate".
+  pfn is_role(r : String) : Bool do string_ends_with(r, ":offer") || string_ends_with(r, ":initiate") end
+
+  pfn now_ms() : Int do Authority.must(System.now_ms()) end
+
+  doc "Sign a certificate for a node, with a new key for it or the one it has."
+  fn cert(c : CcCert) : Result((), String) do
+    let roles = items(c.roles)
+    match List.find(roles, fn r -> !is_role(r)) do
+      Some(r) -> Err("role " ++ ForgeText.quoted(r) ++ ": expected Proto.Role:offer or Proto.Role:initiate")
+      None ->
+        if c.name == "" || string_contains(c.name, "/") do Err("the node name must be non-empty and contain no '/'")
+        else
+          let? operator = load_key(c.operator_key)
+          let? key = match c.node_key do
+            Some(path) -> load_key(path)
+            None -> Ok(ForgeSigningKey.generate())
+          end
+          issue(c, roles, operator, key)
+        end
+    end
+  end
+
+  pfn issue(c : CcCert, roles : List(String), operator : Bytes, key : Bytes) : Result((), String) do
+    let now = now_ms()
+    let node = NodeCert.node_uri(c.domain, c.pool, c.name)
+    -- The time of issue orders a node's certificates: it refuses one that is
+    -- older than the one it has.
+    let serial = NodeCert.ordered_serial(now, Bytes.to_hex(Authority.must(Crypto.random_bytes(16))))
+    let until = now / 1000 + c.lifetime
+    let signed = NodeCert.sign({ node: node, roles: roles, flags: items(c.flags), not_after: until,
+                                 issuer: NodeCert.issuer_uri(c.domain, public_hex(operator)), pubkey: public_hex(key), serial: serial }, operator)
+    let cert_file = ForgeProject.concat(c.out, c.name ++ ".cert")
+    let key_file = ForgeProject.concat(c.out, c.name ++ ".key")
+    let? _ = ForgeScaffold.write(cert_file, NodeCert.to_text(signed) ++ "\n")
+    let? _ = if Option.is_some(c.node_key) do Ok(()) else ForgeSigningKey.save(key_file, Bytes.to_hex(key) ++ "\n") end
+    say("wrote " ++ cert_file ++ (if Option.is_some(c.node_key) do "" else " and " ++ key_file end) ++ "\nnode " ++ node ++ "\nserial " ++ serial
+        ++ "\nnot_after " ++ int_to_string(until) ++ " (unix seconds)")
+  end
+
+  doc "Print a signed revocation of one certificate, by serial, or of all a node has."
+  fn revoke(r : CcRevoke) : Result((), String) do
+    let node = if r.node == "" || string_starts_with(r.node, "spiffe://") && string_byte_length(r.node) > 9 do r.node
+      else NodeCert.node_uri(r.domain, r.pool, r.node) end
+    if r.serial == "" && node == "" do Err("give --serial or --node")
+    else
+      let? operator = load_key(r.operator_key)
+      say(NodeCert.revocation_to_text(NodeCert.sign_revocation({ node: node, serial: r.serial, issued_at: now_ms() / 1000 }, operator)))
+    end
+  end
+end

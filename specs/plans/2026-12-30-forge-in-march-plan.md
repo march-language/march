@@ -178,6 +178,8 @@ split and the topology diff (`specs/progress/2027-01-01-forge-deploy-plan-in-mar
 `forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` are **done**
 (`specs/progress/2027-01-01-forge-hot-reload-keys-in-march.md`). `status`, `check` and
 `migrate-msg-stub` are part of `cmd_deploy_hot.ml` and move with `deploy hot`.
+`forge cluster keygen`, `cert` and `revoke` are **done** too, without `--deliver`, which sends a
+release (`specs/progress/2027-01-02-forge-cluster-certificates-in-march.md`).
 
 Order, each on top of the one before: `schema_diff` and the deploy plan (both
 pure); hosts and ssh; `hot-reload`; `cluster`; `deploy hot` (3,457 lines, at

@@ -1254,6 +1254,7 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge cluster keygen`, `cert` and `revoke` run in March**, in `forge-march`, unless `--deliver` is given.
 - **`forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` run in March**, in `forge-march`.
 - **`forge observe REQUEST` (signed requests too), `forge top`, `forge status` and `forge diagnose` run in March**, in `forge-march`. What they
   print is the same. When a node's answer is not JSON, the end of the error message has other words.
@@ -2135,6 +2136,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge cluster keygen --force` closes the key file.** Over an `operator.key` that other users could read, it wrote the new
+  key and left the file open to them. A node's key file had the same problem. `keygen` and `cert` also say so when a file
+  cannot be written, where they ended in an internal error.
 - **A new signing key is never readable by others.** `forge hot-reload keygen`, `keygen --rotate` and `use-key` wrote the
   secret key first and closed the file to other users after that. Now the file is closed before the key is in it.
 - **`forge hot-reload init` lists modules with as many commits by name**, not in an arbitrary order.

@@ -48,6 +48,7 @@ written largely in March. This directory holds the parts that have moved.
 | `observe_client.march` | `query` in `forge/lib/observe_client.ml`, the tunnel in `cmd_deploy_hot.ml` | `ForgeObserve`: one request to a node's observe socket, here or through ssh, and its reply |
 | `observe_debug.march` | `debug_request` in `forge/lib/cmd_observe.ml`, `signed_request` in `observe_client.ml` | `ForgeObserveDebug`: the requests signed with the deploy key, and what a node's refusal means |
 | `signing_key.march` | the key files in `forge/lib/cmd_hot_reload.ml` | `ForgeSigningKey`: make, keep and read `~/.march/ed25519_secret.key`, sign a text |
+| `cmd_cluster.march` | `run_keygen`, `run_cert` and `run_revoke` in `forge/lib/cmd_cluster.ml` | `ForgeCmdCluster`: `forge cluster keygen`, `cert` and `revoke`, without `--deliver` |
 | `cmd_hot_reload.march` | the rest of `forge/lib/cmd_hot_reload.ml` | `ForgeCmdHotReload`: `forge hot-reload keygen`, `show-pubkey`, `use-key`, `init` |
 | `diagnose.march` | `forge/lib/diagnose.ml` | `ForgeDiagnose`: what two snapshots of a node show, and the `march.diagnose/1` envelope |
 | `json_exact.march`, `float_text.march` | Yojson's reader, and its way to print a float | `ForgeJsonExact`, `ForgeFloatText`: JSON whose numbers print as OCaml forge prints them |
