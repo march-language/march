@@ -45,6 +45,15 @@ Why a call from `Sigil` into `Datalog` changes what a `Cli` law reaches when
 function of some short name, which suggests a bare-name lookup among the
 entry module's functions, but that was not traced.
 
+**2027-01-02, one more case, and it points at a bare name.** `println` in `stdlib/prelude.march` now calls
+`to_string` instead of `show`. Since then `UnrestrictedLaws.stdout_registration_key`, which reaches `println`, misses
+its digest and is proved again when the entry is `bigint`, `bytes`, `char`, `decimal`, `iolist`, `json`, `scope`,
+`toml`, `uri`, `uuid`, `xml` or `yaml`. Each of them declares a `to_string`. With any other entry the digest matches.
+So the prelude's bare `to_string` seems to reach the entry module's function of that name. Found with
+`scripts/oracle-base.sh refine`; small repro: `MARCH_STDLIB=stdlib march --check --refine-report
+--refine-report-sites=all stdlib/char.march`. The lemma is proved, so nothing is lost there but time.
+A user's program cannot do it: a top-level `to_string` is refused (`prelude_collision`).
+
 ## Why it matters
 
 The ceiling is meant to catch contracts that stopped being checked. A count
