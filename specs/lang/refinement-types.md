@@ -2859,9 +2859,11 @@ reason for each entry.
 
 A builtin that is **not** a function of its arguments is never given this reading. `cap_realpath`
 reads the filesystem, so two calls with the same path need not agree, and a function that calls
-it is not reflected. `stdlib/authority.march` therefore resolves paths first and then calls a
-decision function that takes the resolved strings as plain arguments; its laws are about that
-decision, for any strings.
+it is not reflected. `stdlib/authority.march` therefore has a specification of its check
+(`admits_spec`) that resolves paths first and then calls a decision function that takes the
+resolved strings as plain arguments. Its laws are about that decision, for any strings. The walk
+a check runs resolves each scope as it reaches it, so the laws are not proved about it; a test
+holds it equal to the specification.
 
 Three limits:
 

@@ -90,12 +90,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_193 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_201 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_193 in
-let $rc_192 : '_ = ++("methods=", $t14) in
+$rc_201 in
+let $rc_200 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_192 in
+$rc_200 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -434,19 +434,19 @@ call_ptr go$dps($t3, $trmc1)
 ## main
 fn main() : () =
   let $t2 : String = let $t1 : List(Int) = ascending(0, 5) in
-let $rc_191 : String = List.sum_int($t1) in
+let $rc_199 : String = List.sum_int($t1) in
 dec_rc $t1;
-$rc_191 in
-let $rc_190 : () = println($t2) in
+$rc_199 in
+let $rc_198 : () = println($t2) in
 dec_rc $t2;
-$rc_190;
+$rc_198;
 let $t4 : String = let $t3 : List(Int) = squares(5) in
-let $rc_189 : String = List.sum_int($t3) in
+let $rc_197 : String = List.sum_int($t3) in
 dec_rc $t3;
-$rc_189 in
-let $rc_188 : () = println($t4) in
+$rc_197 in
+let $rc_196 : () = println($t4) in
 dec_rc $t4;
-$rc_188
+$rc_196
 
 ## squares
 fn squares(n : Int) : List(Int) =

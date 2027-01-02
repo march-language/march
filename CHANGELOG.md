@@ -31,9 +31,11 @@ git log is authoritative for exact commits.
   operation the other refuses. `admits` is monotone: a scope list with more entries admits no
   less. `subset` is transitive, and reflexive on well-formed lists. What a narrower list admits, a
   wider one admits. A layer whose scopes do not admit an operation refuses it, and a refusal names
-  such a layer. A check now resolves paths first and then calls a decision function that takes the
-  resolved strings as arguments; the laws are about that decision, so they hold whatever the
-  filesystem says.
+  such a layer. The laws are about a specification of the check, `Authority.admits_spec`: it
+  resolves paths first and then calls a decision function that takes the resolved strings as
+  arguments, so the laws hold whatever the filesystem says. They are not proved about the walk a
+  check runs, which resolves each scope as it reaches it; a test holds that walk equal to the
+  specification in every runtime.
 - **The refinement checker reads ten more string builtins as unknown functions.** A function that
   calls `string_split`, `string_join`, `string_slice`, `string_index_of`, `string_last_index_of`,
   `string_contains`, `string_ends_with`, `string_to_lowercase`, `string_reverse` or `string_to_int`

@@ -88,12 +88,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_191 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_199 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_191 in
-let $rc_190 : '_ = ++("methods=", $t14) in
+$rc_199 in
+let $rc_198 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_190 in
+$rc_198 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -410,10 +410,10 @@ call_ptr go($t2, acc2)
 fn main() : () =
   let $t3 : String = let $t2 : List(Int) = let $t1 : List(Int) = List.range(1, 5) in
 bump($t1) in
-let $rc_189 : String = List.sum_int($t2) in
+let $rc_197 : String = List.sum_int($t2) in
 dec_rc $t2;
-$rc_189 in
-let $rc_188 : () = println($t3) in
+$rc_197 in
+let $rc_196 : () = println($t3) in
 dec_rc $t3;
-$rc_188
+$rc_196
 

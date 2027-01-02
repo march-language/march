@@ -359,15 +359,79 @@ mod Authority do
     admits_in(scopes, kind_chain(kind), kind, target, cwd)
   end
 
-  -- `admits` in two steps (the functions are at the end of the module, with
-  -- the laws).  The first reads the filesystem: the target and the scope
-  -- paths the walk needs are resolved with `cap_realpath` (`real_scopes`).
-  -- The second decides from those strings alone (`admits_pure`), so the
-  -- refinement checker reads it and its laws hold whatever the filesystem
-  -- answered.  An entry's capability subsumes `kind` when it is in `chain`
-  -- (`kind_chain(kind)`): a membership test per entry instead of a lattice
-  -- walk per entry.
+  -- The walk that runs: each entry is resolved and tested as it is reached,
+  -- and the walk stops at the first that admits.  An entry's capability
+  -- subsumes `kind` when it is in `chain` (`kind_chain(kind)`): a
+  -- membership test per entry instead of a lattice walk per entry.
+  --
+  -- Its specification is `admits_resolved`, below: resolve what the walk
+  -- needs into plain strings, then decide from those strings alone
+  -- (`admits_pure`).  The laws at the end of the module are about that
+  -- decision, which the refinement checker reads; this walk calls
+  -- `cap_realpath` between its tests, which the checker cannot read.  The
+  -- two are held equal by a test, not by a proof
+  -- (test/test_authority_differential.ml, "the running walk is its
+  -- specification").  The test of one entry is shared: `arg_decides` for a
+  -- scope with no path, the directory-prefix test (`dir_form`) for a path.
   pfn admits_in(scopes : List(CapEntry), chain : List(String), kind : String, target : String, cwd : String) : Bool do
+    match scopes do
+    Nil -> false
+    Cons(e, rest) ->
+      match e do
+      CapEntry(k, arg) ->
+        (has_text(chain, k) && arg_admits(arg, kind, target, cwd)) || admits_in(rest, chain, kind, target, cwd)
+      end
+    end
+  end
+
+  pfn arg_admits(arg : Arg, kind : String, target : String, cwd : String) : Bool do
+    match arg do
+    Paths(ps) -> paths_admit(ps, kind, target, cwd)
+    PathsAt(ps) -> paths_admit(ps, kind, target, cwd)
+    -- (no path is read, so the resolved target may be any string: the law
+    -- `arg_ignores_td`)
+    _ -> arg_decides(arg, kind, target, target)
+    end
+  end
+
+  -- A path scope: the target resolved (a relative one against `cwd`;
+  -- refused when `cwd` is "", unknown), then each scope path resolved until
+  -- one holds it.
+  pfn paths_admit(ps : List(String), kind : String, target : String, cwd : String) : Bool do
+    if not(path_kind(kind)) do false
+    else if cwd == "" && not(string_starts_with(target, "/")) do false
+    else any_real_within(ps, dir_form(cap_realpath(resolve(cwd, target)))) end end
+  end
+
+  pfn any_real_within(ps : List(String), td : String) : Bool do
+    match ps do
+    Nil -> false
+    Cons(p, rest) -> string_starts_with(td, dir_form(cap_realpath(p))) || any_real_within(rest, td)
+    end
+  end
+
+  doc """
+  `admits`, computed the way its laws are stated: every path the walk needs
+  is resolved first (`cap_realpath`), and a decision function that takes the
+  resolved strings as plain arguments gives the answer. Always the answer
+  of `admits`; the tests hold the two equal. Not what a check runs (it
+  builds the resolved scope list).
+
+  ## Examples
+
+      march> Authority.admits_spec([Authority.CapEntry("IO.FileSystem", Authority.Paths(["/srv"]))], "IO.FileRead", "/srv/x", "/")
+      true
+  """
+  fn admits_spec(scopes : List(CapEntry), kind : String, target : String, cwd : String) : Bool do
+    admits_resolved(scopes, kind_chain(kind), kind, target, cwd)
+  end
+
+  -- `admits_in` in two steps (the functions are at the end of the module,
+  -- with the laws).  The first reads the filesystem: the target and the
+  -- scope paths the walk needs are resolved with `cap_realpath`
+  -- (`real_scopes`).  The second decides from those strings alone
+  -- (`admits_pure`).
+  pfn admits_resolved(scopes : List(CapEntry), chain : List(String), kind : String, target : String, cwd : String) : Bool do
     if path_kind(kind) && wants_real(scopes, chain, kind, target) do
       if cwd == "" && not(string_starts_with(target, "/")) do
         -- No directory to resolve a relative target against: no path scope
@@ -1619,7 +1683,9 @@ mod Authority do
   end
 
   -- ── The decision of `admits` ─────────────────────────────────────────
-  -- `admits_in` resolves, then calls `admits_pure` on what it resolved.
+  -- The specification of `admits` (`admits_resolved`) resolves, then calls
+  -- `admits_pure` on what it resolved.  The walk that runs (`admits_in`)
+  -- uses the same tests of one entry and is held equal to it by a test.
   -- `td` is the resolved target in directory form (`dir_form`); it is read
   -- only by a path scope.  `target` is the target as given, read by the
   -- other scopes.
@@ -3416,9 +3482,12 @@ mod Authority do
   end
 
   -- ── Scope lists: `admits` and `subset` ──
-  -- The laws are about `admits_pure`, the decision `admits` runs on the
-  -- strings it resolved: they hold for every scope list and every target
-  -- string, so whatever `cap_realpath` answered.
+  -- The laws are about `admits_pure`, the decision of the specification
+  -- of `admits` (`admits_resolved`) on the strings it resolved: they hold
+  -- for every scope list and every target string, so whatever
+  -- `cap_realpath` answered.  They are laws of the specification.  The
+  -- walk that runs (`admits_in`) is held equal to it by a test, not by a
+  -- proof.
 
   ghost pfn cons_entry(e : CapEntry, t : List(CapEntry)) : List(CapEntry) do Cons(e, t) end
 
@@ -3757,8 +3826,8 @@ mod Authority do
   end
 
   -- When nothing is resolved (`wants_real` is false, or the kind takes no
-  -- path), the answer does not depend on the resolved target: `admits_in`
-  -- may give it any string.
+  -- path), the answer does not depend on the resolved target:
+  -- `admits_resolved` may give it any string.
   @[lemma]
   pfn unresolved_ignores_td(scopes : List(CapEntry), chain : List(String), kind : String, target : String,
                             td1 : String, td2 : String)

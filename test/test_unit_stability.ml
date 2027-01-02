@@ -324,10 +324,10 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    and inner loops (specs/progress/2026-12-31-map-lookup-laws.md): the
    program's unit holds fewer of `Map`'s functions for an edit to renumber.
    Merged with `Authority`'s three above: 89 - 10 + 3 and 84 - 10 + 3. *)
-(* 2027-01-01: 82/77 before `Authority.admits` was split into resolving and
-   deciding (specs/progress/2027-01-01-authority-path-host-walk-laws.md):
-   fewer of its functions are emitted in the program's unit. *)
-let provenance_dev_pins = [ "body", 1, 79; "string", 1, 74; "fn", 1, 4 ]
+(* 2027-01-01: 82/77 before `Authority.admits` compared paths as directory
+   prefixes (specs/progress/2027-01-01-authority-path-host-walk-laws.md): one
+   fewer of its functions is emitted in the program's unit. *)
+let provenance_dev_pins = [ "body", 1, 81; "string", 1, 76; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 19; "string", 1, 62; "fn", 1, 64 ]
 
 let tests =

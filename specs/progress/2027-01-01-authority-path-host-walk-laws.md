@@ -7,23 +7,47 @@
 refinement checker on every build and listed in `stdlib/lemmas.verified`. None is `@[trusted]`
 or admitted, and there is no new `@[assume]`.
 
-## The idea: resolve first, then decide
+## The idea: a specification that resolves first, then decides
+
+**The laws are about a specification of the check. A test holds the running walk equal to it.
+They are not proved about the code a check runs.**
 
 `Authority.admits` compares a path with a scope on the paths the filesystem reaches
 (`cap_realpath`). That builtin reads the filesystem, so two calls need not agree and it can have
 no meaning in the checker. The earlier attempts failed on this: every function on the way to it
 was unreadable.
 
-A check is now two steps:
+The specification, `Authority.admits_spec` (`admits_resolved`), is two steps:
 
-1. **Resolution** (`admits_in`, `real_scopes`, `real_dirs`): every `cap_realpath` call. It
-   returns plain strings: the resolved target, and a scope list whose path scopes hold resolved
-   paths.
+1. **Resolution** (`real_scopes`, `real_dirs`): every `cap_realpath` call. It returns plain
+   strings: the resolved target, and a scope list whose path scopes hold resolved paths.
 2. **Decision** (`admits_pure`): a pure function of a scope list, a kind, the target as given
    and the resolved target. The checker reads it.
 
 Every law is about `admits_pure`, for **any** scope list and **any** strings. So the laws hold
 whatever the filesystem answered, and nothing is assumed about `cap_realpath`.
+
+**The walk that runs** (`admits_in`) is not the specification. It resolves each entry as it
+reaches it and tests it at once, as it did before this work, so it builds no resolved scope
+list. Running the specification itself was the first version; it cost up to 22% on a path check
+of the March policy (see Cost), and the decision was to run the fused walk. The two share the
+test of one entry (`arg_decides` for a scope with no path; for a path, the directory-prefix test
+on `dir_form`). What they do not share is the walk over the list and the order of the
+`cap_realpath` calls.
+
+**What connects them is a test**: `test/test_authority_differential.ml`, "the running walk is its
+specification". 23 scope lists (built by `parse` and by hand: paths, hosts, names, unscoped,
+empty) times 33 operations times three current directories (the real one, unknown, `/`), over
+real directories, links that stay inside a scope and that leave it, a dangling link, link loops
+and a missing directory. `admits` must equal `admits_spec` for every one, in the interpreter,
+through the JIT, compiled and as JavaScript, and again in all four with the March policy forced
+in compiled code. Compiled without that, `admits` is the C twin, so the same test holds the C
+twin equal to the specification. A planted bug in the running walk only (scope paths not
+resolved) makes the test fail.
+
+A proof was not possible: stating "the fused walk equals the decision over resolved strings"
+needs `cap_realpath` in the logic, and treating it as a function of its argument would be
+unsound (it reads the filesystem). No fact and no `@[assume]` was added for it.
 
 `subset` never read the filesystem, and is not changed. Its laws are stated on `scopes_within`,
 a specification-only function with the same body: no entry is outside (`first_outside`, which
@@ -33,16 +57,14 @@ test.
 
 ### Early exit and the number of `cap_realpath` calls
 
-- The walk still stops at the first entry that admits. `real_scopes` resolves an entry, asks the
-  pure test `stops_scan` whether it admits, and stops there. The lemma `cut_keeps_admits` proves
-  that the entries after the cut do not change the answer. `stops_scan` is one function used by
-  the running code and by the proof, so a wrong stop test breaks the lemma.
-- Nothing is resolved unless the walk reaches a path scope before an entry that admits without
-  one (`wants_real`). The lemma `unresolved_ignores_td` proves that in the other case the answer
-  does not read the resolved target.
-- Scope paths: the same calls as before (every path of each path scope the walk reaches).
-- The target: once per scope list, where it was once per path scope reached. So never more
-  calls than before, and fewer for a list with two path scopes for one kind.
+- The running walk stops at the first entry that admits, and inside a path scope at the first
+  path that holds the target. Before, every path of a path scope was resolved before any was
+  compared. So never more calls than before, and fewer when an early path of a scope matches.
+- The target is resolved once per path scope reached, as before.
+- In the specification, `real_scopes` stops at the first entry that admits (`stops_scan`), and
+  the lemma `cut_keeps_admits` proves that the entries after the cut do not change its answer.
+  `wants_real` says whether anything is resolved at all, and `unresolved_ignores_td` proves that
+  otherwise the answer does not read the resolved target.
 
 ### Paths as directory prefixes
 
@@ -186,22 +208,27 @@ No law asked for was found false apart from 1 and 2.
 
 ## Refactor of the running code
 
-- `admits_in` resolves and calls `admits_pure`; `arg_admits`, `any_within`, `any_within_segs`,
-  `any_normal_within`, `path_within`, `all_paths_within` and `path_in_any` are gone. New:
-  `admits_pure`, `entry_decides`, `arg_decides`, `host_at_permits`, `dir_form`,
-  `any_dir_within`, `any_raw_within`, `norm_dirs`, `raw_dirs`, `dirs_within`, `wants_real`,
-  `real_scopes`, `real_entry`, `real_arg`, `real_dirs`, `stops_scan`, `drop_path_scopes`.
+- `admits_in` is the fused walk: `arg_admits` tests one entry, `paths_admit` and
+  `any_real_within` resolve and compare a path scope. `any_within`, `any_within_segs`,
+  `any_normal_within`, `path_within`, `all_paths_within` and `path_in_any` are gone: a path is
+  compared as a directory prefix (`dir_form`) everywhere.
+- The specification: `admits_spec` (public, for the tests), `admits_resolved`, `admits_pure`,
+  `entry_decides`, `arg_decides`, `host_at_permits`, `any_dir_within`, `any_raw_within`,
+  `wants_real`, `real_scopes`, `real_entry`, `real_arg`, `real_dirs`, `stops_scan`,
+  `drop_path_scopes`. A native program that does not call `admits_spec` links none of it.
 - `mock_covers` is `admits_in` with the kind alone as the chain (the same test as before).
-- `covered` calls `entry_covers`; `launch_init`'s `all_unscoped` calls `entry_unscoped`.
+- `subset` is not changed. `covered` calls `entry_covers`; `arg_subsumes` compares path scopes
+  with `norm_dirs`, `raw_dirs` and `dirs_within`; `launch_init`'s `all_unscoped` calls
+  `entry_unscoped`.
 - Hosts: `HostPat` and `HostDecl` replace two tuples. `host_subsumes` is `decl_covers` of two
   decoded specs, `pattern_subsumes` is `pat_covers` of two decoded patterns, with `host_covers`,
   `path_covers`, `options_cover` and `text_covers` for the parts. `spec_pattern` reads the pattern
   with the same `string_split` as `host_decl` (it used `string_index_of` and `string_slice`).
   `host_options` carries the pattern. `under_wild` and `host_key` are new.
 - `path_kind` tests the length first, and `dir_form` tests bytes: both run in every check, and a
-  string literal costs a call each time it is compared.
+  string literal costs a call each time it is compared. `all_chars` has a written metric.
 - No function takes a function (`lib/tir/auth_rt.ml` reads a call of a function value as unknown
-  code). The C twin is not changed: it already gave these answers.
+  code). The C twin is not changed except for comments: it already gave these answers.
 
 Three things the checker needed in the code, none of which changes an answer: one flat pattern
 per `match` (it does not read a pattern nested in another); no helper that takes a tuple; and a
@@ -210,16 +237,18 @@ parser), it calls a ghost projection (`pat_of`, `decl_or`) instead.
 
 ## What the laws do not say
 
-- They are about the decision. That the resolution step hands the decision the right strings is
-  not proved, and cannot be: `real_scopes`, `real_dirs` and `admits_in` call `cap_realpath`. They
-  are 30 lines.
+- **They are about the specification, not the running walk.** `admits_in` is held equal to
+  `admits_spec` by a test. A bug in the running walk that the test's inputs do not reach would
+  not break a law.
+- Inside the specification, that the resolution step hands the decision the right strings is
+  not proved, and cannot be: `real_scopes` and `real_dirs` call `cap_realpath`.
 - `layer_passes` chooses the chain (`kind` alone for a mock) outside the laws, as before.
 - `dir_form` is an unknown function in the proofs. That it writes a path as a directory, and
   that the prefix test on directory forms is whole-segment comparison, is tested
   (`test_authority_differential.ml`, `test/stdlib/test_authority.march`, the conformance corpus),
   not proved.
-- The laws are about the March code. A native program runs the C twin
-  (`runtime/march_authority.c`), which these proofs do not cover.
+- A native program runs the C twin (`runtime/march_authority.c`), which no proof covers. The
+  same test holds it equal to the specification.
 - Host scope options (`no_redirects`, `methods(...)`) are compared by `subset` and not read by
   `admits`, so no law joins them to a check.
 - A `PathsAt` built by hand with paths that are not normalized: `subset` in the March policy
@@ -234,36 +263,38 @@ Compiled with `--opt 2`, 15 runs of each build taken in turn, medians, on a four
 (`specs/progress/2027-01-01-authority-launch-keeps-request.md`). "March policy" is the program with
 a type named like one of `Authority`'s, which makes a native program run the March code.
 
-| Program | Path | Before | After |
+| Program | Path | Before | After (the fused walk) |
 |---|---|---|---|
-| 1,000,000 `Authority.check("IO.Console", ..)` under a frame | native, the C twin | 0.094 s | 0.089 to 0.095 s |
-| 200,000 `Authority.check("IO.FileRead", path)`, scope directory does not exist | the same | 0.190 s | 0.179 to 0.191 s |
-| 200,000 path checks, directories exist (7 components) | the same | 1.06 s | 0.98 s |
-| 600,000 `check_layers` calls, three layers of 3 to 4 entries | the same | 0.186 s | 0.172 to 0.186 s |
-| 1,000,000 console checks under a frame | March policy | 0.330 s | 0.324 s |
-| the same, with a launch grant (three layers) | March policy | 0.496 s | 0.494 s |
-| 600,000 `check_layers` calls (names, hosts, no scope) | March policy | 0.885 s | 0.915 s (+3%) |
-| 200,000 path checks, directories exist | March policy | 1.80 s | 1.96 s (+8%) |
-| 200,000 path checks, scope directory does not exist | March policy | 0.438 s | 0.534 s (+22%) |
-| the same, with a launch grant | March policy | 0.822 s | 0.993 s (+21%) |
+| 1,000,000 `Authority.check("IO.Console", ..)` under a frame | native, the C twin | 0.079 s | 0.075 s |
+| 200,000 `Authority.check("IO.FileRead", path)`, scope directory does not exist | the same | 0.162 s | 0.158 s |
+| 200,000 path checks, directories exist (7 components) | the same | 0.963 s | 1.027 s |
+| 600,000 `check_layers` calls, three layers of 3 to 4 entries | the same | 0.145 s | 0.141 s |
+| 1,000,000 console checks under a frame | March policy | 0.277 s | 0.269 s (-3%) |
+| the same, with a launch grant (three layers) | March policy | 0.384 s | 0.374 s (-3%) |
+| 600,000 `check_layers` calls (names, hosts, no scope) | March policy | 0.645 s | 0.657 s (+2%) |
+| 200,000 path checks, directories exist | March policy | 1.826 s | 1.754 s (-4%) |
+| the same, with a launch grant | March policy | 3.502 s | 3.509 s (0%) |
+| 200,000 path checks, scope directory does not exist | March policy | 0.371 s | 0.291 s (-22%) |
+| the same, with a launch grant | March policy | 0.673 s | 0.606 s (-10%) |
 
 The C twin is not changed and its numbers move only by noise (about 6% between runs of one
-binary). On the March policy a check that names no path costs the same. A path check costs
-about 0.5 µs more: the resolved scope list is built (a list cell, an entry and a path list per
-path scope reached, and one string per path for its directory form) and the entry that admits
-is tested twice, once to stop the resolution and once by the decision. How much that is in
-percent depends on how long `cap_realpath` takes: 8% when the directories exist, 22% in the
-shortest case (a scope directory that does not exist is one `lstat`). The March policy runs in
-the interpreter, on the JS target, and in a native program with a colliding type name.
+binary). The March policy is at parity or faster. The missing-directory case is faster because a
+path scope is now resolved path by path and stops at the first that holds the target; here the
+scope has two paths and the first matches. (The absolute times differ from the table below: the
+machine was quieter.)
 
-A first version was 12 to 33% slower on every March-policy program. Three changes took that
-back for the checks that name no path: `path_kind` tests the length before it compares with a
-literal, the entry test is written out in the loop of `admits_pure`, and `layer_passes` does not
-return the chain. `dir_form` tests bytes and returns a string already in directory form as it
-is, so a check builds no string per scope path.
+**Running the specification instead** was the first version, and was measured the same way:
 
-Not resolving into a list at all (deciding each entry as it is resolved) would cost nothing, and
-then the walk that runs would not be the walk the laws are about.
+| Program | Before | Specification as the running code |
+|---|---|---|
+| 1,000,000 console checks under a frame, March policy | 0.330 s | 0.324 s |
+| 600,000 `check_layers` calls, March policy | 0.885 s | 0.915 s (+3%) |
+| 200,000 path checks, directories exist, March policy | 1.80 s | 1.96 s (+8%) |
+| 200,000 path checks, scope directory does not exist, March policy | 0.438 s | 0.534 s (+22%) |
+
+A path check cost about 0.5 µs more: the resolved scope list is built and the entry that admits
+is tested twice. That was over the limit of 20%, and the choice was the fused walk with a test in
+place of "the code that runs is the code the laws are about".
 
 **`--check`.** A one-line program, private `HOME`, fresh directory, three cold runs each: 5.1 to
 6.8 s before, 4.9 to 5.1 s after; seven more of each after the metric below was added: median
@@ -276,9 +307,9 @@ admitted from the manifest nor proved again in a user program, with no message. 
 
 **Lowered code.** TIR goldens: ten post-lowering and ten post-Perceus files moved (new functions
 and types; the rest is renumbering). The whole-module counts in
-`test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus: functions 186 to 217,
-allocation sites 294 to 319, `inc` 73 to 91, `dec` 1426 to 1485. `test/test_unit_stability.ml`:
-the two provenance pins of the dev build fall by three (82 to 79, 77 to 74); the hot-reload pins
+`test/snapshots/metrics/trmc_modulo_cons.expected` after Perceus: functions 186 to 222,
+allocation sites 294 to 319, `inc` 73 to 94, `dec` 1426 to 1522. `test/test_unit_stability.ml`:
+the two provenance pins of the dev build fall by one (82 to 81, 77 to 76); the hot-reload pins
 do not move.
 
 **The audit baseline** (`test/refine_audit/`): every "(user + stdlib)" line moves by 69 enforced
@@ -320,8 +351,9 @@ ten new symbols moved no existing diagnostic.
   first version that made `subset` call `scopes_within`: the law `scope_subset` pins the shape of
   `subset`. `subset` was put back as it was.
 
-`test/test_authority_differential.ml`: the symlink test has a third line, a scope whose own
-path is a link loop (finding 3), in every runtime.
+`test/test_authority_differential.ml`: "the running walk is its specification" (described at
+the top), and the symlink test has a third line, a scope whose own path is a link loop
+(finding 3), in every runtime.
 
 The answers did not change: the `authority` suite (79 tests: the March policy against the C twin
 and `lib/caps` row by row, `test_auth_rt`, launch, mocks, frames, the size of a hello world),
