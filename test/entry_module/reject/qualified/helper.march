@@ -1,0 +1,29 @@
+mod Helper do
+  type Wrap = Wrap(App.Colour)
+  type Mine = Mine
+  type Holder = { at : App.Point }
+  let start = App.limit
+  fn go(n : Int) : Int do App.bump(n) end
+  fn generic(n : Int) : Int do App.same(n) end
+  fn value(ns : List(Int)) : List(Int) do List.map(ns, App.bump) end
+  fn nested(n : Int) : Int do App.Inner.up(n) end
+  fn nested_type(_d : App.Inner.Deep) : Int do 1 end
+  fn made() do App.Shade(1) end
+  fn matched(c) do
+    match c do
+      App.Red -> 1
+      _ -> 2
+    end
+  end
+  fn local(n : Int) : Int do
+    let f = fn (c : App.Colour) -> n
+    n
+  end
+  fn started() do spawn(App.Box) end
+  impl App.Speak(Mine) do
+    fn speak(_m) do "x" end
+  end
+  mod Sub do
+    fn deeper(n : Int) : Int do App.bump(n) end
+  end
+end

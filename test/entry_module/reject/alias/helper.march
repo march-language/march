@@ -1,0 +1,4 @@
+mod Helper do
+  alias App as A
+  fn go(n : Int) : Int do A.bump(n) end
+end

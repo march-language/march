@@ -1,0 +1,8 @@
+-- A test file that imports an app's main module.
+mod AppTest do
+  import App
+  test "bump" do
+    assert App.bump(1) == 2
+    assert Helper.go(1) == 20
+  end
+end

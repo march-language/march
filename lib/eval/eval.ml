@@ -388,6 +388,26 @@ let colliding_shared_ctor_type (module_prefix : string) (ctor_name : string)
   : string option =
   Hashtbl.find_opt colliding_ctor_type_by_module (module_prefix, ctor_name)
 
+(** The tag of the constructor written [name] inside the module with prefix
+    [from] ("Lib.C."): `<module>.<type>.<ctor>` when it is one that types
+    share ([colliding_ctor_type_by_module]), else the bare name.  The module
+    is the innermost one around [from] in which the name means such a type,
+    so `C.Box` inside [Lib] is [Lib.C]'s, as it is for the typechecker. *)
+let shared_ctor_tag ~(from : string) (name : string) : string =
+  let qual, bare = match String.rindex_opt name '.' with
+    | Some i -> (String.sub name 0 (i + 1), String.sub name (i + 1) (String.length name - i - 1))
+    | None -> ("", name) in
+  let rec go around =
+    let prefix = around ^ qual in
+    match colliding_shared_ctor_type prefix bare with
+    | Some ty -> prefix ^ ty ^ "." ^ bare
+    | None when around = "" -> bare
+    | None ->
+      let outer = String.sub around 0 (String.length around - 1) in
+      go (match String.rindex_opt outer '.' with
+          | Some i -> String.sub outer 0 (i + 1) | None -> "") in
+  go from
+
 (* ── Actor message identity ───────────────────────────────────────────────
    A [VCon] carries only its tag, so dispatch by handler NAME let a variant
    `Tok.Inc(-1)`, or another same-state actor's `Inc`, run this actor's `Inc`
@@ -641,6 +661,11 @@ let module_registry : (string, value) Hashtbl.t = Hashtbl.create 64
     [eval_module_env].  [None] outside a program run (the REPL, a unit test
     evaluating declarations one by one), where the entry is a bare [main]. *)
 let entry_main_name : string option ref = ref None
+
+(** A top-level module whose scope the test runner wants, filled when the
+    module has been evaluated: a test file's own module, which a test run puts
+    under an empty main module ([March_driver.Test_program]). *)
+let watched_module : (name * env ref) option ref = ref None
 
 (** Is the fn with this module-qualified name the entry `main`?  The rule
     compiled code applies ([Tir_names.entry_main_of_names]): only the entry's
@@ -1427,10 +1452,6 @@ let rec match_pattern (v : value) (pat : pattern) : (string * value) list option
   | PatCon (n, pats), VCon (tag, args) ->  (* match(PatCon) — §4.3 *)
     (* Strip any type qualifier from the pattern name before comparing so that
        both Result.Ok(x) and Ok(x) match VCon("Ok", …) at runtime. *)
-    let bare_pat = match String.rindex_opt n.txt '.' with
-      | Some i -> String.sub n.txt (i + 1) (String.length n.txt - i - 1)
-      | None   -> n.txt
-    in
     (* Apply the SAME collision qualification [ECon] evaluation applies at
        construction time (see [effective_module_prefix] and
        [colliding_ctor_type_by_module]'s doc comments), so a bare pattern
@@ -1454,19 +1475,7 @@ let rec match_pattern (v : value) (pat : pattern) : (string * value) list option
        misses — e.g. `List.Cons` (List is a type, not a module: no
        [colliding_shared_ctor_type] entry keyed by prefix "List." exists)
        stays byte-identical. *)
-    let qualified_pat =
-      match String.rindex_opt n.txt '.' with
-      | Some i ->
-        let qual = String.sub n.txt 0 i ^ "." in
-        (match colliding_shared_ctor_type qual bare_pat with
-         | Some short_type_name -> qual ^ short_type_name ^ "." ^ bare_pat
-         | None -> bare_pat)
-      | None ->
-        let prefix = effective_module_prefix () in
-        match colliding_shared_ctor_type prefix bare_pat with
-        | Some short_type_name -> prefix ^ short_type_name ^ "." ^ bare_pat
-        | None -> bare_pat
-    in
+    let qualified_pat = shared_ctor_tag ~from:(effective_module_prefix ()) n.txt in
     if qualified_pat <> strip_msg_qual tag then None
     else if List.length pats <> List.length args then None
     else match_list pats args
@@ -2186,6 +2195,17 @@ let rec find_scope_tbl (env : env) = function
   | [] -> None
   | (t, tbl) :: rest -> if t == env then Some tbl else find_scope_tbl env rest
 
+(* A module's functions close over the module's own copy of the environment,
+   which shares no suffix with [global_tail].  Its finished environment
+   starts with a table of itself, built at the first lookup that gets there,
+   so that code in a module looks a name up as fast as the entry file's does.
+   The table is used only in front of the very list it was built from: a copy
+   of the environment that keeps the entry is scanned. *)
+let scope_table_key = String.make 1 '\000'
+
+let with_scope_table (env : env) : env =
+  (scope_table_key, VScopeTable (env, lazy (tbl_of_env env))) :: env
+
 (** Monomorphic assoc over [env]. [List.assoc_opt] goes through polymorphic
     [compare] (caml_compare → compare_val → memcmp per entry); on a ~650-entry
     builtin tail that was ~95% of interpreted run time (sampled 2026-08-23). *)
@@ -2194,6 +2214,8 @@ let rec assoc_str (name : string) (env : env) : value option =
   else
   match env with
   | [] -> None
+  | (k, VScopeTable (tail, tbl)) :: rest when k == scope_table_key && tail == rest ->
+    Hashtbl.find_opt (Lazy.force tbl) name
   | (k, v) :: rest ->
     if String.equal k name then Some v
     else
@@ -2774,19 +2796,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
        it). A NON-colliding or non-shared bare ctor (the overwhelming
        common case) takes the [None] branch and produces the byte-identical
        bare tag as before this change. *)
-    let tag =
-      match String.rindex_opt name.txt '.' with
-      | Some i ->
-        let qual = String.sub name.txt 0 i ^ "." in
-        (match colliding_shared_ctor_type qual bare_tag with
-         | Some short_type_name -> qual ^ short_type_name ^ "." ^ bare_tag
-         | None -> bare_tag)
-      | None ->
-        let prefix = effective_module_prefix () in
-        match colliding_shared_ctor_type prefix bare_tag with
-        | Some short_type_name -> prefix ^ short_type_name ^ "." ^ bare_tag
-        | None -> bare_tag
-    in
+    let tag = shared_ctor_tag ~from:(effective_module_prefix ()) name.txt in
     let tag =
       if String.equal tag bare_tag then
         Option.value ~default:tag (msg_tag_of_con bare_tag con_sp)
@@ -3028,7 +3038,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
       | _ -> eval_error "spawn: expected actor name (got complex expression)"
     in
     let init_args = List.map (eval_expr env) init_arg_exprs in
-    (match Hashtbl.find_opt actor_defs_tbl actor_name with
+    (match find_actor_def actor_name with
      | None -> eval_error "spawn: unknown actor '%s'" actor_name
      | Some (def, env_ref) ->
        let pid = !next_pid in
@@ -4234,7 +4244,7 @@ let spawn_from_spec (spec : value) : unit =
                                (value_to_string other)
              | None -> eval_error "spawn_from_spec: child spec missing 'actor' field"
            in
-           (match Hashtbl.find_opt actor_defs_tbl actor_name with
+           (match find_actor_def actor_name with
             | None -> eval_error "spawn_from_spec: unknown actor '%s'" actor_name
             | Some (def, env_ref) ->
               let pid = !next_pid in
@@ -4300,11 +4310,21 @@ type stub = { mutable sv : value }
 let forward_stub (scope_ref : (string * value) list ref) (name : string) : value =
   let stub_name = "<stub:" ^ name ^ ">" in
   VBuiltin (stub_name, fun args ->
-      match List.assoc_opt name !scope_ref with
+      match assoc_str name !scope_ref with
       | Some (VBuiltin (n, _)) when n = stub_name ->
         eval_error "stub %s called before initialisation" name
       | Some v -> apply v args
       | None -> eval_error "stub %s called before initialisation" name)
+
+(** Stubs for the fn [name] of a scope being evaluated.  A fn with default
+    arguments is declared as `foo$n` and called as `foo`. *)
+let forward_stubs (env_ref : env ref) (name : string) : env =
+  let stub n = (n, forward_stub env_ref n) in
+  match String.rindex_opt name '$' with
+  | Some i when i > 0
+             && int_of_string_opt (String.sub name (i + 1) (String.length name - i - 1)) <> None ->
+    [ stub (String.sub name 0 i); stub name ]
+  | _ -> [ stub name ]
 
 (** Ocap phase 4: the call of a fn with a `needs` clause runs in a frame of
     that clause (lib/tir/auth_rt.ml is the compiled twin, which frames only
@@ -4587,8 +4607,7 @@ let rec eval_decl (env : env) (d : decl) : env =
       pre <> "" && List.exists (fun (k, _) -> String.starts_with ~prefix:pre k) env in
     List.iter (function
       | DFn (def, _) ->
-        let stub = forward_stub inner_ref def.fn_name.txt in
-        inner_ref := (def.fn_name.txt, stub) :: !inner_ref
+        inner_ref := forward_stubs inner_ref def.fn_name.txt @ !inner_ref
       | _ -> ()
     ) decls;
     let rec eval_mod_decls ds e =
@@ -4689,6 +4708,8 @@ let rec eval_decl (env : env) (d : decl) : env =
         local_def_scopes := List.tl !local_def_scopes;
         raise e
     in
+    let scope_env = with_scope_table mod_env in
+    inner_ref := scope_env;
     local_def_scopes := List.tl !local_def_scopes;
     (* An actor declared in this module was registered with the env as it
        stood at ITS declaration -- pass-1 stubs for every fn declared after
@@ -4699,11 +4720,14 @@ let rec eval_decl (env : env) (d : decl) : env =
     List.iter (function
         | DActor (_, aname, _, _) ->
           (match Hashtbl.find_opt actor_defs_tbl aname.txt with
-           | Some (_, r) -> r := mod_env
+           | Some (_, r) -> r := scope_env
            | None -> ())
         | _ -> ()) decls;
     note_unimportable (current_doc_prefix ()) decls mod_env;
     module_stack := List.tl !module_stack;
+    (match !watched_module with
+     | Some (n, r) when n.txt = name.txt && n.span = name.span && !module_stack = [] -> r := scope_env
+     | _ -> ());
     (* Collect names actually defined by this module's declarations
        (DFn, DLet top bindings, nested DMod names).  We only expose
        these under the qualified prefix, not inherited outer bindings. *)
@@ -4947,7 +4971,11 @@ let rec eval_decl (env : env) (d : decl) : env =
               if dispatch_type_name = type_name then begin
                 Hashtbl.replace bare_slot_exact key ();
                 Hashtbl.replace impl_tbl key fn_val
-              end else if not (Hashtbl.mem bare_slot_exact key) then
+              end else if not (Hashtbl.mem bare_slot_exact key)
+                       (* The bare name of a builtin ADT is the builtin's,
+                          which may have no impl to hold the slot: a module's
+                          own `type Option` answered `Some(1) == Some(1)`. *)
+                       && not (List.mem type_name builtin_adt_names) then
                 Hashtbl.replace impl_tbl key fn_val
             end;
             (* A Json codec of a same-short-name type also claims its
@@ -5273,7 +5301,7 @@ let eval_module_env ?launch (m : module_) : env =
       | DFn (def, _) ->
         (* Placeholder that will be overwritten in pass 2; forwards to the
            real binding in [scope_ref] once it exists (see [forward_stub]). *)
-        (def.fn_name.txt, forward_stub scope_ref def.fn_name.txt) :: env
+        forward_stubs scope_ref def.fn_name.txt @ env
       | _ -> env) env decls
   in
 
@@ -5442,7 +5470,7 @@ let eval_module_env ?launch (m : module_) : env =
      module) never sees a later run's top-level bindings, while a later run
      sees everything before it. *)
   scope_tails := [];
-  let runs = top_level_file_runs m.mod_decls in
+  let runs = List.map Module_order.sort (top_level_file_runs m.mod_decls) in
   (* The entry module's fns under their qualified names ([Entry.f]), for the
      modules of other files, which are evaluated before it, and for the
      references its own file keeps qualified ([Desugar.strip_entry_self_qual]).
@@ -5525,8 +5553,7 @@ let eval_stdlib_decls (decls : decl list) : unit =
       let inner_ref = ref env in
       List.iter (function
         | DFn (def, _) ->
-          let stub = forward_stub inner_ref def.fn_name.txt in
-          inner_ref := (def.fn_name.txt, stub) :: !inner_ref
+          inner_ref := forward_stubs inner_ref def.fn_name.txt @ !inner_ref
         | _ -> ()
       ) inner_decls;
       let rec eval_inner ds' e =
@@ -5560,6 +5587,7 @@ let eval_stdlib_decls (decls : decl list) : unit =
           module_stack := (match !module_stack with _ :: tl -> tl | [] -> []);
           raise e
       in
+      inner_ref := with_scope_table mod_env;
       module_stack := (match !module_stack with _ :: tl -> tl | [] -> []);
       let rec declared_names acc = function
         | [] -> acc
@@ -5767,7 +5795,39 @@ let collect_test_decls (m : module_) :
   List.iter (collect_decl "") m.mod_decls;
   (!setup_all_ref, !setup_ref, List.rev !tests)
 
+(** The scope that a test file's tests run in: the program's top level, or
+    that of [test_module], a module of it. *)
+let eval_test_env ~launch ~(test_module : name option) (m : module_) : env =
+  match test_module with
+  | None -> eval_module_env ~launch m
+  | Some name ->
+    let scope = ref [] in
+    watched_module := Some (name, scope);
+    Fun.protect ~finally:(fun () -> watched_module := None) (fun () ->
+        ignore (eval_module_env ~launch m));
+    !scope
+
+(** Evaluate a test's code [k] as code written in [test_module]: a
+    constructor in it means that module's ([effective_module_prefix]). *)
+let in_test_module (test_module : name option) (k : unit -> 'a) : 'a =
+  match test_module with
+  | None -> k ()
+  | Some name ->
+    let saved = !closure_prefix_override in
+    closure_prefix_override := Some (name.txt ^ ".");
+    Fun.protect ~finally:(fun () -> closure_prefix_override := saved) k
+
+(** The declarations of the module [test_module] of [m], else [m]'s own. *)
+let test_module_decls (test_module : name option) (m : module_) : decl list =
+  match test_module with
+  | None -> m.mod_decls
+  | Some name ->
+    List.concat_map (function
+        | DMod (n, _, ds, _) when n.txt = name.txt && n.span = name.span -> ds
+        | _ -> []) m.mod_decls
+
 (** Run the test suite in [m] with the given options.
+    [test_module]: run the tests of this module of [m] instead of [m]'s own.
     Returns [(total, n_failed, failures)] so the caller can emit a summary.
     [~verbose] — emit each test name instead of dots.
     [~quiet]   — suppress all output; just return counts and failure list.
@@ -5782,11 +5842,13 @@ let collect_test_decls (m : module_) :
     [~capture_io] — when true, suppress print/log output during each test and
     include it in the failure message if the test fails.  Opt-in via @capture_io
     in the test source. *)
-let run_tests ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?(filter="") ?(capture_io=false) (m : module_) : int * int * (string * string) list =
+let run_tests ?test_module ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?(filter="") ?(capture_io=false) (m : module_) : int * int * (string * string) list =
   (* Build the module environment (registers all fns, lets, etc.).  The
      launch request of a test file is its module's `needs` line. *)
-  let env = eval_module_env ~launch:(March_ast.Cap_request.test_request m) m in
-  let (setup_all_opt, setup_opt, tests) = collect_test_decls m in
+  let env = eval_test_env ~launch:(March_ast.Cap_request.test_request m) ~test_module m in
+  let eval_expr env e = in_test_module test_module (fun () -> eval_expr env e) in
+  let (setup_all_opt, setup_opt, tests) =
+    collect_test_decls { m with mod_decls = test_module_decls test_module m } in
   (* Apply filter *)
   let tests = if filter = "" then tests
               else List.filter (fun (name, _, _) ->
@@ -5918,7 +5980,7 @@ let run_tests ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?(filter="") ?
       Verbose   — "  ✓ doctest Option.is_some (1)"
       Dot mode  — one '.' per pass, 'F' per fail, 'E' per error
       Quiet     — no output; caller handles reporting. *)
-let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
+let run_doctests ?test_module ?(verbose=false) ?(quiet=false) ?(filter="")
     ?(keep_file : string -> bool = fun _ -> true)
     ~(parse_expr : string -> expr)
     (m : module_) : int * int * (string * string) list =
@@ -5931,8 +5993,9 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
      test file's own authority, which [run_tests] set in this process.  Each
      function's doctests then run under the authority its own module
      declares (below), not under that launch. *)
-  let eval_env decls = eval_module_env ~launch:("IO", false) { m with mod_decls = decls } in
-  let entry_file = m.mod_name.span.file in
+  let eval_env ?test_module decls =
+    eval_test_env ~launch:("IO", false) ~test_module { m with mod_decls = decls } in
+  let entry_file = (Option.value ~default:m.mod_name test_module).span.file in
   let is_entry_file f = f = entry_file in
   (* A doctest documents its own module, so its names mean what they mean
      there.  Three envs:
@@ -5953,9 +6016,16 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
         | Some f, _ -> not (is_entry_file f)
         | None, DMod (name, _, _, _) -> not (is_entry_file name.span.file)
         | None, _ -> true) m.mod_decls in
+  let is_test_module (n : name) = match test_module with
+    | Some t -> t.txt = n.txt && t.span = n.span | None -> false in
+  let without_uses decls = List.filter (fun d -> not (is_top_use d)) decls in
   let eval_scope = function
-    | `Entry -> eval_env m.mod_decls
-    | `Entry_nested -> eval_env (List.filter (fun d -> not (is_top_use d)) m.mod_decls)
+    | `Entry -> eval_env ?test_module m.mod_decls
+    | `Entry_nested when test_module <> None ->
+      eval_env ?test_module (List.map (function
+          | DMod (n, vis, ds, sp) when is_test_module n -> DMod (n, vis, without_uses ds, sp)
+          | d -> d) m.mod_decls)
+    | `Entry_nested -> eval_env (without_uses m.mod_decls)
     | `Library -> eval_env library_decls in
   (* The layers a doctest of a function runs inside: its module's `needs`
      line, a [ByModNeeds] layer (a module with no `needs` line requests
@@ -6008,6 +6078,8 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
              if not (is_entry_file def.fn_name.span.file) then `Library
              else if prefix = "" then `Entry else `Entry_nested in
            [(qname, doc, layers_of mod_name mod_needs qname def, scope)])
+      | DMod (mname, _, inner, _) when prefix = "" && is_test_module mname ->
+        collect_docs "" mname.txt inner
       | DMod (mname, _, inner, _) ->
         let new_prefix = if prefix = "" then mname.txt
                          else prefix ^ "." ^ mname.txt in
@@ -6066,7 +6138,9 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
     let result =
       (try
          let expr   = parse_expr ex.March_doctest.Doctest.ex_source in
-         let v      = under env layers (fun () -> eval_expr env expr) in
+         let v      = under env layers (fun () ->
+             in_test_module (if scope = `Library then None else test_module)
+               (fun () -> eval_expr env expr)) in
          let actual = value_to_string v in
          (match ex.March_doctest.Doctest.ex_expected with
           | March_doctest.Doctest.ExpectOutput expected ->

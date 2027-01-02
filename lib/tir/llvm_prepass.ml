@@ -129,13 +129,18 @@ let prepass
          the LIST impl applied to a raw element).  Detected by checking for
          a '$' before the LAST '.' — ordinary qualified names ("Crypto.
          base64_encode", "App.Core.b") never contain '$', so they are
-         unaffected. *)
+         unaffected.
+
+         EXCLUDE a builtin's name too: a bare one is the builtin.  Lowering
+         has qualified every call that means a module's own fn of that name,
+         so the map gave the stdlib's `string_reverse(s)` to a library's
+         `fn string_reverse`. *)
       (match String.rindex_opt fn.Tir.fn_name '.' with
        | Some i ->
          if not (Tir_names.is_iface_mangled fn.Tir.fn_name) then begin
            let unq = String.sub fn.Tir.fn_name (i+1)
                        (String.length fn.Tir.fn_name - i - 1) in
-           if not (Hashtbl.mem ctx.Llvm_ctx.unqualified_fns unq) then begin
+           if not (Hashtbl.mem ctx.Llvm_ctx.unqualified_fns unq || Builtin_table.is_builtin unq) then begin
              Hashtbl.replace ctx.Llvm_ctx.unqualified_fns unq fn.Tir.fn_name
            end
          end

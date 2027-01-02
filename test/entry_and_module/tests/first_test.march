@@ -1,0 +1,54 @@
+mod FirstTest do
+  needs IO.Console, IO.Clock
+
+  type Note = Low | High(Int)
+  derive Eq, Show, Json for Note
+
+  type Point = { x : Int, y : Int }
+  derive Json for Point
+
+  -- One value for the whole of a test, however often it is named.
+  let stamp = System.monotonic_ns()
+  -- `ZzValues` is found after this file.
+  let base = ZzValues.start * 2
+  let twice = [stamp, stamp]
+  let decoded = from_json(to_json(High(2)))
+  let failed = Err("no")
+
+  setup_all do
+    println("setup_all, first")
+    ()
+  end
+  setup do
+    println("setup, first")
+    ()
+  end
+
+  describe "a module's own names" do
+    test "a let is one value" do
+      assert stamp == stamp
+      assert twice == [stamp, stamp]
+    end
+    test "a let that reads another module's" do
+      assert base == 200
+    end
+    test "a decoded variant" do
+      match decoded do
+      Ok(n) -> assert n == High(2)
+      Err(_) -> assert false
+      end
+    end
+    test "a decoded record" do
+      match from_json(to_json({ x: 4, y: 5 })) do
+      Ok(p) -> assert p.x == 4
+      Err(_) -> assert false
+      end
+    end
+    test "a let of a type not fully known" do
+      match failed do
+      Ok(_) -> assert false
+      Err(e) -> assert e == "no"
+      end
+    end
+  end
+end

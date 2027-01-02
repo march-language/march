@@ -75,10 +75,12 @@ mod MarchCodes do
       "duplicate_field" -> "NAMING"
       "duplicate_handler" -> "ACTOR"
       "duplicate_protocol" -> "PROTOCOL"
+      "duplicate_test_module" -> "NAMING"
       "elif_keyword" -> "SYNTAX"
       "empty_match" -> "PATTERN"
       "endpoints_label_invalid" -> "PROTOCOL"
       "endpoints_name_clash" -> "PROTOCOL"
+      "entry_module_reference" -> "NAMING"
       "extern_cap_missing" -> "CAPABILITY"
       "extern_needs_foreign" -> "CAPABILITY"
       "field_access_non_record" -> "TYPE MISMATCH"
@@ -308,9 +310,11 @@ mod MarchCodes do
       "dl_rule" -> true
       "duplicate_binder" -> true
       "duplicate_protocol" -> true
+      "duplicate_test_module" -> true
       "elif_keyword" -> true
       "endpoints_label_invalid" -> true
       "endpoints_name_clash" -> true
+      "entry_module_reference" -> true
       "ghost_in_runtime" -> true
       "ghost_misuse" -> true
       "handle_not_sendable" -> true

@@ -1,0 +1,41 @@
+-- Functions taken out of a list or a record, under a `needs` clause.  Each was
+-- made by code the bounded function reaches, so its capabilities are counted.
+mod HandlerTable do
+  needs IO.Console
+
+  type Step = Step(String, String -> String)
+  type Box = { f : String -> String }
+
+  fn run(steps, x) do
+    match steps do
+    Nil -> x
+    Cons(Step(_, f), rest) -> run(rest, f(x))
+    end
+  end
+
+  fn open_box(b : Box, x : String) : String do
+    let f = b.f
+    f(x)
+  end
+
+  fn up(s : String) : String do s ++ "!" end
+  fn add(steps, s) do List.append(steps, [s]) end
+
+  let table = [Step("let", up)]
+
+  fn own_table() : String needs IO.Console do
+    run(add([Step("a", up)], Step("b", fn s -> s ++ "?")), "table")
+  end
+  fn own_box() : String needs IO.Console do open_box({ f: up }, "box") end
+  fn own_let() : String needs IO.Console do run(table, "let") end
+  -- The caller names `h` and is charged for it.
+  fn given(h : String -> String) : String needs IO.Console do run([Step("a", h)], "given") end
+
+  fn main() needs IO.Console do
+    println(own_table())
+    println(own_box())
+    println(own_let())
+    println(given(up))
+    println(run(add([], Step("a", up)), "main"))
+  end
+end

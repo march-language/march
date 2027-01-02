@@ -121,6 +121,8 @@ let reset_hosts () =
 (** Whether lowering is outside any function body (module-initialiser code). *)
 let at_module_level () = !_current_host = None
 
+let note_module_init_lambda (name : string) = Hashtbl.replace _module_init_lambdas name ()
+let note_module_init_binder (v : Tir.var) = _module_init_binders := v :: !_module_init_binders
 let is_module_init_lambda (name : string) = Hashtbl.mem _module_init_lambdas name
 let is_module_init_binder (v : Tir.var) = List.memq v !_module_init_binders
 let is_module_init_fn (name : string) = Hashtbl.mem _module_init_fns name
@@ -194,8 +196,35 @@ let with_fn_body (f : unit -> 'a) : 'a * Provenance.locals =
     specs/progress/2026-11-07-function-typed-module-let-outside-entry.md *)
 let _fn_typed_module_lets : (string, Tir.ty) Hashtbl.t = Hashtbl.create 8
 
+(** The module-level lets of the user's modules other than the entry, by TIR
+    fn name, for [Module_lets].  Reset per [lower_module]. *)
+let _user_module_lets : (string, unit) Hashtbl.t = Hashtbl.create 8
+
+(** The lowered bodies that run once: tests and setup blocks ([Module_lets]). *)
+let _run_once_fns : (string, unit) Hashtbl.t = Hashtbl.create 8
+
+let is_user_module_let (name : string) = Hashtbl.mem _user_module_lets name
+let is_run_once_fn (name : string) = Hashtbl.mem _run_once_fns name
+
+(** The name of the [k]th module `let` that [Module_lets] binds in a fn. *)
+let module_let_binder (k : int) : string = Printf.sprintf "$modlet%d" k
+let is_module_let_binder (name : string) : bool = String.starts_with ~prefix:"$modlet" name
+
+(** The module path a dotted name is declared in ("Outer.Inner" for
+    [Outer.Inner.x]). *)
+let name_module (name : string) : string option =
+  Option.map (String.sub name 0) (String.rindex_opt name '.')
+
+(** The module the fn [name] is written in, or [None] for the entry's top
+    level: [Handler_owner] for a name that does not spell it. *)
+let fn_module (name : string) : string option =
+  match Handler_owner.owner_of name with
+  | Some _ as owner -> owner
+  | None -> name_module name
+
 (** Record a module-level let lowered to the zero-arg fn [fn]. *)
-let note_module_let (fn : Tir.fn_def) : unit =
+let note_module_let ?(user = false) (fn : Tir.fn_def) : unit =
+  if user then Hashtbl.replace _user_module_lets fn.fn_name ();
   Hashtbl.replace _module_init_fns fn.fn_name ();
   match fn.fn_ret_ty with
   | Tir.TFn _ -> Hashtbl.replace _fn_typed_module_lets fn.fn_name fn.fn_ret_ty
@@ -639,6 +668,42 @@ let own_module_ctor_key ?prefix (env : env) (type_name : string)
            && ctor_shape_conflict_type prefix ctor_name = Some type_name ->
       Some (own ^ "." ^ ctor_name)
     | _ -> None
+
+(** The constructor name [name], written inside [env.mod_prefix], from the
+    program's top level: the tables above file a module by its full path.
+    `C.Box` inside [Lib] is [Lib.C.Box], when the innermost module around the
+    reference that has a [C] with such a constructor is [Lib].  A bare `Box`
+    is left alone, unless it is one of [type_name] and only a module further
+    out declares that: then it is [Lib.Box] seen from [Lib.C], and only if
+    several types have the name [type_name], so any other program's keys stay
+    as they were.  Without this, code in a library was keyed as another
+    module's same-named type, or by no type at all, while the same code in the
+    entry file found the right one. *)
+let absolute_ctor_name (env : env) ~(type_name : string option) (name : string) : string =
+  if env.mod_prefix = "" then name
+  else
+    let rec around p =
+      if p = "" then []
+      else
+        let outer = String.sub p 0 (String.length p - 1) in
+        p :: around (match String.rindex_opt outer '.' with
+            | Some i -> String.sub outer 0 (i + 1) | None -> "") in
+    match String.rindex_opt name '.' with
+    | Some i ->
+      let qual = String.sub name 0 (i + 1)
+      and short = String.sub name (i + 1) (String.length name - i - 1) in
+      (match List.find_opt (fun p -> Hashtbl.mem module_ctor_type_tbl (p ^ qual, short))
+               (around env.mod_prefix) with
+       | Some p -> p ^ name
+       | None -> name)
+    | None ->
+      match type_name with
+      | Some t when Hashtbl.mem env.collision_set t ->
+        (match List.find_opt (fun p -> Hashtbl.mem module_ctor_type_tbl (p, name))
+                 (around env.mod_prefix) with
+         | Some p when p <> env.mod_prefix && module_ctor_type p name = Some t -> p ^ name
+         | _ -> name)
+      | _ -> name
 
 (** Resolve constructor identity for the runtime-reserved local-monitor type
     short names without letting a module-qualified user declaration collapse
@@ -1260,15 +1325,28 @@ let decl_is_library (d : Ast.decl) : bool =
   file <> "" && file <> !_entry_file
   && not (March_typecheck.Typecheck_builtins.file_is_stdlib file)
 
+(** The module being lowered is from another file and has a nested module with
+    the entry's name, which is what that name means in it. *)
+let _nests_entry_name : bool ref = ref false
+
+let rec nests_module (name : string) (d : Ast.decl) : bool = match d with
+  | Ast.DMod (_, _, inner, _) ->
+    List.exists (function Ast.DMod (n, _, _, _) -> String.equal n.txt name | _ -> false) inner
+    || List.exists (nests_module name) inner
+  | _ -> false
+
 (** Run [f], which lowers the top-level declaration [d], whose span is [sp], with
     the builtin-shadow table that declaration's scope sees: the entry's when
     it is written in the entry file, the libraries' in a module loaded from
     another file, none in the stdlib and the prelude. *)
 let with_decl_builtin_shadows (d : Ast.decl) (sp : Ast.span) (f : unit -> 'a) : 'a =
   let entry = !_entry_file in
-  let saved = !_in_entry_file in
+  let saved = !_in_entry_file and saved_nests = !_nests_entry_name in
   _in_entry_file := entry = "" || entry = Ast.dummy_span.file || sp.Ast.file = entry;
-  Fun.protect ~finally:(fun () -> _in_entry_file := saved) (fun () ->
+  _nests_entry_name :=
+    Hashtbl.length _entry_members > 0 && not !_in_entry_file
+    && nests_module (List.hd (String.split_on_char '.' !_entry_module)) d;
+  Fun.protect ~finally:(fun () -> _in_entry_file := saved; _nests_entry_name := saved_nests) (fun () ->
   if entry <> "" && sp.Ast.file = entry
   then with_builtin_shadows !_entry_builtin_shadows f
   else if Hashtbl.length !_library_shadows > 0
@@ -1426,10 +1504,11 @@ let resolve_alias (env : env) (name : string) : string =
 
 (** The TIR name of the entry-module fn that the qualified [name] means in
     the code being lowered, if it means one.  Outside the entry file, a
-    module that shares the entry's name keeps its own members. *)
+    module that shares the entry's name keeps its own members, and so does a
+    module nested in the one being lowered. *)
 let entry_member (name : string) : string option =
   match Hashtbl.find_opt _entry_members name with
-  | Some (target, shared) when !_in_entry_file || not shared -> Some target
+  | Some (target, shared) when !_in_entry_file || not (shared || !_nests_entry_name) -> Some target
   | _ -> None
 
 (** The TIR name that the source name [name] refers to in [env]'s module. *)
@@ -1532,19 +1611,58 @@ let get_iface_methods () : (string, (string * string) list) Hashtbl.t =
     Built from [DFn] declarations whose names end with [$N] (N = arity number).
     Used to rewrite calls like [greet(x)] → [greet$1(x)] in the TIR pipeline.
 
-    NOT converted to an env field: part of the documented NOT-reset trio
-    (analysis doc lower.ml High #2, alongside [_current_module_fns] and
-    [_fn_param_types]). It IS unconditionally reassigned inside every
-    [lower_module] call (via [build_default_dispatch]) — but only AFTER Pass
-    1's [collect_iface_impls ~lower_bodies:true] has already lowered impl
-    method bodies against whatever this table held at the end of the
-    PREVIOUS [lower_module] call. Converting to an env field constructed
-    fresh at the top of [lower_module] would erase that inter-call
-    staleness window Pass 1 currently runs inside — a genuine (if narrow)
-    behavior change the plan's law forbids introducing silently. Preserved
-    as a ref. Filed: specs/todos.md. *)
+    Rebuilt by every [lower_module] call ([build_default_dispatch]), before
+    any body is lowered. *)
 let _default_dispatch : (string, (int * string) list) Hashtbl.t ref
   = ref (Hashtbl.create 0)
+
+(** Every fn and `let` the program's modules declare, by qualified name.  Set
+    with [_default_dispatch]. *)
+let _declared_names : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 0)
+
+(** The `foo$n` that a call of [name] with [n] arguments means in [env]'s
+    module, if [name] is a fn with default arguments there.  The name is
+    looked up as any other: a local, this module's own, what it imports, then
+    each enclosing module outwards, and the nearest declaration wins, default
+    arguments or not. *)
+let default_arg_variant (env : env) (name : string) (n : int) : string option =
+  if Hashtbl.length !_default_dispatch = 0 || is_local_binding name then None
+  else begin
+    let at q = Option.map (List.assoc_opt n) (Hashtbl.find_opt !_default_dispatch q) in
+    (* [Some None]: declared here, without that variant. *)
+    let declared prefix =
+      (* The entry's bare names are not visible in another file's module. *)
+      if prefix = "" && not (env.mod_prefix = "" || !_in_entry_file || String.contains name '.')
+      then None
+      else match at (prefix ^ name) with
+      | Some _ as r -> r
+      | None -> if Hashtbl.mem !_declared_names (prefix ^ name) then Some None else None in
+    let imported () =
+      let mangled = Tir_names.default_arg_mangle name n in
+      match find_module_import env.current_module_aliases mangled with
+      | Some q -> Some (Some q)
+      | None ->
+        (match find_module_import env.current_module_aliases name with
+         | Some q -> Some (Option.join (at q))
+         | None -> None) in
+    let rec outwards prefix =
+      if prefix = "" then None
+      else
+        let up = match name_module (String.sub prefix 0 (String.length prefix - 1)) with
+          | Some m -> m ^ "." | None -> "" in
+        match declared up with Some r -> Some r | None -> outwards up in
+    let program_wide () =
+      let mangled = Tir_names.default_arg_mangle name n in
+      let q = resolve_use_alias env name and m = resolve_use_alias env mangled in
+      match if q = name then None else at q with
+      | Some r -> r
+      | None -> if m <> mangled && Hashtbl.mem !_declared_names m then Some m else None in
+    let first f g = match f with Some _ as r -> r | None -> g () in
+    match first (declared env.mod_prefix) (fun () ->
+        first (imported ()) (fun () -> outwards env.mod_prefix)) with
+    | Some r -> r
+    | None -> program_wide ()
+  end
 
 (** [name], as written at a call in [env]'s module, is a user's fn and not
     an interface method, although its last segment may be a method's name:

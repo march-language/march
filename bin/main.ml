@@ -2895,11 +2895,18 @@ let set_library_lint files =
             Hashtbl.replace memo f b;
             b)
 
-let resolve_imports ?session ~on_warning ~source_file m =
+let resolve_imports ?session ?(tests = false) ?extra_lib_paths ~on_warning ~source_file m =
   (* A `--test` build is strict about discovered files that fail to parse:
      see Resolver.resolve_imports's [strict_parse] doc. *)
-  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ?session ~on_warning
+  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ~tests ?extra_lib_paths ?session ~on_warning
     ~source_file m
+
+(** The test file [m] as a module beside [imports], under an empty main
+    ([Test_program]): desugared again, as a module, its errors already told. *)
+let link_test_module m imports =
+  March_driver.Test_program.link
+    (March_desugar.Desugar.desugar_module ~errors:(March_errors.Errors.create ()) ~is_entry:false m)
+    imports
 
 (** Format [filename]: [Some (changed, formatted)], or [None] when the
     formatter's output does not parse back to the same program (a formatter
@@ -3173,6 +3180,7 @@ let run_test_cmd args =
     in
     let desugar_errors = March_errors.Errors.create () in
     Schema_migration.load_derive_baseline ~filename;
+    let as_module = March_driver.Test_program.applies ~running:true ~stdlib:(is_shipped_stdlib_file filename) filename module_ast in
     let desugared = March_desugar.Desugar.desugar_module ~errors:desugar_errors module_ast in
     if March_errors.Errors.has_errors desugar_errors then begin
       List.iter (fun (d : March_errors.Errors.diagnostic) ->
@@ -3181,7 +3189,8 @@ let run_test_cmd args =
       exit 1
     end;
     let (resolve_errors, extra_decls, user_files) =
-      resolve_imports ~source_file:filename desugared
+      resolve_imports ~source_file:filename desugared ~tests:as_module
+        ~extra_lib_paths:(March_driver.Test_program.helper_files filename)
         ~on_warning:(fun d ->
             Printf.eprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d)) in
     if resolve_errors <> [] then begin
@@ -3191,6 +3200,9 @@ let run_test_cmd args =
         ) resolve_errors;
       exit 1
     end;
+    let test_module = if as_module then Some desugared.March_ast.Ast.mod_name else None in
+    let desugared, extra_decls =
+      if as_module then link_test_module module_ast extra_decls else desugared, extra_decls in
     let desugared =
       { desugared with
         March_ast.Ast.mod_decls =
@@ -3321,9 +3333,9 @@ let run_test_cmd args =
     if Capture_oracle.active () then Capture_oracle.install test_tc_env desugared.March_ast.Ast.mod_decls;
     let (n_tests, n_failed, file_failures) =
       if !verbose then
-        March_eval.Eval.run_tests ~verbose:true ~filter:!filter ~capture_io desugared
+        March_eval.Eval.run_tests ?test_module ~verbose:true ~filter:!filter ~capture_io desugared
       else
-        March_eval.Eval.run_tests ~dot_stream:true ~filter:!filter ~capture_io desugared
+        March_eval.Eval.run_tests ?test_module ~dot_stream:true ~filter:!filter ~capture_io desugared
     in
     if !coverage then begin
       March_coverage.Coverage.coverage_enabled := false;
@@ -3372,13 +3384,18 @@ let run_test_cmd args =
       let module B = March_typecheck.Typecheck_builtins in
       if B.file_is_stdlib filename || B.file_is_stdlib_test filename
       then fun _ -> true
-      else fun f -> not (B.file_is_stdlib f)
+      else
+        (* Another test file's doctests run with that file. *)
+        let real f = try Unix.realpath f with Unix.Unix_error _ -> f in
+        let own = real filename in
+        fun f -> not (B.file_is_stdlib f)
+                 && (not (March_typecheck.Typecheck_entry.test_file_name f) || real f = own)
     in
     let (dt_total, dt_failed, dt_failures) =
       if !verbose then
-        March_eval.Eval.run_doctests ~verbose:true ~filter:!filter ~keep_file ~parse_expr desugared
+        March_eval.Eval.run_doctests ?test_module ~verbose:true ~filter:!filter ~keep_file ~parse_expr desugared
       else
-        March_eval.Eval.run_doctests ~quiet:true ~filter:!filter ~keep_file ~parse_expr desugared
+        March_eval.Eval.run_doctests ?test_module ~quiet:true ~filter:!filter ~keep_file ~parse_expr desugared
     in
     total_tests  := !total_tests + dt_total;
     total_failed := !total_failed + dt_failed;
@@ -4277,6 +4294,8 @@ let compile filename =
   (* A state that only gained fields since the deployed build gets its
      migration derived (M11, Desugar_migrate_derive). *)
   Schema_migration.load_derive_baseline ~filename;
+  (* A test file may be built under an empty main module, as one of several. *)
+  let as_module = March_driver.Test_program.applies ~running:!do_test ~stdlib:(is_shipped_stdlib_file filename) filename module_ast in
   let desugared = March_desugar.Desugar.desugar_module ~errors:desugar_errors module_ast in
   (* Desugar's diagnostics are not printed here: they join the typechecker's
      below (before cascade suppression), so they are rendered, sorted, put
@@ -4307,7 +4326,8 @@ let compile filename =
   (* Resolve cross-file imports: find imported .march files, parse and inject *)
   let resolve_warnings = ref [] in
   let (resolve_errors, extra_decls, user_files) =
-    resolve_imports ~source_file:filename desugared
+    resolve_imports ~source_file:filename desugared ~tests:as_module
+      ~extra_lib_paths:(if as_module then March_driver.Test_program.helper_files filename else [])
       ~on_warning:(fun d -> resolve_warnings := !resolve_warnings @ [ d ]) in
   List.iter (fun d ->
       emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
@@ -4317,6 +4337,22 @@ let compile filename =
         (March_resolver.Resolver.diagnostic_of_error e)))
     ) resolve_errors;
   let has_resolve_errors = resolve_errors <> [] in
+  (* With two test files of one module name, a use of a name of the one that
+     lost is a false error: stop here, as `march test` does. *)
+  if not !check_json && !emit_core_ast_file = None
+  && List.exists (fun e -> March_resolver.Resolver.error_code e = March_errors.Code.duplicate_test_module)
+       resolve_errors then exit 1;
+  let desugared, extra_decls =
+    (* Linked after a loading error too, so that it gives no false second one.
+       Not a file refused for a standard library module's name: as a module it
+       would take that one's place. *)
+    if as_module
+    && not (List.exists (fun ((_, sp, _) as e) ->
+        sp.March_ast.Ast.file = filename
+        && March_resolver.Resolver.error_code e = March_errors.Code.stdlib_module_reserved)
+        resolve_errors)
+    then link_test_module module_ast extra_decls
+    else desugared, extra_decls in
   (* --topology: check the digest against what is loaded and, when the entry
      module has no `main`, generate one (Topology_gen, Desugar_topology). The
      entry module's declarations are flat under its own name; imports arrive
@@ -4512,6 +4548,9 @@ let compile filename =
     !cap_strict && not (!dump_tir || !emit_llvm || !do_compile || !dump_phases);
   set_library_lint (filename :: !check_json_files);
   March_typecheck.Typecheck.dump_role_authority := !dump_role_authority;
+  (* A module being built is the program's entry, `main` or not. *)
+  March_typecheck.Typecheck_entry.building :=
+    not !do_check && (!dump_tir || !emit_llvm || !do_compile || !dump_phases);
   (* This pipeline runs [Panic_surface_by_proof] below, so the typechecker's
      syntactic ban must leave the contracted names to it.  Set BEFORE
      [check_module_full] — the flag is read during that call.  [run_check_cmd]
@@ -6329,21 +6368,25 @@ let compile filename =
                          tir_for_js.March_tir.Tir.tm_fns) with
               | Some entry -> March_tir.Dce.prune_unreachable ~roots:[ entry ] tir_for_js
               | None -> tir_for_js in
-          (* Collect source lines from user AST for source map generation.
-             user_ast = desugared before stdlib injection, so only user functions. *)
+          (* Collect source lines for source maps and error locations, from the
+             AST before stdlib injection: only the user's functions, the
+             entry's and its modules'. *)
           let rec collect_fn_lines prefix = function
             | [] -> []
+            (* Generated: its "file" is a tag such as `<cap-dispatch>`. *)
+            | March_ast.Ast.DFn (def, _) :: rest
+              when String.starts_with ~prefix:"<" def.fn_name.span.file -> collect_fn_lines prefix rest
             | March_ast.Ast.DFn (def, _) :: rest ->
               let name = prefix ^ def.fn_name.txt in
-              let line = def.fn_name.span.start_line in
-              (name, line) :: collect_fn_lines prefix rest
+              let sp = def.fn_name.span in
+              (name, (sp.file, sp.start_line)) :: collect_fn_lines prefix rest
             | March_ast.Ast.DMod (nm, _, sub, _) :: rest ->
               collect_fn_lines (prefix ^ nm.txt ^ ".") sub
               @ collect_fn_lines prefix rest
             | _ :: rest -> collect_fn_lines prefix rest
           in
           let fn_lines =
-            collect_fn_lines "" user_ast.March_ast.Ast.mod_decls
+            collect_fn_lines "" user_only_desugared.March_ast.Ast.mod_decls
           in
           let (js, map_opt) =
             (try March_tir.Js_emit.emit_module ~source_file:filename ~fn_lines ~int_check:!js_int_check tir_for_js
@@ -7197,6 +7240,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
      during the check, so set before it. *)
   March_typecheck.Typecheck.proof_based_panic_surface := not emit_caps;
   set_library_lint files;
+  March_typecheck.Typecheck_entry.listed_files := files;
   if !stdlib_source then
     List.iter (fun f ->
         March_typecheck.Typecheck.stdlib_source_files :=
@@ -7852,6 +7896,12 @@ let () =
   if Array.length argv = 3 && argv.(1) = "topology-index" then begin
     if argv.(2) = "--probe" then exit 0;
     print_string March_forge.Topology.(index_text (index_project ~root:argv.(2)));
+    exit 0
+  end;
+  (* `march cap-binary FILE`: what a compiled program can do, for `forge cap
+     inspect` and `forge cap run` in March. *)
+  if Array.length argv = 3 && argv.(1) = "cap-binary" then begin
+    print_string (March_forge.Cmd_cap.binary_text argv.(2));
     exit 0
   end;
   if Array.length argv >= 2 && argv.(1) = "refactor" then

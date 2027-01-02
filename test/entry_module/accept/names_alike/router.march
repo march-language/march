@@ -1,0 +1,4 @@
+mod App.Router do
+  fn go(n : Int) : Int do App.Router.up(n) end
+  fn up(n : Int) : Int do n + 1 end
+end

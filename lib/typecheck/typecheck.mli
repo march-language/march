@@ -504,6 +504,12 @@ val forget_module : string -> env -> env
     session (the REPL, the editor) where a user module takes a stdlib module's
     place. *)
 
+(** The references from a program's library modules to the program itself, its
+    entry module: [check_module_core] refuses them ([Typecheck_entry]).  The
+    REPL asks before it loads a file.  [stdlib] has the builtins and the
+    standard library in scope. *)
+val entry_references : stdlib:env Lazy.t -> March_ast.Ast.module_ -> Typecheck_entry.reference list
+
 val check_module :
   ?errors:Err.ctx -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t
 val check_module_with_refs :
