@@ -1,0 +1,15 @@
+release: hello world
+ok
+dev: hello world
+ok
+march: --export: `pair` returns a tuple, which C cannot read; a library function's types can be Int, Float, Bool, String and, as the result, ()
+march: --export: `list` takes List(Int), which C cannot pass; a library function's types can be Int, Float, Bool, String and, as the result, ()
+march: --export: `poly` takes a type variable, which C cannot pass; a library function's types can be Int, Float, Bool, String and, as the result, ()
+march: --export: there is no function `nope` (a function of another module is written `Module.name`)
+march: --export: the symbol `add` is already the March function `add`; write --export 'add=some_other_name'
+march: --export: `march_add`: names that start with `march_` belong to the runtime; write --export 'add=some_c_name'
+march: --export: `1x` is not a C identifier; write --export 'add=some_c_name'
+march: --export: two functions are exported as `Calc_add`
+march: --export: cannot be combined with --static
+march: --export: needs -o with the library's file name, e.g. -o libfoo.so
+march: --export: needs --compile (or --emit-llvm)

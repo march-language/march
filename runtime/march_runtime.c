@@ -4518,6 +4518,45 @@ void march_assert_fail(void *meta, void *left, void *right) {
  * Matches Perceus's ownership-transfer convention for last-use args.  If
  * the apply panics we still decref the thunk via the cleanup path.
  */
+/* ── A March library called from C (`march --compile --export`) ──────────
+ *
+ * Every exported function's C entry point (lib/tir/llvm_shared.ml,
+ * c_library_entries) comes through here.  [init] registers the program's
+ * tables, once per process.  [body] reads its arguments from [slots] and
+ * leaves its result there.  A panic is caught, so it never ends the process
+ * that loaded the library: 1, with the message in [*error] (a march_string the
+ * caller releases), or dropped when [error] is NULL.
+ *
+ * There is no scheduler behind this: the body runs on the caller's thread.  A
+ * task runs there too, when it is awaited.  Calling an actor needs a green
+ * thread, and is a panic that says so. */
+static void (*_Atomic g_export_init)(void);
+static void export_init_once(void) { atomic_load(&g_export_init)(); }
+
+int32_t march_export_call(void (*init)(void), void (*body)(void *), void *slots,
+                          void **error) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    atomic_store(&g_export_init, init);
+    pthread_once(&once, export_init_once);
+
+    void *frame_mark = march_frame_mark();
+    march_cap_mark_t auth_mark = march_cap_mark();
+    march_catch k;
+    catch_push(&k, 1);
+    if (_setjmp(k.jb) == 0) {
+        body(slots);
+        catch_pop(&k);
+        return 0;
+    }
+    march_frame_unwind(frame_mark);
+    march_cap_unwind(auth_mark);
+    catch_pop(&k);
+    void *msg = march_caught_panic_message(&k, "the function panicked");
+    if (error) *error = msg;
+    else march_decrc(msg);
+    return 1;
+}
+
 void *march_try_call(void *thunk) {
     void *frame_mark = march_frame_mark();
     march_cap_mark_t auth_mark = march_cap_mark();

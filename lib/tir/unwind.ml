@@ -13,7 +13,8 @@
     [stop], the default, puts pads on the calls that can reach [receive()]: a
     kill of a parked handler.  [all] adds every call that can panic, for caught
     panics and supervised crashes; it costs an actor program 10 to 20 percent
-    of its own code and is opt-in.  [off] emits none.  Where a program needs no
+    of its own code and is opt-in, except in a [--export] library.  [off]
+    emits none.  Where a program needs no
     pad, {!plan} returns the module it was given and no table entry exists, so
     emission is unchanged.
 
@@ -43,10 +44,20 @@ let mode : mode Lazy.t =
 (** Cleared by the driver for a target with no unwinder (WASM). *)
 let supported = ref true
 
+(** Set by the driver for a C library ([--export]).  Every call into one runs
+    under a panic trap ([march_export_call]) in a process that lives on, so
+    [all] is its default, and the trap exists whatever the program contains. *)
+let library = ref false
+
+let current_mode () =
+  match Lazy.force mode, Sys.getenv_opt "MARCH_UNWIND" with
+  | Stop, (None | Some "") when !library -> All
+  | m, _ -> m
+
 (** The CAS-key tag of a mode other than the default: it changes the emitted
     code. *)
 let cas_tag () =
-  match Lazy.force mode with
+  match current_mode () with
   | Stop -> None | Off -> Some "unwind=off" | All -> Some "unwind=all"
 
 (* How the continuation gives a reference up, hence how a pad must. *)
@@ -189,7 +200,8 @@ let jumping_calls mode (m : Tir.tir_module) : Tir.expr -> bool =
   done;
   jumps
 
-(* Can a trap exist?  No actor, task or panic catcher: no pads. *)
+(* Can a trap exist?  No actor, task or panic catcher, and not a library: no
+   pads. *)
 let has_trap (m : Tir.tir_module) =
   let hit = ref false in
   List.iter (fun (f : Tir.fn_def) ->
@@ -682,8 +694,8 @@ let cross_check (an : analysis) ~(all : Tir.fn_def list) ~(kept : Tir.fn_def lis
 let plan ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
     (m : Tir.tir_module) : Tir.tir_module =
   reset ();
-  let mode = Lazy.force mode in
-  if mode = Off || not !supported || not (has_trap m) then m
+  let mode = current_mode () in
+  if mode = Off || not !supported || not (!library || has_trap m) then m
   else begin
     let jumps = jumping_calls mode m in
     let penv = { Perceus_core.empty_env with
