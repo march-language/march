@@ -907,11 +907,69 @@ or as `specialised` when its calls with a lambda also have a definition.
 - **It says nothing about a running program's function values.** In a program, `f` may read a
   clock or stop the program, so two calls `g(x, f)` are not known to be equal, and calling the
   lemma does not change that.
-- **It can't be applied to one function yet.** Inside a lemma, `insert_len(x, xs, my_cmp)` is an
-  error (L2). In a program that call is accepted but gives no facts, and a lambda there is an
-  error.
+- **In a program it can't be applied to one function yet.** There `insert_len(x, xs, my_cmp)`
+  is accepted but gives no facts, and a lambda is an error. Inside a lemma a function's name
+  works: see below.
 - `@[symbolic]` lemmas can take functions as well, and accept lambdas. They check a fixed shape,
   such as a list of two elements, not every size.
+
+### One function: write its name
+
+Inside a lemma, a function's name can be written where a function is expected: in the theorem,
+or as the argument of another lemma.
+
+```march
+fn lt(a : Int, b : Int) : Bool do a < b end
+fn by_lt(a : Int) : Int -> Bool do fn b -> lt(a, b) end   -- the comparator programs pass
+
+@[lemma]
+fn insert_len_lt(x : Int, xs : List(Int))
+  : {Unit | len(insert_by(x, xs, by_lt)) == len(xs) + 1} do
+  insert_len(x, xs, by_lt)      -- the law for every function, applied to this one
+end
+```
+
+The name stands for the function itself. Each full application of it in the proof is a call of
+the function, and the checker unfolds that call as it unfolds any other (so
+[fuel](#decided-steps-and-fuel) counts the same way). Nothing else is known about the name, so a
+law about `by_lt` proves nothing about another function of the same type.
+
+**Which names.** The rule is the one for calling: the function must be usable in a predicate
+(it always returns, has no effect, cannot fail, is not `@[opaque]` and has no `@[assume]`
+contract). Two shapes are read:
+
+- a function with no function in its signature, such as `fn inc(n : Int) : Int`;
+- a function that only curries another one: `fn by_lt(a) do fn b -> lt(a, b) end`. March has no
+  partial application, so every comparator is written this way. The name `by_lt` then stands for
+  `lt`: same arguments, same order, nothing computed in between.
+
+The function the name stands for (`inc`, `lt`) must not be polymorphic, and a function named
+directly needs its parameter and result types written.
+
+Anything else is refused, and the lemma is reported `not proved` with the reason
+(`` `noisy` is not reflected, so this refinement is not checked: it calls println ``):
+
+- a wrapper that computes (`fn b -> lt(a, b + 1)`) or swaps the arguments (`fn b -> lt(b, a)`):
+  write that as a named function and curry it;
+- a lambda in the theorem, with or without a captured variable;
+- a name that is not passed straight to a function: `let c = if flag do by_lt else by_gt end`.
+
+**In a function's own body.** A function that passes such names on is itself usable in a
+predicate:
+
+```march
+fn max_of(a : Int) : Int -> Int do fn b -> Math.max_int(a, b) end
+
+fn merge(a : Map(String, Int), b : Map(String, Int)) : Map(String, Int) do
+  Map.merge_with(a, b, max_of, Map.str_cmp)
+end
+```
+
+`Map.merge_with` is defined for any function, and here it is given two that the checker
+knows, so a theorem can mention `merge(a, b)` and the laws of `Map.merge_with` apply to it.
+The rules for `merge` itself do not change: a lambda among the arguments, a name the rule
+above refuses, or a function that names itself (which makes it recursive) keep it out, and
+`--reflect-report` says which.
 
 ---
 
@@ -991,7 +1049,58 @@ assumed contracts about their key sets, and a function with an assumed contract 
 definition in the logic. Each law says in its condition what it needs: the key is equal to
 itself under the comparator, the path of the key's hash is well formed (`Map.path_valid`),
 and for a second key with the same hash that no stored key is equal to both
-(`Map.unbridged`). Removal is proved for one bucket and one leaf, not yet for a whole trie.
+(`Map.unbridged`).
+
+`Map.well_formed(m, cmp)` is the invariant of a whole trie: every leaf and bucket is where the
+hash of its keys puts it, every branch has one child per occupied slot, and no bucket holds
+two keys that are equal under `cmp`. `Map.empty_well_formed` says it of the empty map,
+`Map.insert_keeps_well_formed` and `Map.remove_keeps_well_formed` that the operations keep it,
+and `Map.well_formed_paths` that it gives `Map.path_valid` for every key. Insert needs one
+condition: the new key is equal to at most one stored key of its hash (`Map.one_match`), which
+holds for every key when the comparator's equality is transitive.
+
+On the invariant rest the laws of the other operations. `Map.get_after_remove` and
+`Map.get_after_remove_other`: a removed key is gone and every other key keeps its answer.
+`Map.entries_match_get` (and `Map.to_list_match_get`): the entries a key matches, those with
+its hash that are equal to it under the comparator (`Map.matching`), are exactly the one `get`
+finds. `Map.fold_over_entries`: `fold(m, acc, f)` is a left fold over `entries(m)`
+(`Map.fold_pairs`), for every `f`. `Map.get_after_merge_with`: looking a key up in
+`merge_with(a, b, f, cmp)` gives the combination of the two lookups (`Map.merge_opt`): the
+answer of `a` for a key that `b` lacks, and for a key that `b` holds with value `vq` that
+value, or `f(x)(vq)` when `a` holds `x`. The merge laws need every step of the merge to be as
+`Map.merge_steps` says, which a transitive equality gives; there is no way to say that once
+for every comparator.
+
+`Map.merge_with_commutes`, `Map.merge_with_associative` and `Map.merge_with_idempotent` say
+that `merge_with` is commutative, associative and idempotent at a key where the joining
+function is: for example, a lookup of `q` in `merge_with(a, b, f, cmp)` and in
+`merge_with(b, a, f, cmp)` gives the same answer when `f(x)(y) == f(y)(x)` for the two values
+the maps hold for `q`. They compare lookups and not maps, because two tries with the same
+entries can differ in the order inside a bucket.
+
+**String keys.** For `Map.str_cmp` the conditions are proved, not assumed: two strings neither
+of which is less than the other are the same string. `Map.str_one_match`, `Map.str_unbridged`,
+`Map.str_merge_steps` and `Map.str_first_key` say so for every well-formed map, and
+`Map.str_get_after_merge_with` and `Map.str_merge_with_keeps_well_formed` are the merge laws
+with nothing left to show but `Map.well_formed`:
+
+```march
+Map.str_get_after_merge_with(a, b, q, f)
+-- !well_formed(a, str_cmp) || !well_formed(b, str_cmp)
+--   || raw_get(merge_with(a, b, f, str_cmp), q, str_cmp)
+--      == merge_opt(raw_get(a, q, str_cmp), raw_get(b, q, str_cmp), f)
+```
+
+**Vector clocks and counters.** On these rest the laws of `VectorClock.merge`:
+`merge_commutes`, `merge_associative` and `merge_idempotent`, each for one actor's slot
+(`VectorClock.slot`), `slot_after_merge`, `merge_keeps_well_formed`, and `merge_dominates`:
+after a merge no actor's count (`VectorClock.value_at`, what `get` answers) is lower than in
+either clock, when no stored count is negative (`VectorClock.counts_at`, which
+`merge_keeps_counts` says `merge` keeps). `CRDT.max_merge`, the join `GCounter.merge` and
+`PNCounter.merge` apply to their maps, has the same three laws (`CRDT.max_merge_commutes`,
+`max_merge_associative`, `max_merge_idempotent`). They are stated of `max_merge` and not of the
+counters' `merge`, because the checker cannot yet tell apart the four types named `T` in
+`CRDT`.
 
 ## Which lemma to call: `--refine-infer`
 
@@ -1254,10 +1363,9 @@ build checks it, so a reviewer doesn't have to.
   largest value. A lemma such as `{Unit | inc(n) > n}` proves, although at the largest `Int`
   the program's `n + 1` wraps around. `forge test` flags such a lemma `overflow?`. Checking
   overflow in proofs is planned for a later phase.
-- **A law about any function can't be applied to one function.** See
-  [Lemmas over functions](#lemmas-over-functions): a lemma can take a function, but calling it
-  with a named function or a lambda gives no facts yet, and a theorem can't hold a lambda (so
-  `map` composition can't be stated).
+- **A law about any function can be applied to one function only inside a lemma, by name.** See
+  [Lemmas over functions](#one-function-write-its-name). A program's call of such a lemma gives
+  no facts yet, and a theorem can't hold a lambda (so `map` composition can't be stated).
 - **Quantifiers must be bounded.** Theorem predicates and proof assertions can use
   `forall i in lo..hi, P`, `exists i in lo..hi, P`, and membership domains
   `elts(xs)` / `keys(m)`. See [Bounded quantifiers]({{ site.baseurl }}/docs/refinement-types/#bounded-quantifiers)

@@ -257,6 +257,13 @@ let ctor_field_sorts : (string, Smt.sort list) Hashtbl.t = Hashtbl.create 32
 
 let str_sorted (s : Smt.sort) = s = Smt.sdata str_sort
 
+(* A constructor application, in either form the translators build. *)
+let is_ctor_term (t : Smt.term) : bool =
+  match t with
+  | Smt.Ctor _ -> true
+  | Smt.App (c, _) -> Hashtbl.mem ctor_field_sorts c && reflected_sig c = None
+  | _ -> false
+
 let rec mentions_str (is_str : string -> bool) (t : Smt.term) : bool =
   let m = mentions_str is_str in
   match t with
@@ -270,9 +277,21 @@ let rec mentions_str (is_str : string -> bool) (t : Smt.term) : bool =
      `$Str` parameter is well sorted there. *)
   | Smt.App (f, args) when reflected_sig f <> None ->
     let ps, r = Option.get (reflected_sig f) in
-    str_sorted r
+    let at_str = str_positions is_str ps args in
+    at_str r
     || (if List.length ps <> List.length args then List.exists m args
-        else List.exists2 (fun p a -> if str_sorted p && str_term is_str a then false else m a) ps args)
+        else
+          List.exists2
+            (fun p a ->
+              if at_str p && str_term is_str a then false
+              else
+                (* A constructor term at a datatype or type-variable
+                   parameter is a datatype value; [wellsorted] checks its
+                   fields. *)
+                match p with
+                | (Smt.SData _ | Smt.SParam _) when (not (str_sorted p)) && is_ctor_term a -> false
+                | _ -> m a)
+            ps args)
   (* A constructor carrying a String in a declared String field is a
      datatype value. Retain the guard for unknown or mismatched fields. *)
   | Smt.App (c, args) | Smt.Ctor (c, _, args) when Hashtbl.mem ctor_field_sorts c ->
@@ -308,10 +327,48 @@ and str_term (is_str : string -> bool) (t : Smt.term) : bool =
   | Smt.Const c -> is_str c
   | Smt.App (f, args) -> (
     match reflected_sig f with
-    | Some (ps, r) when str_sorted r && List.length ps = List.length args ->
-      List.for_all2 (fun p a -> if str_sorted p then str_term is_str a else not (mentions_str is_str a)) ps args
+    | Some (ps, r) when List.length ps = List.length args ->
+      let at_str = str_positions is_str ps args in
+      at_str r && List.for_all2 (fun p a -> if at_str p then str_term is_str a else not (mentions_str is_str a)) ps args
     | _ -> false)
   | _ -> false
+
+(* Which sorts of a reflected function's signature are `$Str` at this
+   application (2027-01-01): `$Str` itself, and a type variable that the
+   arguments put at `$Str`.
+
+   The guard used to know only the first kind, so `pick(s, t)` with
+   `fn pick(x : k, y : k) : k` and strings `s`, `t` was refused as a sort
+   conflict, and a lemma about `pick` called with a string gave its caller no
+   fact.  That was the safe answer while the signature's own sorts were all
+   the guard read: a type variable looked like "not a string".  It is not a
+   conflict.  The instance pass ([resolve_set_sorts]) gives the application
+   the symbol of `pick` at `$Str`, the one a reflected body that calls
+   `pick` on strings already uses, and that symbol's only meaning is the
+   function's own equation at that sort.  Nothing is assumed that the body
+   path does not state.
+
+   A variable is at `$Str` only when EVERY parameter whose sort is exactly
+   that variable has a `$Str` argument.  One `$Str` and one other argument at
+   the same variable is a conflict, and then no variable counts: the
+   application is judged as before and refused.  A variable inside another
+   sort (`List(k)`) is not read here; such an argument is a datatype term and
+   stays under the rules for those. *)
+and str_positions (is_str : string -> bool) (ps : Smt.sort list) (args : Smt.term list) : Smt.sort -> bool =
+  let vars =
+    if List.length ps <> List.length args then []
+    else begin
+      let strs = ref [] and others = ref [] in
+      List.iter2
+        (fun p a ->
+          match p with
+          | Smt.SParam i -> if str_term is_str a then strs := i :: !strs else others := i :: !others
+          | _ -> ())
+        ps args;
+      if List.exists (fun i -> List.mem i !others) !strs then [] else !strs
+    end
+  in
+  fun s -> str_sorted s || (match s with Smt.SParam i -> List.mem i vars | _ -> false)
 
 (* Is [t] a set-valued term?  Used by the guards below so a set operand is
    never mistaken for an Int one. *)
@@ -324,6 +381,14 @@ let is_set_term (sort_of : string -> Smt.sort option) (t : Smt.term) : bool =
 let rec wellsorted (is_str : string -> bool) (t : Smt.term) : bool =
   let w = wellsorted is_str and m = mentions_str is_str in
   let int_side a = (not (m a)) && w a in
+  (* A constructor term is a datatype value wherever it stands, and a `$Str`
+     in one of its fields is that field's business (the [Ctor] arm), not a
+     string where an Int was wanted (2027-01-01: `Some(s)`, `Cons((s, v),
+     rest)` with a String `s`, as a side of `=` or as the argument of a
+     reflected function at a datatype or type-variable parameter).  Its
+     field sorts come from the typechecker's types in the instance pass, as
+     for the constant fields the [Ctor] arm has always accepted. *)
+  let value a = if is_ctor_term a then w a else int_side a in
   match t with
   | Smt.Quant (_, n, sort, g, b) ->
     let local x = if x = n then str_sorted sort else is_str x in
@@ -333,7 +398,15 @@ let rec wellsorted (is_str : string -> bool) (t : Smt.term) : bool =
   (* Declared at its arguments' own sorts by [abstract_preamble]. *)
   | Smt.App (f, _) when is_abs_sym f -> true
   | Smt.App (f, args) when reflected_sig f <> None && List.length args = List.length (fst (Option.get (reflected_sig f))) ->
-    List.for_all2 (fun p a -> if str_sorted p then str_term is_str a else int_side a) (fst (Option.get (reflected_sig f))) args
+    let ps = fst (Option.get (reflected_sig f)) in
+    (* A type variable the arguments put at `$Str` is a `$Str` position
+       ([str_positions]). *)
+    let at_str = str_positions is_str ps args in
+    List.for_all2
+      (fun p a ->
+        if at_str p then str_term is_str a
+        else match p with Smt.SData _ | Smt.SParam _ -> value a | _ -> int_side a)
+      ps args
   (* A constructor argument (a measure over `Ent("a", Done)`) is a datatype
      term, never a string itself; its `Str` fields are the [Ctor] arm's to
      check, so one carrying a String payload is not an "int side" failure. *)
@@ -341,7 +414,9 @@ let rec wellsorted (is_str : string -> bool) (t : Smt.term) : bool =
   (* A constructor field may be a `Str` constant (a `String` payload) as
      readily as an Int term; each argument is checked on its own. *)
   | Smt.Ctor (_, _, args) ->
-    List.for_all (fun a -> match a with Smt.Const c when is_str c -> true | Smt.Ctor _ -> w a | _ -> int_side a) args
+    List.for_all
+      (fun a -> match a with Smt.Const c when is_str c -> true | a when str_term is_str a -> true | a -> value a)
+      args
   (* `((_ is Ctor) x)` is a Bool over a datatype subject.  It is well-sorted
      exactly when its subject is a datatype term, i.e. does not drag a `Str`
      constant in — which cannot happen, but is checked rather than assumed. *)
@@ -357,6 +432,8 @@ let rec wellsorted (is_str : string -> bool) (t : Smt.term) : bool =
      | (Smt.SetEmpty _ | Smt.SetSng _ | Smt.SetUnion _ | Smt.SetInter _ | Smt.SetDiff _), _
      | _, (Smt.SetEmpty _ | Smt.SetSng _ | Smt.SetUnion _ | Smt.SetInter _ | Smt.SetDiff _) ->
        w a && w b
+     (* A constructor term against a datatype term: never against a string. *)
+     | a, b when is_ctor_term a || is_ctor_term b -> value a && value b
      | _ -> int_side a && int_side b)
   | Smt.Not a -> w a
   | Smt.Neg a | Smt.MulLit (_, a) | Smt.DivLit (a, _) | Smt.ModLit (a, _) -> int_side a
@@ -749,7 +826,7 @@ let classify_pred (binder : string) (params : string list) (pred : A.expr) : pre
       go q.body;
       bound := old
     | None -> match e with
-    | A.EVar { A.txt; _ } ->
+    | A.EVar { A.txt; span } ->
       if List.mem txt !bound || txt = binder || txt = "_" then ()
       (* The set literal, as marked by [mark_set_empty], names no value.  A
          bare `empty` anywhere else is an ordinary name and is classified
@@ -757,6 +834,10 @@ let classify_pred (binder : string) (params : string list) (pred : A.expr) : pre
       else if txt = set_empty_literal then ()
       else if List.mem txt params then
         (if not (List.mem txt !used) then used := txt :: !used)
+      (* A function named as a value in a lemma's theorem
+         ([Reflect_state.fn_value_term], by the name's span): a constant,
+         the same at every call of the lemma. *)
+      else if !Reflect_state.fn_value_term span <> None then ()
       else bad := true
     (* The head of an application is a function/operator name, not a value
        reference: only its arguments can carry free variables. *)
