@@ -175,6 +175,12 @@ This is the natural place to stop and look at D2.
 `forge deploy --plan` is **done** for the ssh backend, with `schema_diff`, the protocol
 split and the topology diff (`specs/progress/2027-01-01-forge-deploy-plan-in-march.md`).
 
+`forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` are **done**
+(`specs/progress/2027-01-01-forge-hot-reload-keys-in-march.md`). `status`, `check` and
+`migrate-msg-stub` are part of `cmd_deploy_hot.ml` and move with `deploy hot`.
+`forge cluster keygen`, `cert` and `revoke` are **done** too, without `--deliver`, which sends a
+release (`specs/progress/2027-01-02-forge-cluster-certificates-in-march.md`).
+
 Order, each on top of the one before: `schema_diff` and the deploy plan (both
 pure); hosts and ssh; `hot-reload`; `cluster`; `deploy hot` (3,457 lines, at
 least two rounds); the reconciler; `host init`; `deploy`.
@@ -183,6 +189,10 @@ Until each is proved, let the March code only *plan*: compare its plan with the
 OCaml plan, and let OCaml carry it out.
 
 ### Phase 7: observe (1,975 lines, 2 rounds)
+
+`observe REQUEST`, `top`, `diagnose`, and `status` without a topology are **done**
+(`specs/progress/2027-01-01-forge-observe-in-march.md`), signed requests included. Left: `status` with a
+topology (it needs the reconciler), `shell`, `rpc`, the panels, the crash dumps and the full-screen view.
 
 `status`, `top`, `diagnose`, `shell` and `rpc` first. `observe`, a full-screen
 terminal program, last: March has no terminal library for it.

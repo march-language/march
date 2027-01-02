@@ -303,6 +303,7 @@ march_udp_resolve
 march_udp_send_batch
 march_udp_send_many
 march_udp_stats
+march_unix_connect
 march_vault_acquire_typed
 march_vault_close
 march_vault_drop

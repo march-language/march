@@ -38,6 +38,7 @@
 #endif
 
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/select.h>
 #include <poll.h>
 #include <time.h>
@@ -1382,6 +1383,55 @@ static void *tcp_connect_impl(void *host_ptr, int64_t port, int64_t timeout_ms) 
      * the Int from Ok(_), so a raw value would be halved on untag. */
     void *ok_obj = march_alloc(24);
     /* tag stays 0 = Ok */
+    *(int64_t *)((char *)ok_obj + 16) = ((int64_t)fd << 1) | 1;
+    return ok_obj;
+}
+
+static void *unix_connect_err(const char *why) {
+    char msg[128];
+    int n = snprintf(msg, sizeof(msg), "unix_connect: %s", why);
+    void *r = march_alloc(24);
+    ((march_hdr *)r)->tag = 1; /* Err */
+    *(void **)((char *)r + 16) = march_string_lit(msg, n);
+    return r;
+}
+
+/* unix_connect(path) -> Result(Int, String): a stream socket connected to the
+ * one that listens at `path` on this machine.  The kernel answers at once, so
+ * nothing here parks: a listener whose queue is full is an error (Linux:
+ * EAGAIN on a non-blocking socket), not a wait that would hold the scheduler
+ * thread.  A path with a NUL byte, or one longer than sun_path, is refused
+ * rather than cut: what is left of it could name another socket. */
+void *march_unix_connect(void *path_ptr) {
+    struct sockaddr_un a;
+    march_string *ps = (march_string *)path_ptr;
+    if (!ps || ps->len == 0) return unix_connect_err("empty path");
+    if (memchr(ps->data, 0, (size_t)ps->len)) return unix_connect_err("the path has a NUL byte");
+    if ((size_t)ps->len >= sizeof(a.sun_path)) return unix_connect_err("the path is too long for a socket");
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    memcpy(a.sun_path, ps->data, (size_t)ps->len);
+    /* Preemption masked across socket()/connect(), as in tcp_connect_impl. */
+    sigset_t saved;
+    march_block_preempt(&saved);
+    int err = 0;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        err = errno;
+    } else {
+        fd_flags_created(fd, 0);
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        int rc;
+        do { rc = connect(fd, (struct sockaddr *)&a, sizeof(a)); } while (rc < 0 && errno == EINTR);
+        if (rc < 0 && errno != EISCONN) err = errno;
+        /* Back to blocking: readers and writers of this fd assume it. */
+        if (fl >= 0) (void)fcntl(fd, F_SETFL, fl);
+        if (err) close(fd);
+    }
+    march_unblock_preempt(&saved);
+    if (err) return unix_connect_err(strerror(err));
+    void *ok_obj = march_alloc(24);   /* tag stays 0 = Ok */
     *(int64_t *)((char *)ok_obj + 16) = ((int64_t)fd << 1) | 1;
     return ok_obj;
 }

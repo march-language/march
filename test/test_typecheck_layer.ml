@@ -658,6 +658,11 @@ let classified : (string * cls) list = [
   "proof_based_panic_surface", Key;
   "building", Skip "Typecheck_entry: a program it refuses uses no layer";
   "listed_files", Skip "Typecheck_entry: a program it refuses uses no layer";
+  (* typecheck_journal.ml: what the module store records while one group is checked *)
+  "recording", Skip "module store: off outside one group"; "watched", Skip "module store: set per group";
+  "merging", Skip "module store: set per group"; "merged", Skip "module store: set per group";
+  "log", Skip "module store: set per group"; "broken", Skip "module store: set per group";
+  "record_names", Skip "module store: set per group"; "displayed", Skip "module store: set per group";
   (* typecheck_nominal.ml: computed from the whole program before pass 1 *)
   "refs", Key; "user_reserved_refs", Key; "current_entry", Key; "arity_tbl", Key;
   "short_tbl", Key; "std_identity_tbl", Key;
@@ -725,6 +730,54 @@ let test_cells_classified () =
         chk_bool (name ^ " is installed from the layer") true (contains install name)
       end) classified
 
+(* The same for the store of project modules ([Typecheck.check_decls_stored]):
+   what the check of one module leaves in a State cell above, or in a table or
+   list of the environment, is in [store_tables] or [store_lists], or is listed
+   here with how it is carried. *)
+let stored_otherwise = [
+  "_counter", "the numbers made are counted (s_ids)";
+  "_tvar_ctr", "s_letters";
+  "_record_names", "the registrations are repeated (s_record_names)";
+  "cap_discard_sites", "stored with its diagnostics list replaced";
+  "order_placeholders", "filled in pass 1, which always runs";
+  "order_prebound", "MARCH_TC_ORDER_TRACE only, which turns layers off";
+  (* env *)
+  "pending_constraints", "empty between groups, or the group is not stored";
+  "pending_fields", "empty between groups, or the group is not stored";
+  "current_decl", "unchanged by a group, or it is not stored";
+  "import_tracker", "s_imports";
+  "offer_conts", "unchanged by a group, or it is not stored";
+]
+
+let test_module_store_cells () =
+  let dir = Filename.concat (Filename.dirname Sys.executable_name) "../lib/typecheck" in
+  let tc = read_file (Filename.concat dir "typecheck.ml") in
+  let section =
+    let find s from = Str.search_forward (Str.regexp_string s) tc from in
+    match find "let store_tables (e : env)" 0 with
+    | exception Not_found -> failf "no store_tables in typecheck.ml"
+    | i -> String.sub tc i (find "let module_world" i - i) in
+  let env_src = read_file (Filename.concat dir "typecheck_env.ml") in
+  let env_type =
+    let i = Str.search_forward (Str.regexp "^type env = {") env_src 0 in
+    String.sub env_src i (Str.search_forward (Str.regexp "^}") env_src i - i) in
+  let env_cells = ref [] in
+  let re = Str.regexp "^  \\([a-z_]+\\) *:[^;]*\\(Hashtbl\\.t\\| ref\\);" in
+  let rec go pos = match Str.search_forward re env_type pos with
+    | exception Not_found -> ()
+    | i -> env_cells := Str.matched_group 1 env_type :: !env_cells; go (i + 1) in
+  go 0;
+  chk_bool "the scan finds the environment's tables" true (List.length !env_cells > 40);
+  let cells = List.filter_map (fun (n, c) -> if c = State then Some n else None) classified in
+  let missing =
+    List.filter (fun n ->
+        not (List.mem_assoc n stored_otherwise) && not (contains section ("\"" ^ n ^ "\"")))
+      (cells @ !env_cells) in
+  if missing <> [] then
+    failf "not in Typecheck.store_tables or store_lists, nor in [stored_otherwise]: %s. A stored \
+           module would lose what its check writes there (specs/features/typecheck-module-store.md)."
+      (String.concat ", " missing)
+
 (* ── Running the scenarios ───────────────────────────────────────────────
    Each compiler run here takes seconds (it typechecks and proves a real
    program) and there are about fifty, so the scenarios run in child
@@ -751,14 +804,16 @@ let scenarios : (string * (unit -> unit)) list = [
   "three builders at once", test_three_builders;
 ]
 
-let results : (string * string option) list Lazy.t =
-  lazy (
+(* Each scenario's name, and why it failed if it did.  Also used by
+   test_typecheck_modules.ml. *)
+let run_scenarios ~(tag : string) (scenarios : (string * (unit -> unit)) list)
+    : (string * string option) list =
     if not (Sys.file_exists compiler_exe) then
       List.map (fun (name, _) -> (name, Some ("compiler not found at " ^ compiler_exe))) scenarios
     else begin
       let root = Lazy.force suite_root in
       warm_home ~home:(home ());
-      let fail_file i = Filename.concat root (Printf.sprintf "scenario%d.fail" i) in
+      let fail_file i = Filename.concat root (Printf.sprintf "%s%d.fail" tag i) in
       let start i f =
         flush stdout; flush stderr;
         match Unix.fork () with
@@ -781,11 +836,14 @@ let results : (string * string option) list Lazy.t =
       List.mapi (fun i (name, _) ->
           let f = fail_file (i + 1) in
           (name, if Sys.file_exists f then Some (read_file f) else None)) scenarios
-    end)
+    end
+
+let results : (string * string option) list Lazy.t = lazy (run_scenarios ~tag:"layer" scenarios)
 
 let tests =
   Alcotest.test_case "every mutable cell of the typechecker is classified" `Quick
     test_cells_classified
+  :: Alcotest.test_case "every one of them is in the module store" `Quick test_module_store_cells
   :: List.map (fun (name, _) ->
       Alcotest.test_case name `Slow (fun () ->
           match List.assoc name (Lazy.force results) with

@@ -18,6 +18,7 @@
     See specs/plans/2026-08-19-compiler-file-decomposition.md (Phase 6,
     Task 6.6). *)
 
+open Typecheck_journal
 open Typecheck_types
 open Typecheck_env
 open Typecheck_builtins
@@ -545,6 +546,16 @@ let closure_view_of (env : env) : closure_view =
     let (a, b, c, d) = key in
     last_closure_view := Some (a, b, c, d, gen, v);
     v
+
+(** A view of [env]'s tables themselves, not of copies: for questions asked
+    before anything else is written to them.  [known] is the keys of
+    [own_cap_closures] and [fn_refs], which the caller keeps up to date as they
+    grow ([Typecheck.check_decls_stored] asks once per module group, and the
+    copies were most of what it cost). *)
+let live_closure_view ~(known : (string, unit) Hashtbl.t) (env : env) : closure_view =
+  { cv_scopes = env.fn_scopes; cv_mods = env.module_scopes;
+    cv_own = env.own_cap_closures; cv_refs = env.fn_refs; cv_known = known;
+    cv_value = Hashtbl.create 64; cv_full = None; cv_check = None }
 
 (** [check_module_needs env mod_name decls] validates capability declarations for a module:
     1. Every Cap(X) in any function signature must be covered by a [needs] declaration.

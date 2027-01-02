@@ -1,0 +1,110 @@
+-- ForgeFloatText: a float as OCaml forge prints it.
+--
+-- `float_to_string` has 12 digits, and `Json.number_to_string` the fewest that
+-- read back as the same float.  C's `%.16g`, which Yojson uses, rounds the
+-- float's exact value to 16 digits, and about one float in 150 comes out
+-- different: 0.0006 is 0.0005999999999999999 there.  So the digits are worked
+-- out here, with whole numbers.
+-- forge/test/test_observe_march.ml holds `json` and `whole` equal to OCaml's.
+mod ForgeFloatText do
+
+  -- f = m * 2^e, with 2^52 <= m < 2^53.  Every step is exact; a subnormal f
+  -- has zeros at the end of m.
+  pfn parts(f : Float, e : Int) : (Int, Int) do
+    if f < 4503599627370496.0 do parts(f *. 2.0, e - 1)
+    else if f >= 9007199254740992.0 do parts(f /. 2.0, e + 1)
+    else (float_truncate(f), e) end end
+  end
+
+  pfn power(base : BigInt.BigInt, n : Int) : BigInt.BigInt do
+    if n <= 0 do BigInt.one()
+    else
+      let half = power(base, n / 2)
+      let square = BigInt.mul(half, half)
+      if n % 2 == 1 do BigInt.mul(square, base) else square end
+    end
+  end
+
+  pfn pow(base : Int, n : Int) : BigInt.BigInt do power(BigInt.from_int(base), n) end
+
+  -- The first `p` digits of num / den, whose first digit counts 10^x, and x.
+  -- Half a unit goes to the even digit.
+  pfn digits_at(num : BigInt.BigInt, den : BigInt.BigInt, p : Int, x : Int) : (String, Int) do
+    let s = p - 1 - x
+    let n = BigInt.mul(num, pow(10, s))
+    let d = BigInt.mul(den, pow(10, 0 - s))
+    let q = BigInt.div(n, d)
+    let size = string_byte_length(BigInt.to_string(q))
+    if size != p do digits_at(num, den, p, x + size - p)
+    else
+      let twice = BigInt.compare(BigInt.mul(BigInt.from_int(2), BigInt.sub(n, BigInt.mul(q, d))), d)
+      let odd = string_byte_at(BigInt.to_string(q), p - 1) % 2 == 1
+      let text = BigInt.to_string(if twice > 0 || twice == 0 && odd do BigInt.add(q, BigInt.one()) else q end)
+      if string_byte_length(text) > p do (string_slice(text, 0, p), x + 1) else (text, x) end
+    end
+  end
+
+  pfn without_zeros(s : String) : String do
+    let n = string_byte_length(s)
+    if n > 1 && string_byte_at(s, n - 1) == 48 do without_zeros(string_slice(s, 0, n - 1)) else s end
+  end
+
+  pfn after_point(s : String) : String do if s == "" do "" else "." ++ s end end
+
+  -- The digits after the first `i`.
+  pfn from(s : String, i : Int) : String do string_slice(s, i, string_byte_length(s) - i) end
+
+  pfn laid_out(ds : String, x : Int, p : Int) : String do
+    let n = string_byte_length(ds)
+    if x < -4 || x >= p do
+      let a = int_to_string(if x < 0 do 0 - x else x end)
+      string_slice(ds, 0, 1) ++ after_point(from(ds, 1)) ++ (if x < 0 do "e-" else "e+" end) ++ (if string_byte_length(a) < 2 do "0" else "" end) ++ a
+    else if x < 0 do "0." ++ string_repeat("0", 0 - x - 1) ++ ds
+    else if n <= x + 1 do ds ++ string_repeat("0", x + 1 - n)
+    else string_slice(ds, 0, x + 1) ++ after_point(from(ds, x + 1)) end end end
+  end
+
+  doc "A finite float with `p` digits, as C's `%.<p>g` writes it."
+  fn general(f : Float, p : Int) : String do
+    if f < 0.0 do "-" ++ general(0.0 -. f, p)
+    else if f == 0.0 do (if string_starts_with(float_to_string(f), "-") do "-0" else "0" end)
+    else
+      match parts(f, 0) do
+        (m, e) ->
+          -- log10(2) is 0.30103; digits_at corrects a guess that is off.
+          match digits_at(BigInt.mul(BigInt.from_int(m), pow(2, e)), pow(2, 0 - e), p, (e + 52) * 30103 / 100000) do
+            (ds, x) -> laid_out(without_zeros(ds), x, p)
+          end
+      end
+    end end
+  end
+
+  pfn only_digits(s : String, i : Int) : Bool do
+    if i >= string_byte_length(s) do true
+    else
+      let b = string_byte_at(s, i)
+      (b == 45 || b >= 48 && b <= 57) && only_digits(s, i + 1)
+    end
+  end
+
+  doc "The float in JSON as Yojson writes it: 16 digits, or 17 when 16 read back as another float, and always a `.` or an exponent."
+  fn json(f : Float) : String do
+    if float_is_nan(f) do "NaN"
+    else if float_is_infinite(f) do (if f < 0.0 do "-Infinity" else "Infinity" end)
+    else
+      let short = general(f, 16)
+      let s = if string_to_float(short) == Some(f) do short else general(f, 17) end
+      if only_digits(s, 0) do s ++ ".0" else s end
+    end end
+  end
+
+  doc "The float as C's `%.0f` writes it: the nearest whole number, and the even one of two.  Below 2^62."
+  fn whole(f : Float) : String do
+    if f < 0.0 do "-" ++ whole(0.0 -. f)
+    else
+      let n = float_truncate(f)
+      let rest = f -. int_to_float(n)
+      int_to_string(if rest > 0.5 || rest == 0.5 && n % 2 == 1 do n + 1 else n end)
+    end
+  end
+end

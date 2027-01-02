@@ -59,6 +59,7 @@
     dispatch ([Json_dispatch]), which both backends already resolve by the
     module-qualified name. *)
 
+open Typecheck_journal
 module A = March_ast.Ast
 
 (* Span-keyed tables.  [Ast.span] is plain data, so structural hashing is the

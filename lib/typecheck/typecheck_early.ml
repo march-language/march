@@ -23,6 +23,7 @@
     [include], not [open], at the call site, as for the other parts of
     [Typecheck]. *)
 
+open Typecheck_journal
 include Typecheck_unify
 
 (** Is [t] a type an unsettled early use may still find?

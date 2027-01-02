@@ -26,6 +26,8 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Socket.connect_unix(path)`** connects to a Unix-domain socket on this machine. It needs `IO.NetConnect`. A grant limited
+  to hosts does not admit it.
 - **`march --compile --export NAME[=SYMBOL] -o libfoo.so` builds a C library.** Each named function
   becomes a C function. `Int`, `Float`, `Bool` and `String` cross; a panic comes back to the caller
   as an error and does not end the process; the library starts itself on the first call. See
@@ -1337,6 +1339,12 @@ git log is authoritative for exact commits.
   pair, and its loops are named functions where they were closures. Nothing a program can
   observe changes (same results, same order of `elements`).
 
+- **`forge cluster keygen`, `cert` and `revoke` run in March**, in `forge-march`, unless `--deliver` is given.
+- **`forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` run in March**, in `forge-march`.
+- **`forge observe REQUEST` (signed requests too), `forge top`, `forge status` and `forge diagnose` run in March**, in `forge-march`. What they
+  print is the same. When a node's answer is not JSON, the end of the error message has other words.
+- **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
+  The plan is the same text as before, and deploying itself has not changed.
 - **`Map.int_cmp` and `Map.str_cmp` have parameter types.** They were untyped and compared through
   `Ord`, so `Map.str_cmp` also accepted keys of another type. `int_cmp` now takes `Int` and
   `str_cmp` takes `String`, as their names and docs said. A map with another key type needs its
@@ -1346,8 +1354,6 @@ git log is authoritative for exact commits.
   reversing it. Same entries, same order. The lemmas `Map.entries_in_fold_order` and
   `Map.to_list_in_fold_order`, which described the old code, are replaced by
   `Map.fold_over_entries`.
-- **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
-  The plan is the same text as before, and deploying itself has not changed.
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
   OCaml linter still runs when that program is missing.
 - **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
@@ -2215,6 +2221,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge cluster keygen --force` closes the key file.** Over an `operator.key` that other users could read, it wrote the new
+  key and left the file open to them. A node's key file had the same problem. `keygen` and `cert` also say so when a file
+  cannot be written, where they ended in an internal error.
+- **A new signing key is never readable by others.** `forge hot-reload keygen`, `keygen --rotate` and `use-key` wrote the
+  secret key first and closed the file to other users after that. Now the file is closed before the key is in it.
+- **`forge hot-reload init` lists modules with as many commits by name**, not in an arbitrary order.
+- **A damaged signing key no longer crashes forge.** With a character in `~/.march/ed25519_secret.key` that is not base64,
+  `forge observe --state` and `forge hot-reload show-pubkey` ended in `internal error, uncaught exception`; so did an empty file. They now say
+  what is wrong with the key file.
 - **A call to a module's own `extern` function could run another module's function, compiled only.**
   With `extern ... fn start()` in one module and `import Other` in any other module of the program,
   `start()` called `Other.start` when `Other` had one. The interpreter was right.

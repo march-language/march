@@ -5,8 +5,21 @@
     [bin/stage_typecheck.ml].  Design: specs/features/typecheck-layer.md. *)
 module Ast = March_ast.Ast
 
+(** Where the results of the project's own modules are kept between builds
+    ([Typecheck], "The module store"; specs/features/typecheck-module-store.md).
+    The driver adds the layer's full key to every key it is given. *)
+type module_store = {
+  ms_find : string -> string option;
+  ms_put : string -> string -> unit;
+  ms_note : string -> unit;
+  (** What became of each group: "reused M", "checked M: why", "not stored M: why". *)
+}
+
 (** What the driver gives a check that may use a dependency layer. *)
 type hooks = {
+  lh_modules : module_store option;
+  (** [Some] to reuse stored results of the project's modules, on top of the
+      layer. *)
   lh_is_layer : Ast.decl -> bool;
   (** Is this top-level module one of the dependencies' (not the project's)? *)
   lh_obtain :

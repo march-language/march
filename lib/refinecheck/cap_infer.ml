@@ -67,6 +67,7 @@ let cap_table : (string * string) list = [
   (* IO.NetConnect *)
   ("tcp_connect",           "IO.NetConnect");
   ("tcp_connect_timeout",   "IO.NetConnect");
+  ("unix_connect",          "IO.NetConnect");
   (* IO.Network *)
   ("dns_resolve",           "IO.Network");
   (* IO.NetListen *)

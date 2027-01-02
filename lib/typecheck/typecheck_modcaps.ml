@@ -20,6 +20,7 @@
     through [let open] and through aliases (Tc., TC., T.) that no grep can
     see. *)
 
+open Typecheck_journal
 include Typecheck_types
 include Typecheck_env
 include Typecheck_builtins
