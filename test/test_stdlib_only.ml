@@ -405,7 +405,7 @@ let test_driver_rejects_user_json_march () =
    table, in table order. *)
 let task10_raw_builtins = [
     "file_open"; "file_read_line"; "file_read_chunk"; "file_close"; "csv_open";
-    "csv_next_row"; "csv_close"; "tcp_connect"; "tcp_connect_timeout"; "tcp_send_all";
+    "csv_next_row"; "csv_close"; "tcp_connect"; "tcp_connect_timeout"; "unix_connect"; "tcp_send_all";
     "tcp_recv_all"; "tcp_recv_exact"; "tcp_recv_http"; "tcp_recv_http_headers";
     "tcp_recv_chunked_frame"; "tcp_recv_chunk"; "tcp_recv_chunk_timeout";
     "tcp_recv_timeout"; "tcp_set_recv_timeout"; "tcp_peer_addr"; "tcp_shutdown";
@@ -717,7 +717,7 @@ end|} call) in
     [ "file_open"; "file_open_write"; "file_read_line"; "file_read_chunk";
       "file_write_handle"; "file_seek"; "file_flush"; "file_close"; "dir_open"; "file_open_at";
       "dir_list_at"; "csv_open"; "csv_next_row"; "csv_close";
-      "tcp_connect"; "tcp_connect_timeout"; "tcp_send_all"; "tcp_recv_all";
+      "tcp_connect"; "tcp_connect_timeout"; "unix_connect"; "tcp_send_all"; "tcp_recv_all";
       "tcp_recv_exact"; "tcp_recv_http"; "tcp_recv_http_headers"; "tcp_recv_chunk";
       "tcp_recv_chunk_timeout"; "tcp_set_recv_timeout"; "tcp_recv_chunked_frame";
       "tcp_recv_timeout"; "tcp_listen"; "tcp_accept"; "tcp_accept_timeout";

@@ -2518,7 +2518,7 @@ let cluster_keygen_cmd =
   let force = Arg.(value & flag & info ["force"] ~doc:"Replace an existing operator.key") in
   Cmd.v (Cmd.info "keygen"
            ~doc:"Generate the cluster OPERATOR ed25519 keypair that signs node certificates (separate from the hot-reload deploy key)")
-    Term.(const (fun o f -> handle_msg (Cmd_cluster.run_keygen ~out_dir:o ~force:f ())) $ out $ force)
+    Term.(const (fun o f -> Cmd_cluster.cli_keygen ~out_dir:o ~force:f ()) $ out $ force)
 
 let cluster_cert_cmd =
   let name = Arg.(required & pos 0 (some string) None & info [] ~docv:"NODE"
@@ -2541,9 +2541,14 @@ let cluster_cert_cmd =
                                 also replace it live on the running node: --node-key is then required)")
     Term.(const (fun n r f a c d s td p ok nk o dl ->
       let r = Cmd_cluster.control_roles ~roles:r ~agent:a ~candidate:c in
-      let deliver = Option.map (fun d cert -> Cmd_cluster.deliver_items d { Control_release.certs = [ (n, cert) ]; revokes = [] }) dl in
-      handle_msg (Cmd_cluster.run_cert ~name:n ~roles:r ~flags:f ~days:d ~seconds:s ~trust_domain:td
-                    ~pool:p ~operator_key:ok ~node_key:nk ~out_dir:o ?deliver ()))
+      match dl with
+      | None ->
+        Cmd_cluster.cli_cert ~name:n ~roles:r ~flags:f ~days:d ~seconds:s ~trust_domain:td ~pool:p ~operator_key:ok
+          ~node_key:nk ~out_dir:o ()
+      | Some dl ->
+        let deliver cert = Cmd_cluster.deliver_items dl { Control_release.certs = [ (n, cert) ]; revokes = [] } in
+        handle_msg (Cmd_cluster.run_cert ~name:n ~roles:r ~flags:f ~days:d ~seconds:s ~trust_domain:td
+                      ~pool:p ~operator_key:ok ~node_key:nk ~out_dir:o ~deliver ()))
           $ name $ roles $ flags $ agent $ candidate $ days $ seconds $ cluster_trust_domain $ cluster_pool
           $ cluster_operator_key $ node_key $ out $ cluster_deliver)
 
@@ -2554,8 +2559,11 @@ let cluster_revoke_cmd =
   Cmd.v (Cmd.info "revoke" ~doc:"Print a signed revocation token for ClusterNode.revoke / MARCH_CLUSTER_REVOCATIONS \
                                   (with --deliver, also revoke it on the running cluster)")
     Term.(const (fun s n td p ok dl ->
-      let deliver = Option.map (fun d tok -> Cmd_cluster.deliver_items d { Control_release.certs = []; revokes = [ tok ] }) dl in
-      handle_msg (Cmd_cluster.run_revoke ~serial:s ~node:n ~trust_domain:td ~pool:p ~operator_key:ok ?deliver ()))
+      match dl with
+      | None -> Cmd_cluster.cli_revoke ~serial:s ~node:n ~trust_domain:td ~pool:p ~operator_key:ok ()
+      | Some dl ->
+        let deliver tok = Cmd_cluster.deliver_items dl { Control_release.certs = []; revokes = [ tok ] } in
+        handle_msg (Cmd_cluster.run_revoke ~serial:s ~node:n ~trust_domain:td ~pool:p ~operator_key:ok ~deliver ()))
           $ serial $ node $ cluster_trust_domain $ cluster_pool $ cluster_operator_key $ cluster_deliver)
 
 let cluster_cmd =

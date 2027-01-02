@@ -5,8 +5,9 @@
     The same findings, with the same ids and thresholds, are written in March
     in stdlib/diagnose.march for a program to run on itself. Both are tested
     against forge/test/fixtures/diagnose (each fixture's expected ids are in
-    its expected.txt), so the two cannot drift silently. Change a threshold
-    here and there together. *)
+    its expected.txt), so the two cannot drift silently. What forge runs is a
+    third copy, forge/march/diagnose.march, which forge/test/test_observe_march.ml
+    holds equal to this one, rows included. Change a threshold in all three. *)
 
 type severity = Warning | Critical
 

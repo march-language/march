@@ -44,6 +44,14 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_release_build.march` | `build_here` in `forge/lib/cmd_release_build.ml` | `ForgeCmdReleaseBuild`: `forge release build`: the program, its launcher, its settings, and the tarball |
 | `deploy_plan.march`, `deploy_plan_text.march` | `classify` and `render` in `forge/lib/deploy_plan.ml` | `ForgeDeployPlan`, `ForgeDeployPlanText`: what a deploy does to each pool and why, and the plan as `forge deploy --plan` prints it |
 | `cmd_deploy_plan.march` | the reading half of `gather` in `forge/lib/cmd_deploy.ml` | `ForgeCmdDeployPlan`: read what was deployed and what was built, print the plan |
+| `cmd_observe.march` | `run`, `run_top`, `run_status` and `run_diagnose` in `forge/lib/cmd_observe.ml` | `ForgeCmdObserve`: `forge observe REQUEST`, `forge top`, `forge status`, `forge diagnose` |
+| `observe_client.march` | `query` in `forge/lib/observe_client.ml`, the tunnel in `cmd_deploy_hot.ml` | `ForgeObserve`: one request to a node's observe socket, here or through ssh, and its reply |
+| `observe_debug.march` | `debug_request` in `forge/lib/cmd_observe.ml`, `signed_request` in `observe_client.ml` | `ForgeObserveDebug`: the requests signed with the deploy key, and what a node's refusal means |
+| `signing_key.march` | the key files in `forge/lib/cmd_hot_reload.ml` | `ForgeSigningKey`: make, keep and read `~/.march/ed25519_secret.key`, sign a text |
+| `cmd_cluster.march` | `run_keygen`, `run_cert` and `run_revoke` in `forge/lib/cmd_cluster.ml` | `ForgeCmdCluster`: `forge cluster keygen`, `cert` and `revoke`, without `--deliver` |
+| `cmd_hot_reload.march` | the rest of `forge/lib/cmd_hot_reload.ml` | `ForgeCmdHotReload`: `forge hot-reload keygen`, `show-pubkey`, `use-key`, `init` |
+| `diagnose.march` | `forge/lib/diagnose.ml` | `ForgeDiagnose`: what two snapshots of a node show, and the `march.diagnose/1` envelope |
+| `json_exact.march`, `float_text.march` | Yojson's reader, and its way to print a float | `ForgeJsonExact`, `ForgeFloatText`: JSON whose numbers print as OCaml forge prints them |
 | `hcr_manifest.march` | the rules about manifests in `forge/lib/cmd_deploy_hot.ml` | `ForgeManifest`: a patch's `.hcr_manifest`: read it, which functions a patch can deliver, what one deploy activates, new capabilities |
 | `schema_diff.march` | the half of `forge/lib/schema_diff.ml` the plan uses | `ForgeSchemaDiff`: how an actor's state and messages changed between two builds |
 | `protocol_versions.march` | `compare_versions` in `lib/desugar/desugar_endpoints.ml`, `forge/lib/protocol_split.ml` | `ForgeProtocols`: read a protocol's recorded version; may two versions talk to each other |
@@ -791,6 +799,16 @@ and asks the nodes what they run, which needs the deploy key and an ssh tunnel. 
 are, to FILE (`Deploy_plan.ask_json`). The program reads the files, with what forge kept of the last deploy
 (`.forge/deploy/<env>/`), and prints the plan. When it cannot read one it prints nothing and exits with 3, and the OCaml
 code answers. A deploy itself still follows the OCaml plan: here March only says what would happen.
+
+`forge observe REQUEST`, `forge top`, `forge status` and `forge diagnose` are whole in March (`--socket`, `--env`, and the
+rest of the options as forge has them). forge turns a debug flag (`--state`, `--crashes-full`, `--trace-*`) into `--debug`, a
+count, and that many words (`Cmd_observe.debug_words`); the program reads the key and signs the request. forge keeps the
+interactive view, `--panel` and the crash dumps. In a project with a
+`topology.toml`, `forge-march status` prints nothing and exits with 3, and forge answers. `forge-march diagnose` is the
+exception to what 3 means: it is the command's own status for a node that could not be asked.
+
+A reply that is not JSON gives `observe: malformed reply: ` and then the parser's words, which are not Yojson's. That is the
+one difference from the OCaml commands. `forge/test/test_observe_march.ml` holds the rest equal, against a stand-in node.
 
 Nodes hash `.forge/topology.json`, so its bytes must not change. `json_text.march`
 follows OCaml's `Format`: a margin of 78, counted in characters.

@@ -7420,6 +7420,19 @@ let warn_predicate_expr ?(abstract_refs : string list = []) ?(in_scope : scope_f
     | A.EApp (f, args, _) -> go f; List.iter go args
     | A.ETuple (es, _) | A.ECon (_, es, _) | A.EAtom (_, es, _) -> List.iter go es
     | A.EAnnot (e, _, _) -> go e
+    (* A function's name as a value (a lemma's theorem) that got no constant:
+       the function that would have to be reflected says why it is not. *)
+    | A.EVar { A.txt = x; span } when !Reflect_state.active && Hashtbl.mem Reflect_state.fn_value_refused span -> (
+      let f = Hashtbl.find Reflect_state.fn_value_refused span in
+      match Hashtbl.find_opt Reflect_state.blocked_by_name f with
+      | Some (why, at) ->
+        Err.warning ~code:Err.Code.refinement_unchecked errctx ~span
+          (Printf.sprintf
+             "`%s` is not reflected, so this refinement is not checked: it %s (line %d).\n\
+              note: a function's name can stand for the function in a lemma when the function is \
+              usable in a predicate, or only curries one that is (`fn %s(a) do fn b -> f(a, b) end`)."
+             f why at.A.start_line x)
+      | None -> ())
     | A.ELit _ | A.EVar _ -> ()
     | _ -> ()
   in
@@ -8006,7 +8019,7 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
   let saved_enclosing = !enclosing_fn in
   let saved_abstracts = !current_abstracts in
   let saved_fn_sorts = !fn_sorts in
-  fn_sorts := Fn_value.fn_params fd <> [];
+  fn_sorts := Fn_value.passes_fn fd;
   trusted_fn := is_trusted;
   enclosing_fn := Some fd;
   (* `p` is uninterpreted for exactly this walk (design 2026-09-20 §2a). *)
@@ -10927,7 +10940,12 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     | Some pm -> pm.pm_module
     | None ->
       Fn_value.reset ();
-      { m with A.mod_decls = Fn_value.rewrite ~span_of:March_typecheck.Typecheck.span_of_expr m.A.mod_decls }
+      let is_fn_at (sp : A.span) =
+        match Option.bind type_map (fun tm -> Hashtbl.find_opt tm sp) with
+        | Some t -> (match March_typecheck.Typecheck.repr t with March_typecheck.Typecheck.TArrow _ -> true | _ -> false)
+        | None -> false
+      in
+      { m with A.mod_decls = Fn_value.rewrite ~is_fn_at ~binders:fn_binders ~span_of:March_typecheck.Typecheck.span_of_expr m.A.mod_decls }
   in
   March_refine.Prof.mark "prepare module";
   call_type_map := type_map;
@@ -11477,6 +11495,20 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
         ([Refine_term.reachable_sccs]) only to collect these files.  The SCCs
         form a DAG, so a set per SCC, built from its successors' sets. *)
      let module FS = Set.Make (String) in
+     (* The calls of `hash` that dispatch to an [impl Hash].  The logic reads
+        `hash` as an unknown function ([Refine_reflect.hash_ops]), so no impl's
+        body can change a proof, and the digest does not follow these edges:
+        a program with its own `impl Hash` keeps the stdlib's manifest entries.
+        A `hash` that resolves to a function (a module that declares its own)
+        is an ordinary edge and stays in the digest. *)
+     let hash_dispatch : (int * A.span, unit) Hashtbl.t = Hashtbl.create 64 in
+     List.iter
+       (fun (st : Refine_term.site) ->
+         match st.Refine_term.s_target with
+         | Refine_term.S_impls _ when List.mem st.Refine_term.s_name Refine_reflect.hash_ops ->
+           Hashtbl.replace hash_dispatch (st.Refine_term.s_src, st.Refine_term.s_span) ()
+         | _ -> ())
+       g.Refine_term.sites;
      let closure_files : (int, FS.t) Hashtbl.t = Hashtbl.create 256 in
      let rec files_from si =
        match Hashtbl.find_opt closure_files si with
@@ -11495,7 +11527,8 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
                List.fold_left
                  (fun acc (e : Refine_term.edge) ->
                    let d = g.Refine_term.scc_of.(e.Refine_term.e_dst) in
-                   if d = si then acc else FS.union acc (files_from d))
+                   if d = si || Hashtbl.mem hash_dispatch (e.Refine_term.e_src, e.Refine_term.e_span) then acc
+                   else FS.union acc (files_from d))
                  acc g.Refine_term.out.(u))
              own members
          in

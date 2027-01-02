@@ -1,0 +1,146 @@
+-- ForgeCmdHotReload: `forge hot-reload keygen`, `show-pubkey`, `use-key` and
+-- `init`.
+--
+-- A port of forge/lib/cmd_hot_reload.ml (see forge/march/README.md).  `status`,
+-- `check` and `migrate-msg-stub` are still in forge/lib/cmd_deploy_hot.ml.
+-- forge/test/test_hot_reload_march.ml holds the two equal.
+mod ForgeCmdHotReload do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.Random
+
+  pfn say(lines : List(String)) : Result((), String) do
+    Authority.ignore(IO.write(string_join(lines, "\n") ++ "\n"))
+    Ok(())
+  end
+
+  pfn key_text(key : Bytes) : String do Base64.encode(key) ++ "\n" end
+
+  doc "Make a keypair and keep the secret key where `forge deploy hot` looks for it."
+  fn keygen() : Result((), String) do
+    let key = ForgeSigningKey.generate()
+    let public = ForgeSigningKey.public_of(key)
+    let? _ = ForgeSigningKey.save_here(ForgeSigningKey.path(), key_text(key))
+    say(["Generated ed25519 keypair.", "Secret key saved to: " ++ ForgeSigningKey.path(), "",
+         "Public key (base64, for forge.toml [hot-reload]):", "  " ++ Base64.encode(public), "",
+         "Public key (hex, for --signing-pubkey compiler flag):", "  " ++ Bytes.to_hex(public), "",
+         "Add to forge.toml:", "  [hot-reload]", "  public_key = \"" ++ Base64.encode(public) ++ "\""])
+  end
+
+  fn show_pubkey() : Result((), String) do
+    let? key = ForgeSigningKey.read()
+    let public = ForgeSigningKey.public_of(key)
+    say(["Public key (base64): " ++ Base64.encode(public), "Public key (hex):    " ++ Bytes.to_hex(public)])
+  end
+
+  -- ── keygen --rotate ───────────────────────────────────────────────────
+
+  -- N in `ed25519_secret_v<N>.key`.
+  pfn version_in(name : String) : Option(Int) do
+    let n = string_byte_length(name)
+    if n > 20 && string_starts_with(name, "ed25519_secret_v") do ForgeText.int_of_string(string_slice(name, 16, n - 20)) else None end
+  end
+
+  pfn newest(names : List(String), best : Int) : Int do
+    match names do
+      Nil -> best
+      Cons(x, rest) ->
+        match version_in(x) do
+          Some(v) -> newest(rest, if v > best do v else best end)
+          None -> newest(rest, best)
+        end
+    end
+  end
+
+  doc "Make the next keypair beside the one in use, and say how to change over."
+  fn rotate() : Result((), String) do
+    let names = match Dir.list(ForgeSigningKey.dir()) do
+      Ok(Ok(xs)) -> xs
+      _ -> Nil
+    end
+    let file = ForgeProject.concat(ForgeSigningKey.dir(), "ed25519_secret_v" ++ int_to_string(newest(names, 1) + 1) ++ ".key")
+    let key = ForgeSigningKey.generate()
+    let public = ForgeSigningKey.public_of(key)
+    let? _ = ForgeSigningKey.save_here(file, key_text(key))
+    say(["New keypair generated: " ++ file, "New public key (base64): " ++ Base64.encode(public), "", "To complete rotation:",
+         "  1. Update forge.toml: public_key = \"" ++ Base64.encode(public) ++ "\"", "  2. Update --signing-pubkey in your build:",
+         "       forge build --release  (rebuilds with new pubkey)", "  3. Deploy the new server binary (standard restart)",
+         "  4. Activate the new key for future deploys:", "       forge hot-reload use-key " ++ file, "",
+         "Public key (hex, for --signing-pubkey flag):", "  " ++ Bytes.to_hex(public)])
+  end
+
+  doc "Sign with the key in `file` from now on."
+  fn use_key(file : String) : Result((), String) do
+    if !Authority.must(File.exists(file)) do Err("key file not found: " ++ file)
+    else
+      match File.read(file) do
+        Ok(Ok(text)) ->
+          match ForgeSigningKey.bytes_of(text) do
+            None -> Err("key file is corrupt (bad base64)")
+            Some(b) ->
+              if Bytes.length(b) < 64 do Err("key too short (expected 64 bytes)")
+              else
+                let? _ = ForgeSigningKey.save_here(ForgeSigningKey.path(), text)
+                say(["Active key updated → " ++ ForgeSigningKey.path()])
+              end
+          end
+        _ -> Err(file ++ ": cannot be read")
+      end
+    end
+  end
+
+  -- ── init ──────────────────────────────────────────────────────────────
+
+  -- The module a changed file holds: its name with a capital.
+  pfn module_of(line : String) : Option(String) do
+    let path = ForgeToml.trim(line)
+    if !string_ends_with(path, ".march") do None
+    else
+      let base = ForgeProject.basename(path)
+      let name = string_slice(base, 0, string_byte_length(base) - 6)
+      if name == "" do Some("")
+      else Some(string_to_uppercase(string_slice(name, 0, 1)) ++ string_slice(name, 1, string_byte_length(name) - 1)) end
+    end
+  end
+
+  pfn counted(names : List(String), m : Map(String, Int)) : Map(String, Int) do
+    match names do
+      Nil -> m
+      Cons(x, rest) -> counted(rest, Map.insert(m, x, Option.unwrap_or(Map.get(m, x, Map.str_cmp), 0) + 1, Map.str_cmp))
+    end
+  end
+
+  pfn row(c : (String, Int)) : String do
+    match c do
+      (name, n) ->
+        let pad = string_repeat(" ", Math.max_int(0, 40 - string_byte_length(name)))
+        "  " ++ name ++ pad ++ " (" ++ int_to_string(n) ++ " commit" ++ (if n == 1 do "" else "s" end) ++ ")"
+    end
+  end
+
+  doc "Say which modules changed rarely in the last `days` days, and so need not be reloadable."
+  fn suggest(days : Int, threshold : Int) : Result((), String) do
+    let command = "git log --name-only --since=\"" ++ int_to_string(days) ++ " days ago\" --diff-filter=M --pretty=format: -- '*.march' 2>/dev/null"
+    let out = match Authority.must(Process.run("sh", ["-c", command])) do
+      Ok(r) -> Process.stdout(r)
+      Err(_) -> ""
+    end
+    let counts = Map.to_list(counted(List.filter_map(string_split(out, "\n"), fn l -> module_of(l)), Map.empty()))
+    -- By count, then by name.
+    let sorted = List.sort_by(counts, fn (a, b) ->
+      Tuple.second(a) < Tuple.second(b) || Tuple.second(a) == Tuple.second(b) && ForgeText.order(Tuple.first(a), Tuple.first(b)) < 0)
+    let (rare, often) = List.partition(sorted, fn c -> Tuple.second(c) < threshold)
+    let head = ["Analyzing git history (last " ++ int_to_string(days) ++ " days)...", ""]
+    if List.is_empty(sorted) do say(List.append(head, ["(No .march files found in git history — nothing to suggest.)"]))
+    else
+      let some = fn (rows, lines) -> if List.is_empty(rows) do Nil else lines end
+      say(List.concat([head,
+        some(rare, List.concat([["Modules changed 0-" ++ int_to_string(threshold - 1) ++ " times (suggest excluding):"], List.map(rare, fn c -> row(c)), [""]])),
+        some(often, List.concat([["Modules changed " ++ int_to_string(threshold) ++ "+ times (keep reloadable):"], List.map(List.reverse(often), fn c -> row(c)), [""]])),
+        some(rare, ["Add to forge.toml:", "  [hot-reload]",
+                    "  exclude = [" ++ string_join(List.map(rare, fn c -> "\"" ++ Tuple.first(c) ++ "\""), ", ") ++ "]"])]))
+    end
+  end
+end

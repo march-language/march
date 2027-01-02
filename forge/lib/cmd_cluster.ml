@@ -96,9 +96,20 @@ let read_file path =
   Fun.protect ~finally:(fun () -> close_in ic)
     (fun () -> really_input_string ic (in_channel_length ic))
 
-let write_file ?(perm = 0o644) path contents =
-  let oc = open_out_gen [Open_wronly; Open_creat; Open_trunc; Open_binary] perm path in
+let write_file path contents =
+  let oc = open_out_gen [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o644 path in
   Fun.protect ~finally:(fun () -> close_out oc) (fun () -> output_string oc contents)
+
+(* A secret key: readable by its owner alone before the key is in it, also
+   when the file was there with other permissions. *)
+let write_secret path contents =
+  let oc = open_out_gen [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 path in
+  Fun.protect ~finally:(fun () -> close_out oc) (fun () ->
+      Unix.fchmod (Unix.descr_of_out_channel oc) 0o600;
+      output_string oc contents)
+
+(* A file that cannot be written is an error of the command. *)
+let files_written f = try f () with Sys_error m -> Error m
 
 (* A 64-byte secret key from a file holding its hex (what keygen/cert write). *)
 let load_secret_key path : (string, string) result =
@@ -155,7 +166,8 @@ let run_keygen ~out_dir ~force () : (string, string) result =
   else begin
     let sk = Bytes.to_string (E.seed_keypair (Bytes.of_string (random_bytes 32))) in
     let pk_hex = to_hex (pubkey_of sk) in
-    write_file ~perm:0o600 key_path (to_hex sk ^ "\n");
+    files_written @@ fun () ->
+    write_secret key_path (to_hex sk ^ "\n");
     write_file pub_path (pk_hex ^ "\n");
     Ok (Printf.sprintf "wrote %s and %s\nMARCH_CLUSTER_OPERATOR_PUBKEY=%s" key_path pub_path pk_hex)
   end
@@ -201,8 +213,9 @@ let run_cert ~name ~roles ~flags ~days ~seconds ~trust_domain ~pool ~operator_ke
         let signed = mp (Arr [ Bin body; Bin (sign op_sk body) ]) in
         let cert_path = Filename.concat out_dir (name ^ ".cert") in
         let key_path = Filename.concat out_dir (name ^ ".key") in
+        files_written @@ fun () ->
         write_file cert_path (b64 signed ^ "\n");
-        if node_key = None then write_file ~perm:0o600 key_path (to_hex node_sk ^ "\n");
+        if node_key = None then write_secret key_path (to_hex node_sk ^ "\n");
         let wrote = Printf.sprintf "wrote %s%s\nnode %s\nserial %s\nnot_after %d (unix seconds)"
             cert_path (if node_key = None then " and " ^ key_path else "")
             node serial not_after in
@@ -311,3 +324,29 @@ let deliver_items (d : delivery) (items : Control_release.items) : (string, stri
   let* endpoints = endpoints_of d.d_endpoints in
   let* sk = load_deploy_key d.d_deploy_key in
   deliver ~endpoints ~sk ~env:d.d_env items
+
+(* ------------------------------------------------------- the command line *)
+
+(** What [forge cluster keygen], [cert] and [revoke] run: the March program
+    (forge/march/cmd_cluster.march), which prints the answer, or else the code
+    above. *)
+let cli_or args (here : unit -> (string, string) result) : unit =
+  March_program.run_or ("cluster" :: args) @@ fun () ->
+  match here () with
+  | Ok msg -> print_endline msg
+  | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+
+let cli_keygen ~out_dir ~force () =
+  cli_or ([ "keygen"; "--out"; out_dir ] @ if force then [ "--force" ] else []) (run_keygen ~out_dir ~force)
+
+let cli_cert ~name ~roles ~flags ~days ~seconds ~trust_domain ~pool ~operator_key ~node_key ~out_dir () =
+  cli_or
+    ([ "cert"; "--out"; out_dir; "--operator-key"; operator_key ]
+     @ (match node_key with Some k -> [ "--node-key"; k ] | None -> [])
+     @ [ "--lifetime"; string_of_int (Option.value seconds ~default:(days * 86400)); "--domain"; trust_domain; "--pool"; pool;
+         "--roles"; roles; "--flags"; flags; "--"; name ])
+    (run_cert ~name ~roles ~flags ~days ~seconds ~trust_domain ~pool ~operator_key ~node_key ~out_dir)
+
+let cli_revoke ~serial ~node ~trust_domain ~pool ~operator_key () =
+  cli_or [ "revoke"; "--operator-key"; operator_key; "--domain"; trust_domain; "--pool"; pool; "--serial"; serial; "--node"; node ]
+    (run_revoke ~serial ~node ~trust_domain ~pool ~operator_key)

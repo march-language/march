@@ -1,0 +1,388 @@
+-- ForgeCmdObserve: `forge observe REQUEST`, `forge top`, `forge status` and
+-- `forge diagnose`.
+--
+-- A port of `run`, `run_top`, `run_status` and `run_diagnose` in
+-- forge/lib/cmd_observe.ml (see forge/march/README.md).  Each sends a node
+-- requests and prints what it answers; only a trace changes anything there.
+-- forge keeps the interactive view, the panels and the crash dumps, and
+-- `status` in a project with a topology.toml.
+-- forge/test/test_observe_march.ml holds the two equal.
+mod ForgeCmdObserve do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.NetConnect
+  needs IO.Process
+  needs IO.Random
+
+  -- Which nodes: a socket on this machine, or the [hot-reload] hosts of
+  -- forge.toml, all or those named `env`.
+  type CoWhere = { socket : Option(String), env : String }
+
+  type CoTop = { sort : String, count : Int, window : Int, once : Bool, json : Bool }
+
+  pfn host(name : String, ssh : String, socket : String) : ForgeObserve.ObTarget do
+    { name: name, ssh: Some(ssh), socket: socket ++ ".observe" }
+  end
+
+  pfn hosts_of(hot : ForgeProject.FpHot, env : String) : Result(List(ForgeObserve.ObTarget), String) do
+    let all = match hot.hr_envs do
+      Nil -> if hot.hr_ssh_host == "" do Nil else [host("default", hot.hr_ssh_host, hot.hr_socket)] end
+      envs -> List.map(envs, fn e -> host(e.env_name, e.env_ssh_host, e.env_socket))
+    end
+    let named = if env == "" do all else List.filter(all, fn h -> h.name == env) end
+    match named do
+      Nil ->
+        if env != "" do Err("observe: no [[hot-reload.env]] named " ++ env)
+        else Err("observe: no host to observe: give --socket, or set [hot-reload] ssh_host in forge.toml") end
+      hosts -> Ok(hosts)
+    end
+  end
+
+  pfn project(w : ForgeProject.FpWorld, cwd : String) : Result(ForgeProject.FpProject, String) do
+    match ForgeProject.load(cwd) do
+      (path, warnings, loaded) ->
+        let _ = ForgeWarn.fresh(w, Nil, path, warnings)
+        loaded
+    end
+  end
+
+  pfn targets(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, no_section : String) : Result(List(ForgeObserve.ObTarget), String) do
+    match at.socket do
+      Some(path) -> Ok([{ name: path, ssh: None, socket: path }])
+      None ->
+        let? proj = project(w, cwd)
+        match proj.hot_reload do
+          None -> Err(no_section)
+          Some(hot) -> hosts_of(hot, at.env)
+        end
+    end
+  end
+
+  pfn nowhere() : String do "observe: no host to observe: give --socket, or add a [hot-reload] section to forge.toml" end
+
+  pfn print_reply(json : Bool, reply : ForgeJsonText.FjValue) : Unit do
+    Authority.ignore(println(if json do ForgeJsonText.compact(reply) else ForgeJsonText.pretty(reply) end))
+  end
+
+  -- ── forge observe ─────────────────────────────────────────────────────
+
+  pfn request_of(words : List(String), sections : List(String)) : Result(String, String) do
+    match (words, sections) do
+      (Nil, Nil) -> Ok("SNAPSHOT")
+      (Nil, _) -> Ok("SNAPSHOT " ++ string_join(sections, ","))
+      (Cons(verb, more), Nil) -> Ok(string_join(Cons(string_to_uppercase(verb), more), " "))
+      _ -> Err("observe: give a request or --section, not both")
+    end
+  end
+
+  -- A request as it is, or one to sign for each node.
+  type CoRequest = CoPlain(String) | CoSigned(ForgeObserveDebug.OdReady)
+
+  pfn request_for(debug : Option(ForgeObserveDebug.OdAsk), words : List(String), sections : List(String)) : Result(CoRequest, String) do
+    match debug do
+      None ->
+        let? r = request_of(words, sections)
+        Ok(CoPlain(r))
+      Some(d) ->
+        let? r = ForgeObserveDebug.ready(d)
+        if List.is_empty(words) && List.is_empty(sections) do Ok(CoSigned(r))
+        else Err("observe: give a debug flag alone, without a request or --section") end
+    end
+  end
+
+  pfn send_request(t : ForgeObserve.ObTarget, r : CoRequest) : Result(ForgeJsonText.FjValue, String) do
+    match r do
+      CoPlain(line) -> ForgeObserve.ask(t, line)
+      CoSigned(ready) ->
+        let answer = signed_answer(t, ready)
+        match answer do
+          Err(m) -> Err(ForgeObserveDebug.explain(m))
+          ok -> ok
+        end
+    end
+  end
+
+  pfn signed_answer(t : ForgeObserve.ObTarget, ready : ForgeObserveDebug.OdReady) : Result(ForgeJsonText.FjValue, String) do
+    let? hello = ForgeObserve.ask(t, "HELLO")
+    let? boot = ForgeObserveDebug.boot_of(hello)
+    ForgeObserve.ask(t, ForgeObserveDebug.line(ready, boot))
+  end
+
+  doc "Send one request to each node and print each reply."
+  fn run(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, json : Bool, debug : Option(ForgeObserveDebug.OdAsk), sections : List(String), words : List(String)) : Result((), String) do
+    let? request = request_for(debug, words, sections)
+    let? nodes = targets(w, cwd, at, nowhere())
+    let failures = List.filter_map(nodes, fn t ->
+      match send_request(t, request) do
+        Ok(reply) ->
+          print_reply(json, reply)
+          None
+        Err(m) -> Some(match at.socket do
+          Some(_) -> m
+          None -> t.name ++ ": " ++ m
+        end)
+      end)
+    if List.is_empty(failures) do Ok(()) else Err(string_join(failures, "; ")) end
+  end
+
+  -- ── forge diagnose ────────────────────────────────────────────────────
+
+  -- Two snapshots of one node, `window` ms apart.
+  pfn pair(t : ForgeObserve.ObTarget, window : Int) : Result((ForgeJsonText.FjValue, ForgeJsonText.FjValue), String) do
+    let? before = ForgeObserve.ask(t, "SNAPSHOT")
+    sleep_ms(if window < 0 do 0 else window end)
+    let? after = ForgeObserve.ask(t, "SNAPSHOT")
+    Ok((before, after))
+  end
+
+  pfn write_pair(file : String, before : ForgeJsonText.FjValue, after : ForgeJsonText.FjValue) : Unit do
+    match Authority.must(File.write(file, ForgeJsonText.compact(ForgeJsonText.FjObject([("before", before), ("after", after)])) ++ "\n")) do
+      Ok(_) -> ()
+      Err(_) -> Authority.ignore(IO.warn("error: cannot write " ++ file))
+    end
+  end
+
+  pfn diagnose_each(nodes : List(ForgeObserve.ObTarget), json : Bool, window : Int, dump : Option(String), worst : Int) : Int do
+    match nodes do
+      Nil -> worst
+      Cons(t, rest) ->
+        match pair(t, window) do
+          Err(m) ->
+            IO.warn(t.name ++ ": " ++ m)
+            diagnose_each(rest, json, window, dump, 3)
+          Ok((before, after)) ->
+            match dump do
+              Some(file) -> write_pair(file, before, after)
+              None -> ()
+            end
+            let found = ForgeDiagnose.run(before, after)
+            let node = Option.unwrap_or(ForgeJsonExact.text_opt(after, "node"), t.name)
+            print_reply(json, ForgeDiagnose.to_json(node, window, before, after, found))
+            let code = ForgeDiagnose.exit_code(found)
+            diagnose_each(rest, json, window, None, if code > worst do code else worst end)
+        end
+    end
+  end
+
+  doc "Check each node for known trouble; the exit status: 0 nothing found, 1 warnings, 2 something critical, 3 a node that could not be asked."
+  fn run_diagnose(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, json : Bool, window : Int, dump : Option(String)) : Int do
+    match targets(w, cwd, at, "no host: give --socket, or add a [hot-reload] section") do
+      Err(m) ->
+        IO.warn("error: " ++ m)
+        3
+      Ok(nodes) -> diagnose_each(nodes, json, window, dump, 0)
+    end
+  end
+
+  -- ── A node in one line ────────────────────────────────────────────────
+
+  -- `deepest`: the pid, the name or type, and how many messages wait.
+  type CoSummary = { actors : Int, queued : Int, rss_mb : Option(Int), busy : Option(Float), crashes : Int, deepest : Option((Int, String, Int)) }
+
+  pfn summary_request() : String do "SNAPSHOT mem,sched,crashes,actors" end
+
+  pfn waiting(r : ForgeJsonText.FjValue) : Int do ForgeJsonExact.int_at(r, "mbox") + ForgeJsonExact.int_at(r, "held") end
+
+  pfn label(r : ForgeJsonText.FjValue) : String do
+    match ForgeJsonExact.first_text(r, "names") do
+      Some(n) -> n
+      None -> Option.unwrap_or(ForgeJsonExact.text_opt(r, "type"), "?")
+    end
+  end
+
+  -- The first of the rows with the most waiting.
+  pfn deepest_of(rows : List(ForgeJsonText.FjValue), best : Option((Int, String, Int))) : Option((Int, String, Int)) do
+    match rows do
+      Nil -> best
+      Cons(r, rest) ->
+        let n = waiting(r)
+        let most = match best do
+          Some((_, _, m)) -> m >= n
+          None -> n == 0
+        end
+        deepest_of(rest, if most || n == 0 do best else Some((ForgeJsonExact.int_at(r, "pid"), label(r), n)) end)
+    end
+  end
+
+  pfn summary_of(reply : ForgeJsonText.FjValue) : CoSummary do
+    let data = ForgeJsonExact.member(reply, "data")
+    let mem = ForgeJsonExact.member(data, "mem")
+    let now = ForgeJsonExact.int_at(reply, "at_ms")
+    let rss = ForgeJsonExact.member(mem, "rss_bytes")
+    { actors: ForgeJsonExact.int_at(mem, "actors"), queued: ForgeJsonExact.int_at(mem, "queued_messages"),
+      rss_mb: if ForgeJsonExact.is_null(rss) do None else Some(ForgeJsonExact.int_of(rss) / 1048576) end,
+      busy: match ForgeJsonExact.member(ForgeJsonExact.member(data, "sched"), "lifetime_utilisation") do
+        ForgeJsonText.FjFloat(f) -> Some(f)
+        ForgeJsonText.FjInt(n) -> Some(int_to_float(n))
+        _ -> None
+      end,
+      crashes: List.length(List.filter(ForgeJsonExact.list_at(ForgeJsonExact.member(data, "crashes"), "crashes"), fn e -> now - ForgeJsonExact.int_at(e, "at_ms") <= 3600000)),
+      deepest: deepest_of(ForgeJsonExact.list_at(ForgeJsonExact.member(data, "actors"), "actors"), None) }
+  end
+
+  pfn summary_line(s : CoSummary) : String do
+    let rss = match s.rss_mb do
+      Some(m) -> ", rss " ++ int_to_string(m) ++ " MB"
+      None -> ""
+    end
+    let busy = match s.busy do
+      Some(u) -> ", busy " ++ ForgeFloatText.whole(100.0 *. u) ++ "%"
+      None -> ""
+    end
+    let deepest = match s.deepest do
+      Some((pid, name, n)) -> ", deepest mailbox " ++ name ++ " (pid " ++ int_to_string(pid) ++ ") " ++ int_to_string(n)
+      None -> ""
+    end
+    "actors " ++ int_to_string(s.actors) ++ ", queued " ++ int_to_string(s.queued) ++ rss ++ busy ++ ", crashes (1h) " ++ int_to_string(s.crashes) ++ deepest
+  end
+
+  pfn summary_json(s : CoSummary) : ForgeJsonText.FjValue do
+    let busy = match s.busy do
+      Some(u) -> ForgeJsonText.FjFloat(u)
+      None -> ForgeJsonText.FjNull
+    end
+    let deepest = match s.deepest do
+      Some((pid, name, n)) -> ForgeJsonText.FjObject([("pid", ForgeJsonText.FjInt(pid)), ("name", ForgeJsonText.FjText(name)), ("waiting", ForgeJsonText.FjInt(n))])
+      None -> ForgeJsonText.FjNull
+    end
+    ForgeJsonText.FjObject([("actors", ForgeJsonText.FjInt(s.actors)), ("queued", ForgeJsonText.FjInt(s.queued)), ("rss_mb", ForgeJsonText.int_or_null(s.rss_mb)),
+                            ("utilisation", busy), ("crashes_hour", ForgeJsonText.FjInt(s.crashes)), ("deepest", deepest)])
+  end
+
+  -- ── forge status ──────────────────────────────────────────────────────
+
+  pfn status_json(results : List((String, Result(CoSummary, String)))) : ForgeJsonText.FjValue do
+    ForgeJsonText.FjObject([("proto", ForgeJsonText.FjText("march.status/1")), ("topology", ForgeJsonText.FjNull),
+      ("nodes", ForgeJsonText.FjList(List.map(results, fn r ->
+        ForgeJsonText.FjObject([("name", ForgeJsonText.FjText(Tuple.first(r))), match Tuple.second(r) do
+          Ok(s) -> ("observe", summary_json(s))
+          Err(m) -> ("error", ForgeJsonText.FjText(m))
+        end]))))])
+  end
+
+  pfn report(nodes : List(ForgeObserve.ObTarget), json : Bool) : Unit do
+    let results = List.map(nodes, fn t ->
+      match ForgeObserve.ask(t, summary_request()) do
+        Ok(reply) -> (t.name, Ok(summary_of(reply)))
+        Err(m) -> (t.name, Err(m))
+      end)
+    if json do print_reply(true, status_json(results))
+    else
+      List.each(results, fn r ->
+        match r do
+          (name, Ok(s)) -> Authority.ignore(println(name ++ ": " ++ summary_line(s)))
+          (name, Err(m)) -> Authority.ignore(println(name ++ ": observe unavailable (" ++ m ++ ")"))
+        end)
+    end
+  end
+
+  doc "Each node in one line.  False, with nothing printed, in a project with a topology.toml: forge answers there."
+  fn run_status(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, json : Bool) : Result(Bool, String) do
+    match at.socket do
+      Some(path) ->
+        report([{ name: path, ssh: None, socket: path }], json)
+        Ok(true)
+      None ->
+        let? proj = project(w, cwd)
+        if Authority.must(File.exists(ForgeProject.concat(proj.root, "topology.toml"))) do Ok(false)
+        else
+          match proj.hot_reload do
+            None -> Err("status: no topology.toml and no [hot-reload] section; give --socket")
+            Some(hot) ->
+              let? nodes = hosts_of(hot, at.env)
+              report(nodes, json)
+              Ok(true)
+          end
+        end
+    end
+  end
+
+  -- ── forge top ─────────────────────────────────────────────────────────
+
+  pfn clip(n : Int, s : String) : String do if string_byte_length(s) > n do string_slice(s, 0, n) else s end end
+  pfn left(n : Int, s : String) : String do s ++ string_repeat(" ", Math.max_int(0, n - string_byte_length(s))) end
+  pfn right(n : Int, s : String) : String do string_repeat(" ", Math.max_int(0, n - string_byte_length(s))) ++ s end
+
+  pfn columns(pid : String, name : String, ty : String, status : String, mbox : String, stack : String, value : String, crashes : String, link : String, sup : String, policy : String) : String do
+    right(8, pid) ++ "  " ++ left(20, name) ++ " " ++ left(18, ty) ++ " " ++ left(9, status) ++ " " ++ right(8, mbox) ++ " " ++ right(9, stack) ++ " "
+    ++ right(10, value) ++ " " ++ right(7, crashes) ++ "  " ++ left(10, link) ++ " " ++ left(22, sup) ++ " " ++ policy
+  end
+
+  pfn supervisor_of(r : ForgeJsonText.FjValue) : String do
+    match ForgeJsonExact.member(r, "parent") do
+      ForgeJsonText.FjInt(p) ->
+        let ty = ForgeJsonExact.text_at(r, "parent_type")
+        int_to_string(p) ++ (if ty == "" do "" else " (" ++ ty ++ ")" end)
+      _ ->
+        match ForgeJsonExact.member(r, "spawned_by") do
+          ForgeJsonText.FjInt(p) -> "spawned by " ++ int_to_string(p)
+          _ -> "-"
+        end
+    end
+  end
+
+  pfn policy_of(r : ForgeJsonText.FjValue) : String do
+    match ForgeJsonExact.member(r, "supervisor") do
+      ForgeJsonText.FjObject(fields) ->
+        let s = ForgeJsonText.FjObject(fields)
+        let n = fn key -> int_to_string(ForgeJsonExact.int_at(s, key))
+        ForgeJsonExact.text_at(s, "strategy") ++ " " ++ n("restarts_held") ++ "/" ++ n("max_restarts") ++ " in " ++ n("window_secs") ++ "s, "
+        ++ int_to_string(ForgeJsonExact.int_at(r, "children")) ++ " kids"
+      _ -> "-"
+    end
+  end
+
+  -- What an older node does not send reads as 0 or nothing.
+  pfn row_line(r : ForgeJsonText.FjValue) : String do
+    let n = fn key -> int_to_string(ForgeJsonExact.int_at(r, key))
+    columns(n("pid"), clip(20, Option.unwrap_or(ForgeJsonExact.first_text(r, "names"), "")), clip(18, ForgeJsonExact.text_at(r, "type")), ForgeJsonExact.text_at(r, "status"),
+            n("mbox"), n("stack_bytes"), n("value"), int_to_string(ForgeJsonExact.int_at(r, "crashes") + ForgeJsonExact.int_at(r, "child_crashes")),
+            Option.unwrap_or(ForgeJsonExact.text_opt(r, "link"), "-"), clip(22, supervisor_of(r)), policy_of(r))
+  end
+
+  -- These rank what happened in the window; the others what is there now.
+  pfn is_counter(sort : String) : Bool do sort == "slices" || sort == "msgs_in" || sort == "msgs_out" end
+
+  pfn escape() : String do Bytes.to_string(Bytes.from_list([27])) end
+
+  pfn frame(name : String, o : CoTop, snap : ForgeJsonText.FjValue, top : ForgeJsonText.FjValue) : String do
+    let node = ForgeJsonExact.text_at(snap, "node")
+    let over = if is_counter(o.sort) do " over " ++ int_to_string(o.window) ++ " ms" else "" end
+    let head = [(if node == "" do name else node end) ++ "  " ++ summary_line(summary_of(snap)), "sorted by " ++ o.sort ++ over, "",
+                columns("PID", "NAME", "TYPE", "STATUS", "MBOX", "STACK", string_to_uppercase(o.sort), "CRASHES", "LINK", "SUPERVISOR", "POLICY (held/max in window)")]
+    let rows = List.map(ForgeJsonExact.list_at(ForgeJsonExact.member(top, "data"), "top"), fn r -> row_line(r))
+    string_join(List.append(head, rows), "\n") ++ "\n"
+  end
+
+  pfn watch(t : ForgeObserve.ObTarget, o : CoTop, request : String) : Result((), String) do
+    let? top = ForgeObserve.ask(t, request)
+    if o.json do
+      print_reply(true, top)
+      Ok(())
+    else
+      let? snap = ForgeObserve.ask(t, summary_request())
+      let text = frame(t.name, o, snap, top)
+      if o.once do
+        Authority.ignore(IO.write(text))
+        Ok(())
+      else
+        Authority.ignore(IO.write(escape() ++ "[H" ++ escape() ++ "[2J" ++ text))
+        -- A counter's window is its own wait.  The others wait a second, or
+        -- four times as long as the snapshot took the node.
+        if is_counter(o.sort) do () else sleep_ms(Math.max_int(1000, ForgeJsonExact.int_at(snap, "took_us") / 250)) end
+        watch(t, o, request)
+      end
+    end
+  end
+
+  doc "The biggest or busiest actors of the first node, again and again; once with `once` or `json`."
+  fn run_top(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, o : CoTop) : Result((), String) do
+    let? nodes = targets(w, cwd, at, nowhere())
+    match nodes do
+      Nil -> Err("observe: no host")
+      Cons(t, _) -> watch(t, o, "TOP " ++ o.sort ++ " " ++ int_to_string(o.count) ++ (if is_counter(o.sort) do " " ++ int_to_string(o.window) else "" end))
+    end
+  end
+end
