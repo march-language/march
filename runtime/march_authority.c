@@ -17,9 +17,16 @@
  *   Authority.check_layers march_cap_rt_check_layers
  *   Authority.check_slow   march_cap_rt_check_slow   (Authority.check's slow path)
  *
- * Every function here is a line-for-line port of its March original and
- * must give the same answer and the same text (decision 4: launch errors are
- * byte-identical in every runtime).  test/test_authority_differential.ml runs
+ * Every function here must give the same answer and the same text as its
+ * March original (decision 4: launch errors are byte-identical in every
+ * runtime).  Most are line-for-line ports.  The matcher resolves and
+ * compares entry by entry, as the March walk does (Authority.admits_in); a
+ * path is compared here by whole segments of normalized strings
+ * (norm_within) and there as a directory prefix (Authority.dir_form), with
+ * the same answers.  The laws in stdlib/authority.march are about the March
+ * specification (Authority.admits_spec: resolve first, then decide); the
+ * tests hold this file and the March walk equal to it
+ * (test/test_authority_differential.ml).  test/test_authority_differential.ml runs
  * the same rows through the March policy (interpreted), this one (compiled)
  * and lib/caps, and requires all three to agree.
  *
@@ -974,7 +981,7 @@ static void *mk_scopes(pscopes *ps) {
 /* Some path of [ps] (normalized when [normal], else any spelling) holds
  * the normalized path [n]. */
 /* [n] is a canonical path (canon); each scope path is canonicalised too
- * (Authority.real_paths), so both are what the filesystem reaches. */
+ * (Authority.real_dirs), so both are what the filesystem reaches. */
 /* canon of a scope's own path, remembered per thread: a scope is the same
  * few strings on every check, and its walk is several lstat/readlink calls
  * (on macOS, about half of a scoped check's cost).  A scope therefore names
@@ -1380,7 +1387,7 @@ static void *mk_refusal(void *kind, void *target, void *limit, void *text) {
 }
 
 /* cap_realpath(path): canon, for the March policy (interpreter-free
- * builds call it from Authority.real_paths / arg_admits only when the March
+ * builds call it from Authority.paths_admit / real_dirs only when the March
  * policy is linked, which a native program normally is not). */
 void *march_cap_realpath(void *path) {
     arena ar; ar_init(&ar);

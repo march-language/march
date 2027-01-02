@@ -1704,6 +1704,99 @@ let string_prefix_tests =
             "false_strictly_shorter"; "false_shorter_is_prefix"; "false_starts_with_slash";
             "false_common_start"; "false_backwards"; "false_literal_match"; "false_literal_arm" ]) ]
 
+(* 2027-01-01: pure string builtins as unknown functions
+   ([Reflect_state.str_fn_ops]).  A function that calls one is reflected, and
+   equal arguments give equal results.  Nothing else is known: every claim
+   about what a result holds must fail. *)
+let string_fn_src = {|mod StringFns do
+  pfn parts(p : String) : List(String) do string_split(p, "/") end
+  pfn joined(l : List(String)) : String do string_join(l, "/") end
+  pfn cut(s : String, i : Int) : String do string_slice(s, 0, i) end
+  pfn first_semi(s : String) : Option(Int) do string_index_of(s, ";") end
+  pfn last_colon(s : String) : Option(Int) do string_last_index_of(s, ":") end
+  pfn has(s : String, t : String) : Bool do string_contains(s, t) end
+  pfn ends(s : String, t : String) : Bool do string_ends_with(s, t) end
+  pfn lower(s : String) : String do string_to_lowercase(s) end
+  pfn rv(s : String) : String do string_reverse(s) end
+  pfn num(s : String) : Option(Int) do string_to_int(s) end
+  -- a function over several of them, as `Authority` writes them
+  pfn norm(p : String) : String do joined(parts(lower(p))) end
+  pfn count(l : List(String)) : Int do
+    match l do
+    Nil -> 0
+    Cons(_, t) -> 1 + count(t)
+    end
+  end
+
+  @[lemma] pfn split_same(a : String, b : String) : {Unit | a != b || parts(a) == parts(b)} do () end
+  @[lemma] pfn join_same(a : List(String), b : List(String)) : {Unit | a != b || joined(a) == joined(b)} do () end
+  @[lemma] pfn slice_same(a : String, b : String, i : Int, j : Int)
+    : {Unit | a != b || i != j || cut(a, i) == cut(b, j)} do () end
+  @[lemma] pfn index_same(a : String, b : String) : {Unit | a != b || first_semi(a) == first_semi(b)} do () end
+  @[lemma] pfn last_index_same(a : String, b : String) : {Unit | a != b || last_colon(a) == last_colon(b)} do () end
+  @[lemma] pfn contains_same(a : String, b : String, t : String) : {Unit | a != b || has(a, t) == has(b, t)} do () end
+  @[lemma] pfn ends_same(a : String, b : String, t : String) : {Unit | a != b || ends(a, t) == ends(b, t)} do () end
+  @[lemma] pfn lower_same(a : String, b : String) : {Unit | a != b || lower(a) == lower(b)} do () end
+  @[lemma] pfn reverse_same(a : String, b : String) : {Unit | a != b || rv(a) == rv(b)} do () end
+  @[lemma] pfn to_int_same(a : String, b : String) : {Unit | a != b || num(a) == num(b)} do () end
+  @[lemma] pfn through_three(a : String, b : String) : {Unit | a != b || norm(a) == norm(b)} do () end
+  @[lemma] pfn through_a_walk(a : String, b : String) : {Unit | a != b || count(parts(a)) == count(parts(b))} do () end
+
+  @[lemma] pfn false_split_join(a : String) : {Unit | joined(parts(a)) == a} do () end
+  @[lemma] pfn false_split_not_empty(a : String) : {Unit | count(parts(a)) >= 1} do () end
+  @[lemma] pfn false_slice_shorter(a : String, i : Int) : {Unit | len(cut(a, i)) <= len(a)} do () end
+  @[lemma] pfn false_slice_length(a : String, i : Int) : {Unit | i < 0 || i > len(a) || len(cut(a, i)) == i} do () end
+  @[lemma] pfn false_index_found(a : String) : {Unit | first_semi(a) != None} do () end
+  @[lemma] pfn false_index_before_last(a : String) : {Unit | first_semi(a) == last_colon(a)} do () end
+  @[lemma] pfn false_contains_self(a : String) : {Unit | has(a, a)} do () end
+  @[lemma] pfn false_ends_self(a : String) : {Unit | ends(a, a)} do () end
+  @[lemma] pfn false_ends_is_contains(a : String, t : String) : {Unit | !ends(a, t) || has(a, t)} do () end
+  @[lemma] pfn false_lower_twice(a : String) : {Unit | lower(lower(a)) == lower(a)} do () end
+  @[lemma] pfn false_lower_length(a : String) : {Unit | len(lower(a)) == len(a)} do () end
+  @[lemma] pfn false_reverse_twice(a : String) : {Unit | rv(rv(a)) == a} do () end
+  @[lemma] pfn false_to_int_none(a : String) : {Unit | num(a) == None} do () end
+  @[lemma] pfn false_different_inputs(a : String, b : String) : {Unit | lower(a) == lower(b)} do () end
+  @[lemma] pfn false_injective(a : String, b : String) : {Unit | lower(a) != lower(b) || a == b} do () end
+
+  fn main() do () end
+end
+|}
+
+let string_fn_tests =
+  [ gated "pure string builtins: equal arguments give equal results, and nothing else proves" (fun () ->
+        let out = run string_fn_src in
+        let rows name =
+          List.filter_map
+            (fun l ->
+              match String.split_on_char '\t' l with
+              | v :: "user" :: _ :: "postcondition" :: c :: _ when c = name -> Some v
+              | v :: "user" :: _ :: _ :: "postcondition" :: c :: _ when c = name -> Some v
+              | _ -> None)
+            (lines out)
+        in
+        let proved name = let r = rows name in r <> [] && List.for_all (String.equal "proved") r in
+        List.iter
+          (fun n -> if not (proved n) then Alcotest.failf "%s should prove:\n%s" n out)
+          [ "split_same"; "join_same"; "slice_same"; "index_same"; "last_index_same"; "contains_same"; "ends_same";
+            "lower_same"; "reverse_same"; "to_int_same"; "through_three"; "through_a_walk" ];
+        List.iter
+          (fun n ->
+            if rows n = [] then Alcotest.failf "no row for %s:\n%s" n out;
+            if proved n then Alcotest.failf "%s is not known and must not prove:\n%s" n out)
+          [ "false_split_join"; "false_split_not_empty"; "false_slice_shorter"; "false_slice_length";
+            "false_index_found"; "false_index_before_last"; "false_contains_self"; "false_ends_self";
+            "false_ends_is_contains"; "false_lower_twice"; "false_lower_length"; "false_reverse_twice";
+            "false_to_int_none"; "false_different_inputs"; "false_injective" ]);
+    (* Every builtin the logic reads this way must be listed in the test
+       above: a new entry of [str_fn_ops] without a congruence row and a
+       false row fails here. *)
+    Alcotest.test_case "every unknown string function has a row in the test" `Quick (fun () ->
+        List.iter
+          (fun (op, _) ->
+            if not (contains string_fn_src (op ^ "(")) then
+              Alcotest.failf "%s is in Reflect_state.str_fn_ops and not in string_fn_src" op)
+          March_refinecheck.Reflect_state.str_fn_ops) ]
+
 let authority_mutation_tests =
   let m name ~lemma ~target ~replacement =
     order_mutation ("Authority: " ^ name) ~module_file:"authority.march" ~lemma ~target ~replacement
@@ -1884,7 +1977,138 @@ let authority_mutation_tests =
     m "a climb that stops before the third ancestor breaks kind_chain_monotone"
       ~lemma:"kind_chain_monotone"
       ~target:"          if p3 == \"\" do false else parent == p3 end"
-      ~replacement:"          if p3 == \"\" do false else false end" ]
+      ~replacement:"          if p3 == \"\" do false else false end" ;
+    (* 2027-01-01: path scopes, host scopes, the scope-list walks and the
+       layered check over the decision of `admits`
+       (specs/progress/2027-01-01-authority-path-host-walk-laws.md). *)
+    m "a path test turned round (a scope admits its parents) breaks any_dir_is_prefix"
+      ~lemma:"any_dir_is_prefix"
+      ~target:"    Cons(p, rest) -> string_starts_with(td, dir_form(p)) || any_dir_within(rest, td)"
+      ~replacement:"    Cons(p, rest) -> string_starts_with(dir_form(p), td) || any_dir_within(rest, td)";
+    m "`subset` that normalizes a path `admits` reads as written breaks path_scope_monotone"
+      ~lemma:"path_scope_monotone"
+      ~target:"    PathsAt(o_paths) -> dirs_within(inner, norm_dirs(o_paths))"
+      ~replacement:"    PathsAt(o_paths) -> dirs_within(inner, raw_dirs(o_paths))";
+    m "a scope of another sort counted as inside a path scope breaks path_scope_monotone"
+      ~lemma:"path_scope_monotone"
+      ~target:"    _ -> false  -- not a path scope"
+      ~replacement:"    _ -> true  -- not a path scope";
+    m "a path scope that admits under a kind that takes no path breaks path_scope_monotone"
+      ~lemma:"path_scope_monotone"
+      ~target:"    PathsAt(ps) -> path_kind(kind) && any_dir_within(ps, td)"
+      ~replacement:"    PathsAt(ps) -> any_dir_within(ps, td)";
+    m "an exact host that covers a wildcard breaks host_match_monotone"
+      ~lemma:"host_match_monotone"
+      ~target:"    else not(iw) && ih == oh end"
+      ~replacement:"    else ih == oh end";
+    m "a wildcard that does not cover itself breaks host_covers_reflexive"
+      ~lemma:"host_covers_reflexive"
+      ~target:"    if ow do (iw && ih == oh) || under_wild(oh, ih)"
+      ~replacement:"    if ow do under_wild(oh, ih)";
+    m "a wildcard test with no length test (`*.a.com` admits `a.com`'s key) breaks under_wild_transitive"
+      ~lemma:"under_wild_transitive"
+      ~target:"    string_byte_length(th) > string_byte_length(h) + 1"
+      ~replacement:"    string_byte_length(th) != string_byte_length(h) + 1";
+    m "a port test that lets any port cover a fixed one breaks pat_monotone"
+      ~lemma:"pat_monotone"
+      ~target:"        host_covers(oh, ow, ih, iw) && (oport == 0 || oport == iport) && path_covers(opath, ipath)"
+      ~replacement:"        host_covers(oh, ow, ih, iw) && (oport == 0 || iport == 0) && path_covers(opath, ipath)";
+    m "a host with no path counted as under a path breaks path_covers_transitive"
+      ~lemma:"path_covers_transitive"
+      ~target:"      None -> false  -- every path of the host is not under one path"
+      ~replacement:"      None -> true  -- every path of the host is not under one path";
+    m "a path test that ignores the segments breaks pat_covers_transitive"
+      ~lemma:"path_covers_transitive"
+      ~target:"      Some(i_paths) -> segs_prefix(o_paths, i_paths)"
+      ~replacement:"      Some(i_paths) -> segs_prefix(i_paths, o_paths) || segs_prefix(o_paths, i_paths)";
+    m "`host_permits` reading another pattern than `host_subsumes` breaks host_decl_pattern"
+      ~lemma:"host_decl_pattern"
+      ~target:"    Cons(p, _) -> p  -- the pattern"
+      ~replacement:"    Cons(_, _) -> spec  -- the pattern";
+    m "options that lose the pattern break host_options_keep_pattern"
+      ~lemma:"host_options_keep_pattern"
+      ~target:"    Nil -> Ok(HostDecl(p, nr, mg, ms))"
+      ~replacement:"    Nil -> Ok(HostDecl(\"\", nr, mg, ms))";
+    m "a host scope with a pattern counted as inside one with none the other way breaks text_monotone"
+      ~lemma:"text_monotone"
+      ~target:"    o_pre == \"\" || (i_pre != \"\" && pattern_subsumes(o_pre, i_pre))"
+      ~replacement:"    i_pre == \"\" || (o_pre != \"\" && pattern_subsumes(o_pre, i_pre))";
+    m "methods compared the wrong way round break decl_covers_reflexive's partner decl_covers_transitive"
+      ~lemma:"decl_covers_transitive"
+      ~target:"    (not(onr) || inr) && (not(omg) || (img && all_member(ims, oms)))"
+      ~replacement:"    (not(onr) || inr) && (not(omg) || img || all_member(ims, oms))";
+    m "a host scope that admits any target of another kind breaks scope_monotone"
+      ~lemma:"scope_monotone"
+      ~target:"    Hosts(spec) -> if host_kind(kind) do host_permits(spec, target) else target == \"\" end"
+      ~replacement:"    Hosts(spec) -> if host_kind(kind) do host_permits(spec, target) else true end";
+    m "a `HostAt` with no host that refuses breaks host_at_is_spec"
+      ~lemma:"host_at_is_spec"
+      ~target:"    if h == \"\" do true else host_at_permits_some(h, wild, port, target) end"
+      ~replacement:"    if h == \"\" do false else host_at_permits_some(h, wild, port, target) end";
+    m "a name scope that admits under a kind that takes no name breaks scope_admits_its_sort"
+      ~lemma:"scope_admits_its_sort"
+      ~target:"    Names(ns, pre) -> name_kind(kind) && name_admits(ns, pre, target)"
+      ~replacement:"    Names(ns, pre) -> name_admits(ns, pre, target)";
+    m "`covered` that asks whether the entry covers the list's breaks covered_step"
+      ~lemma:"covered_step"
+      ~target:"    Cons(o, rest) -> entry_covers(o, s) || covered(s, rest)"
+      ~replacement:"    Cons(o, rest) -> entry_covers(s, o) || covered(s, rest)";
+    m "a capability compared the wrong way round breaks entry_covers_admits"
+      ~lemma:"entry_covers_admits"
+      ~target:"      CapEntry(ik, inner) -> kind_subsumes(k, ik) && arg_subsumes(outer, inner)"
+      ~replacement:"      CapEntry(ik, inner) -> kind_subsumes(ik, k) && arg_subsumes(outer, inner)";
+    m "a covering test that ignores the capability breaks subset_admits"
+      ~lemma:"entry_covers_admits"
+      ~target:"      CapEntry(ik, inner) -> kind_subsumes(k, ik) && arg_subsumes(outer, inner)"
+      ~replacement:"      CapEntry(ik, inner) -> arg_subsumes(outer, inner)";
+    m "`subset` that skips an entry nothing covers breaks within_step"
+      ~lemma:"within_step"
+      ~target:"    Cons(s, rest) -> if covered(s, b) do first_outside(rest, b) else Some(s) end"
+      ~replacement:"    Cons(s, rest) -> if covered(s, b) do first_outside(rest, b) else first_outside(rest, b) end";
+    m "`admits` that needs every entry to admit breaks admits_wider"
+      ~lemma:"admits_wider"
+      ~target:"        (has_text(chain, k) && arg_decides(arg, kind, target, td)) || admits_pure(rest, chain, kind, target, td)"
+      ~replacement:"        (has_text(chain, k) && arg_decides(arg, kind, target, td)) && admits_pure(rest, chain, kind, target, td)";
+    m "`admits` that ignores the capability of an entry breaks admits_step"
+      ~lemma:"admits_step"
+      ~target:"        (has_text(chain, k) && arg_decides(arg, kind, target, td)) || admits_pure(rest, chain, kind, target, td)"
+      ~replacement:"        arg_decides(arg, kind, target, td) || admits_pure(rest, chain, kind, target, td)";
+    m "a resolution walk that stops at an entry that does not admit breaks cut_keeps_admits"
+      ~lemma:"cut_keeps_admits"
+      ~target:"    entry_decides(e, chain, kind, target, td)"
+      ~replacement:"    not(entry_decides(e, chain, kind, target, td))";
+    m "a check that resolves nothing when a path scope is reached breaks unresolved_ignores_td"
+      ~lemma:"unresolved_ignores_td"
+      ~target:"    Cons(e, rest) -> entry_wants_real(e, chain) || (not(entry_decides(e, chain, kind, target, target)) && wants_real(rest, chain, kind, target))"
+      ~replacement:"    Cons(e, rest) -> not(entry_decides(e, chain, kind, target, target)) && wants_real(rest, chain, kind, target)";
+    m "dropping the wrong scopes for an unresolved relative target breaks drop_paths_no_path"
+      ~lemma:"drop_paths_no_path"
+      ~target:"      if entry_is_path(e) do drop_path_scopes(rest) else Cons(e, drop_path_scopes(rest)) end"
+      ~replacement:"      if entry_is_path(e) do Cons(e, drop_path_scopes(rest)) else drop_path_scopes(rest) end";
+    m "a request read as unscoped when one entry is breaks unscoped_request_adds_nothing"
+      ~lemma:"covered_by_unscoped"
+      ~target:"    Cons(e, rest) -> entry_unscoped(e) && all_unscoped(rest)"
+      ~replacement:"    Cons(e, rest) -> entry_unscoped(e) || all_unscoped(rest)";
+    m "a scoped entry read as unscoped breaks any_decides"
+      ~lemma:"any_decides"
+      ~target:"    _ -> false  -- a scope"
+      ~replacement:"    _ -> true  -- a scope";
+    m "a failing layer that passes the question on breaks unadmitted_is_refused"
+      ~lemma:"unadmitted_is_refused"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        refusing_layer(rest, later_verdicts(passes))";
+    m "a refusal that names the layer outside the one that failed breaks refused_is_unadmitted"
+      ~lemma:"refused_is_unadmitted"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do Some(l) else refusing_layer(rest, later_verdicts(passes)) end";
+    m "a check that stops at the first layer that admits breaks unrefused_all_admit"
+      ~lemma:"unrefused_all_admit"
+      ~target:"        if first_verdict(passes) do refusing_layer(rest, later_verdicts(passes)) else Some(l) end"
+      ~replacement:"        if first_verdict(passes) do None else Some(l) end";
+    m "a path scope that admits under a kind that takes no path breaks scope_admits_its_sort"
+      ~lemma:"scope_admits_its_sort"
+      ~target:"    Paths(ps) -> path_kind(kind) && any_raw_within(ps, td)"
+      ~replacement:"    Paths(ps) -> any_raw_within(ps, td)" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -2490,7 +2714,26 @@ end
             "unrefused_all_pass"; "unmocked_keeps_refusal"; "drop_mocks_no_mock"; "mocked_is_admitted";
             "no_mock_none_found"; "lattice_depth"; "lattice_parent_differs"; "kind_subsumes_reflexive";
             "kind_subsumes_transitive"; "kind_subsumes_antisymmetric"; "has_text_cons"; "kind_chain_is_subsumes";
-            "kind_chain_monotone" ];
+            "kind_chain_monotone";
+            (* 2027-01-01 *)
+            "scope_admits_its_sort";
+            "admits_append"; "admits_step"; "admits_wider"; "any_decides"; "any_dir_is_prefix";
+            "any_raw_is_prefix"; "arg_ignores_td"; "covered_admits"; "covered_by_unscoped"; "covered_step";
+            "covered_through"; "covered_transitive"; "cut_keeps_admits"; "decl_covers_reflexive";
+            "decl_covers_transitive"; "decl_monotone"; "drop_paths_admits_less"; "drop_paths_no_path";
+            "entry_covers_admits"; "entry_covers_reflexive"; "entry_covers_transitive"; "entry_ignores_td";
+            "host_at_is_spec"; "host_covers_reflexive"; "host_covers_transitive"; "host_decides_is_spec";
+            "host_decl_pattern"; "host_match_monotone"; "host_options_keep_pattern"; "host_permits_decoded";
+            "host_scope_monotone"; "host_scope_reflexive"; "host_scope_transitive"; "host_subsumes_decoded";
+            "host_subsumes_is_specs"; "inner_layer_decides"; "pat_covers_reflexive"; "pat_covers_transitive";
+            "pat_monotone"; "pat_permits_fields"; "path_covers_reflexive"; "path_covers_transitive";
+            "path_scope_monotone"; "path_scope_reflexive"; "path_scope_transitive";
+            "path_subsumes_is_prefixes"; "pattern_monotone"; "pattern_reflexive"; "pattern_transitive";
+            "real_layer_decides"; "refused_is_unadmitted"; "scope_monotone"; "scope_reflexive";
+            "scope_transitive"; "subset_admits"; "subset_reflexive"; "subset_transitive"; "subset_weaken";
+            "text_covers_reflexive"; "text_covers_transitive"; "text_monotone"; "unadmitted_is_refused";
+            "under_wild_transitive"; "unrefused_all_admit"; "unresolved_ignores_td"; "unscoped_covers_admits";
+            "unscoped_request_adds_nothing"; "within_step" ];
         check_file "swim.march"
           [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
             "ack_never_makes_overdue"; "overdue_is_stable" ];
@@ -2671,7 +2914,7 @@ end
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
   @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests @ html_escape_tests @ js_css_escape_tests
-  @ string_prefix_tests @ authority_mutation_tests
+  @ string_prefix_tests @ string_fn_tests @ authority_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified

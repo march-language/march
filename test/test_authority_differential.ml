@@ -767,7 +767,11 @@ let test_cwd () =
    looks (it skips dot entries; a loop it can reach hangs every compile of a
    file beside it, the whole $TMPDIR included).  The cwd holds one file link, `in_rel`, for a relative target that only its
    resolution brings inside the scope.  Every runtime must give the same
-   verdicts. *)
+   verdicts.  The third line is a scope whose own path is a link loop: it
+   admits nothing.  (Until 2027-01-01 the March policy, which the
+   interpreter and JS run, admitted every absolute path under such a scope:
+   its path resolves to "", and the string test took "" as a prefix of any
+   path that starts with `/`.  The C policy refused.) *)
 let link_layout dir =
   let fs = Filename.concat dir ".fs" in
   Unix.mkdir fs 0o755;
@@ -807,8 +811,12 @@ let link_src = {|mod LinkFixture do
     let r2 = Authority.enter_fn(Authority.frame_layer("h", "IO.FileRead(\"" ++ b ++ "/link_to_scope\")"))
     let line2 = rd(b ++ "/scope/inside.txt") ++ " " ++ rd(b ++ "/outside.txt")
     cap_restore(r2)
+    let r3 = Authority.enter_fn(Authority.frame_layer("k", "IO.FileRead(\"" ++ b ++ "/scope/loop1\")"))
+    let line3 = rd(b ++ "/outside.txt") ++ " " ++ rd("/etc/hostname") ++ " " ++ rd(b ++ "/scope/inside.txt")
+    cap_restore(r3)
     println(line1)
     println(line2)
+    println(line3)
   end
 end
 |}
@@ -817,9 +825,148 @@ let test_symlinks () =
   List.iter (fun (mode, outs) ->
       List.iter (fun got ->
           Alcotest.(check string) mode
-            "ok refused refused ok refused ok refused ok ok refused\nok refused\n" got)
+            "ok refused refused ok refused ok refused ok ok refused\nok refused\nrefused refused refused\n" got)
         outs)
     (run_modes_setup ~setup:link_layout ~src:link_src ~envs:[ "" ])
+
+(* The walk that runs (`Authority.admits`) against its specification
+   (`Authority.admits_spec`: resolve every path first, then decide from the
+   resolved strings; the function the laws in stdlib/authority.march are
+   about).  The laws are proved of the specification.  Nothing proves that
+   the running walk is the specification (it calls `cap_realpath` between
+   its tests), so this test holds the two equal: every scope list below with
+   every operation and every cwd, over the layout of [link_layout] (real
+   directories, links that stay inside and that leave, a dangling link, link
+   loops, a missing directory), and host and name scopes, built by `parse`
+   and by hand.  Compiled, `admits` is the C policy and the specification is
+   March code, so that mode compares the C twin with the specification; the
+   second source declares a type named like one of Authority's, which makes
+   a compiled program run the March walk. *)
+let spec_src ~collide = Printf.sprintf {|mod SpecFixture do
+  needs IO
+%s
+  fn parsed(text : String) : List(Authority.CapEntry) do
+    match Authority.parse(text) do
+    Ok(s) -> s
+    Err(e) -> panic("not a scope list: " ++ text ++ ": " ++ e)
+    end
+  end
+  fn q(p : String) : String do "\"" ++ p ++ "\"" end
+  fn one(k : String, a : Authority.Arg) : List(Authority.CapEntry) do [Authority.CapEntry(k, a)] end
+
+  fn ops(b : String) : List((String, String)) do
+    [("IO.FileRead", b ++ "/scope/inside.txt"), ("IO.FileRead", b ++ "/scope/esc"),
+     ("IO.FileRead", b ++ "/scope/dangling"), ("IO.FileRead", b ++ "/scope/sub/inside.txt"),
+     ("IO.FileRead", b ++ "/scope/dirlink/outside.txt"), ("IO.FileRead", b ++ "/scope/dirlink/scope/inside.txt"),
+     ("IO.FileRead", b ++ "/scope/loop1"), ("IO.FileRead", "in_rel"), ("IO.FileRead", ".fs/scope/inside.txt"),
+     ("IO.FileRead", b ++ "/link_to_scope/inside.txt"), ("IO.FileRead", b ++ "/scope/dirlink/../outside.txt"),
+     ("IO.FileRead", b ++ "/outside.txt"), ("IO.FileRead", "/etc/hostname"), ("IO.FileRead", b ++ "/missing/dir/x"),
+     ("IO.FileRead", b ++ "/scope"), ("IO.FileRead", "/"), ("IO.FileRead", ""),
+     ("IO.FileWrite", b ++ "/scope/new.txt"), ("IO.FileSystem", b ++ "/scope/sub"),
+     ("IO.NetConnect", "api.example.com:443"), ("IO.NetConnect", "X.Example.com.:80"),
+     ("IO.NetConnect", "example.com:443"), ("IO.NetConnect", "a.com:1"), ("IO.NetConnect", "b.com:443"),
+     ("IO.NetConnect", ""), ("IO.NetConnect.TLS", ""), ("IO.Database", "api.example.com:5432"),
+     ("IO.Mut", "x"), ("IO.Mut", "c.hits"), ("IO.Mut", "z"), ("IO.Registry", "x"),
+     ("IO.Console", "stdout"), ("IO.Clock", "")]
+  end
+
+  fn lists(b : String) : List(List(Authority.CapEntry)) do
+    [parsed("IO.FileRead(" ++ q(b ++ "/scope") ++ ")"),
+     parsed("IO.FileRead(" ++ q(b ++ "/link_to_scope") ++ ")"),
+     parsed("IO.FileRead(" ++ q(b ++ "/scope/loop1") ++ ")"),
+     parsed("IO.FileRead(" ++ q(b ++ "/missing/dir") ++ ")"),
+     parsed("IO.FileRead(\"/\")"),
+     parsed("IO.FileSystem(" ++ q(b ++ "/scope/sub") ++ ", " ++ q(b ++ "/outside.txt") ++ ")"),
+     parsed("IO.Console, IO.FileRead(" ++ q(b ++ "/scope") ++ "), IO.FileRead(" ++ q(b ++ "/outside.txt") ++ ")"),
+     parsed("IO.FileRead(" ++ q(b ++ "/nowhere") ++ "), IO.FileSystem"),
+     parsed("IO.FileWrite(" ++ q(b ++ "/scope") ++ "), IO.Clock"),
+     parsed("IO.NetConnect(\"*.example.com\")"),
+     parsed("IO.NetConnect(\"api.example.com:443\"), IO.Mut(\"x\", prefix(\"c.\"))"),
+     parsed("IO.NetConnect(no_redirects)"),
+     parsed("IO"),
+     parsed("()"),
+     one("IO.FileSystem", Authority.Paths(["/srv/./a/", "rel/x", b ++ "/scope/../scope"])),
+     one("IO.FileRead", Authority.Paths([""])),
+     one("IO.FileRead", Authority.PathsAt([b ++ "/scope", b ++ "/scope/loop2"])),
+     one("IO.NetConnect", Authority.Hosts("a.com")),
+     one("IO.NetConnect", Authority.Hosts("")),
+     one("IO.NetConnect", Authority.HostAt("a.com", "b.com", false, 0)),
+     one("IO", Authority.Hosts("*.example.com")),
+     one("IO", Authority.Names(["x"], ["c."])),
+     one("IO", Authority.Paths([b ++ "/scope"]))]
+  end
+
+  -- (admitted, differing) over `os` for one scope list and one cwd
+  fn count(s : List(Authority.CapEntry), os : List((String, String)), cwd : String, yes : Int, diff : Int) : (Int, Int) do
+    match os do
+    Nil -> (yes, diff)
+    Cons(o, rest) ->
+      match o do
+      (kind, target) ->
+        let a = Authority.admits(s, kind, target, cwd)
+        let e = Authority.admits_spec(s, kind, target, cwd)
+        let d = if a == e do diff else diff + 1 end
+        if a do count(s, rest, cwd, yes + 1, d) else count(s, rest, cwd, yes, d) end
+      end
+    end
+  end
+
+  fn each(ls : List(List(Authority.CapEntry)), os : List((String, String)), cwd : String, acc : String, diff : Int) : (String, Int) do
+    match ls do
+    Nil -> (acc, diff)
+    Cons(s, rest) ->
+      match count(s, os, cwd, 0, 0) do
+      (yes, d) -> each(rest, os, cwd, acc ++ " " ++ int_to_string(yes), diff + d)
+      end
+    end
+  end
+
+  fn main() needs IO do
+    let here = process_cwd()
+    let b = here ++ "/.fs"
+    let os = ops(b)
+    let ls = lists(b)
+    match each(ls, os, here, "", 0) do
+    (a1, d1) ->
+      match each(ls, os, "", "", 0) do
+      (a2, d2) ->
+        match each(ls, os, "/", "", 0) do
+        (a3, d3) ->
+          println("cwd:" ++ a1)
+          println("unknown cwd:" ++ a2)
+          println("root cwd:" ++ a3)
+          println("differ " ++ int_to_string(d1 + d2 + d3))
+        end
+      end
+    end
+  end
+end
+|} (if collide then "  type Layer = Plain | Striped" else "")
+
+let test_walk_is_spec () =
+  let run ~collide =
+    run_modes_setup ~setup:link_layout ~src:(spec_src ~collide) ~envs:[ "" ]
+    |> List.map (fun (mode, outs) -> ((if collide then mode ^ ", March policy" else mode), List.hd outs))
+  in
+  let outs = run ~collide:false @ run ~collide:true in
+  let reference = snd (List.hd outs) in
+  (* Not vacuous: some admitted, some refused, in each of the three cwds. *)
+  let lines = String.split_on_char '\n' reference in
+  Alcotest.(check int) "four lines and a newline" 5 (List.length lines);
+  List.iteri (fun i l ->
+      if i < 3 then begin
+        let counts = List.filter_map int_of_string_opt (String.split_on_char ' ' l) in
+        Alcotest.(check int) "one count per scope list" 23 (List.length counts);
+        Alcotest.(check bool) "some operation admitted" true (List.exists (fun n -> n > 0) counts);
+        Alcotest.(check bool) "some operation refused" true (List.exists (fun n -> n < 33) counts)
+      end)
+    lines;
+  List.iter (fun (mode, got) ->
+      Alcotest.(check bool) (mode ^ ": the running walk equals its specification") true
+        (String.ends_with ~suffix:"\ndiffer 0\n" got);
+      (* and every runtime admits the same operations *)
+      Alcotest.(check string) (mode ^ ": the same answers as the interpreter") reference got)
+    outs
 
 (* A MARCH_GRANT written through a symbolic link
    (specs/progress/2027-01-01-authority-launch-keeps-request.md).  With
@@ -1302,6 +1449,7 @@ let tests =
         Alcotest.test_case "symbolic links and .. are resolved before matching" `Quick test_symlinks;
         Alcotest.test_case "a grant through a symbolic link stays inside main's request" `Quick
           test_grant_through_link;
+        Alcotest.test_case "the running walk is its specification" `Quick test_walk_is_spec;
         Alcotest.test_case "enter_grant pushes a grant once" `Quick test_enter_grant;
         Alcotest.test_case "a mock layer admits what it covers and never refuses" `Quick
           test_mock_layer;

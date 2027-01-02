@@ -1,6 +1,8 @@
--- types (10) --
+-- types (12) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
+type Authority.HostPat = HostPat(String, Bool, Int, Option(List(String)))
+type Authority.HostDecl = HostDecl(String, Bool, Bool, List(String))
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 closure $Clo_go$0_List_range(Ptr(Unit), Int)
 closure $Clo_$jp1_parse$0_Authority_parse(Ptr(Unit), '_)
@@ -86,12 +88,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_180 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_199 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_180 in
-let $rc_179 : '_ = ++("methods=", $t14) in
+$rc_199 in
+let $rc_198 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_179 in
+$rc_198 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -408,10 +410,10 @@ call_ptr go($t2, acc2)
 fn main() : () =
   let $t3 : String = let $t2 : List(Int) = let $t1 : List(Int) = List.range(1, 5) in
 bump($t1) in
-let $rc_178 : String = List.sum_int($t2) in
+let $rc_197 : String = List.sum_int($t2) in
 dec_rc $t2;
-$rc_178 in
-let $rc_177 : () = println($t3) in
+$rc_197 in
+let $rc_196 : () = println($t3) in
 dec_rc $t3;
-$rc_177
+$rc_196
 

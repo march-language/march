@@ -26,6 +26,21 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Laws for path scopes, host scopes, `Authority.admits` and `Authority.subset`.** 68 more laws of
+  `Authority` are proved on every build. A path, host or name scope inside another admits no
+  operation the other refuses. `admits` is monotone: a scope list with more entries admits no
+  less. `subset` is transitive, and reflexive on well-formed lists. What a narrower list admits, a
+  wider one admits. A layer whose scopes do not admit an operation refuses it, and a refusal names
+  such a layer. The laws are about a specification of the check, `Authority.admits_spec`: it
+  resolves paths first and then calls a decision function that takes the resolved strings as
+  arguments, so the laws hold whatever the filesystem says. They are not proved about the walk a
+  check runs, which resolves each scope as it reaches it; a test holds that walk equal to the
+  specification in every runtime.
+- **The refinement checker reads ten more string builtins as unknown functions.** A function that
+  calls `string_split`, `string_join`, `string_slice`, `string_index_of`, `string_last_index_of`,
+  `string_contains`, `string_ends_with`, `string_to_lowercase`, `string_reverse` or `string_to_int`
+  can be used in a predicate. The checker knows that equal arguments give equal results and
+  nothing else about them. See "Other string builtins" in the refinement types reference.
 - **`Socket.connect_unix(path)`** connects to a Unix-domain socket on this machine. It needs `IO.NetConnect`. A grant limited
   to hosts does not admit it.
 - **`march --compile --export NAME[=SYMBOL] -o libfoo.so` builds a C library.** Each named function
@@ -478,6 +493,11 @@ git log is authoritative for exact commits.
   `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.
 
 ### Fixed
+- **A path scope whose own path is a loop of symbolic links no longer admits every absolute path
+  in the interpreter and on the JS target.** Such a path resolves to nothing, and the string test
+  read that as a prefix of any absolute path, so `IO.FileRead("/x/loop")` admitted `/etc/passwd`.
+  Compiled programs already refused. Every runtime now refuses.
+
 - **A program with its own `Hash` impl no longer proves the stdlib's `Map` laws again.** The
   proved-lemma manifest treated every `impl Hash` as a dependency of each lemma that calls `hash`,
   so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them

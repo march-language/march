@@ -1,50 +1,36 @@
 # `Authority` laws that cannot be stated yet
 
 **Filed:** 2026-12-25, with `specs/progress/2026-12-25-stdlib-authority-laws.md`.
-**Updated:** 2026-12-31, with `specs/progress/2026-12-31-authority-grant-laws.md`, which proved
-the name-scope laws, the laws of the layered check and the lattice laws. What is left:
+**Updated:** 2026-12-31 (`specs/progress/2026-12-31-authority-grant-laws.md`: name scopes, the
+layered check, the lattice) and 2027-01-01
+(`specs/progress/2027-01-01-authority-path-host-walk-laws.md`: path scopes, host scopes, `admits`,
+`subset`, and the layered check over the decision of `admits`). What is left:
 
-1. **Path scopes on real strings.** `path_within`, `any_within_segs` and `all_paths_within`
-   reach `segments`, which calls `string_split`; `any_normal_within` calls `string_slice`;
-   `arg_admits` calls `cap_realpath`. None has a meaning in the logic. The list-level core is
-   proved (`segs_prefix` is a partial order closed under extension; `clean_segments` leaves no
-   `..`). Two ways forward, both a decision about trust:
-   - read `string_split` and `string_slice` as unknown functions (no facts; only "the same
-     arguments give the same result"). That would let the checker read `path_within` and state
-     "path scopes within path scopes admit no more" on the strings as written;
-   - `cap_realpath` cannot be read that way: it reads the filesystem, so two calls need not
-     agree. And on real paths the law is false (item 2).
-2. **`subset(a, b)` and `admits(a, ..)` give `admits(b, ..)`, for path scopes.** False through a
-   symbolic link. `launch_init` no longer rests on it: it keeps both layers
-   (`specs/progress/2027-01-01-authority-launch-keeps-request.md`). It is proved for name scopes and
-   for the capability.
-3. **Host scopes.** `host_permits`, `host_matches` and `host_subsumes` parse the packed host spec
-   with `string_index_of`, `string_last_index_of`, `string_slice`, `string_split`,
-   `string_contains` and `string_to_lowercase`, and `all_chars` counts up to a length. Nothing
-   is stated about them.
-4. **The scope-list walks: `admits`, `mock_covers`, `subset`.** `admits_in` and `mock_covers`
-   end in `arg_admits` (items 1 and 3), and `covered` and `first_outside` in `arg_subsumes`. Not
-   stated: a wider scope list admits whatever a narrower one does; `subset` is reflexive and
-   transitive. (Reflexivity may be false for a host scope whose spec does not parse; that has
-   not been checked.) These are facts about `any` and `all` over a list, whatever the test of
-   one entry is, but the checker reads a function only if it reads everything it calls. Two
-   ways that do not work:
-   - giving the walk its test as a function. It proves, but `lib/tir/auth_rt.ml` treats a call
-     of a function value as unknown code, so every function that reaches `Authority.check` was
-     framed and wrapped as if it called anything (`test/test_auth_rt.ml` fails);
-   - testing every entry first and deciding from a list of verdicts, as the layered check now
-     does. For entries that loses the stop at the first entry that admits, and each further
-     entry of a path scope costs `cap_realpath` calls.
-
-   What would work: a way to tell the checker "read this call as an unknown function of its
-   arguments" for a callee it cannot read. That is sound only for a callee whose answer does not
-   change between two calls, so it is a decision about trust for `arg_admits`.
-5. **The parser.** `tokenize`, `read_string`, `word_end` and `all_chars` count up to a length
-   (`R2:unproved:not-decreasing`: the metric is `n - i`, and the checker tries only the first
-   `Int` parameter); `parse_entries` and `parse_items` recurse on a token list returned by a
-   callee. Nine entry points (`must`, `check_module`, `frame_layer`, ...) call `panic`.
+1. **The walk that runs is not the function the laws are about.** `admits_in` resolves each
+   scope as it reaches it and calls `cap_realpath` between its tests, which has no meaning in the
+   logic. The laws are about the specification (`admits_spec`: resolve first, then the pure
+   decision `admits_pure`, for any strings). The two are held equal by a test
+   (`test/test_authority_differential.ml`, "the running walk is its specification"), not by a
+   proof. Running the specification itself was measured and cost up to 22% on a path check of the
+   March policy (`specs/progress/2027-01-01-authority-path-host-walk-laws.md`). Inside the
+   specification, that its resolution step hands the decision the right strings has no proof
+   either.
+2. **`dir_form` and `host_key` are unknown functions in the proofs.** That a prefix test on
+   directory forms is whole-segment comparison, and that a prefix test on reversed hosts is the
+   suffix test, is tested and not proved. Both need facts about `++`, `string_reverse` and bytes
+   that the checker does not have. A byte-level definition with `string_byte_at` is the way in.
+3. **The parser.** `tokenize`, `read_string` and `word_end` count up to a length
+   (`R2:unproved:not-decreasing`); `parse_entries` and `parse_items` recurse on a token list
+   returned by a callee. Nine entry points (`must`, `check_module`, `frame_layer`, ...) call
+   `panic`. The host parser (`parse_host_pattern`, `host_decl`, `all_chars`) is read since
+   2027-01-01, and nothing is stated about what it accepts. Not stated either: that `scope_arg`
+   builds a well-formed `HostAt` (`arg_wf`), which is what ties the laws to what `parse` returns.
+4. **Well-formedness.** `scope_monotone`, `subset_admits` and `subset_reflexive` hold for
+   well-formed scopes only:
+   `specs/todos/2027-01-01-authority-hostat-fields-can-disagree-with-spec.md`.
+5. **Host scope options.** `subset` compares `no_redirects` and `methods(...)`; `admits` does not
+   read them (the HTTP client does). No law joins them to a check.
 6. **The native twin.** A native program runs `runtime/march_authority.c`, not the March code
    the laws are about. Nothing ties the two together except the tests.
-7. **The cost of the verdict list.** The layered check of the March policy builds one list of
-   `Bool` per check and reads it back. The numbers are in
-   `specs/progress/2026-12-31-authority-grant-laws.md`. The C twin is not affected.
+7. **The cost of the March policy.** The layered check builds one list of `Bool` per check. The
+   numbers are in the progress note of 2026-12-31. The C twin is not affected.

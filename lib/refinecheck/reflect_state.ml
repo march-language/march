@@ -323,6 +323,66 @@ let prefix_sym = "$strpre"
    string. *)
 let byte_sym = "$strbyte"
 
+(* Pure string builtins as unknown functions (2027-01-01).  Each builtin
+   below is one uninterpreted symbol of its arguments: equal arguments give
+   equal results, and NOTHING else is stated, not a length, not that a split
+   joins back, not that a slice is inside its string.  That is sound exactly
+   when the builtin is a function of its arguments alone, in every runtime
+   (native `runtime/march_runtime.c`, the interpreter
+   `lib/eval/eval_builtins.ml`, JavaScript `runtime/march_runtime.mjs`).
+   Each reads immutable strings (and Ints, and a list of strings) and no
+   other state: no locale, no environment, no clock, no allocation address.
+
+   - `string_split`: native and the interpreter cut at each occurrence of
+     the separator's bytes (an empty separator cuts at UTF-8 code points,
+     by the fixed rule `march_utf8_piece_len`); JS `s.split(sep)` /
+     `Array.from(s)`.
+   - `string_join`: concatenation in list order in all three.
+   - `string_slice`: the byte range, clamped to the string (JS through the
+     string's byte view, which is computed from the string alone).
+   - `string_index_of`, `string_last_index_of`: the first / last byte
+     offset of the needle (`memmem` / a loop; JS `indexOf` / `lastIndexOf`
+     turned into a byte offset).
+   - `string_contains`, `string_ends_with`: `memmem` / `memcmp` on the
+     bytes; JS `includes` / `endsWith`.
+   - `string_to_lowercase`: native and the interpreter map the 26 ASCII
+     letters byte by byte (`march_ascii_lower`, `String.lowercase_ascii`;
+     neither reads the C locale).  JS `toLowerCase()` is the Unicode
+     default case mapping, which ECMAScript defines without the locale
+     (`toLocaleLowerCase` is the locale one, and is not used).  The three
+     are not one function (JS also lowers non-ASCII letters); each is a
+     function, and the logic never compares two runtimes.
+   - `string_reverse`: the bytes in reverse order natively and in the
+     interpreter; JS reverses the code points.  Each reads the string only.
+   - `string_to_int`: a decimal parse of the bytes with a fixed range.
+   A builtin that stops the program for some argument gives no second value
+   either.  The sorts are the built-in `List` and `Option` datatypes'
+   ([Refine_encode.adt_sort_name], checked where the encoder is in scope:
+   [Refine_reflect.str_fn_sorts_ok]). *)
+let list_adt = "M_List"
+let option_adt = "M_Option"
+
+let str_fn_ops : (string * (Smt.sort list * Smt.sort)) list =
+  let s = str_sort and i = Smt.SInt in
+  let strs = Smt.SData (list_adt, [ s ]) and opt_int = Smt.SData (option_adt, [ i ]) in
+  [ ("string_split", ([ s; s ], strs));
+    ("string_join", ([ strs; s ], s));
+    ("string_slice", ([ s; i; i ], s));
+    ("string_index_of", ([ s; s ], opt_int));
+    ("string_last_index_of", ([ s; s ], opt_int));
+    ("string_contains", ([ s; s ], Smt.SBool));
+    ("string_ends_with", ([ s; s ], Smt.SBool));
+    ("string_to_lowercase", ([ s ], s));
+    ("string_reverse", ([ s ], s));
+    ("string_to_int", ([ s ], opt_int)) ]
+
+let str_fn_sym (op : string) : string = "|r:str:" ^ op ^ "|"
+
+let str_fn_sigs : (string, string * (Smt.sort list * Smt.sort)) Hashtbl.t =
+  let t = Hashtbl.create 16 in
+  List.iter (fun (op, sg) -> Hashtbl.replace t (str_fn_sym op) (op, sg)) str_fn_ops;
+  t
+
 (* Int bit operations (2026-12-24).  `int_and` at two non-literal operands,
    a shift by a non-literal amount and `int_popcount` are uninterpreted Int
    functions.  [Refine_reflect.unfold] adds the bounds that hold of the
@@ -623,7 +683,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = prefix_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = hash_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_lits f || Hashtbl.mem fn_consts f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = prefix_sym || f = byte_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || f = hash_sym || f = apply_sym || float_sig f <> None || Hashtbl.mem str_fn_sigs f || Hashtbl.mem str_lits f || Hashtbl.mem fn_consts f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -656,6 +716,9 @@ let sig_of (f : string) : fsig option =
       { fs_sym = f; fs_name = "a function"; fs_params = [ Smt.SData (fn_adt_name, [ Smt.SParam 0; Smt.SParam 1 ]); Smt.SParam 0 ];
         fs_ret = Smt.SParam 1; fs_nvars = 2 }
   else
+    match Hashtbl.find_opt str_fn_sigs f with
+    | Some (op, (ps, r)) -> Some { fs_sym = f; fs_name = op; fs_params = ps; fs_ret = r; fs_nvars = 0 }
+    | None ->
     match float_sig f with
     | Some (ps, r) -> Some { fs_sym = f; fs_name = f; fs_params = ps; fs_ret = r; fs_nvars = 0 }
     | None when Hashtbl.mem str_lits f -> Some { fs_sym = f; fs_name = f; fs_params = []; fs_ret = str_sort; fs_nvars = 0 }

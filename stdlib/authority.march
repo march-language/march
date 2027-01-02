@@ -71,6 +71,13 @@ mod Authority do
   derive Eq for Arg
   type CapEntry = CapEntry(String, Arg)
   derive Eq for CapEntry
+  -- A host pattern decoded (`parse_host_pattern`): host, wildcard, port or
+  -- 0, path segments.  A host spec decoded (`host_decl`): pattern text,
+  -- no_redirects, methods given, methods.  Named types, not tuples, so the
+  -- refinement checker reads the parsers' results; no value of either is
+  -- kept in a layer.
+  type HostPat = HostPat(String, Bool, Int, Option(List(String)))
+  type HostDecl = HostDecl(String, Bool, Bool, List(String))
   type Layer = Layer(CapLimit, String, List(CapEntry))
   derive Eq for Layer
 
@@ -352,41 +359,91 @@ mod Authority do
     admits_in(scopes, kind_chain(kind), kind, target, cwd)
   end
 
-  -- An entry's capability subsumes `kind` when it is in `chain`
-  -- (`kind_chain(kind)`): a membership test per entry instead of a lattice
-  -- walk per entry.
+  -- The walk that runs: each entry is resolved and tested as it is reached,
+  -- and the walk stops at the first that admits.  An entry's capability
+  -- subsumes `kind` when it is in `chain` (`kind_chain(kind)`): a
+  -- membership test per entry instead of a lattice walk per entry.
+  --
+  -- Its specification is `admits_resolved`, below: resolve what the walk
+  -- needs into plain strings, then decide from those strings alone
+  -- (`admits_pure`).  The laws at the end of the module are about that
+  -- decision, which the refinement checker reads; this walk calls
+  -- `cap_realpath` between its tests, which the checker cannot read.  The
+  -- two are held equal by a test, not by a proof
+  -- (test/test_authority_differential.ml, "the running walk is its
+  -- specification").  The test of one entry is shared: `arg_decides` for a
+  -- scope with no path, the directory-prefix test (`dir_form`) for a path.
   pfn admits_in(scopes : List(CapEntry), chain : List(String), kind : String, target : String, cwd : String) : Bool do
     match scopes do
     Nil -> false
-    Cons(CapEntry(k, arg), rest) ->
-      (has_text(chain, k) && arg_admits(arg, kind, target, cwd))
-        || admits_in(rest, chain, kind, target, cwd)
+    Cons(e, rest) ->
+      match e do
+      CapEntry(k, arg) ->
+        (has_text(chain, k) && arg_admits(arg, kind, target, cwd)) || admits_in(rest, chain, kind, target, cwd)
+      end
     end
   end
 
   pfn arg_admits(arg : Arg, kind : String, target : String, cwd : String) : Bool do
     match arg do
-    Any -> true
-    Paths(ps) ->
-      if not(path_kind(kind)) do false
-      else if cwd == "" && not(string_starts_with(target, "/")) do false
-      else any_within(real_paths(ps), cap_realpath(resolve(cwd, target))) end end
-    Hosts(spec) -> if host_kind(kind) do host_permits(spec, target) else target == "" end
-    Names(ns, pre) -> name_kind(kind) && name_admits(ns, pre, target)
-    HostAt(_, h, wild, port) ->
-      if host_kind(kind) do
-        if h == "" do true
-        else
-          match split_target(target) do
-          (th, tp) -> host_matches(h, wild, port, th, tp)
-          end
-        end
-      else target == "" end
-    PathsAt(ps) ->
-      if not(path_kind(kind)) do false
-      else if cwd == "" && not(string_starts_with(target, "/")) do false
-      else any_normal_within(real_paths(ps), cap_realpath(resolve(cwd, target))) end end
+    Paths(ps) -> paths_admit(ps, kind, target, cwd)
+    PathsAt(ps) -> paths_admit(ps, kind, target, cwd)
+    -- (no path is read, so the resolved target may be any string: the law
+    -- `arg_ignores_td`)
+    _ -> arg_decides(arg, kind, target, target)
     end
+  end
+
+  -- A path scope: the target resolved (a relative one against `cwd`;
+  -- refused when `cwd` is "", unknown), then each scope path resolved until
+  -- one holds it.
+  pfn paths_admit(ps : List(String), kind : String, target : String, cwd : String) : Bool do
+    if not(path_kind(kind)) do false
+    else if cwd == "" && not(string_starts_with(target, "/")) do false
+    else any_real_within(ps, dir_form(cap_realpath(resolve(cwd, target)))) end end
+  end
+
+  pfn any_real_within(ps : List(String), td : String) : Bool do
+    match ps do
+    Nil -> false
+    Cons(p, rest) -> string_starts_with(td, dir_form(cap_realpath(p))) || any_real_within(rest, td)
+    end
+  end
+
+  doc """
+  `admits`, computed the way its laws are stated: every path the walk needs
+  is resolved first (`cap_realpath`), and a decision function that takes the
+  resolved strings as plain arguments gives the answer. Always the answer
+  of `admits`; the tests hold the two equal. Not what a check runs (it
+  builds the resolved scope list).
+
+  ## Examples
+
+      march> Authority.admits_spec([Authority.CapEntry("IO.FileSystem", Authority.Paths(["/srv"]))], "IO.FileRead", "/srv/x", "/")
+      true
+  """
+  fn admits_spec(scopes : List(CapEntry), kind : String, target : String, cwd : String) : Bool do
+    admits_resolved(scopes, kind_chain(kind), kind, target, cwd)
+  end
+
+  -- `admits_in` in two steps (the functions are at the end of the module,
+  -- with the laws).  The first reads the filesystem: the target and the
+  -- scope paths the walk needs are resolved with `cap_realpath`
+  -- (`real_scopes`).  The second decides from those strings alone
+  -- (`admits_pure`).
+  pfn admits_resolved(scopes : List(CapEntry), chain : List(String), kind : String, target : String, cwd : String) : Bool do
+    if path_kind(kind) && wants_real(scopes, chain, kind, target) do
+      if cwd == "" && not(string_starts_with(target, "/")) do
+        -- No directory to resolve a relative target against: no path scope
+        -- admits it.
+        admits_pure(drop_path_scopes(scopes), chain, kind, target, target)
+      else
+        let td = dir_form(cap_realpath(resolve(cwd, target)))
+        admits_pure(real_scopes(scopes, chain, kind, target, td), chain, kind, target, td)
+      end
+    -- Nothing to resolve: no path scope is read, so the resolved target
+    -- may be any string (the law `unresolved_ignores_td`).
+    else admits_pure(scopes, chain, kind, target, target) end
   end
 
   -- A path target and each scope path are compared as the paths the
@@ -396,37 +453,11 @@ mod Authority do
   -- admitted, and a scope written through a link (`/tmp` on macOS) admits
   -- what lies under its target.  Every runtime walks the same way
   -- (runtime/march_authority.c `canon`).
-  pfn real_paths(ps : List(String)) : List(String) do
+  -- (kept in directory form, `dir_form`, which is what a check compares)
+  pfn real_dirs(ps : List(String)) : List(String) do
     match ps do
     Nil -> Nil
-    Cons(p, rest) -> Cons(cap_realpath(p), real_paths(rest))
-    end
-  end
-
-  -- `n` is a normalized absolute path, each of `ps` too (PathsAt): `n` is
-  -- within `p` when it is `p`, or `p` followed by `/`, or `p` is the root.
-  -- The same answer as path_within, by string comparison.
-  pfn any_normal_within(ps : List(String), n : String) : Bool do
-    match ps do
-    Nil -> false
-    Cons(p, rest) ->
-      p == "/" || n == p
-        || (string_starts_with(n, p) && string_slice(n, string_byte_length(p), 1) == "/")
-        || any_normal_within(rest, n)
-    end
-  end
-
-  -- The target's segments are computed once, not once per scope path.
-  pfn any_within(ps : List(String), p : String) : Bool do
-    any_within_segs(ps, string_starts_with(p, "/"), segments(p))
-  end
-
-  pfn any_within_segs(ps : List(String), abs : Bool, segs : List(String)) : Bool do
-    match ps do
-    Nil -> false
-    Cons(s, rest) ->
-      (string_starts_with(s, "/") == abs && segs_prefix(segments(s), segs))
-        || any_within_segs(rest, abs, segs)
+    Cons(p, rest) -> Cons(dir_form(cap_realpath(p)), real_dirs(rest))
     end
   end
 
@@ -451,9 +482,18 @@ mod Authority do
   pfn covered(s : CapEntry, b : List(CapEntry)) : Bool do
     match b do
     Nil -> false
-    Cons(CapEntry(k, outer), rest) ->
+    Cons(o, rest) -> entry_covers(o, s) || covered(s, rest)
+    end
+  end
+
+  -- Whether entry `o` covers entry `s`.  (One flat pattern per `match`,
+  -- here and in the other walks: the refinement checker does not read a
+  -- pattern nested in another.)
+  pfn entry_covers(o : CapEntry, s : CapEntry) : Bool do
+    match o do
+    CapEntry(k, outer) ->
       match s do
-      CapEntry(ik, inner) -> (kind_subsumes(k, ik) && arg_subsumes(outer, inner)) || covered(s, rest)
+      CapEntry(ik, inner) -> kind_subsumes(k, ik) && arg_subsumes(outer, inner)
       end
     end
   end
@@ -461,16 +501,11 @@ mod Authority do
   pfn arg_subsumes(outer : Arg, inner : Arg) : Bool do
     match outer do
     Any -> true
-    Paths(o_paths) ->
-      match path_list(inner) do
-      Some(i_paths) -> all_paths_within(i_paths, o_paths)
-      None -> false
-      end
-    PathsAt(o_paths) ->
-      match path_list(inner) do
-      Some(i_paths) -> all_paths_within(i_paths, o_paths)
-      None -> false
-      end
+    -- A path scope is inside another when each of its paths, in directory
+    -- form (`dir_form`), starts with one of the other's: the test `admits`
+    -- runs on a resolved target.
+    Paths(o_paths) -> dirs_within(inner, raw_dirs(o_paths))
+    PathsAt(o_paths) -> dirs_within(inner, norm_dirs(o_paths))
     Names(o_names, o_pre) ->
       match inner do
       Names(i_names, i_pre) -> all_names_admitted(i_names, o_names, o_pre) && all_prefixes_under(i_pre, o_pre)
@@ -489,35 +524,12 @@ mod Authority do
     end
   end
 
-  -- The paths of a path scope, either form.
-  pfn path_list(a : Arg) : Option(List(String)) do
-    match a do
-    Paths(ps) -> Some(ps)
-    PathsAt(ps) -> Some(ps)
-    _ -> None
-    end
-  end
-
   -- The packed spec of a host scope, either form.
   pfn host_spec(a : Arg) : Option(String) do
     match a do
     Hosts(s) -> Some(s)
     HostAt(s, _, _, _) -> Some(s)
     _ -> None
-    end
-  end
-
-  pfn all_paths_within(i_paths : List(String), o_paths : List(String)) : Bool do
-    match i_paths do
-    Nil -> true
-    Cons(p, rest) -> path_in_any(p, o_paths) && all_paths_within(rest, o_paths)
-    end
-  end
-
-  pfn path_in_any(p : String, o_paths : List(String)) : Bool do
-    match o_paths do
-    Nil -> false
-    Cons(o, rest) -> path_within(o, p) || path_in_any(p, rest)
     end
   end
 
@@ -556,8 +568,11 @@ mod Authority do
   end
 
   -- Cap_scope.is_scopable, split by the kind of scope.
+  -- (the length first: this runs in every layer of every check, and a
+  -- string literal costs a call each time it is compared)
   pfn path_kind(k : String) : Bool do
-    k == "IO.FileRead" || k == "IO.FileWrite" || k == "IO.FileSystem"
+    let n = string_byte_length(k)
+    (n == 11 && k == "IO.FileRead") || (n == 12 && k == "IO.FileWrite") || (n == 13 && k == "IO.FileSystem")
   end
 
   pfn host_kind(k : String) : Bool do k == "IO.NetConnect" end
@@ -602,7 +617,7 @@ mod Authority do
   -- END GENERATED capability lattice
 
   -- ── Paths (Cap_scope: whole segments; a run-time target and its scopes
-  --    are first canonicalised by cap_realpath, see real_paths) ─────────
+  --    are first canonicalised by cap_realpath, see real_dirs)  ─────────
 
   pfn resolve(cwd : String, p : String) : String do
     if string_starts_with(p, "/") do p else cwd ++ "/" ++ p end
@@ -631,11 +646,6 @@ mod Authority do
   pfn normalize(p : String) : String do
     let body = string_join(segments(p), "/")
     if string_starts_with(p, "/") do "/" ++ body else body end
-  end
-
-  pfn path_within(scope : String, p : String) : Bool do
-    string_starts_with(scope, "/") == string_starts_with(p, "/")
-      && segs_prefix(segments(scope), segments(p))
   end
 
   pfn segs_prefix(pre : List(String), segs : List(String)) : Bool do
@@ -671,24 +681,42 @@ mod Authority do
   -- at the last `:` (no port, or a bad one, reads as 0).
   pfn host_permits(spec : String, target : String) : Bool do
     let raw = spec_pattern(spec)
-    if raw == "" do true
-    else
-      match parse_host_pattern(raw) do
-      Err(_) -> false
-      Ok((h, wild, port, _)) ->
-        match split_target(target) do
-        (th, tp) -> host_matches(h, wild, port, th, tp)
-        end
-      end
+    if raw == "" do true else pattern_permits(raw, target) end
+  end
+
+  -- (one flat pattern per `match`: the refinement checker does not read a
+  -- pattern nested in another)
+  pfn pattern_permits(raw : String, target : String) : Bool do
+    match parse_host_pattern(raw) do
+    Err(_) -> false
+    Ok(pat) -> pat_permits(pat, target)
     end
   end
 
-  pfn spec_pattern(spec : String) : String do
-    match string_index_of(spec, ";") do
-    None -> spec
-    Some(i) -> string_slice(spec, 0, i)
+  pfn pat_permits(pat : HostPat, target : String) : Bool do
+    match pat do
+    HostPat(h, wild, port, _) -> host_at_permits_some(h, wild, port, target)
     end
   end
+
+  -- `target` is `host:port`, split at the last `:`.
+  pfn host_at_permits_some(h : String, wild : Bool, port : Int, target : String) : Bool do
+    match split_target(target) do
+    (th, tp) -> host_matches(h, wild, port, th, tp)
+    end
+  end
+
+  -- The pattern of a spec: what is before its first `;`.  By the same
+  -- split as `host_decl`, so `host_permits` and `host_subsumes` read one
+  -- pattern (the law `host_scope_monotone`).
+  pfn spec_pattern(spec : String) : String do
+    match spec_parts(spec) do
+    Nil -> spec
+    Cons(p, _) -> p  -- the pattern
+    end
+  end
+
+  pfn spec_parts(spec : String) : List(String) do string_split(spec, ";") end
 
   pfn split_target(t : String) : (String, Int) do
     match string_last_index_of(t, ":") do
@@ -702,11 +730,21 @@ mod Authority do
   pfn host_matches(h : String, wild : Bool, port : Int, host : String, tport : Int) : Bool do
     let th = normalize_host(host)
     if port != 0 && port != tport do false
-    else if wild do
-      let suffix = "." ++ h
-      string_byte_length(th) > string_byte_length(suffix) && string_ends_with(th, suffix)
+    else if wild do under_wild(h, th)
     else th == h end end
   end
+
+  -- Whether host `th` is under the wildcard `*.h`: `th` ends with `.h` and
+  -- has at least one more byte.  Written as a prefix test on the reversed
+  -- hosts (`host_key`), because the refinement checker knows that a prefix
+  -- of a prefix is a prefix and knows nothing of suffixes; `host_key(th)`
+  -- starts with `host_key(h)` exactly when `th` is `h` or ends with `.h`.
+  pfn under_wild(h : String, th : String) : Bool do
+    string_byte_length(th) > string_byte_length(h) + 1
+      && string_starts_with(host_key(th), host_key(h))
+  end
+
+  pfn host_key(h : String) : String do string_reverse(h) ++ "." end
 
   pfn normalize_host(h : String) : String do
     let l = string_to_lowercase(h)
@@ -724,6 +762,9 @@ mod Authority do
     end
   end
 
+  -- (the metric is written so that the refinement checker certifies the
+  -- loop early in every program: the host-scope laws reach it)
+  @[decreases(len(s) - i)]
   pfn all_chars(s : String, allowed : String, i : Int) : Bool do
     if i >= string_byte_length(s) do true
     else if string_contains(allowed, string_slice(s, i, 1)) do all_chars(s, allowed, i + 1)
@@ -731,7 +772,7 @@ mod Authority do
   end
 
   -- Host_scope.parse_pattern.
-  pfn parse_host_pattern(raw : String) : Result((String, Bool, Int, Option(List(String))), String) do
+  pfn parse_host_pattern(raw : String) : Result(HostPat, String) do
     if raw == "" do Err("a host scope cannot be empty")
     else if string_contains(raw, "://") do
       Err("a host scope names a host, not a URL: drop the scheme (`https://`)")
@@ -748,7 +789,7 @@ mod Authority do
     end end
   end
 
-  pfn host_part_pattern(s : String, path : Option(List(String))) : Result((String, Bool, Int, Option(List(String))), String) do
+  pfn host_part_pattern(s : String, path : Option(List(String))) : Result(HostPat, String) do
     if s == "" do Err("a host scope needs a host before its path")
     else if string_contains(s, "@") do Err("a host scope cannot carry userinfo (`user@`)")
     else
@@ -760,7 +801,7 @@ mod Authority do
         let n = string_byte_length(host_part)
         if n >= 2 && string_ends_with(host_part, "]")
            && ipv6_body_ok(string_slice(host_part, 1, n - 2)) do
-          Ok((host_part, false, port, path))
+          Ok(HostPat(host_part, false, port, path))
         else Err("`" ++ host_part ++ "` is not an IPv6 literal") end
       else
         let wild = string_byte_length(host_part) >= 2 && string_starts_with(host_part, "*.")
@@ -769,7 +810,7 @@ mod Authority do
           Err("a wildcard must be the whole leftmost label (`*.example.com`)")
         else if not(valid_host_name(name)) do
           Err("`" ++ host_part ++ "` is not a host name: labels are letters, digits and `-`, separated by single dots")
-        else Ok((name, wild, port, path)) end end
+        else Ok(HostPat(name, wild, port, path)) end end
       end end
     end end
   end
@@ -852,25 +893,29 @@ mod Authority do
 
   -- Host_scope.parse_decl's options: `no_redirects`, `methods=m,m`.
   -- (no_redirects, methods given, methods).
-  pfn host_options(opts : List(String), nr : Bool, mg : Bool, ms : List(String)) : Result((Bool, Bool, List(String)), String) do
+  pfn host_options(p : String, opts : List(String), nr : Bool, mg : Bool, ms : List(String)) : Result(HostDecl, String) do
     match opts do
-    Nil -> Ok((nr, mg, ms))
+    Nil -> Ok(HostDecl(p, nr, mg, ms))
     Cons(o, rest) ->
       if o == "no_redirects" do
-        if nr do Err("`no_redirects` is given twice") else host_options(rest, true, mg, ms) end
+        if nr do Err("`no_redirects` is given twice") else host_options(p, rest, true, mg, ms) end
       else if string_starts_with(o, "methods=") do
         if mg do Err("`methods(...)` is given twice")
         else
-          let v = string_slice(o, 8, string_byte_length(o) - 8)
-          match bad_method(string_split(v, ",")) do
-          None -> if v == "" do Err("`methods(...)` needs at least one method")
-                  else host_options(rest, nr, true, string_split(v, ",")) end
+          match bad_method(method_list(o)) do
+          None -> if method_text(o) == "" do Err("`methods(...)` needs at least one method")
+                  else host_options(p, rest, nr, true, method_list(o)) end
           Some(m) -> Err("`" ++ m ++ "` is not an HTTP method a scope can name; use `get`, `head`, `post`, `put`, `patch`, `delete`, `options`")
           end
         end
       else Err("unknown option `" ++ o ++ "`: the options are `no_redirects` and `methods(...)`") end end
     end
   end
+
+  -- The value of a `methods=a,b` option, and its methods.
+  pfn method_text(o : String) : String do string_slice(o, 8, string_byte_length(o) - 8) end
+
+  pfn method_list(o : String) : List(String) do string_split(method_text(o), ",") end
 
   pfn bad_method(ms : List(String)) : Option(String) do
     match ms do
@@ -881,58 +926,90 @@ mod Authority do
     end
   end
 
-  -- A host spec as (pattern text, no_redirects, methods given, methods).
-  pfn host_decl(spec : String) : Result((String, Bool, Bool, List(String)), String) do
-    match string_split(spec, ";") do
+  -- A host spec decoded: its pattern text (with the options `host_options`
+  -- reads after it).
+  pfn host_decl(spec : String) : Result(HostDecl, String) do
+    match spec_parts(spec) do
     Nil -> Err("a host scope cannot be empty")
     Cons(p, opts) ->
       if p == "" && is_nil(opts) do Err("a host scope cannot be empty")
+      else if p == "" do host_options(p, opts, false, false, Nil)
       else
-        let pat_ok = if p == "" do Ok(()) else
-          match parse_host_pattern(p) do
-          Ok(_) -> Ok(())
-          Err(e) -> Err(e)
-          end
-        end
-        match pat_ok do
+        match parse_host_pattern(p) do
         Err(e) -> Err(e)
-        Ok(_) ->
-          match host_options(opts, false, false, Nil) do
-          Err(e) -> Err(e)
-          Ok((nr, mg, ms)) -> Ok((p, nr, mg, ms))
-          end
+        Ok(_) -> host_options(p, opts, false, false, Nil)
         end
-      end
+      end end
     end
   end
 
   -- Whether host spec `o` permits everything spec `i` does.
   pfn host_subsumes(o : String, i : String) : Bool do
-    match (host_decl(o), host_decl(i)) do
-    (Ok((o_pre, onr, omg, oms)), Ok((i_pre, inr, img, ims))) ->
-      (not(onr) || inr)
-        && (not(omg) || (img && all_member(ims, oms)))
-        && (o_pre == "" || (i_pre != "" && pattern_subsumes(o_pre, i_pre)))
-    _ -> false
+    match host_decl(o) do
+    Err(_) -> false
+    Ok(od) ->
+      match host_decl(i) do
+      Err(_) -> false
+      Ok(idd) -> decl_covers(od, idd)
+      end
     end
   end
 
+  pfn decl_covers(od : HostDecl, idd : HostDecl) : Bool do
+    match od do
+    HostDecl(o_pre, onr, omg, oms) ->
+      match idd do
+      HostDecl(i_pre, inr, img, ims) -> options_cover(onr, omg, oms, inr, img, ims) && text_covers(o_pre, i_pre)
+      end
+    end
+  end
+
+  -- The options of a host scope: (no_redirects, methods given, methods).
+  pfn options_cover(onr : Bool, omg : Bool, oms : List(String), inr : Bool, img : Bool, ims : List(String)) : Bool do
+    (not(onr) || inr) && (not(omg) || (img && all_member(ims, oms)))
+  end
+
+  -- Pattern texts; "" is "any host".
+  pfn text_covers(o_pre : String, i_pre : String) : Bool do
+    o_pre == "" || (i_pre != "" && pattern_subsumes(o_pre, i_pre))
+  end
+
   pfn pattern_subsumes(o : String, i : String) : Bool do
-    match (parse_host_pattern(o), parse_host_pattern(i)) do
-    (Ok((oh, ow, oport, opath)), Ok((ih, iw, iport, ipath))) ->
-      let host_ok = if ow do (iw && ih == oh) || string_ends_with(ih, "." ++ oh)
-                    else not(iw) && ih == oh end
-      let port_ok = oport == 0 || oport == iport
-      let path_ok = match opath do
-        None -> true
-        Some(o_paths) ->
-          match ipath do
-          None -> false
-          Some(i_paths) -> segs_prefix(o_paths, i_paths)
-          end
-        end
-      host_ok && port_ok && path_ok
-    _ -> false
+    match parse_host_pattern(o) do
+    Err(_) -> false
+    Ok(op) ->
+      match parse_host_pattern(i) do
+      Err(_) -> false
+      Ok(ip) -> pat_covers(op, ip)
+      end
+    end
+  end
+
+  pfn pat_covers(op : HostPat, ip : HostPat) : Bool do
+    match op do
+    HostPat(oh, ow, oport, opath) ->
+      match ip do
+      HostPat(ih, iw, iport, ipath) ->
+        host_covers(oh, ow, ih, iw) && (oport == 0 || oport == iport) && path_covers(opath, ipath)
+      end
+    end
+  end
+
+  -- (`under_wild`: the test `host_matches` runs, so a host the inner
+  -- pattern admits is one the outer wildcard admits)
+  pfn host_covers(oh : String, ow : Bool, ih : String, iw : Bool) : Bool do
+    if ow do (iw && ih == oh) || under_wild(oh, ih)
+    else not(iw) && ih == oh end
+  end
+
+  pfn path_covers(opath : Option(List(String)), ipath : Option(List(String))) : Bool do
+    match opath do
+    None -> true
+    Some(o_paths) ->
+      match ipath do
+      None -> false  -- every path of the host is not under one path
+      Some(i_paths) -> segs_prefix(o_paths, i_paths)
+      end
     end
   end
 
@@ -1154,12 +1231,18 @@ mod Authority do
         end
       match host_decl(spec) do
       Err(e) -> Err(e)
-      Ok((p, _, _, _)) ->
-        if p == "" do Ok(HostAt(spec, "", false, 0))
-        else
-          match parse_host_pattern(p) do
-          Ok((h, wild, port, _)) -> Ok(HostAt(spec, h, wild, port))
-          Err(e) -> Err(e)
+      Ok(d) ->
+        match d do
+        HostDecl(p, _, _, _) ->
+          if p == "" do Ok(HostAt(spec, "", false, 0))
+          else
+            match parse_host_pattern(p) do
+            Err(e) -> Err(e)
+            Ok(pat) ->
+              match pat do
+              HostPat(h, wild, port, _) -> Ok(HostAt(spec, h, wild, port))
+              end
+            end
           end
         end
       end
@@ -1482,12 +1565,11 @@ mod Authority do
     covering_mock(layers, layer_verdicts(layers, chain, kind, target, cwd))
   end
 
+  -- An entry of exactly `kind` (a handler is per kind, so the lattice is
+  -- not consulted) that admits the target: `admits_in` with `kind` alone
+  -- as the chain.
   pfn mock_covers(scopes : List(CapEntry), kind : String, target : String, cwd : String) : Bool do
-    match scopes do
-    Nil -> false
-    Cons(CapEntry(k, arg), rest) ->
-      (k == kind && arg_admits(arg, kind, target, cwd)) || mock_covers(rest, kind, target, cwd)
-    end
+    admits_in(scopes, Cons(kind, Nil), kind, target, cwd)
   end
 
   doc """
@@ -1583,14 +1665,203 @@ mod Authority do
   pfn all_unscoped(scopes : List(CapEntry)) : Bool do
     match scopes do
     Nil -> true
-    Cons(CapEntry(_, arg), rest) -> is_any(arg) && all_unscoped(rest)
+    Cons(e, rest) -> entry_unscoped(e) && all_unscoped(rest)
+    end
+  end
+
+  pfn entry_unscoped(e : CapEntry) : Bool do
+    match e do
+    CapEntry(_, arg) -> is_any(arg)
     end
   end
 
   pfn is_any(arg : Arg) : Bool do
     match arg do
     Any -> true
+    _ -> false  -- a scope
+    end
+  end
+
+  -- ── The decision of `admits` ─────────────────────────────────────────
+  -- The specification of `admits` (`admits_resolved`) resolves, then calls
+  -- `admits_pure` on what it resolved.  The walk that runs (`admits_in`)
+  -- uses the same tests of one entry and is held equal to it by a test.
+  -- `td` is the resolved target in directory form (`dir_form`); it is read
+  -- only by a path scope.  `target` is the target as given, read by the
+  -- other scopes.
+
+  -- A path as a directory prefix: `/a/b` is `/a/b/`, so a path is within a
+  -- scope path exactly when its directory form starts with the scope
+  -- path's.  The root is `/`.  A path that is not absolute (one no
+  -- `cap_realpath` answer is, except "" for a loop of links) gets `./` in
+  -- front, so it is within no absolute scope and no absolute path is
+  -- within it.  The same answer as comparing whole segments
+  -- (`norm_within` in runtime/march_authority.c), for normalized paths.
+  -- A string already in directory form is returned as it is (no normalized
+  -- path ends with `/` but the root, and none starts with `./`), so the
+  -- resolution step stores directory forms and a check builds no string
+  -- per scope path.
+  -- (byte tests, not `string_starts_with(p, "/")`: this runs several
+  -- times per path check, and a string literal costs a call each time)
+  pfn dir_form(p : String) : String do
+    let n = string_byte_length(p)
+    let first = string_byte_at(p, 0)
+    if string_byte_at(p, n - 1) == 47 && (first == 47 || (first == 46 && string_byte_at(p, 1) == 47)) do p
+    else if first == 47 do p ++ "/"
+    else if n == 0 do "./"
+    else "./" ++ p ++ "/" end end end
+  end
+
+  -- Some path of `ps` (normalized paths) holds the path whose directory
+  -- form is `td`.
+  pfn any_dir_within(ps : List(String), td : String) : Bool do
+    match ps do
+    Nil -> false
+    Cons(p, rest) -> string_starts_with(td, dir_form(p)) || any_dir_within(rest, td)
+    end
+  end
+
+  -- The same for paths in any spelling (a `Paths` entry built by hand).
+  pfn any_raw_within(ps : List(String), td : String) : Bool do
+    match ps do
+    Nil -> false
+    Cons(p, rest) -> string_starts_with(td, dir_form(normalize(p))) || any_raw_within(rest, td)
+    end
+  end
+
+  -- The directory forms of a path scope's paths, for `subset`.
+  pfn norm_dirs(ps : List(String)) : List(String) do
+    match ps do
+    Nil -> Nil
+    Cons(p, rest) -> Cons(dir_form(p), norm_dirs(rest))
+    end
+  end
+
+  pfn raw_dirs(ps : List(String)) : List(String) do
+    match ps do
+    Nil -> Nil
+    Cons(p, rest) -> Cons(dir_form(normalize(p)), raw_dirs(rest))
+    end
+  end
+
+  -- Whether `inner` is a path scope each of whose paths is under one of
+  -- the directories `o_dirs`.
+  pfn dirs_within(inner : Arg, o_dirs : List(String)) : Bool do
+    match inner do
+    Paths(i_paths) -> all_prefixes_under(raw_dirs(i_paths), o_dirs)
+    PathsAt(i_paths) -> all_prefixes_under(norm_dirs(i_paths), o_dirs)
+    _ -> false  -- not a path scope
+    end
+  end
+
+  -- The test of one scope.
+  pfn arg_decides(arg : Arg, kind : String, target : String, td : String) : Bool do
+    match arg do
+    Any -> true
+    Paths(ps) -> path_kind(kind) && any_raw_within(ps, td)
+    Hosts(spec) -> if host_kind(kind) do host_permits(spec, target) else target == "" end
+    Names(ns, pre) -> name_kind(kind) && name_admits(ns, pre, target)
+    HostAt(_, h, wild, port) ->
+      if host_kind(kind) do host_at_permits(h, wild, port, target) else target == "" end
+    PathsAt(ps) -> path_kind(kind) && any_dir_within(ps, td)
+    end
+  end
+
+  pfn host_at_permits(h : String, wild : Bool, port : Int, target : String) : Bool do
+    if h == "" do true else host_at_permits_some(h, wild, port, target) end
+  end
+
+  pfn entry_decides(e : CapEntry, chain : List(String), kind : String, target : String, td : String) : Bool do
+    match e do
+    CapEntry(k, arg) -> has_text(chain, k) && arg_decides(arg, kind, target, td)
+    end
+  end
+
+  pfn admits_pure(scopes : List(CapEntry), chain : List(String), kind : String, target : String, td : String) : Bool do
+    match scopes do
+    Nil -> false
+    -- (`entry_decides` written out: the loop of every check)
+    Cons(e, rest) ->
+      match e do
+      CapEntry(k, arg) ->
+        (has_text(chain, k) && arg_decides(arg, kind, target, td)) || admits_pure(rest, chain, kind, target, td)
+      end
+    end
+  end
+
+  -- ── The resolution step of `admits` ──────────────────────────────────
+
+  pfn is_path_arg(arg : Arg) : Bool do
+    match arg do
+    Paths(_) -> true
+    PathsAt(_) -> true
     _ -> false
+    end
+  end
+
+  -- Whether the walk of a path kind's check reaches a path scope before an
+  -- entry that admits without one: only then is anything resolved.
+  pfn wants_real(scopes : List(CapEntry), chain : List(String), kind : String, target : String) : Bool do
+    match scopes do
+    Nil -> false
+    Cons(e, rest) -> entry_wants_real(e, chain) || (not(entry_decides(e, chain, kind, target, target)) && wants_real(rest, chain, kind, target))
+    end
+  end
+
+  -- A path scope whose capability is in `chain`.
+  pfn entry_wants_real(e : CapEntry, chain : List(String)) : Bool do
+    match e do
+    CapEntry(k, arg) -> has_text(chain, k) && is_path_arg(arg)
+    end
+  end
+
+  -- The entries up to and including the first that admits, each path scope
+  -- in `chain` with its paths resolved.  The entries after it are not
+  -- resolved: the law `cut_keeps_admits` says they would not change the
+  -- answer (`cut_scopes` there stops at the same test).
+  pfn real_scopes(scopes : List(CapEntry), chain : List(String), kind : String, target : String, td : String) : List(CapEntry) do
+    match scopes do
+    Nil -> Nil
+    Cons(e, rest) ->
+      let r = real_entry(e, chain)
+      if stops_scan(r, chain, kind, target, td) do Cons(r, Nil)
+      else Cons(r, real_scopes(rest, chain, kind, target, td)) end
+    end
+  end
+
+  -- Whether the walk stops at entry `e`: it admits.
+  pfn stops_scan(e : CapEntry, chain : List(String), kind : String, target : String, td : String) : Bool do
+    entry_decides(e, chain, kind, target, td)
+  end
+
+  pfn real_entry(e : CapEntry, chain : List(String)) : CapEntry do
+    match e do
+    CapEntry(k, arg) -> if has_text(chain, k) do real_arg(e, k, arg) else e end
+    end
+  end
+
+  -- `cap_realpath` answers are normalized, so either form becomes `PathsAt`.
+  pfn real_arg(e : CapEntry, k : String, arg : Arg) : CapEntry do
+    match arg do
+    Paths(ps) -> CapEntry(k, PathsAt(real_dirs(ps)))
+    PathsAt(ps) -> CapEntry(k, PathsAt(real_dirs(ps)))
+    _ -> e
+    end
+  end
+
+  -- The scopes with no path scope: what is left to ask when a relative
+  -- target cannot be resolved.
+  pfn drop_path_scopes(scopes : List(CapEntry)) : List(CapEntry) do
+    match scopes do
+    Nil -> Nil
+    Cons(e, rest) ->
+      if entry_is_path(e) do drop_path_scopes(rest) else Cons(e, drop_path_scopes(rest)) end
+    end
+  end
+
+  pfn entry_is_path(e : CapEntry) : Bool do
+    match e do
+    CapEntry(_, arg) -> is_path_arg(arg)
     end
   end
 
@@ -2591,6 +2862,1114 @@ mod Authority do
     Nil -> ()
     Cons(_, rest) -> no_mock_none_found(rest, later_verdicts(passes))
     end
+  end
+
+  -- ── Path scopes ──
+  -- A path is within a scope path when its directory form (`dir_form`)
+  -- starts with the scope path's.  So a path scope is a list of prefixes,
+  -- and its laws are the prefix laws above, whatever strings the
+  -- filesystem gave: nothing is assumed of `cap_realpath`, of `normalize`
+  -- or of `dir_form` but that equal arguments give equal results.
+
+  @[lemma]
+  pfn any_dir_is_prefix(ps : List(String), td : String)
+    : {Unit | any_dir_within(ps, td) == starts_with_any(td, norm_dirs(ps))} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> any_dir_is_prefix(rest, td)
+    end
+  end
+
+  @[lemma]
+  pfn any_raw_is_prefix(ps : List(String), td : String)
+    : {Unit | any_raw_within(ps, td) == starts_with_any(td, raw_dirs(ps))} do
+    match ps do
+    Nil -> ()
+    Cons(_, rest) -> any_raw_is_prefix(rest, td)
+    end
+  end
+
+  -- A path scope inside another admits no path the other refuses.
+  @[lemma]
+  pfn path_scope_monotone(outer : Arg, inner : Arg, kind : String, target : String, td : String)
+    : {Unit | !is_path_arg(outer) || !arg_subsumes(outer, inner)
+              || !arg_decides(inner, kind, target, td) || arg_decides(outer, kind, target, td)} do
+    match outer do
+    Paths(o) ->
+      any_raw_is_prefix(o, td)
+      match inner do
+      Paths(i) ->
+        any_raw_is_prefix(i, td)
+        prefixes_under_admit(raw_dirs(i), raw_dirs(o), td)
+      PathsAt(i) ->
+        any_dir_is_prefix(i, td)
+        prefixes_under_admit(norm_dirs(i), raw_dirs(o), td)
+      _ -> ()
+      end
+    PathsAt(o) ->
+      any_dir_is_prefix(o, td)
+      match inner do
+      Paths(i) ->
+        any_raw_is_prefix(i, td)
+        prefixes_under_admit(raw_dirs(i), norm_dirs(o), td)
+      PathsAt(i) ->
+        any_dir_is_prefix(i, td)
+        prefixes_under_admit(norm_dirs(i), norm_dirs(o), td)
+      _ -> ()
+      end
+    _ -> ()
+    end
+  end
+
+  -- A path scope is inside itself.
+  @[lemma]
+  pfn path_scope_reflexive(a : Arg) : {Unit | !is_path_arg(a) || arg_subsumes(a, a)} do
+    match a do
+    Paths(ps) -> prefixes_under_reflexive(raw_dirs(ps))
+    PathsAt(ps) -> prefixes_under_reflexive(norm_dirs(ps))
+    _ -> ()
+    end
+  end
+
+  ghost pfn arg_dirs(a : Arg) : List(String) do
+    match a do
+    Paths(ps) -> raw_dirs(ps)
+    PathsAt(ps) -> norm_dirs(ps)
+    _ -> Nil
+    end
+  end
+
+  -- `arg_subsumes` on two path scopes is the prefix test on their
+  -- directory forms.
+  @[lemma]
+  pfn path_subsumes_is_prefixes(outer : Arg, inner : Arg)
+    : {Unit | !is_path_arg(outer)
+              || arg_subsumes(outer, inner)
+                 == (is_path_arg(inner) && all_prefixes_under(arg_dirs(inner), arg_dirs(outer)))} do
+    match outer do
+    Paths(_) ->
+      match inner do
+      Paths(_) -> ()
+      PathsAt(_) -> ()
+      _ -> ()
+      end
+    PathsAt(_) ->
+      match inner do
+      Paths(_) -> ()
+      PathsAt(_) -> ()
+      _ -> ()
+      end
+    _ -> ()
+    end
+  end
+
+  -- Inside is transitive.
+  @[lemma]
+  pfn path_scope_transitive(a : Arg, b : Arg, c : Arg)
+    : {Unit | !is_path_arg(a) || !arg_subsumes(a, b) || !arg_subsumes(b, c) || arg_subsumes(a, c)} do
+    path_subsumes_is_prefixes(a, b)
+    path_subsumes_is_prefixes(b, c)
+    path_subsumes_is_prefixes(a, c)
+    prefixes_under_transitive(arg_dirs(c), arg_dirs(b), arg_dirs(a))
+  end
+
+  -- ── Host scopes ──
+  -- Nothing is assumed of the string functions the host code calls
+  -- (`string_split`, `string_to_lowercase`, `string_reverse`, ...) but that
+  -- equal arguments give equal results; `under_wild` is a prefix test, so
+  -- its laws are the prefix laws.
+
+  -- A host under `*.b`, with `b` itself under `*.a`, is under `*.a`.
+  @[lemma]
+  pfn under_wild_transitive(a : String, b : String, c : String)
+    : {Unit | !under_wild(a, b) || !under_wild(b, c) || under_wild(a, c)} do () end
+
+  -- The host test: when pattern `o` covers pattern `i` (the two tests of
+  -- `pat_covers` that `host_matches` reads), a target `i` matches is one
+  -- `o` matches.
+  @[lemma]
+  pfn host_match_monotone(oh : String, ow : Bool, oport : Int, ih : String, iw : Bool, iport : Int,
+                          host : String, tp : Int)
+    : {Unit | !host_covers(oh, ow, ih, iw) || !(oport == 0 || oport == iport)
+              || !host_matches(ih, iw, iport, host, tp) || host_matches(oh, ow, oport, host, tp)} do
+    under_wild_transitive(oh, ih, normalize_host(host))
+  end
+
+  ghost pfn target_host(t : String) : String do
+    match split_target(t) do (th, _) -> th end
+  end
+
+  ghost pfn target_port(t : String) : Int do
+    match split_target(t) do (_, tp) -> tp end
+  end
+
+  -- A decoded pattern another covers admits no target the other refuses.
+  @[lemma]
+  pfn pat_monotone(o : HostPat, i : HostPat, target : String)
+    : {Unit | !pat_covers(o, i) || !pat_permits(i, target) || pat_permits(o, target)} do
+    match o do
+    HostPat(oh, ow, oport, _) ->
+      match i do
+      HostPat(ih, iw, iport, _) ->
+        host_match_monotone(oh, ow, oport, ih, iw, iport, target_host(target), target_port(target))
+      end
+    end
+  end
+
+  @[lemma]
+  pfn path_covers_reflexive(x : Option(List(String))) : {Unit | path_covers(x, x)} do
+    match x do
+    None -> ()
+    Some(l) -> segs_prefix_reflexive(l)
+    end
+  end
+
+  @[lemma]
+  pfn path_covers_transitive(a : Option(List(String)), b : Option(List(String)), c : Option(List(String)))
+    : {Unit | !path_covers(a, b) || !path_covers(b, c) || path_covers(a, c)} do
+    match a do
+    None -> ()
+    Some(al) ->
+      match b do
+      None -> ()
+      Some(bl) ->
+        match c do
+        None -> ()
+        Some(cl) -> segs_prefix_transitive(al, bl, cl)
+        end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn host_covers_reflexive(h : String, w : Bool) : {Unit | host_covers(h, w, h, w)} do () end
+
+  @[lemma]
+  pfn host_covers_transitive(ah : String, aw : Bool, bh : String, bw : Bool, ch : String, cw : Bool)
+    : {Unit | !host_covers(ah, aw, bh, bw) || !host_covers(bh, bw, ch, cw) || host_covers(ah, aw, ch, cw)} do
+    under_wild_transitive(ah, bh, ch)
+  end
+
+  -- A decoded pattern covers itself ...
+  @[lemma]
+  pfn pat_covers_reflexive(x : HostPat) : {Unit | pat_covers(x, x)} do
+    match x do
+    HostPat(h, w, _, path) ->
+      host_covers_reflexive(h, w)
+      path_covers_reflexive(path)
+    end
+  end
+
+  -- ... and covering is transitive.
+  @[lemma]
+  pfn pat_covers_transitive(a : HostPat, b : HostPat, c : HostPat)
+    : {Unit | !pat_covers(a, b) || !pat_covers(b, c) || pat_covers(a, c)} do
+    match a do
+    HostPat(ah, aw, _, apath) ->
+      match b do
+      HostPat(bh, bw, _, bpath) ->
+        match c do
+        HostPat(ch, cw, _, cpath) ->
+          host_covers_transitive(ah, aw, bh, bw, ch, cw)
+          path_covers_transitive(apath, bpath, cpath)
+        end
+      end
+    end
+  end
+
+  -- What `parse_host_pattern` decodes, for the proofs ("" as any host when
+  -- it does not parse; `pat_ok` says whether it did).  A lemma that matched
+  -- on the parser's answer would make the checker unfold the whole parser.
+  ghost pfn pat_of(raw : String) : HostPat do
+    match parse_host_pattern(raw) do
+    Err(_) -> HostPat("", false, 0, None)
+    Ok(pat) -> pat
+    end
+  end
+
+  ghost pfn pat_ok(raw : String) : Bool do
+    match parse_host_pattern(raw) do
+    Err(_) -> false
+    Ok(_) -> true
+    end
+  end
+
+  -- The same three laws on pattern texts.
+  @[lemma]
+  pfn pattern_monotone(o : String, i : String, target : String)
+    : {Unit | !pattern_subsumes(o, i) || !pattern_permits(i, target) || pattern_permits(o, target)} do
+    pat_monotone(pat_of(o), pat_of(i), target)
+  end
+
+  @[lemma]
+  pfn pattern_reflexive(p : String) : {Unit | !pat_ok(p) || pattern_subsumes(p, p)} do
+    pat_covers_reflexive(pat_of(p))
+  end
+
+  @[lemma]
+  pfn pattern_transitive(a : String, b : String, c : String)
+    : {Unit | !pattern_subsumes(a, b) || !pattern_subsumes(b, c) || pattern_subsumes(a, c)} do
+    pat_covers_transitive(pat_of(a), pat_of(b), pat_of(c))
+  end
+
+  -- Pattern texts, where "" is "any host".
+  @[lemma]
+  pfn text_monotone(o : String, i : String, target : String)
+    : {Unit | !text_covers(o, i) || !text_permits(i, target) || text_permits(o, target)} do
+    pattern_monotone(o, i, target)
+  end
+
+  @[lemma]
+  pfn text_covers_reflexive(p : String) : {Unit | !text_wf(p) || text_covers(p, p)} do
+    pattern_reflexive(p)
+  end
+
+  @[lemma]
+  pfn text_covers_transitive(a : String, b : String, c : String)
+    : {Unit | !text_covers(a, b) || !text_covers(b, c) || text_covers(a, c)} do
+    pattern_transitive(a, b, c)
+  end
+
+  -- Decoded specs.
+  @[lemma]
+  pfn decl_monotone(o : HostDecl, i : HostDecl, target : String)
+    : {Unit | !decl_covers(o, i) || !decl_permits(i, target) || decl_permits(o, target)} do
+    match o do
+    HostDecl(o_pre, _, _, _) ->
+      match i do
+      HostDecl(i_pre, _, _, _) -> text_monotone(o_pre, i_pre, target)
+      end
+    end
+  end
+
+  -- The test `host_permits` runs, on a decoded spec: only its pattern is
+  -- read.
+  ghost pfn decl_permits(d : HostDecl, target : String) : Bool do
+    match d do
+    HostDecl(pre, _, _, _) -> text_permits(pre, target)
+    end
+  end
+
+  ghost pfn text_permits(pre : String, target : String) : Bool do
+    if pre == "" do true else pattern_permits(pre, target) end
+  end
+
+  -- A decoded spec whose pattern parses (or is "any host").
+  ghost pfn decl_wf(d : HostDecl) : Bool do
+    match d do
+    HostDecl(pre, _, _, _) -> text_wf(pre)
+    end
+  end
+
+  ghost pfn text_wf(pre : String) : Bool do
+    if pre == "" do true else pat_ok(pre) end
+  end
+
+  @[lemma]
+  pfn decl_covers_reflexive(x : HostDecl) : {Unit | !decl_wf(x) || decl_covers(x, x)} do
+    match x do
+    HostDecl(pre, _, _, ms) ->
+      text_covers_reflexive(pre)
+      all_member_reflexive(ms)
+    end
+  end
+
+  @[lemma]
+  pfn decl_covers_transitive(a : HostDecl, b : HostDecl, c : HostDecl)
+    : {Unit | !decl_covers(a, b) || !decl_covers(b, c) || decl_covers(a, c)} do
+    match a do
+    HostDecl(a_pre, _, _, ams) ->
+      match b do
+      HostDecl(b_pre, _, _, bms) ->
+        match c do
+        HostDecl(c_pre, _, _, cms) ->
+          text_covers_transitive(a_pre, b_pre, c_pre)
+          all_member_transitive(cms, bms, ams)
+        end
+      end
+    end
+  end
+
+  -- What `host_decl` decoded, for the proofs.  The statements below write
+  -- the call `host_decl(spec)` itself, so the checker takes the parser's
+  -- first step whatever the spec.
+  ghost pfn decl_or(r : Result(HostDecl, String)) : HostDecl do
+    match r do
+    Err(_) -> HostDecl("", false, false, Nil)
+    Ok(d) -> d
+    end
+  end
+
+  ghost pfn is_decl(r : Result(HostDecl, String)) : Bool do
+    match r do
+    Err(_) -> false
+    Ok(_) -> true
+    end
+  end
+
+  ghost pfn decl_text(r : Result(HostDecl, String), dflt : String) : String do
+    match r do
+    Err(_) -> dflt
+    Ok(d) -> match d do HostDecl(q, _, _, _) -> q end
+    end
+  end
+
+  ghost pfn spec_options(spec : String) : List(String) do
+    match spec_parts(spec) do
+    Nil -> Nil
+    Cons(_, opts) -> opts
+    end
+  end
+
+  -- Reading the options changes no pattern.  (The parser's call is written
+  -- in the statement, so the checker takes its first step whatever the
+  -- input.)
+  @[lemma]
+  pfn host_options_keep_pattern(p : String, opts : List(String), nr : Bool, mg : Bool, ms : List(String))
+    : {Unit | eq_text(decl_text(host_options(p, opts, nr, mg, ms), p), p)} do
+    match opts do
+    Nil -> ()
+    Cons(o, rest) ->
+      host_options_keep_pattern(p, rest, true, mg, ms)
+      host_options_keep_pattern(p, rest, nr, true, method_list(o))
+    end
+  end
+
+  -- `host_subsumes` (through `host_decl`) and `host_permits` (through
+  -- `spec_pattern`) read the same pattern of a spec.
+  @[lemma]
+  pfn host_decl_pattern(spec : String)
+    : {Unit | eq_text(decl_text(host_decl(spec), spec_pattern(spec)), spec_pattern(spec))} do
+    host_options_keep_pattern(spec_pattern(spec), spec_options(spec), false, false, Nil)
+  end
+
+  -- So `host_permits` of a spec that decodes is `decl_permits` of what it
+  -- decodes to, and the pattern of a spec that decodes parses.
+  @[lemma]
+  pfn host_permits_decoded(spec : String, target : String)
+    : {Unit | !is_decl(host_decl(spec))
+              || (host_permits(spec, target) == decl_permits(decl_or(host_decl(spec)), target)
+                  && decl_wf(decl_or(host_decl(spec))))} do
+    host_decl_pattern(spec)
+    assert host_permits(spec, target) == text_permits(spec_pattern(spec), target)
+    assert !is_decl(host_decl(spec)) || eq_text(spec_pattern(spec), "") || pat_ok(spec_pattern(spec))
+    assert !is_decl(host_decl(spec)) || text_wf(spec_pattern(spec))
+  end
+
+  -- `host_subsumes` is `decl_covers` of the two decoded specs.
+  @[lemma]
+  pfn host_subsumes_decoded(o : String, i : String)
+    : {Unit | host_subsumes(o, i)
+              == (is_decl(host_decl(o)) && is_decl(host_decl(i))
+                  && decl_covers(decl_or(host_decl(o)), decl_or(host_decl(i))))} do () end
+
+  -- A host scope inside another (`host_subsumes`) admits no target the
+  -- other refuses.
+  @[lemma]
+  pfn host_scope_monotone(o : String, i : String, target : String)
+    : {Unit | !host_subsumes(o, i) || !host_permits(i, target) || host_permits(o, target)} do
+    host_subsumes_decoded(o, i)
+    host_permits_decoded(o, target)
+    host_permits_decoded(i, target)
+    decl_monotone(decl_or(host_decl(o)), decl_or(host_decl(i)), target)
+  end
+
+  -- Is `subset` reflexive on host scopes?  Only for a spec that decodes:
+  -- `host_subsumes(x, x)` is false for one that does not (`""`, `a b`,
+  -- `x;colour=red`), because a spec that does not decode is inside
+  -- nothing.  `parse` never builds such a scope; a `Hosts` value written by
+  -- hand can hold one.
+  @[lemma]
+  pfn host_scope_reflexive(x : String) : {Unit | !is_decl(host_decl(x)) || host_subsumes(x, x)} do
+    host_subsumes_decoded(x, x)
+    host_permits_decoded(x, "")
+    decl_covers_reflexive(decl_or(host_decl(x)))
+  end
+
+  -- Inside is transitive for host scopes.
+  @[lemma]
+  pfn host_scope_transitive(a : String, b : String, c : String)
+    : {Unit | !host_subsumes(a, b) || !host_subsumes(b, c) || host_subsumes(a, c)} do
+    host_subsumes_decoded(a, b)
+    host_subsumes_decoded(b, c)
+    host_subsumes_decoded(a, c)
+    decl_covers_transitive(decl_or(host_decl(a)), decl_or(host_decl(b)), decl_or(host_decl(c)))
+  end
+
+  -- ── One scope: every sort ──
+  -- `parse` keeps a host scope as `HostAt(spec, host, wildcard, port)`: the
+  -- spec, which `subset` reads, and its pattern decoded once, which
+  -- `admits` reads.  The two agree for a value `parse` built
+  -- (`scope_arg`).  Nothing stops a program from writing a `HostAt` whose
+  -- fields say another host than its spec; for such a value "inside admits
+  -- no more" is false (inner `HostAt("a.com", "b.com", false, 0)` is inside
+  -- `Hosts("a.com")` and admits `b.com`).  So the laws that join `subset`
+  -- and `admits` are stated for well-formed scopes.
+
+  ghost pfn host_at_decoded(spec : String, h : String, wild : Bool, port : Int) : Bool do
+    if spec_pattern(spec) == "" do h == ""
+    else h != "" && pat_ok(spec_pattern(spec)) && pat_is(pat_of(spec_pattern(spec)), h, wild, port) end
+  end
+
+  ghost pfn pat_is(pat : HostPat, h : String, wild : Bool, port : Int) : Bool do
+    match pat do
+    HostPat(ph, pw, pp, _) -> ph == h && pw == wild && pp == port
+    end
+  end
+
+  -- A decoded pattern's test reads its first three fields.
+  @[lemma]
+  pfn pat_permits_fields(pat : HostPat, h : String, wild : Bool, port : Int, target : String)
+    : {Unit | !pat_is(pat, h, wild, port) || pat_permits(pat, target) == host_at_permits_some(h, wild, port, target)} do
+    match pat do
+    HostPat(_, _, _, _) -> ()
+    end
+  end
+
+  -- A host spec decodes; a `HostAt`'s fields are its spec's pattern.
+  ghost pfn arg_wf(a : Arg) : Bool do
+    match a do
+    Hosts(spec) -> is_decl(host_decl(spec))
+    HostAt(spec, h, wild, port) -> is_decl(host_decl(spec)) && host_at_decoded(spec, h, wild, port)
+    _ -> true
+    end
+  end
+
+  -- On a well-formed `HostAt`, the decoded test is the test of its spec.
+  @[lemma]
+  pfn host_at_is_spec(spec : String, h : String, wild : Bool, port : Int, target : String)
+    : {Unit | !host_at_decoded(spec, h, wild, port)
+              || host_at_permits(h, wild, port, target) == host_permits(spec, target)} do
+    pat_permits_fields(pat_of(spec_pattern(spec)), h, wild, port, target)
+    assert pattern_permits(spec_pattern(spec), target)
+           == (pat_ok(spec_pattern(spec)) && pat_permits(pat_of(spec_pattern(spec)), target))
+    assert host_permits(spec, target) == text_permits(spec_pattern(spec), target)
+    assert host_at_permits(h, wild, port, target) == (eq_text(h, "") || host_at_permits_some(h, wild, port, target))
+  end
+
+  ghost pfn arg_spec(a : Arg) : String do
+    match a do
+    Hosts(spec) -> spec
+    HostAt(spec, _, _, _) -> spec
+    _ -> ""
+    end
+  end
+
+  ghost pfn is_host_arg(a : Arg) : Bool do
+    match a do
+    Hosts(_) -> true
+    HostAt(_, _, _, _) -> true
+    _ -> false
+    end
+  end
+
+  -- `arg_subsumes` under a host scope is `host_subsumes` of the two specs.
+  @[lemma]
+  pfn host_subsumes_is_specs(outer : Arg, inner : Arg)
+    : {Unit | !is_host_arg(outer)
+              || arg_subsumes(outer, inner) == (is_host_arg(inner) && host_subsumes(arg_spec(outer), arg_spec(inner)))} do
+    match outer do
+    Hosts(_) ->
+      match inner do
+      Hosts(_) -> ()
+      HostAt(_, _, _, _) -> ()
+      _ -> ()
+      end
+    HostAt(_, _, _, _) ->
+      match inner do
+      Hosts(_) -> ()
+      HostAt(_, _, _, _) -> ()
+      _ -> ()
+      end
+    _ -> ()
+    end
+  end
+
+  -- What a well-formed host scope admits is what its spec permits.
+  @[lemma]
+  pfn host_decides_is_spec(a : Arg, kind : String, target : String, td : String)
+    : {Unit | !is_host_arg(a) || !arg_wf(a) || !host_kind(kind)
+              || arg_decides(a, kind, target, td) == host_permits(arg_spec(a), target)} do
+    match a do
+    HostAt(spec, h, wild, port) -> host_at_is_spec(spec, h, wild, port, target)
+    _ -> ()
+    end
+  end
+
+  ghost pfn is_name_arg(a : Arg) : Bool do
+    match a do
+    Names(_, _) -> true
+    _ -> false
+    end
+  end
+
+  -- A path scope admits only an operation of a kind that takes a path, and
+  -- a name scope only one of a kind that takes a name.  (A host scope also
+  -- admits the host-neutral operations of other kinds: target "".)
+  @[lemma]
+  pfn scope_admits_its_sort(arg : Arg, kind : String, target : String, td : String)
+    : {Unit | !arg_decides(arg, kind, target, td)
+              || ((!is_path_arg(arg) || path_kind(kind)) && (!is_name_arg(arg) || name_kind(kind))
+                  && (!is_host_arg(arg) || host_kind(kind) || eq_text(target, "")))} do
+    match arg do
+    Paths(_) -> ()
+    PathsAt(_) -> ()
+    Names(_, _) -> ()
+    Hosts(_) -> ()
+    HostAt(_, _, _, _) -> ()
+    _ -> ()
+    end
+  end
+
+  -- A scope inside another admits no operation the other refuses: paths,
+  -- hosts and names.
+  @[lemma]
+  pfn scope_monotone(outer : Arg, inner : Arg, kind : String, target : String, td : String)
+    : {Unit | !arg_wf(outer) || !arg_wf(inner) || !arg_subsumes(outer, inner)
+              || !arg_decides(inner, kind, target, td) || arg_decides(outer, kind, target, td)} do
+    path_scope_monotone(outer, inner, kind, target, td)
+    host_subsumes_is_specs(outer, inner)
+    host_decides_is_spec(outer, kind, target, td)
+    host_decides_is_spec(inner, kind, target, td)
+    host_scope_monotone(arg_spec(outer), arg_spec(inner), target)
+    match outer do
+    Names(o_names, o_pre) ->
+      match inner do
+      Names(i_names, i_pre) -> name_scope_monotone(i_names, i_pre, o_names, o_pre, target)
+      _ -> ()
+      end
+    _ -> ()
+    end
+  end
+
+  -- A well-formed scope is inside itself.
+  @[lemma]
+  pfn scope_reflexive(a : Arg) : {Unit | !arg_wf(a) || arg_subsumes(a, a)} do
+    path_scope_reflexive(a)
+    host_subsumes_is_specs(a, a)
+    host_scope_reflexive(arg_spec(a))
+    match a do
+    Names(ns, pre) ->
+      names_admitted_reflexive(ns, pre)
+      prefixes_under_reflexive(pre)
+    _ -> ()
+    end
+  end
+
+  -- Inside is transitive (for every scope, well-formed or not).
+  @[lemma]
+  pfn scope_transitive(a : Arg, b : Arg, c : Arg)
+    : {Unit | !arg_subsumes(a, b) || !arg_subsumes(b, c) || arg_subsumes(a, c)} do
+    path_scope_transitive(a, b, c)
+    host_subsumes_is_specs(a, b)
+    host_subsumes_is_specs(b, c)
+    host_subsumes_is_specs(a, c)
+    host_scope_transitive(arg_spec(a), arg_spec(b), arg_spec(c))
+    match a do
+    Names(a_names, a_pre) ->
+      match b do
+      Names(b_names, b_pre) ->
+        match c do
+        Names(c_names, c_pre) ->
+          names_admitted_transitive(c_names, b_names, b_pre, a_names, a_pre)
+          prefixes_under_transitive(c_pre, b_pre, a_pre)
+        _ -> ()
+        end
+      _ -> ()
+      end
+    _ -> ()
+    end
+  end
+
+  -- ── Scope lists: `admits` and `subset` ──
+  -- The laws are about `admits_pure`, the decision of the specification
+  -- of `admits` (`admits_resolved`) on the strings it resolved: they hold
+  -- for every scope list and every target string, so whatever
+  -- `cap_realpath` answered.  They are laws of the specification.  The
+  -- walk that runs (`admits_in`) is held equal to it by a test, not by a
+  -- proof.
+
+  ghost pfn cons_entry(e : CapEntry, t : List(CapEntry)) : List(CapEntry) do Cons(e, t) end
+
+  -- `subset`, under the name its laws use: in a refinement, `subset` is
+  -- the checker's own operator on sets.  The same body: no entry of `a` is
+  -- outside `b` (`first_outside`, which `launch_init` calls too).  The law
+  -- `scope_subset`, at the end, says `subset` is exactly this.
+  ghost pfn scopes_within(a : List(CapEntry), b : List(CapEntry)) : Bool do
+    match first_outside(a, b) do
+    None -> true
+    Some(_) -> false
+    end
+  end
+
+  ghost pfn none_outside(r : Option(CapEntry)) : Bool do
+    match r do
+    None -> true
+    Some(_) -> false
+    end
+  end
+
+  -- One step of `subset`: the first entry is covered, and the rest is
+  -- inside.
+  @[lemma]
+  pfn within_step(s : CapEntry, rest : List(CapEntry), b : List(CapEntry))
+    : {Unit | scopes_within(cons_entry(s, rest), b) == (covered(s, b) && scopes_within(rest, b))} do
+    assert scopes_within(cons_entry(s, rest), b) == none_outside(first_outside(cons_entry(s, rest), b))
+    assert scopes_within(rest, b) == none_outside(first_outside(rest, b))
+  end
+
+  ghost pfn append_scopes(a : List(CapEntry), b : List(CapEntry)) : List(CapEntry) do
+    match a do
+    Nil -> b
+    Cons(e, rest) -> Cons(e, append_scopes(rest, b))
+    end
+  end
+
+  ghost pfn entry_wf(e : CapEntry) : Bool do
+    match e do
+    CapEntry(_, arg) -> arg_wf(arg)
+    end
+  end
+
+  ghost pfn all_wf(scopes : List(CapEntry)) : Bool do
+    match scopes do
+    Nil -> true
+    Cons(e, rest) -> entry_wf(e) && all_wf(rest)
+    end
+  end
+
+  @[lemma]
+  pfn covered_step(s : CapEntry, o : CapEntry, rest : List(CapEntry))
+    : {Unit | covered(s, cons_entry(o, rest)) == (entry_covers(o, s) || covered(s, rest))} do
+    match o do
+    CapEntry(_, _) ->
+      match s do
+      CapEntry(_, _) -> ()
+      end
+    end
+  end
+
+  -- One step of the walk.
+  @[lemma]
+  pfn admits_step(e : CapEntry, rest : List(CapEntry), chain : List(String), kind : String, target : String, td : String)
+    : {Unit | admits_pure(cons_entry(e, rest), chain, kind, target, td)
+              == (entry_decides(e, chain, kind, target, td) || admits_pure(rest, chain, kind, target, td))} do
+    match e do
+    CapEntry(_, _) -> ()
+    end
+  end
+
+  -- `admits` is monotone: a scope list with more entries admits whatever
+  -- it admitted, and a list put together from two admits exactly what
+  -- either does.
+  @[lemma]
+  pfn admits_append(a : List(CapEntry), b : List(CapEntry), chain : List(String), kind : String,
+                    target : String, td : String)
+    : {Unit | admits_pure(append_scopes(a, b), chain, kind, target, td)
+              == (admits_pure(a, chain, kind, target, td) || admits_pure(b, chain, kind, target, td))} do
+    match a do
+    Nil -> ()
+    Cons(_, rest) -> admits_append(rest, b, chain, kind, target, td)
+    end
+  end
+
+  @[lemma]
+  pfn admits_wider(e : CapEntry, scopes : List(CapEntry), chain : List(String), kind : String,
+                   target : String, td : String)
+    : {Unit | !admits_pure(scopes, chain, kind, target, td)
+              || admits_pure(cons_entry(e, scopes), chain, kind, target, td)} do () end
+
+  -- An entry that covers an admitting entry admits.
+  @[lemma]
+  pfn entry_covers_admits(o : CapEntry, s : CapEntry, kind : String, target : String, td : String)
+    : {Unit | !entry_wf(o) || !entry_wf(s) || !entry_covers(o, s)
+              || !entry_decides(s, kind_chain(kind), kind, target, td)
+              || entry_decides(o, kind_chain(kind), kind, target, td)} do
+    match o do
+    CapEntry(k, outer) ->
+      match s do
+      CapEntry(ik, inner) ->
+        kind_chain_monotone(k, ik, kind)
+        scope_monotone(outer, inner, kind, target, td)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn covered_admits(s : CapEntry, b : List(CapEntry), kind : String, target : String, td : String)
+    : {Unit | !entry_wf(s) || !all_wf(b) || !covered(s, b)
+              || !entry_decides(s, kind_chain(kind), kind, target, td)
+              || admits_pure(b, kind_chain(kind), kind, target, td)} do
+    match b do
+    Nil -> ()
+    Cons(o, rest) ->
+      covered_admits(s, rest, kind, target, td)
+      covered_step(s, o, rest)
+      entry_covers_admits(o, s, kind, target, td)
+    end
+  end
+
+  -- `subset(a, b)` and `admits(a, x)` give `admits(b, x)`, on the strings
+  -- the decision is given: what the narrower list admits, the wider one
+  -- admits.  (`launch_init` does not rest on this: `subset` there reads
+  -- paths as written and a check reads resolved ones, so it keeps both
+  -- layers.)
+  @[lemma]
+  pfn subset_admits(a : List(CapEntry), b : List(CapEntry), kind : String, target : String, td : String)
+    : {Unit | !all_wf(a) || !all_wf(b) || !scopes_within(a, b)
+              || !admits_pure(a, kind_chain(kind), kind, target, td)
+              || admits_pure(b, kind_chain(kind), kind, target, td)} do
+    match a do
+    Nil -> ()
+    Cons(s, rest) ->
+      within_step(s, rest, b)
+      subset_admits(rest, b, kind, target, td)
+      covered_admits(s, b, kind, target, td)
+    end
+  end
+
+  -- One more entry on the right covers whatever was covered.
+  @[lemma]
+  pfn subset_weaken(a : List(CapEntry), b : List(CapEntry), e : CapEntry)
+    : {Unit | !scopes_within(a, b) || scopes_within(a, cons_entry(e, b))} do
+    match a do
+    Nil -> ()
+    Cons(s, rest) ->
+      within_step(s, rest, b)
+      within_step(s, rest, cons_entry(e, b))
+      subset_weaken(rest, b, e)
+      covered_step(s, e, b)
+    end
+  end
+
+  @[lemma]
+  pfn entry_covers_reflexive(e : CapEntry) : {Unit | !entry_wf(e) || entry_covers(e, e)} do
+    match e do
+    CapEntry(k, arg) ->
+      kind_subsumes_reflexive(k)
+      scope_reflexive(arg)
+    end
+  end
+
+  -- `subset` is reflexive on well-formed scope lists.  Not on every list:
+  -- a host scope whose spec does not decode is inside nothing, itself
+  -- included (`host_scope_reflexive`).
+  @[lemma]
+  pfn subset_reflexive(a : List(CapEntry)) : {Unit | !all_wf(a) || scopes_within(a, a)} do
+    match a do
+    Nil -> ()
+    Cons(s, rest) ->
+      subset_reflexive(rest)
+      subset_weaken(rest, rest, s)
+      entry_covers_reflexive(s)
+      covered_step(s, s, rest)
+      within_step(s, rest, cons_entry(s, rest))
+    end
+  end
+
+  @[lemma]
+  pfn entry_covers_transitive(a : CapEntry, b : CapEntry, c : CapEntry)
+    : {Unit | !entry_covers(a, b) || !entry_covers(b, c) || entry_covers(a, c)} do
+    match a do
+    CapEntry(ak, aarg) ->
+      match b do
+      CapEntry(bk, barg) ->
+        match c do
+        CapEntry(ck, carg) ->
+          kind_subsumes_transitive(ak, bk, ck)
+          scope_transitive(aarg, barg, carg)
+        end
+      end
+    end
+  end
+
+  -- An entry covered by an entry that a list covers is covered by the list.
+  @[lemma]
+  pfn covered_through(s : CapEntry, o : CapEntry, c : List(CapEntry))
+    : {Unit | !entry_covers(o, s) || !covered(o, c) || covered(s, c)} do
+    match c do
+    Nil -> ()
+    Cons(x, rest) ->
+      covered_through(s, o, rest)
+      covered_step(o, x, rest)
+      covered_step(s, x, rest)
+      entry_covers_transitive(x, o, s)
+    end
+  end
+
+  @[lemma]
+  pfn covered_transitive(s : CapEntry, b : List(CapEntry), c : List(CapEntry))
+    : {Unit | !covered(s, b) || !scopes_within(b, c) || covered(s, c)} do
+    match b do
+    Nil -> ()
+    Cons(o, rest) ->
+      covered_transitive(s, rest, c)
+      covered_step(s, o, rest)
+      within_step(o, rest, c)
+      covered_through(s, o, c)
+    end
+  end
+
+  -- `subset` is transitive (on every scope list).
+  @[lemma]
+  pfn subset_transitive(a : List(CapEntry), b : List(CapEntry), c : List(CapEntry))
+    : {Unit | !scopes_within(a, b) || !scopes_within(b, c) || scopes_within(a, c)} do
+    match a do
+    Nil -> ()
+    Cons(s, rest) ->
+      within_step(s, rest, b)
+      within_step(s, rest, c)
+      subset_transitive(rest, b, c)
+      covered_transitive(s, b, c)
+    end
+  end
+
+  -- A request with no scope: what a list inside it admits, it admits, with
+  -- no condition on either list.  Why `launch_init` adds no second layer
+  -- for such a request.
+  @[lemma]
+  pfn any_decides(arg : Arg, kind : String, target : String, td : String)
+    : {Unit | !is_any(arg) || arg_decides(arg, kind, target, td)} do () end
+
+  @[lemma]
+  pfn unscoped_covers_admits(o : CapEntry, s : CapEntry, kind : String, target : String, td : String)
+    : {Unit | !entry_unscoped(o) || !entry_covers(o, s) || !entry_decides(s, kind_chain(kind), kind, target, td)
+              || entry_decides(o, kind_chain(kind), kind, target, td)} do
+    match o do
+    CapEntry(k, oarg) ->
+      match s do
+      CapEntry(ik, _) ->
+        kind_chain_monotone(k, ik, kind)
+        any_decides(oarg, kind, target, td)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn covered_by_unscoped(s : CapEntry, b : List(CapEntry), kind : String, target : String, td : String)
+    : {Unit | !all_unscoped(b) || !covered(s, b) || !entry_decides(s, kind_chain(kind), kind, target, td)
+              || admits_pure(b, kind_chain(kind), kind, target, td)} do
+    match b do
+    Nil -> ()
+    Cons(o, rest) ->
+      covered_by_unscoped(s, rest, kind, target, td)
+      covered_step(s, o, rest)
+      unscoped_covers_admits(o, s, kind, target, td)
+    end
+  end
+
+  @[lemma]
+  pfn unscoped_request_adds_nothing(a : List(CapEntry), b : List(CapEntry), kind : String, target : String, td : String)
+    : {Unit | !all_unscoped(b) || !scopes_within(a, b) || !admits_pure(a, kind_chain(kind), kind, target, td)
+              || admits_pure(b, kind_chain(kind), kind, target, td)} do
+    match a do
+    Nil -> ()
+    Cons(s, rest) ->
+      within_step(s, rest, b)
+      unscoped_request_adds_nothing(rest, b, kind, target, td)
+      covered_by_unscoped(s, b, kind, target, td)
+    end
+  end
+
+  -- ── The resolution step of `admits` ──
+  -- `real_scopes` stops at the first entry that admits; `cut_scopes` cuts a
+  -- list at the same test, and the entries after the cut do not change the
+  -- answer.
+  ghost pfn cut_scopes(scopes : List(CapEntry), chain : List(String), kind : String, target : String, td : String) : List(CapEntry) do
+    match scopes do
+    Nil -> Nil
+    Cons(e, rest) ->
+      if stops_scan(e, chain, kind, target, td) do Cons(e, Nil)
+      else Cons(e, cut_scopes(rest, chain, kind, target, td)) end
+    end
+  end
+
+  @[lemma]
+  pfn cut_keeps_admits(scopes : List(CapEntry), chain : List(String), kind : String, target : String, td : String)
+    : {Unit | admits_pure(cut_scopes(scopes, chain, kind, target, td), chain, kind, target, td)
+              == admits_pure(scopes, chain, kind, target, td)} do
+    match scopes do
+    Nil -> ()
+    Cons(e, rest) ->
+      cut_keeps_admits(rest, chain, kind, target, td)
+      admits_step(e, rest, chain, kind, target, td)
+      if stops_scan(e, chain, kind, target, td) do
+        assert cut_scopes(cons_entry(e, rest), chain, kind, target, td) == cons_entry(e, Nil)
+        admits_step(e, Nil, chain, kind, target, td)
+      else
+        assert cut_scopes(cons_entry(e, rest), chain, kind, target, td)
+               == cons_entry(e, cut_scopes(rest, chain, kind, target, td))
+        admits_step(e, cut_scopes(rest, chain, kind, target, td), chain, kind, target, td)
+      end
+    end
+  end
+
+  -- A scope that is not a path scope does not read the resolved target.
+  @[lemma]
+  pfn arg_ignores_td(arg : Arg, kind : String, target : String, td1 : String, td2 : String)
+    : {Unit | (is_path_arg(arg) && path_kind(kind))
+              || arg_decides(arg, kind, target, td1) == arg_decides(arg, kind, target, td2)} do
+    match arg do
+    Paths(_) -> ()
+    PathsAt(_) -> ()
+    _ -> ()
+    end
+  end
+
+  @[lemma]
+  pfn entry_ignores_td(e : CapEntry, chain : List(String), kind : String, target : String, td1 : String, td2 : String)
+    : {Unit | (path_kind(kind) && entry_wants_real(e, chain))
+              || entry_decides(e, chain, kind, target, td1) == entry_decides(e, chain, kind, target, td2)} do
+    match e do
+    CapEntry(_, arg) -> arg_ignores_td(arg, kind, target, td1, td2)
+    end
+  end
+
+  -- When nothing is resolved (`wants_real` is false, or the kind takes no
+  -- path), the answer does not depend on the resolved target:
+  -- `admits_resolved` may give it any string.
+  @[lemma]
+  pfn unresolved_ignores_td(scopes : List(CapEntry), chain : List(String), kind : String, target : String,
+                            td1 : String, td2 : String)
+    : {Unit | (path_kind(kind) && wants_real(scopes, chain, kind, target))
+              || admits_pure(scopes, chain, kind, target, td1) == admits_pure(scopes, chain, kind, target, td2)} do
+    match scopes do
+    Nil -> ()
+    Cons(e, rest) ->
+      unresolved_ignores_td(rest, chain, kind, target, td1, td2)
+      entry_ignores_td(e, chain, kind, target, td1, td2)
+      entry_ignores_td(e, chain, kind, target, td1, target)
+    end
+  end
+
+  -- Dropping the path scopes (a relative target with no directory to
+  -- resolve it against) never admits more.
+  @[lemma]
+  pfn drop_paths_admits_less(scopes : List(CapEntry), chain : List(String), kind : String, target : String, td : String)
+    : {Unit | !admits_pure(drop_path_scopes(scopes), chain, kind, target, td)
+              || admits_pure(scopes, chain, kind, target, td)} do
+    match scopes do
+    Nil -> ()
+    Cons(_, rest) -> drop_paths_admits_less(rest, chain, kind, target, td)
+    end
+  end
+
+  ghost pfn has_path_scope(scopes : List(CapEntry)) : Bool do
+    match scopes do
+    Nil -> false
+    Cons(e, rest) -> entry_is_path(e) || has_path_scope(rest)
+    end
+  end
+
+  -- ... and leaves no path scope.
+  @[lemma]
+  pfn drop_paths_no_path(scopes : List(CapEntry)) : {Unit | !has_path_scope(drop_path_scopes(scopes))} do
+    match scopes do
+    Nil -> ()
+    Cons(_, rest) -> drop_paths_no_path(rest)
+    end
+  end
+
+  -- ── The layered check, over the decision of `admits` ──
+  -- The laws of `refusing_layer` above hold for every list of verdicts.
+  -- Here the verdict of a layer is the decision of its scopes
+  -- (`admits_pure`, with the kind alone as the chain for a mock: what
+  -- `layer_passes` computes once the layer's paths are resolved).
+
+  ghost pfn layer_scopes(layer : Layer) : List(CapEntry) do
+    match layer do
+    Layer(_, _, scopes) -> scopes
+    end
+  end
+
+  ghost pfn layer_decides(layer : Layer, chain : List(String), kind : String, target : String, td : String) : Bool do
+    if is_mock_layer(layer) do admits_pure(layer_scopes(layer), cons_text(kind, Nil), kind, target, td)
+    else admits_pure(layer_scopes(layer), chain, kind, target, td) end
+  end
+
+  -- So the verdict of a layer that is not a mock is `admits` of its scopes.
+  @[lemma]
+  pfn real_layer_decides(l : Layer, chain : List(String), kind : String, target : String, td : String)
+    : {Unit | is_mock_layer(l)
+              || layer_decides(l, chain, kind, target, td) == admits_pure(layer_scopes(l), chain, kind, target, td)} do () end
+
+  ghost pfn scope_verdicts(layers : List(Layer), chain : List(String), kind : String, target : String, td : String) : List(Bool) do
+    match layers do
+    Nil -> Nil
+    Cons(l, rest) -> Cons(layer_decides(l, chain, kind, target, td), scope_verdicts(rest, chain, kind, target, td))
+    end
+  end
+
+  ghost pfn all_admit(layers : List(Layer), chain : List(String), kind : String, target : String, td : String) : Bool do
+    match layers do
+    Nil -> true
+    Cons(l, rest) -> layer_decides(l, chain, kind, target, td) && all_admit(rest, chain, kind, target, td)
+    end
+  end
+
+  -- A layer whose scopes do not admit the operation refuses it, whatever
+  -- lies outside it.
+  @[lemma]
+  pfn unadmitted_is_refused(l : Layer, outside : List(Layer), chain : List(String), kind : String,
+                            target : String, td : String)
+    : {Unit | is_mock_layer(l) || admits_pure(layer_scopes(l), chain, kind, target, td)
+              || refusing_layer(cons_layer(l, outside), scope_verdicts(cons_layer(l, outside), chain, kind, target, td))
+                 == some_layer(l)} do
+    failing_layer_refuses(l, outside, scope_verdicts(outside, chain, kind, target, td))
+    real_layer_decides(l, chain, kind, target, td)
+    assert scope_verdicts(cons_layer(l, outside), chain, kind, target, td)
+           == cons_verdict(layer_decides(l, chain, kind, target, td), scope_verdicts(outside, chain, kind, target, td))
+  end
+
+  -- The layer a refusal names is one whose scopes do not admit the
+  -- operation.
+  @[lemma]
+  pfn refused_is_unadmitted(layers : List(Layer), chain : List(String), kind : String, target : String,
+                            td : String, l : Layer)
+    : {Unit | refusing_layer(layers, scope_verdicts(layers, chain, kind, target, td)) != some_layer(l)
+              || (!is_mock_layer(l) && !admits_pure(layer_scopes(l), chain, kind, target, td))} do
+    match layers do
+    Nil -> ()
+    Cons(top, rest) ->
+      refused_is_unadmitted(rest, chain, kind, target, td, l)
+      real_layer_decides(top, chain, kind, target, td)
+      assert scope_verdicts(cons_layer(top, rest), chain, kind, target, td)
+             == cons_verdict(layer_decides(top, chain, kind, target, td), scope_verdicts(rest, chain, kind, target, td))
+    end
+  end
+
+  -- With no mock in force, an operation that is not refused is one every
+  -- layer's scopes admit; and when every layer's scopes admit, nothing is
+  -- refused.
+  @[lemma]
+  pfn unrefused_all_admit(layers : List(Layer), chain : List(String), kind : String, target : String, td : String)
+    : {Unit | has_mock(layers)
+              || (refusing_layer(layers, scope_verdicts(layers, chain, kind, target, td)) == None)
+                 == all_admit(layers, chain, kind, target, td)} do
+    match layers do
+    Nil -> ()
+    Cons(top, rest) ->
+      unrefused_all_admit(rest, chain, kind, target, td)
+      assert scope_verdicts(cons_layer(top, rest), chain, kind, target, td)
+             == cons_verdict(layer_decides(top, chain, kind, target, td), scope_verdicts(rest, chain, kind, target, td))
+    end
+  end
+
+  -- Two layers, the inner one's scopes inside the outer one's (a launch
+  -- grant over `main`'s request, when both are compared on the strings the
+  -- decision is given): the inner layer alone decides.
+  @[lemma]
+  pfn inner_layer_decides(g : Layer, r : Layer, kind : String, target : String, td : String)
+    : {Unit | is_mock_layer(g) || is_mock_layer(r)
+              || !all_wf(layer_scopes(g)) || !all_wf(layer_scopes(r))
+              || !scopes_within(layer_scopes(g), layer_scopes(r))
+              || all_admit(cons_layer(g, cons_layer(r, Nil)), kind_chain(kind), kind, target, td)
+                 == admits_pure(layer_scopes(g), kind_chain(kind), kind, target, td)} do
+    subset_admits(layer_scopes(g), layer_scopes(r), kind, target, td)
+    assert all_admit(cons_layer(r, Nil), kind_chain(kind), kind, target, td)
+           == layer_decides(r, kind_chain(kind), kind, target, td)
+    real_layer_decides(g, kind_chain(kind), kind, target, td)
+    real_layer_decides(r, kind_chain(kind), kind, target, td)
   end
 
   @[lemma]

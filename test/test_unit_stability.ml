@@ -332,7 +332,11 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    copy is (specs/todos/2026-12-24-own-specializations-in-program-unit.md).
    The stdlib's unit lost 45 functions (the closures of the old loops and of
    `entries`) and is still byte for byte the base build's. *)
-let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
+(* 2027-01-01: 82/77 before `Authority.admits` compared paths as directory
+   prefixes (specs/progress/2027-01-01-authority-path-host-walk-laws.md): one
+   fewer of its functions is emitted in the program's unit.
+   Merged with `Map`'s seven above: 89 - 1 and 84 - 1. *)
+let provenance_dev_pins = [ "body", 1, 88; "string", 1, 83; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 19; "string", 1, 62; "fn", 1, 64 ]
 
 let tests =
