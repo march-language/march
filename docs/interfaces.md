@@ -415,6 +415,21 @@ cmp(3, 2)    -- 1
 lt(1, 2)     -- true
 ```
 
+#### A generic function that compares
+
+`<`, `<=`, `>`, `>=` and `compare` need `Ord` of their operands. A function that compares a
+generic parameter without saying `when Ord(t)` gets the constraint inferred:
+
+```march
+fn smaller(x, y) do if x < y do x else y end end   -- the scheme of: when Ord(t)
+```
+
+so `smaller(Red, Green)` is rejected at the call when the type of `Red` has no `Ord`, with
+the same message as `Red < Green` written directly. This holds for a top-level or local
+`fn` and a lambda bound with `let`, and through any number of wrappers. Before 2027-01-01
+such a call passed `--check`; the interpreter then stopped with "no `Ord` implementation
+for this type" and a compiled program answered `false`.
+
 #### Built-in `compare` on `Float`, and NaN
 
 The built-in `compare` (and `compare_float`) on `Float` is a total preorder:
@@ -475,9 +490,10 @@ A function that hashes a generic parameter without saying `when Hash(k)` gets th
 constraint inferred: `fn add(m, k) do HashMap.put(m, k, 1) end` has the scheme of
 `fn add(m, k) when Hash(k)`, so `add(m, Point(1, 2))` is rejected at the call when `Point`
 has no `Hash`. This holds for a top-level or local `fn` and a lambda bound with `let`, and
-so for every `Set` function that hashes an element. It is inferred for `Hash` only: a
-missing `Eq`, `Ord`, `Show` or user interface on an unannotated generic parameter is still
-checked only where the type is concrete, so state `when C(a)` on a wrapper for those.
+so for every `Set` function that hashes an element. It is inferred for `Hash` and `Ord`
+(see "A generic function that compares" above): a missing `Eq`, `Show` or user interface
+on an unannotated generic parameter is still checked only where the type is concrete, so
+state `when C(a)` on a wrapper for those.
 
 Built in: `Int`, `Float`, `String`, `Bool`, `Unit` and `Atom`, and tuples (2 to 5
 elements), `List(a)`, `Option(a)` and `Result(a, e)` whenever their parts have `Hash`.

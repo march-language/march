@@ -437,6 +437,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A generic function that compares its arguments is checked where it is called.** `fn lt(x, y) do
+  x < y end` called with a type that has no `Ord` passed `--check`; the interpreter then stopped and
+  a compiled program answered `false`. The call is now an error that names the type and offers
+  `derive Ord`, the same as `<` written directly. Applies to `<`, `<=`, `>`, `>=` and `compare`.
+
 - **`forge format` no longer hangs on a float literal that is too large.** A literal such as `2.0e400` is
   infinity, and the formatter looked for its digits forever. It is now printed as `1.0e999`, which means the
   same. `march --fmt` used to refuse such a file.
