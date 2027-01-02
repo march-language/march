@@ -43,6 +43,14 @@ type target_config =
     the choice changes the emitted binary. *)
 val pin_main : bool ref
 
+(** A March function built into a C library (`--export`): its name after
+    lowering, its C symbol, and which arguments it borrows. *)
+type c_export = { x_fn : string; x_symbol : string; x_borrowed : bool list }
+
+val c_exports : c_export list ref
+(** The functions [Llvm_shared] writes C entry points for, in place of a
+    `main`.  Empty for every build but a `--export` one.  Driver-set. *)
+
 val debug_info : bool ref
 (** --debug-info: a DISubprogram (and [!dbg]) per emitted function plus the
     [!march.provenance] named metadata; off by default so the emitted text

@@ -1,0 +1,63 @@
+-- Built as a C library by run.sh and called from host.c.
+mod Calc do
+  needs IO.Console
+  needs IO.Spawn
+
+  type Shape = Circle(Int) | Square(Int, Int)
+
+  -- Int and Int: the result is read from the slot, not from a register.
+  fn add(a : Int, b : Int) : Int do a + b end
+  fn half(x : Float) : Float do x /. 2.0 end
+  fn is_big(n : Int, limit : Float) : Bool do int_to_float(n) > limit end
+
+  -- Borrows its argument.
+  fn size(s : String) : Int do String.byte_size(s) end
+
+  -- Keeps its argument: one it returns, one it puts in a list.
+  fn same(s : String) : String do s end
+  fn join(a : String, b : String) : String do String.join([a, b, a], "-") end
+
+  -- Ignores an argument.
+  fn second(_a : String, b : String) : String do b end
+  fn constant() : String do "always" end
+
+  fn hello(name : String) : Unit do
+    println("hello " ++ name)
+    ()
+  end
+
+  fn nothing(s : String) : Unit do
+    let _ = s ++ s
+    ()
+  end
+
+  -- A closure with captures and a tree that is dropped through its glue.
+  fn total(n : Int, name : String) : Int do
+    let shapes = List.map(List.range(1, n), fn i ->
+      if i % 2 == 0 do Circle(i + String.byte_size(name)) else Square(i, i) end)
+    List.fold_left(shapes, 0, fn (acc, s) ->
+      match s do
+        Circle(r) -> acc + r
+        Square(a, b) -> acc + a * b
+      end)
+  end
+
+  -- Panics while it holds `label` and a list.
+  fn checked(n : Int, name : String) : String do
+    let label = "item " ++ name
+    let xs = List.repeat(label, 3)
+    let d = 100 / n
+    String.join(xs, ",") ++ int_to_string(d)
+  end
+
+  fn give_up(why : String) : Unit do panic("gave up: " ++ why) end
+
+  fn spawns(n : Int) : Int do
+    Task.await_unwrap(Authority.must(Task.async(fn () -> n + 1)))
+  end
+
+  -- What the flag refuses.
+  fn pair(n : Int) : (Int, Int) do (n, n) end
+  fn list(xs : List(Int)) : Int do List.length(xs) end
+  fn poly(x : a) : a do x end
+end

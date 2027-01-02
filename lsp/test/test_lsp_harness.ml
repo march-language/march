@@ -9,6 +9,9 @@
     which is what lets the Alcotest registration keep referring to the test
     functions by their bare names, unchanged. *)
 
+(* MARCH_FRONTEND=...march-frontend.so works here as it does in march-lsp. *)
+let () = March_inproc.Inproc.register ()
+
 module Lsp  = Linol_lsp.Lsp
 module Ast  = March_ast.Ast
 module Pos  = March_lsp_lib.Position

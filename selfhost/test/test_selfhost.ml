@@ -288,7 +288,8 @@ let bare_cr_cases =
 
 let format_cases =
   bare_cr_cases @
-  [ (* Seven forms the formatter once refused: each printed as text that did
+  [ "mod T do\n  fn big(x) do\n    match x do\n      2.0e400 -> -1.0e999\n      _ -> 1.5\n    end\n  end\nend\n";
+    (* Seven forms the formatter once refused: each printed as text that did
        not parse, or parsed to another program. *)
     {|mod T do
   fn c1(xs) do [x * 2 for x in xs] end
@@ -535,6 +536,7 @@ let damage rng src =
    rejects is still a case: the two parsers must agree on that too. *)
 let parser_cases =
   [ (* expressions *)
+    "fn big() do (1.0e999, -1.0e999) end";
     "fn f(x) do ? end\nfn g(x) do ?later end\nfn h(x) do ?\nx end";
     "fn f(a, b) do a == b end\nfn g(a, b) do a != b && a < b || a >= b end";
     "fn g(a, b, c) do a == b == c end";
@@ -1887,6 +1889,34 @@ let check_seam_stuck () =
       if want <> got then begin failed := true; Alcotest.failf "the answers differ with ~stuck on %S" src end)
     [ "mod T do\n  fn f() do 1 + end\nend\n"; "mod T do\n  fn f() do 1; 2 end\nend\n"; "mod T do\n  fn f() do ) end\nend\n"; "mod T do end\n" ]
 
+(* The other entry points, through the program: selfhost/test/test_inproc.ml
+   compares them on thousands of texts through the library, which shares the
+   parser; here each one crosses as text, in its two forms. *)
+let check_seam_entries () =
+  let exe = Lazy.force frontend in
+  let module P = March_parser.Parse in
+  let same name f = if f () <> through exe f then begin failed := true; Alcotest.failf "%s answers differently through the March frontend" name end in
+  let raising f src () =
+    match f (P.lexbuf_of_string ~filename:"r.march" src) with
+    | v -> Ok v
+    | exception (Failure _ as e) -> raise e
+    | exception e -> Error (Printexc.to_string e)
+  in
+  List.iter
+    (fun src ->
+      let filename = "r.march" and stuck = "Stuck, in other words:" in
+      let at name = Printf.sprintf "%s on %S" name src in
+      same (at "Parse.expr") (fun () -> P.expr ~filename ~stuck src);
+      same (at "Parse.ty") (fun () -> P.ty ~filename ~stuck src);
+      same (at "Parse.repl_input") (fun () -> P.repl_input ~filename ~stuck src);
+      same (at "Parse.repl_sequence") (fun () -> P.repl_sequence ~filename ~stuck src);
+      same (at "Parse.expr_of_lexbuf") (raising P.expr_of_lexbuf src);
+      same (at "Parse.ty_of_lexbuf") (raising P.ty_of_lexbuf src);
+      same (at "Parse.repl_input_of_lexbuf") (raising P.repl_input_of_lexbuf src);
+      same (at "Parse.repl_sequence_of_lexbuf") (raising P.repl_sequence_of_lexbuf src))
+    [ ""; "x = 1"; "1 +"; "f(1, \"a\\n\", 1.0e999)"; "let x = 1"; "let? x = Ok(1)"; "let* x = [1]"; "fn f(x) do x end\nf(1)"; "fn x -> x";
+      "Int"; "List(Int) -> a"; "1; 2"; "\"open"; "if a do 1 end" ]
+
 (* A frontend that cannot be run, or answers with something else than wire
    text, is an error, never a quiet return to the OCaml parser. *)
 let check_seam_broken () =
@@ -2016,6 +2046,7 @@ let () =
           Alcotest.test_case "error cases" `Quick (check_seam "errors");
           Alcotest.test_case "deep trees" `Quick (check_seam "deep");
           Alcotest.test_case "the caller's stuck text" `Quick check_seam_stuck;
+          Alcotest.test_case "the other entry points" `Quick check_seam_entries;
           Alcotest.test_case "a broken frontend is reported" `Quick check_seam_broken ] );
       ( "ast",
         [ Alcotest.test_case "show_ty on generated types" `Quick test_ast; Alcotest.test_case "the AST as JSON" `Quick test_json ] ) ]
