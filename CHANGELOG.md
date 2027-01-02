@@ -466,6 +466,9 @@ git log is authoritative for exact commits.
 - **A recursive stdlib lemma that calls a recursive lemma of another stdlib file is no longer refused**
   as `invalid_lemma` ("cannot prove the recursion terminates") when the file is checked on its own.
 
+- **`march check`, `forge check` and `forge build` no longer refuse an app that imports one of its own tasks.**
+  A task with a `main` that uses `App.Config` was taken to load the module `App` too, so `App` importing the
+  task was reported as `entry_module_reference`.
 - **A compiled program could leak when a match arm rebuilt a constructor it had just taken apart.** In
   `Arrow(a, Arrow(b, c)) -> Needs(Arrow(b, c), k)` the inner cell is reused in place. If its parent was released
   first, everything under the cell leaked, on every call. The reuse now decides once who owns the cell.

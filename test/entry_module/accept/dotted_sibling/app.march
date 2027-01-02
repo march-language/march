@@ -1,0 +1,9 @@
+mod App do
+  needs IO.Console
+
+  import Jobs.Migrate
+
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(Jobs.Migrate.run_role() + 1)))
+  end
+end
