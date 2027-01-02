@@ -191,7 +191,7 @@ let gen_project (n : int) ~(dep : bool) ~(nested : bool) : project =
   let called = match some !earlier with [] -> [ List.hd !earlier ] | xs -> xs in
   let entry =
     header "FxApp"
-    @ [ "  fn main() do"; "    println(int_to_string(" ^ String.concat " + " (List.map (fun k -> k ^ "(1)") called) ^ "))"; "  end"; "end" ]
+    @ [ "  fn main() do"; "    println(show(" ^ String.concat " + " (List.map (fun k -> k ^ "(1)") called) ^ "))"; "  end"; "end" ]
   in
   mk app "src/fx_app.march" (String.concat "\n" entry ^ "\n");
   mk app "forge.toml" (manifest ~name:"app" ~kind:"app" ~deps:(if dep then [ ("fxdep", dep_path) ] else []));
@@ -248,8 +248,8 @@ let test_model () =
            | [ _; ("stdlib" | "synthetic"); _ ] -> ()
            | row -> Alcotest.failf "%s: fn %s has no known origin" p.dir (String.concat " " row))
          others;
-       (* [main] prints: a stdlib function declared in a file, and through it
-          the dispatch node of a prelude interface, which no file declares. *)
+       (* [main] prints what [show] gives: a stdlib function declared in a file,
+          and the dispatch node of a prelude interface, which no file declares. *)
        Alcotest.(check bool) (at "println is a stdlib function") true (List.mem [ "println"; "stdlib"; "" ] others);
        Alcotest.(check bool) (at "show's dispatch node is synthetic") true (List.mem [ "show"; "synthetic"; "" ] others);
        check_rows (at "references between user functions")
