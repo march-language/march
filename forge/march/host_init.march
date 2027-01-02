@@ -1,0 +1,579 @@
+-- ForgeHostInit: `forge host init`, which prepares the hosts of a topology
+-- that is reached by ssh.
+--
+-- A port of forge/lib/host_init.ml, with the paths of host_layout.ml and the
+-- script pieces of reconcile.ml (see forge/march/README.md).  Each host gets
+-- one shell script, which changes only what is not yet as it should be.
+-- forge/test/test_host_init_march.ml holds the scripts, the files kept in
+-- .forge/hosts/ and the report equal to the OCaml code's.
+mod ForgeHostInit do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.Random
+
+  type HiAsk = { overlay : Option(String), operator_key : Option(String), domain : String, firewall : Bool }
+
+  -- What came of it.  HiOld: the toolchain cannot list what the project
+  -- declares, and nothing was done.
+  type HiOutcome = HiDone(String) | HiFailed(String) | HiOld
+
+  type HiNode = { name : String, ssh : String, labels : List(String), pool : String, port : Int }
+
+  -- The cluster's shared secret, or the operator's key file and public key.
+  type HiAuth = HiSecret(String) | HiCerts(String, String)
+
+  -- `changed`: what the script notes when the file was not like this.
+  type HiFile = { path : String, mode : String, owner : String, text : String, changed : String }
+
+  type HiPlan = { node : HiNode, dirs : List((String, String, String)), files : List(HiFile), firewall : Option(String), notes : List(String) }
+
+  type HiRecord = { host : String, pool : String, node : String, target : String, triple : String, uname : String, at : Float }
+
+  type HiReport = { changed : List(String), same : Int, notes : List(String), uname : String }
+
+  -- The same for every host.
+  type HiContext = { proj : ForgeProject.FpProject, t : ForgeTopology.TpTopology, index : ForgeTopologyCheck.TcIndex, env : Option(String), ask : HiAsk,
+                     derived : Option(List(ForgeTopologyCheck.TcDerived)), auth : HiAuth, public_key : String, nodes : List(HiNode) }
+
+  pfn join(a : String, b : String) : String do ForgeProject.concat(a, b) end
+  pfn q(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn exists(path : String) : Bool do Authority.must(File.exists(path)) end
+
+  pfn read(path : String) : Result(String, String) do
+    match File.read(path) do
+      Ok(Ok(t)) -> Ok(t)
+      Ok(Err(e)) -> Err(path ++ ": " ++ ForgeScaffold.reason(e))
+      Err(_) -> Err(path ++ ": cannot be read")
+    end
+  end
+
+  pfn make_dir(path : String) : Result((), String) do
+    match Authority.must(Dir.mkdir_p(path)) do
+      Ok(_) -> Ok(())
+      Err(e) -> Err(path ++ ": " ++ ForgeScaffold.reason(e))
+    end
+  end
+
+  -- ── Where things are on a host (forge/lib/host_layout.ml) ─────────────
+
+  pfn code_dir(product : String) : String do "/opt/march/" ++ product end
+  pfn state_dir(product : String) : String do "/var/lib/march/" ++ product end
+  pfn run_dir(product : String) : String do state_dir(product) ++ "/run" end
+  pfn etc_dir(product : String) : String do "/etc/march/" ++ product end
+  pfn cert_dir(product : String) : String do etc_dir(product) ++ "/certs" end
+  pfn cert_file(product : String, node : String) : String do cert_dir(product) ++ "/" ++ node ++ ".cert" end
+  pfn key_file(product : String, node : String) : String do cert_dir(product) ++ "/" ++ node ++ ".key" end
+  pfn policy_file(product : String, pool : String) : String do etc_dir(product) ++ "/" ++ pool ++ ".policy" end
+  pfn firewall_file(product : String, pool : String) : String do etc_dir(product) ++ "/firewall-" ++ pool ++ ".sh" end
+  pfn unit_name(pool : String) : String do "march-" ++ pool ++ ".service" end
+  pfn unit_dir() : String do "/etc/systemd/system" end
+
+  -- ── What forge keeps here ─────────────────────────────────────────────
+
+  pfn env_key(env : Option(String)) : String do Option.unwrap_or(env, "default") end
+  pfn hosts_dir(root : String) : String do join(join(root, ".forge"), "hosts") end
+  pfn local_dir(root : String, env : Option(String)) : String do join(hosts_dir(root), env_key(env)) end
+  pfn hosts_file(root : String, env : Option(String)) : String do join(hosts_dir(root), env_key(env) ++ ".json") end
+
+  pfn record_of(h : ForgeJsonText.FjValue) : Option(HiRecord) do
+    let text = fn key -> ForgeJsonExact.text_opt(h, key)
+    let at = match ForgeJsonExact.member(h, "initialized_at") do
+      ForgeJsonText.FjFloat(f) -> f
+      ForgeJsonText.FjInt(n) -> int_to_float(n)
+      _ -> 0.0
+    end
+    match (text("host"), text("pool"), text("node"), text("target"), text("triple"), text("uname")) do
+      (Some(host), Some(pool), Some(node), Some(target), Some(triple), Some(uname)) ->
+        Some({ host: host, pool: pool, node: node, target: target, triple: triple, uname: uname, at: at })
+      _ -> None
+    end
+  end
+
+  pfn read_records(root : String, env : Option(String)) : Result(List(HiRecord), String) do
+    let path = hosts_file(root, env)
+    if !exists(path) do Ok(Nil)
+    else
+      let? text = read(path)
+      match ForgeJsonExact.parse(text) do
+        -- OCaml forge has Yojson's words here.
+        Err(e) -> Err(path ++ ": " ++ e)
+        Ok(j) ->
+          match ForgeJsonExact.member(j, "hosts") do
+            ForgeJsonText.FjList(hosts) ->
+              match ForgeJsonRead.every(hosts, fn h -> record_of(h)) do
+                Some(rs) -> Ok(rs)
+                None -> Err(path ++ ": a host without its host, pool, node, target, triple or uname")
+              end
+            _ -> Err(path ++ ": no list of hosts")
+          end
+      end
+    end
+  end
+
+  pfn record_json(r : HiRecord) : ForgeJsonText.FjValue do
+    let text = fn s -> ForgeJsonText.FjText(s)
+    ForgeJsonText.FjObject([("host", text(r.host)), ("pool", text(r.pool)), ("node", text(r.node)), ("target", text(r.target)), ("triple", text(r.triple)),
+                            ("uname", text(r.uname)), ("initialized_at", ForgeJsonText.FjFloat(r.at))])
+  end
+
+  -- Whole or not at all: another forge may be reading it.
+  pfn write_records(root : String, env : Option(String), rs : List(HiRecord)) : Result((), String) do
+    let path = hosts_file(root, env)
+    let json = ForgeJsonText.FjObject([("version", ForgeJsonText.FjInt(1)), ("env", ForgeJsonText.FjText(env_key(env))),
+                                       ("hosts", ForgeJsonText.FjList(List.map(rs, fn r -> record_json(r))))])
+    let? _ = make_dir(hosts_dir(root))
+    let? _ = ForgeScaffold.write(path ++ ".tmp", ForgeJsonText.pretty(json) ++ "\n")
+    match Authority.must(File.rename(path ++ ".tmp", path)) do
+      Ok(_) -> Ok(())
+      Err(e) -> Err(path ++ ": " ++ ForgeScaffold.reason(e))
+    end
+  end
+
+  pfn save_secret(path : String, text : String) : Result((), String) do
+    let? _ = make_dir(ForgeProject.dirname(path))
+    ForgeSigningKey.save(path, text)
+  end
+
+  -- ── The nodes ─────────────────────────────────────────────────────────
+
+  -- The first host that two pools list.
+  pfn shared_host(hosts : List((String, String)), seen : Map(String, String)) : Option((String, String, String)) do
+    match hosts do
+      Nil -> None
+      Cons((host, pool), rest) ->
+        match Map.get(seen, host, Map.str_cmp) do
+          Some(other) -> if other != pool do Some((host, other, pool)) else shared_host(rest, seen) end
+          None -> shared_host(rest, Map.insert(seen, host, pool, Map.str_cmp))
+        end
+    end
+  end
+
+  pfn nodes_of(t : ForgeTopology.TpTopology) : Result(List(HiNode), String) do
+    let port = ForgeTopologyCheck.cluster_port(t)
+    let nodes = List.flat_map(t.pools, fn p ->
+      List.map(p.hosts, fn h -> { name: p.name ++ "-" ++ ForgeTopologyGen.host_name(h), ssh: h.host, labels: h.labels, pool: p.name, port: port }))
+    match shared_host(List.map(nodes, fn n -> (n.ssh, n.pool)), Map.empty()) do
+      Some((host, a, b)) -> Err("host " ++ host ++ " is listed in pools " ++ a ++ " and " ++ b ++ "; the ssh backend runs one pool per host")
+      None ->
+        if List.is_empty(nodes) do Err("the topology lists no hosts (an overlay's [pool.<name>] hosts = [...])") else Ok(nodes) end
+    end
+  end
+
+  pfn bare_host(n : HiNode) : String do ForgeTopologyGen.host_name({ host: n.ssh, labels: Nil }) end
+  pfn advertised(n : HiNode) : String do bare_host(n) ++ ":" ++ int_to_string(n.port) end
+
+  -- ── How the nodes know each other ─────────────────────────────────────
+
+  pfn auth_of(root : String, env : Option(String), ask : HiAsk) : Result(HiAuth, String) do
+    let usual = join(join(join(root, ".forge"), "cluster"), "operator.key")
+    let key = match ask.operator_key do
+      Some(k) -> Some(k)
+      None -> if exists(usual) do Some(usual) else None end
+    end
+    match key do
+      Some(file) ->
+        let? sk = ForgeCmdCluster.load_key(file)
+        Ok(HiCerts(file, ForgeCmdCluster.public_hex(sk)))
+      None ->
+        let path = join(local_dir(root, env), "cluster.secret")
+        if exists(path) do
+          let? s = read(path)
+          Ok(HiSecret(ForgeToml.trim(s)))
+        else
+          let s = Bytes.to_hex(Authority.must(Crypto.random_bytes(32)))
+          let? _ = save_secret(path, s ++ "\n")
+          Ok(HiSecret(s))
+        end
+    end
+  end
+
+  -- A certificate is used again while it has 30 days left and names the same
+  -- roles, so that a second run changes nothing.
+  pfn is_fresh(dir : String, node : String, roles : String) : Bool do
+    let file = fn ext -> join(dir, node ++ ext)
+    if !(exists(file(".cert")) && exists(file(".key")) && exists(file(".meta"))) do false
+    else
+      match read(file(".meta")) do
+        Ok(meta) ->
+          match ForgeText.split_on(meta, 10) do
+            Cons(until, Cons(rs, _)) ->
+              match ForgeText.int_of_string(until) do
+                Some(n) -> n > Authority.must(System.now_ms()) / 1000 + 30 * 86400 && rs == roles
+                None -> false
+              end
+            _ -> false
+          end
+        Err(_) -> false
+      end
+    end
+  end
+
+  -- The texts of the node's certificate and key.
+  pfn certificate(c : HiContext, operator : String, n : HiNode, roles : String) : Result((String, String), String) do
+    let dir = join(local_dir(c.proj.root, c.env), "certs")
+    let? _ = make_dir(dir)
+    let key = join(dir, n.name ++ ".key")
+    let? _ = if is_fresh(dir, n.name, roles) do Ok(())
+      else
+        let? made = ForgeCmdCluster.make({ name: n.name, roles: roles, flags: "", lifetime: 90 * 86400, domain: c.ask.domain, pool: n.pool, operator_key: operator,
+                                           node_key: (if exists(key) do Some(key) else None end), out: dir })
+        save_secret(join(dir, n.name ++ ".meta"), int_to_string(made.until) ++ "\n" ++ roles ++ "\n")
+      end
+    let? cert_text = read(join(dir, n.name ++ ".cert"))
+    let? key_text = read(key)
+    Ok((ForgeToml.trim(cert_text), ForgeToml.trim(key_text)))
+  end
+
+  -- ── What a host should look like ──────────────────────────────────────
+
+  -- Secrets are not here: everyone on the host can read the unit.
+  pfn environment(c : HiContext, has_policy : Bool, n : HiNode) : List((String, String)) do
+    let product = c.proj.name
+    let others = List.filter(c.nodes, fn m -> m.name != n.name)
+    List.concat([
+      [("MARCH_POOLS", n.pool), ("MARCH_NODE_NAME", n.name), ("MARCH_NODE_PORT", int_to_string(n.port)), ("MARCH_NODE_ADVERTISE", advertised(n)),
+       ("MARCH_CLUSTER_NODES", string_join(List.map(others, fn m -> advertised(m)), ",")), ("MARCH_NODE_LABELS", string_join(n.labels, ",")),
+       ("MARCH_TOPOLOGY_FILE", etc_dir(product) ++ "/topology.json"), ("MARCH_TOPOLOGY_STATUS", run_dir(product) ++ "/" ++ n.pool ++ ".status"),
+       ("MARCH_HOT_RELOAD_SOCKET", run_dir(product) ++ "/" ++ n.pool ++ ".sock"), ("HOME", state_dir(product))],
+      if has_policy do [("MARCH_DEPLOY_POLICY", policy_file(product, n.pool))] else Nil end,
+      match c.auth do
+        HiSecret(_) -> Nil
+        HiCerts(_, _) -> [("MARCH_NODE_CERT", cert_file(product, n.name)), ("MARCH_NODE_KEY", key_file(product, n.name)),
+                          ("MARCH_CLUSTER_OPERATOR_PUBKEY", cert_dir(product) ++ "/operator.pub")]
+      end])
+  end
+
+  -- What the roles of the pool reach only through the stdlib's topology
+  -- runner.  The user did not write it in `caps` and cannot take it away, so
+  -- without it the node would refuse every patch.
+  pfn runner_caps(m : ForgeManifest.HmManifest, p : ForgeTopology.TpPool) : List(String) do
+    List.flat_map(List.filter(m.roles, fn r -> List.member(p.serves, r.role)), fn r ->
+      List.filter_map(r.chains, fn chain ->
+        match chain do
+          (cap, Cons(_, Cons(frame, _))) -> if string_starts_with(frame, "Topology.") do Some(cap) else None end
+          _ -> None
+        end))
+  end
+
+  -- None: nobody knows the pool's capabilities.
+  pfn policy_of(c : HiContext, p : ForgeTopology.TpPool) : Option(String) do
+    let build = if p.isolate do p.name else "shared" end
+    let caps = match p.caps do
+      Some(cs) -> Some(cs)
+      None ->
+        match List.find(Option.unwrap_or(c.derived, Nil), fn d -> d.pool == p.name) do
+          Some(d) -> Some(d.caps)
+          None -> None
+        end
+    end
+    match caps do
+      None -> None
+      Some(cs) ->
+        let runner = match ForgeManifest.read(join(join(join(join(c.proj.root, ".forge"), "deploy"), env_key(c.env)), build ++ ".hcr_manifest")) do
+          Some(m) -> runner_caps(m, p)
+          None -> Nil
+        end
+        Some(string_join(List.map(ForgeTopologyCheck.sorted(List.append(cs, runner)), fn x -> x ++ "\n"), "")
+             ++ string_join(Cons("serves", ForgeTopologyCheck.sorted(p.serves)), " ") ++ "\n")
+    end
+  end
+
+  pfn group_file(path : String, text : String) : HiFile do { path: path, mode: "640", owner: "root:march", text: text, changed: "RESTART_NEEDED=1" } end
+  pfn open_file(path : String, text : String, changed : String) : HiFile do { path: path, mode: "644", owner: "", text: text, changed: changed } end
+
+  pfn cert_files(c : HiContext, p : ForgeTopology.TpPool, n : HiNode) : Result(List(HiFile), String) do
+    match c.auth do
+      HiSecret(_) -> Ok(Nil)
+      HiCerts(operator, public_hex) ->
+        let product = c.proj.name
+        let roles = List.append(List.map(p.serves, fn r -> r ++ ":offer"), List.map(ForgeTopologyCheck.initiates_of(c.index, c.t, p), fn r -> r ++ ":initiate"))
+        let? pair = certificate(c, operator, n, string_join(roles, ","))
+        Ok([group_file(cert_file(product, n.name), Tuple.first(pair) ++ "\n"), group_file(key_file(product, n.name), Tuple.second(pair) ++ "\n"),
+            open_file(cert_dir(product) ++ "/operator.pub", public_hex ++ "\n", "RESTART_NEEDED=1")])
+    end
+  end
+
+  pfn firewall_of(c : HiContext, n : HiNode) : Option(String) do
+    let wanted = "ufw-" ++ bare_host(n) ++ ".sh"
+    let files = Option.unwrap_or(ForgeTopologyGen.builtin("ufw", None, c.proj.name, c.t), Nil)
+    match List.find(files, fn f -> match f do ForgeTopologyGen.TgFile(name, _) -> name == wanted end) do
+      Some(ForgeTopologyGen.TgFile(_, text)) -> Some(text)
+      None -> None
+    end
+  end
+
+  pfn plan(c : HiContext, n : HiNode) : Result(HiPlan, String) do
+    let product = c.proj.name
+    match List.find(c.t.pools, fn p -> p.name == n.pool) do
+      None -> Err("no pool " ++ n.pool)
+      Some(p) ->
+        let policy = policy_of(c, p)
+        let? certs = cert_files(c, p, n)
+        let secret = match c.auth do
+          HiSecret(s) -> "MARCH_CLUSTER_SECRET=" ++ s ++ "\n"
+          HiCerts(_, _) -> "# certificate mode: the credentials are MARCH_NODE_CERT/MARCH_NODE_KEY (see the unit)\n"
+        end
+        let firewall = firewall_of(c, n)
+        let files = List.concat([
+          [open_file(unit_dir() ++ "/" ++ unit_name(n.pool), ForgeTopologyGen.host_unit(product, c.t, p, environment(c, Option.is_some(policy), n)), "UNIT_CHANGED=1"),
+           group_file(etc_dir(product) ++ "/" ++ n.pool ++ ".env", secret),
+           open_file(etc_dir(product) ++ "/deploy.pub", c.public_key ++ "\n", ""),
+           open_file(etc_dir(product) ++ "/topology.json", ForgeTopologyCheck.digest_text(c.t), "")],
+          match policy do
+            Some(text) -> [open_file(policy_file(product, n.pool), text, "RESTART_NEEDED=1")]
+            None -> Nil
+          end,
+          certs,
+          match firewall do
+            Some(text) -> [{ path: firewall_file(product, n.pool), mode: "755", owner: "", text: text, changed: "FIREWALL_CHANGED=1" }]
+            None -> Nil
+          end])
+        let dirs = List.append(
+          [(code_dir(product), "755", "root:root"), (state_dir(product), "750", "march:march"), (run_dir(product), "750", "march:march"), (etc_dir(product), "750", "root:march"),
+           (unit_dir(), "755", "")],
+          match c.auth do
+            HiCerts(_, _) -> [(cert_dir(product), "750", "root:march")]
+            HiSecret(_) -> Nil
+          end)
+        let notes = if Option.is_some(policy) do Nil
+          else ["pool " ++ n.pool ++ " has no written caps and the compiler could not derive them: no capability policy is installed (the node's admission gate is permissive)"] end
+        Ok({ node: n, dirs: dirs, files: files, firewall: (if Option.is_some(firewall) do Some(firewall_file(product, n.pool)) else None end), notes: notes })
+    end
+  end
+
+  pfn plans(c : HiContext, nodes : List(HiNode), acc : List(HiPlan)) : Result(List(HiPlan), String) do
+    match nodes do
+      Nil -> Ok(List.reverse(acc))
+      Cons(n, rest) ->
+        let? p = plan(c, n)
+        plans(c, rest, Cons(p, acc))
+    end
+  end
+
+  -- ── The script ────────────────────────────────────────────────────────
+
+  pfn chunks(s : String, i : Int, acc : List(String)) : List(String) do
+    if i >= string_byte_length(s) do List.reverse(acc)
+    else chunks(s, i + 76, Cons(string_slice(s, i, Math.min_int(76, string_byte_length(s) - i)), acc)) end
+  end
+
+  -- Put a file there, whole or not at all, when its content is another.
+  pfn put_file(f : HiFile) : List(String) do
+    let path = q(f.path)
+    let attributes = fn target ->
+      "$SUDO chmod " ++ f.mode ++ " " ++ target ++ (if f.owner == "" do "" else " && $SUDO chown " ++ f.owner ++ " " ++ target end)
+    List.concat([
+      ["tmp=$($SUDO mktemp " ++ path ++ ".XXXXXX)", "base64 -d <<'FORGE_EOF' | $SUDO tee \"$tmp\" >/dev/null"],
+      chunks(Base64.encode(Bytes.from_string(f.text)), 0, Nil),
+      ["FORGE_EOF",
+       "if [ -f " ++ path ++ " ] && [ \"$($SUDO sha256sum < " ++ path ++ " | cut -d' ' -f1)\" = \"$($SUDO sha256sum < \"$tmp\" | cut -d' ' -f1)\" ]; then",
+       "  $SUDO rm -f \"$tmp\"; " ++ attributes(path) ++ "; echo " ++ q("ok " ++ f.path),
+       "else",
+       "  " ++ attributes("\"$tmp\"") ++ " && $SUDO mv -f \"$tmp\" " ++ path ++ " && echo " ++ q("changed " ++ f.path)],
+      if f.changed == "" do Nil else ["  " ++ f.changed] end,
+      ["fi"]])
+  end
+
+  pfn firewall_lines(ask : HiAsk, file : Option(String)) : List(String) do
+    match file do
+      None -> ["echo 'note no firewall rules for this host (the topology export failed or lists no such host)'"]
+      Some(path) ->
+        if ask.firewall do
+          ["if command -v ufw >/dev/null 2>&1; then",
+           "  if [ -n \"$FIREWALL_CHANGED\" ] || ! $SUDO ufw status | grep -q '^Status: active'; then $SUDO sh " ++ q(path)
+             ++ " >/dev/null && echo 'changed firewall (ufw)'; else echo 'ok firewall (ufw)'; fi",
+           "else", "  echo 'note ufw is not installed: the rules are in " ++ path ++ ", not applied'", "fi"]
+        else ["echo 'note firewall not applied (--no-firewall or relocated): the rules are in " ++ path ++ "'"] end
+    end
+  end
+
+  pfn script(ask : HiAsk, p : HiPlan) : String do
+    let unit = unit_name(p.node.pool)
+    string_join(List.concat([
+      ["set -e", "if [ \"$(id -u)\" = 0 ]; then SUDO=; else SUDO='sudo -n'; fi", "UNIT_CHANGED=; RESTART_NEEDED=; FIREWALL_CHANGED=", "echo \"UNAME $(uname -sm)\"",
+       "if id march >/dev/null 2>&1; then echo 'ok user march'",
+       "elif command -v useradd >/dev/null 2>&1; then $SUDO useradd --system --home-dir /var/lib/march --no-create-home --shell /usr/sbin/nologin march && echo 'changed user march'",
+       "elif command -v adduser >/dev/null 2>&1; then $SUDO addgroup -S march 2>/dev/null || true; "
+         ++ "$SUDO adduser -S -D -H -h /var/lib/march -s /sbin/nologin -G march march && echo 'changed user march'",
+       "else echo 'error: neither useradd nor adduser on this host' >&2; exit 1; fi",
+       "mkd() {", "  if [ -d \"$1\" ]; then echo \"ok $1\"; else $SUDO mkdir -p \"$1\" && echo \"changed $1\"; fi", "  $SUDO chmod \"$2\" \"$1\"",
+       "  if [ -n \"$3\" ]; then $SUDO chown \"$3\" \"$1\"; fi", "}"],
+      List.map(p.dirs, fn d ->
+        match d do
+          (path, mode, owner) -> "mkd " ++ q(path) ++ " " ++ mode ++ " " ++ q(owner)
+        end),
+      List.flat_map(p.files, fn f -> put_file(f)),
+      -- systemctl is called only where systemd is the init process.
+      ["if  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then",
+       "  if [ -n \"$UNIT_CHANGED\" ]; then $SUDO systemctl daemon-reload && echo 'changed systemd daemon-reload'; fi",
+       "  if systemctl is-enabled --quiet " ++ unit ++ " 2>/dev/null; then echo 'ok enabled " ++ unit ++ "'; else $SUDO systemctl enable " ++ unit
+         ++ " >/dev/null 2>&1 && echo 'changed enabled " ++ unit ++ "'; fi",
+       "else", "  echo 'note systemd is not running here: " ++ unit ++ " was written, not enabled'", "fi",
+       "if [ -n \"$UNIT_CHANGED$RESTART_NEEDED\" ]; then echo 'note the unit or its credentials changed: the next `forge deploy` restarts it'; fi"],
+      firewall_lines(ask, p.firewall)]), "\n") ++ "\n"
+  end
+
+  -- ── What the host answers ─────────────────────────────────────────────
+
+  pfn after(prefix : String, lines : List(String)) : List(String) do
+    let n = string_byte_length(prefix)
+    List.filter_map(lines, fn l ->
+      if string_starts_with(l, prefix) do Some(string_slice(l, n, string_byte_length(l) - n)) else None end)
+  end
+
+  pfn report_of(out : String) : HiReport do
+    let lines = List.map(ForgeText.split_on(out, 10), fn l -> ForgeToml.trim(l))
+    { changed: after("changed ", lines), same: List.length(after("ok ", lines)), notes: after("note ", lines),
+      uname: Option.unwrap_or(List.head_opt(after("UNAME ", lines)), "") }
+  end
+
+  -- "linux/amd64", from what `uname -sm` says.
+  pfn target_of(uname : String) : Option(String) do
+    let t = string_to_lowercase(uname)
+    let has = fn s -> string_contains(t, s)
+    let arch = if has("x86_64") || has("amd64") do "amd64" else if has("aarch64") || has("arm64") do "arm64" else "" end end
+    let os = if has("linux") do "linux" else if has("darwin") || has("apple") || has("macos") do "darwin" else "" end end
+    if os == "" || arch == "" do None else Some(os ++ "/" ++ arch) end
+  end
+
+  pfn triple_of(target : Option(String)) : String do
+    match target do
+      Some("linux/amd64") -> "x86_64-unknown-linux-gnu"
+      Some("linux/arm64") -> "aarch64-unknown-linux-gnu"
+      _ -> ""
+    end
+  end
+
+  -- A host's lines of the report, and its record when it went well.
+  pfn prepare(ask : HiAsk, p : HiPlan) : (List(String), Option(HiRecord)) do
+    let n = p.node
+    let failed = fn m -> ([n.name ++ " (" ++ n.ssh ++ "): FAILED: " ++ m], None)
+    match ForgeRemote.exec(n.ssh, script(ask, p)) do
+      Err(m) -> failed(m)
+      Ok(r) ->
+        if r.status != 0 do failed("exit " ++ int_to_string(r.status) ++ ": " ++ ForgeToml.trim(r.err ++ "\n" ++ r.out))
+        else
+          let a = report_of(r.out)
+          let target = target_of(a.uname)
+          let what = if List.is_empty(a.changed) do "no change" else int_to_string(List.length(a.changed)) ++ " changed (" ++ string_join(a.changed, ", ") ++ ")" end
+          let line = n.name ++ " (" ++ n.ssh ++ ", pool " ++ n.pool ++ "): " ++ what ++ ", " ++ int_to_string(a.same) ++ " unchanged; target "
+            ++ Option.unwrap_or(target, "unknown: " ++ a.uname)
+          let record = { host: n.ssh, pool: n.pool, node: n.name, target: Option.unwrap_or(target, "unknown"), triple: triple_of(target), uname: a.uname,
+                         at: int_to_float(Authority.must(System.now_ms())) /. 1000.0 }
+          (Cons(line, List.map(a.notes, fn m -> "  note: " ++ m)), Some(record))
+        end
+    end
+  end
+
+  -- ── The command ───────────────────────────────────────────────────────
+
+  -- The topology with the overlay, checked.  Ok(None): the toolchain cannot say.
+  pfn checked(w : ForgeCmdTopology.CtWorld, root : String, env : Option(String)) : Result(Option((ForgeTopology.TpTopology, ForgeTopologyCheck.TcIndex)), String) do
+    match ForgeCmdTopology.load(root, env) do
+      Err(ds) -> Err(string_join(List.map(ds, fn d -> ForgeTopology.render(d)), "\n"))
+      Ok(t) ->
+        match ForgeTopologyCheck.index(w.env.march_home, w.cwd, root) do
+          None -> Ok(None)
+          Some(index) ->
+            let ds = ForgeTopologyCheck.check(index, t)
+            List.each(ds, fn d -> IO.warn(ForgeTopologyCheck.render(d)))
+            if List.any(ds, fn d -> d.error) do Err("topology check failed") else Ok(Some((t, index))) end
+        end
+    end
+  end
+
+  pfn derived_of(w : ForgeCmdTopology.CtWorld, proj : ForgeProject.FpProject, t : ForgeTopology.TpTopology, index : ForgeTopologyCheck.TcIndex, digest : String)
+      : Option(List(ForgeTopologyCheck.TcDerived)) do
+    if List.all(t.pools, fn p -> Option.is_some(p.caps)) do None
+    else
+      match Tuple.second(ForgeCmdTopology.derived_caps(w, { proj: proj, t: t, index: index, digest: digest })) do
+        Ok(ds) -> Some(ds)
+        Err(m) ->
+          Authority.ignore(IO.warn("warning: derived caps unavailable: " ++ m))
+          None
+      end
+    end
+  end
+
+  pfn write_files(dir : String, files : List(ForgeTopologyGen.TgFile)) : Result((), String) do
+    match files do
+      Nil -> Ok(())
+      Cons(ForgeTopologyGen.TgFile(name, text), rest) ->
+        let? _ = ForgeScaffold.write(join(dir, name), text)
+        write_files(dir, rest)
+    end
+  end
+
+  pfn converge(w : ForgeCmdTopology.CtWorld, proj : ForgeProject.FpProject, env : Option(String), ask : HiAsk, t : ForgeTopology.TpTopology, index : ForgeTopologyCheck.TcIndex)
+      : Result(HiOutcome, String) do
+    let root = proj.root
+    let? _ = match t.backend do
+      Some({ kind: Some("ssh") }) -> Ok(())
+      _ ->
+        let named = match env do
+          Some(e) -> " (with topology." ++ e ++ ".toml)"
+          None -> ""
+        end
+        Err("the topology" ++ named ++ " does not say `[backend] kind = \"ssh\"`: `forge host init` prepares ssh hosts")
+    end
+    let? key = ForgeSigningKey.read()
+    let written = match proj.hot_reload do
+      Some(h) -> h.hr_public_key
+      None -> None
+    end
+    let? old = read_records(root, env)
+    let? nodes = nodes_of(t)
+    let? digest = ForgeTopologyCheck.write_digest(root, t)
+    let derived = derived_of(w, proj, t, index, digest)
+    let? auth = auth_of(root, env, ask)
+    let c = { proj: proj, t: t, index: index, env: env, ask: ask, derived: derived, auth: auth, nodes: nodes,
+              public_key: Option.unwrap_or(written, Base64.encode(ForgeSigningKey.public_of(key))) }
+    let? ps = plans(c, nodes, Nil)
+    let? _ = make_dir(local_dir(root, env))
+    let? _ = write_files(local_dir(root, env), Option.unwrap_or(ForgeTopologyGen.builtin("do-firewall", None, proj.name, t), Nil))
+    let mode = match auth do
+      HiSecret(_) -> "shared-secret"
+      HiCerts(_, _) -> "certificate"
+    end
+    let results = List.map(ps, fn p -> (p.node.name, prepare(ask, p)))
+    let new = List.filter_map(results, fn r -> Tuple.second(Tuple.second(r)))
+    let kept = List.filter(old, fn o -> !List.any(new, fn r -> r.host == o.host && r.pool == o.pool))
+    let? _ = write_records(root, env, List.append(kept, new))
+    let lines = List.concat([["forge host init: " ++ int_to_string(List.length(ps)) ++ " host(s), " ++ mode ++ " mode"],
+                             List.flat_map(ps, fn p -> List.map(p.notes, fn m -> p.node.name ++ ": note: " ++ m)),
+                             List.flat_map(results, fn r -> Tuple.first(Tuple.second(r))), ["recorded in " ++ hosts_file(root, env)]])
+    let report = string_join(lines, "\n") ++ "\n"
+    let failed = List.filter_map(results, fn r -> if Option.is_some(Tuple.second(Tuple.second(r))) do None else Some(Tuple.first(r)) end)
+    if List.is_empty(failed) do Ok(HiDone(report))
+    else Ok(HiFailed(report ++ int_to_string(List.length(failed)) ++ " host(s) failed: " ++ string_join(failed, ", "))) end
+  end
+
+  doc "Prepare every host of the topology."
+  fn run(w : ForgeCmdTopology.CtWorld, ask : HiAsk) : HiOutcome do
+    match ForgeProject.load(w.cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(w.world, Nil, path, ws)
+        match loaded do
+          Err(m) -> HiFailed("error: " ++ m)
+          Ok(proj) ->
+            -- An overlay that is not there is the same as none.
+            let env = match ask.overlay do
+              Some(e) -> if exists(ForgeCmdTopology.overlay_file(proj.root, e)) do Some(e) else None end
+              None -> None
+            end
+            match checked(w, proj.root, env) do
+              Err(m) -> HiFailed(m)
+              Ok(None) -> HiOld
+              Ok(Some((t, index))) ->
+                match converge(w, proj, env, ask, t, index) do
+                  Ok(o) -> o
+                  Err(m) -> HiFailed(m)
+                end
+            end
+        end
+    end
+  end
+end

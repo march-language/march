@@ -1254,6 +1254,7 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge host init` runs in March**, in `forge-march`. Hosts get the same script as before.
 - **`forge cluster keygen`, `cert` and `revoke` run in March**, in `forge-march`, unless `--deliver` is given.
 - **`forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` run in March**, in `forge-march`.
 - **`forge observe REQUEST` (signed requests too), `forge top`, `forge status` and `forge diagnose` run in March**, in `forge-march`. What they

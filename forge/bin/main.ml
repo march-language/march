@@ -2775,6 +2775,15 @@ let host_init_cmd =
            ~doc:"Write each host's ufw rules but do not apply them.")
   in
   let run env operator_key trust_domain no_firewall =
+    let opt name = function Some v -> [ name; v ] | None -> [] in
+    match
+      March_program.run
+        (("host-init" :: opt "--env" env) @ opt "--operator-key" operator_key @ [ "--domain"; trust_domain ]
+         @ if no_firewall then [ "--no-firewall" ] else [])
+    with
+    | Some 0 -> ()
+    | Some n when n <> 3 -> exit n
+    | _ ->
     match Project.load () with
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
     | Ok proj ->

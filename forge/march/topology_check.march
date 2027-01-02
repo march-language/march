@@ -177,7 +177,7 @@ mod ForgeTopologyCheck do
     sorted(List.map(reached_roles(i, t, p), fn r -> Tuple.first(r)))
   end
 
-  pfn initiates_of(i : TcIndex, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(String) do
+  fn initiates_of(i : TcIndex, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(String) do
     match p.initiates do
       Some(written) -> written
       None -> reached_names(i, t, p)

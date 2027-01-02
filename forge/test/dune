@@ -654,6 +654,26 @@
     (run %{exe:test_cluster_march.exe}))))
  (libraries march_forge march_ed25519 alcotest str unix))
 
+; test_host_init_march.ml: `forge host init` with the March program and with
+; forge's OCaml code, against a stand-in ssh that only keeps the scripts.
+(rule
+ (alias runtest)
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/examples/topology_app))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+      (setenv MARCH_TEST_FORGE_BIN %{dep:../bin/main.exe}
+       (setenv TOPOLOGY_APP_DIR %{workspace_root}/examples/topology_app
+        (run %{exe:test_host_init_march.exe})))))))))
+
+(executable
+ (name test_host_init_march)
+ (modules test_host_init_march)
+ (libraries march_forge march_ed25519 alcotest str unix))
+
 ; test_deploy_e2e.ml: `forge host init`, `forge deploy` and `forge deploy
 ; --plan` end to end over real ssh against a Debian sshd container
 ; (distributed-deploys build step 10b): a cross-built base image restarted

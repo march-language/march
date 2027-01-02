@@ -114,18 +114,10 @@ mod ForgeObserve do
     end
   end
 
-  -- $FORGE_SSH_CONFIG: a configuration file for every ssh forge starts.
-  pfn config_args() : List(String) do
-    match Authority.must(Process.env("FORGE_SSH_CONFIG")) do
-      Some(f) -> if f == "" do Nil else ["-F", f] end
-      None -> Nil
-    end
-  end
-
   pfn through_ssh(host : String, remote : String, request : String) : Result(String, String) do
     let local = "/tmp/march_observe_" ++ int_to_string(Authority.must(Process.pid())) ++ "_" ++ int_to_string(System.monotonic_ns()) ++ ".sock"
     let args = ["-N", "-o", "StrictHostKeyChecking=no", "-o", "ExitOnForwardFailure=yes", "-L", local ++ ":" ++ remote, host]
-    match Authority.must(Process.spawn_async("ssh", List.append(config_args(), args))) do
+    match Authority.must(Process.spawn_async("ssh", List.append(ForgeRemote.config_args(), args))) do
       Err(e) ->
         Err("cannot start ssh: " ++ (match e do
           Process.ProcessFailed(m) -> m

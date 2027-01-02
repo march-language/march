@@ -11,7 +11,8 @@ mod ForgeManifest do
   -- `has_caps`: the line had a `caps=` field, even an empty one.
   type HmFn = { name : String, code : String, sig_hash : String, callers : List(String), caps : List(String), has_caps : Bool }
 
-  type HmRole = { role : String, closure : List(String) }
+  -- `chains`: for a capability of the closure, the functions on the way to it.
+  type HmRole = { role : String, closure : List(String), chains : List((String, List(String))) }
 
   type HmManifest = { target : Option(String), abi : Option(String), module_prefix : Option(String), stdlib : Option(String),
                       slots : Option(List(String)), fns : List(HmFn), roles : List(HmRole) }
@@ -96,10 +97,20 @@ mod ForgeManifest do
     end
   end
 
+  -- `cap:frame>frame;cap:frame`.
+  pfn chains_in(s : String) : List((String, List(String))) do
+    if s == "" do Nil
+    else
+      List.filter_map(ForgeText.split_on(s, 59), fn entry ->
+        let i = ForgeText.index_of(entry, 58)
+        if i < 0 do None else Some((string_slice(entry, 0, i), ForgeText.split_on(after(entry, i + 1), 62))) end)
+    end
+  end
+
   pfn read_role(m : HmManifest, line : String) : HmManifest do
     match ForgeText.split_on(line, 32) do
       Cons(_, Cons(name, rest)) ->
-        if name == "" do m else { m with roles: Cons({ role: name, closure: csv_field(rest, "caps=") }, m.roles) } end
+        if name == "" do m else { m with roles: Cons({ role: name, closure: csv_field(rest, "caps="), chains: chains_in(Option.unwrap_or(field(rest, "via="), "")) }, m.roles) } end
       _ -> m
     end
   end

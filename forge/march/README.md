@@ -48,6 +48,8 @@ written largely in March. This directory holds the parts that have moved.
 | `observe_client.march` | `query` in `forge/lib/observe_client.ml`, the tunnel in `cmd_deploy_hot.ml` | `ForgeObserve`: one request to a node's observe socket, here or through ssh, and its reply |
 | `observe_debug.march` | `debug_request` in `forge/lib/cmd_observe.ml`, `signed_request` in `observe_client.ml` | `ForgeObserveDebug`: the requests signed with the deploy key, and what a node's refusal means |
 | `signing_key.march` | the key files in `forge/lib/cmd_hot_reload.ml` | `ForgeSigningKey`: make, keep and read `~/.march/ed25519_secret.key`, sign a text |
+| `host_init.march` | `forge/lib/host_init.ml`, `host_layout.ml`, the host records and script pieces of `reconcile.ml` | `ForgeHostInit`: `forge host init`: one script for each host, and what forge keeps about them |
+| `remote.march` | `exec` in `forge/lib/remote.ml` | `ForgeRemote`: run a script on a host through ssh |
 | `cmd_cluster.march` | `run_keygen`, `run_cert` and `run_revoke` in `forge/lib/cmd_cluster.ml` | `ForgeCmdCluster`: `forge cluster keygen`, `cert` and `revoke`, without `--deliver` |
 | `cmd_hot_reload.march` | the rest of `forge/lib/cmd_hot_reload.ml` | `ForgeCmdHotReload`: `forge hot-reload keygen`, `show-pubkey`, `use-key`, `init` |
 | `diagnose.march` | `forge/lib/diagnose.ml` | `ForgeDiagnose`: what two snapshots of a node show, and the `march.diagnose/1` envelope |
@@ -806,6 +808,11 @@ count, and that many words (`Cmd_observe.debug_words`); the program reads the ke
 interactive view, `--panel` and the crash dumps. In a project with a
 `topology.toml`, `forge-march status` prints nothing and exits with 3, and forge answers. `forge-march diagnose` is the
 exception to what 3 means: it is the command's own status for a node that could not be asked.
+
+`forge host init` is `forge-march host-init`. A script holds the cluster's secret or a node's key, so it goes to `sh -s` on
+ssh's standard input, from a file in a directory that only the user can read. The comparison test never runs a script: it
+wants the same bytes as the OCaml code's, and `test_host_init.ml` runs those. A `.forge/hosts/<env>.json` that is not as forge
+writes it gives an error in other words than the OCaml command's.
 
 A reply that is not JSON gives `observe: malformed reply: ` and then the parser's words, which are not Yojson's. That is the
 one difference from the OCaml commands. `forge/test/test_observe_march.ml` holds the rest equal, against a stand-in node.
