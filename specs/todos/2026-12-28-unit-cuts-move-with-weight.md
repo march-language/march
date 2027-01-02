@@ -20,3 +20,11 @@ two effects nearly cancel.
 Worth another look if units get smaller or more numerous, or together with a rule that keeps them
 equal: for example, keep last build's cuts from the store while they stay within some balance (but then
 the output depends on cache state, which `scripts/determinism-oracle.sh` forbids).
+
+**Added functions (2027-01-01).** The table above is for an edit that changes a function's size. An edit that
+adds a function costs more. On forgepm, one small private function added near the front moved one function
+across each of the six cuts between units 1 and 7, and all 8 units were compiled; apart from the moved
+functions those units were unchanged. A public function added in the same place moved one cut. Over 24 real hunks from forgepm's
+history, each undone at HEAD, a build compiled 4.75 of 8 units on average
+(`2026-12-26-pre-emit-key-hashes-signatures-and-types-whole.md` has the method). How much of that is moved
+cuts was not measured.
