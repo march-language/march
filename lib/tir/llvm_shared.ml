@@ -8,8 +8,72 @@ let fn_table_predicted (p : Llvm_prepass.t) : bool =
   not (Llvm_toplevel.is_wasm_target p.Llvm_prepass.p_target)
   && not (not p.Llvm_prepass.p_emit_main && p.Llvm_prepass.p_hot_reload <> None)
   && m.Tir.tm_tests = []
-  && Tir_names.entry_main_of_names
-       (List.map (fun (fn : Tir.fn_def) -> fn.Tir.fn_name) m.Tir.tm_fns) <> None
+  && (!Llvm_toplevel.c_exports <> []
+      || Tir_names.entry_main_of_names
+           (List.map (fun (fn : Tir.fn_def) -> fn.Tir.fn_name) m.Tir.tm_fns) <> None)
+
+(** `()`: lowering writes it both ways. *)
+let is_unit_ty : Tir.ty -> bool = function
+  | Tir.TUnit | Tir.TTuple [] -> true
+  | _ -> false
+
+(** The C entry points of a `--export` library, in place of `main`.
+
+    For `fn f(a : String, n : Int) : String` exported as `calc_f` the C
+    prototype is
+    [int calc_f(const void *a, int64_t n, void **result, void **error)]:
+    0 and [*result], or 1 and the panic's message in [*error].  A `()`
+    function has no [result].  The arguments stay the caller's: where March
+    takes one over, the body adds a reference first.
+
+    [march_export_call] (runtime/march_runtime.c) runs the body under a panic
+    trap, after running [march_export_init] once.  The arguments cross in an
+    array of 8-byte slots, slot 0 for the result, because the trap calls every
+    body through one C signature. *)
+let c_library_entries (facts : Llvm_ctx.ctx) (m : Tir.tir_module) : string =
+  let b = Buffer.create 1024 in
+  let pf fmt = Printf.bprintf b fmt in
+  pf "\ndeclare void @march_fn_table_register(ptr, ptr, ptr)\n\
+      declare i32 @march_export_call(ptr, ptr, ptr, ptr)\n\
+      define internal void @march_export_init() {\nentry:\n\
+     \  call void @march_clo_drops_register()\n\
+     \  call void @march_fn_table_register(ptr @march_fn_table, ptr @march_fn_table_len, \
+      ptr @march_text_end)\n\
+     \  ret void\n}\n";
+  List.iteri (fun k { Llvm_toplevel.x_fn; x_symbol; x_borrowed } ->
+      let fn = List.find (fun (f : Tir.fn_def) -> f.Tir.fn_name = x_fn) m.Tir.tm_fns in
+      let params = List.mapi (fun i (v : Tir.var) ->
+          (i + 1, v.Tir.v_ty, Llvm_ctx.llvm_ty facts v.Tir.v_ty)) fn.Tir.fn_params in
+      let ret = Llvm_ctx.llvm_ret_ty facts fn.Tir.fn_ret_ty in
+      let unit_result = is_unit_ty fn.Tir.fn_ret_ty in
+      let args f = String.concat ", " (List.map (fun (i, _, t) -> f i t) params) in
+      let target = Llvm_ctx.llvm_name (Llvm_builtins.mangle_extern x_fn) in
+      pf "define internal void @march_export_body_%d(ptr %%s) {\nentry:\n" k;
+      List.iter2 (fun (i, ty, t) borrowed ->
+          pf "  %%p%d = getelementptr i64, ptr %%s, i64 %d\n  %%v%d = load %s, ptr %%p%d\n" i i i t i;
+          if ty = Tir.TString && not borrowed then pf "  call void @march_incrc(ptr %%v%d)\n" i)
+        params x_borrowed;
+      let call = Printf.sprintf "call %s @%s(%s)" ret target
+          (args (fun i t -> Printf.sprintf "%s %%v%d" t i)) in
+      if ret = "void" then pf "  %s\n" call
+      else if unit_result then pf "  %%r = %s\n" call
+      else pf "  %%r = %s\n  store %s %%r, ptr %%s\n" call ret;
+      pf "  ret void\n}\n";
+      pf "define i32 @%s(%s) {\nentry:\n  %%s = alloca [%d x i64]\n" x_symbol
+        (String.concat ", "
+           (List.map (fun (i, _, t) -> Printf.sprintf "%s %%a%d" t i) params
+            @ (if unit_result then [] else [ "ptr %result" ]) @ [ "ptr %error" ]))
+        (List.length params + 1);
+      List.iter (fun (i, _, t) ->
+          pf "  %%p%d = getelementptr i64, ptr %%s, i64 %d\n  store %s %%a%d, ptr %%p%d\n" i i t i i)
+        params;
+      pf "  %%rc = call i32 @march_export_call(ptr @march_export_init, ptr @march_export_body_%d, \
+          ptr %%s, ptr %%error)\n" k;
+      if not unit_result then
+        pf "  %%ok = icmp eq i32 %%rc, 0\n  br i1 %%ok, label %%store, label %%done\nstore:\n\
+           \  %%r = load %s, ptr %%s\n  store %s %%r, ptr %%result\n  br label %%done\ndone:\n" ret ret;
+      pf "  ret i32 %%rc\n}\n") !Llvm_toplevel.c_exports;
+  Buffer.contents b
 
 (** Emit what exists once per program around [units]' text: the target
     preamble and extern declares, the entry point and its registrations, the
@@ -466,6 +530,10 @@ let emit_shared ?(foreign : Llvm_unit.unit_ir list = []) (p : Llvm_prepass.t)
        Buffer.add_string buf2
          (Llvm_toplevel.clo_drop_registration ~rec_drops m);
        Buffer.add_buffer out buf2
+     end else if !Llvm_toplevel.c_exports <> [] then begin
+       fn_table_wanted := true;
+       Buffer.add_string out (c_library_entries facts m);
+       Buffer.add_string out (Llvm_toplevel.clo_drop_registration ~rec_drops m)
      end else begin
        (match main_fn_name with
         | Some name ->

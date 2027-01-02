@@ -1,0 +1,5 @@
+; The March frontend, a shared library (selfhost/bin), in the compiler's process.
+(library
+ (name march_inproc)
+ (libraries march_parser)
+ (foreign_stubs (language c) (names inproc_stubs)))
