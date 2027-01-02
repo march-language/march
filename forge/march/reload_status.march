@@ -1,0 +1,196 @@
+-- ForgeReloadStatus: `forge hot-reload status`.
+--
+-- A port of `run_status` in forge/lib/cmd_deploy_hot.ml (see
+-- forge/march/README.md): each function that can be replaced, which version of
+-- it each server runs, and where the servers differ.
+-- forge/test/test_reload_status_march.ml holds the two equal.
+mod ForgeReloadStatus do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.NetConnect
+  needs IO.Process
+
+  type RsNode = { name : String, status : ForgeReload.RlStatus }
+
+  pfn servers_of(hot : ForgeProject.FpHot, env : String) : List(ForgeProject.FpHotEnv) do
+    if env != "" do List.filter(hot.hr_envs, fn e -> e.env_name == env)
+    else
+      match hot.hr_envs do
+        Nil ->
+          if hot.hr_ssh_host == "" do Nil
+          else [{ env_name: "default", env_ssh_host: hot.hr_ssh_host, env_socket: hot.hr_socket, env_public_key: hot.hr_public_key }] end
+        envs -> envs
+      end
+    end
+  end
+
+  pfn out(line : String) : Unit do Authority.ignore(println(line)) end
+
+  pfn ask(e : ForgeProject.FpHotEnv) : Result(RsNode, String) do
+    out("Connecting to " ++ e.env_ssh_host ++ "...")
+    let? st = ForgeRemote.with_tunnel(e.env_ssh_host, e.env_socket, fn local -> ForgeReload.status(local))
+    Ok({ name: e.env_name, status: st })
+  end
+
+  -- ── The table ─────────────────────────────────────────────────────────
+
+  pfn left(n : Int, s : String) : String do s ++ string_repeat(" ", Math.max_int(0, n - string_byte_length(s))) end
+  pfn short(s : String) : String do if string_byte_length(s) >= 8 do string_slice(s, 0, 8) ++ "..." else s end end
+
+  pfn ago(at : Int, now : Int) : String do
+    if at == 0 do "never (baseline)"
+    else
+      let s = (now - at) / 1000
+      if s < 0 do "just now"
+      else if s < 60 do int_to_string(s) ++ "s ago"
+      else if s < 3600 do int_to_string(s / 60) ++ "m ago"
+      else if s < 86400 do int_to_string(s / 3600) ++ "h ago"
+      else int_to_string(s / 86400) ++ "d ago" end end end end
+    end
+  end
+
+  pfn columns(node : Option(String), name : String, code : String, epoch : String, at : String, signer : String) : String do
+    let first = match node do
+      Some(n) -> left(12, n) ++ "  "
+      None -> ""
+    end
+    first ++ left(42, name) ++ "  " ++ left(14, code) ++ "  " ++ left(6, epoch) ++ "  " ++ left(18, at) ++ "  " ++ signer
+  end
+
+  -- The functions that are not the same everywhere.  `seen`: each with the
+  -- first version of it.
+  pfn differing(slots : List(ForgeReload.RlSlot), seen : Map(String, String), acc : Set(String)) : Set(String) do
+    match slots do
+      Nil -> acc
+      Cons(s, rest) ->
+        match Map.get(seen, s.name, Map.str_cmp) do
+          None -> differing(rest, Map.insert(seen, s.name, s.code, Map.str_cmp), acc)
+          Some(code) -> differing(rest, seen, if code == s.code do acc else Set.insert(acc, s.name, Map.str_cmp) end)
+        end
+    end
+  end
+
+  pfn row(many : Bool, drifted : Set(String), now : Int, node : String, s : ForgeReload.RlSlot) : String do
+    columns(if many do Some(node) else None end, s.name, short(s.code), int_to_string(s.epoch), ago(s.at, now), if s.signer == "(none)" do "(baseline)" else short(s.signer) end)
+    ++ (if many && Set.contains(drifted, s.name, Map.str_cmp) do "  ← drift" else "" end)
+  end
+
+  pfn table(nodes : List(RsNode), many : Bool) : List(String) do
+    let slots = List.flat_map(nodes, fn n -> n.status.slots)
+    if List.is_empty(slots) do ["(no registered functions)"]
+    else
+      let drifted = if many do differing(slots, Map.empty(), Set.empty()) else Set.empty() end
+      let now = Authority.must(System.now_ms())
+      let n = Set.size(drifted)
+      List.concat([
+        [columns(if many do Some("Node") else None end, "Function", "impl_hash", "epoch", "activated", "signer"), string_repeat("-", if many do 114 else 100 end)],
+        List.flat_map(nodes, fn node -> List.map(node.status.slots, fn s -> row(many, drifted, now, node.name, s))),
+        if n > 0 do ["", int_to_string(n) ++ " function(s) show cross-node drift (← marker).", "Run `forge deploy hot --env <name>` to bring nodes into sync."] else Nil end])
+    end
+  end
+
+  -- ── Below it ──────────────────────────────────────────────────────────
+
+  pfn plural(n : Int, more : String) : String do if n == 1 do "" else more end end
+  pfn counted(n : Int, what : String, more : String) : String do int_to_string(n) ++ " " ++ what ++ plural(n, more) end
+
+  -- b / unit with one decimal; half of a tenth goes to the even digit.
+  pfn tenths(b : Int, unit : Int) : String do
+    let q = b * 10 / unit
+    let twice = b * 10 % unit * 2
+    let n = if twice > unit || twice == unit && q % 2 == 1 do q + 1 else q end
+    int_to_string(n / 10) ++ "." ++ int_to_string(n % 10)
+  end
+
+  pfn size(b : Int) : String do
+    if b < 1024 do int_to_string(b) ++ " B"
+    else if b < 1048576 do tenths(b, 1024) ++ " KiB"
+    else tenths(b, 1048576) ++ " MiB" end end
+  end
+
+  pfn stack_text(s : ForgeReload.RlStack) : String do
+    if s.entries == 0 do "no hot patches persisted (the node runs its base build)"
+    else
+      counted(s.entries, "persisted patch", "es") ++ " over " ++ counted(s.deploys, "deploy", "s") ++ " (" ++ counted(s.functions, "function", "s") ++ "), "
+      ++ counted(s.artifacts, "artifact", "s") ++ ", " ++ size(s.bytes) ++ " in the CAS"
+    end
+  end
+
+  pfn usage_text(u : ForgeReload.RlUsage) : String do
+    "Slots: " ++ int_to_string(u.base) ++ " base, " ++ int_to_string(u.added) ++ " added; " ++ counted(u.images, "patch image", "s") ++ " mapped"
+  end
+
+  -- Servers of one [[hot-reload.env]] group have one name.  What is said by
+  -- name is then the last one's that said it, under each of them.
+  pfn by_name(nodes : List(RsNode), name : String, f : RsNode -> Option(a)) : Option(a) do
+    List.fold_left(nodes, None, fn (acc, n) ->
+      if n.name != name do acc
+      else
+        match f(n) do
+          Some(x) -> Some(x)
+          None -> acc
+        end
+      end)
+  end
+
+  pfn title(many : Bool, n : RsNode) : String do if many do " (" ++ n.name ++ ")" else "" end end
+
+  pfn pin_lines(nodes : List(RsNode), many : Bool, n : RsNode) : List(String) do
+    match by_name(nodes, n.name, fn m -> Some(m.status.pins)) do
+      Some(Cons(p, ps)) -> Cons("", Cons("Epochs" ++ title(many, n) ++ ":", List.map(Cons(p, ps), fn l -> "  " ++ l)))
+      _ -> Nil
+    end
+  end
+
+  pfn stack_lines(nodes : List(RsNode), many : Bool, n : RsNode) : List(String) do
+    match by_name(nodes, n.name, fn m -> m.status.stack) do
+      None -> Nil
+      Some(s) ->
+        let usage = match by_name(nodes, n.name, fn m -> m.status.usage) do
+          Some(u) -> ["  " ++ usage_text(u)]
+          None -> Nil
+        end
+        Cons("", Cons("Patch stack" ++ title(many, n) ++ ": " ++ stack_text(s), usage))
+    end
+  end
+
+  pfn report(nodes : List(RsNode), many : Bool) : Unit do
+    let lines = List.concat([table(nodes, many), List.flat_map(nodes, fn n -> pin_lines(nodes, many, n)), List.flat_map(nodes, fn n -> stack_lines(nodes, many, n))])
+    Authority.ignore(IO.write(string_join(lines, "\n") ++ "\n"))
+  end
+
+  doc "Ask every server, or those of the group `env`.  When one cannot be asked nothing is shown."
+  fn run(w : ForgeProject.FpWorld, cwd : String, env : String) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(w, Nil, path, ws)
+        let? proj = loaded
+        match proj.hot_reload do
+          None -> Err("no [hot-reload] section in forge.toml")
+          Some(hot) ->
+            let servers = servers_of(hot, env)
+            if List.is_empty(servers) do Err("[hot-reload] ssh_host is required")
+            else
+              let answers = List.map(servers, fn e -> ask(e))
+              let errors = List.filter_map(answers, fn a ->
+                match a do
+                  Err(m) -> Some(m)
+                  Ok(_) -> None
+                end)
+              if !List.is_empty(errors) do Err(string_join(errors, "; "))
+              else
+                let nodes = List.filter_map(answers, fn a ->
+                  match a do
+                    Ok(n) -> Some(n)
+                    Err(_) -> None
+                  end)
+                report(nodes, List.length(servers) > 1)
+                Ok(())
+              end
+            end
+        end
+    end
+  end
+end

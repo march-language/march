@@ -176,7 +176,8 @@ This is the natural place to stop and look at D2.
 split and the topology diff (`specs/progress/2027-01-01-forge-deploy-plan-in-march.md`).
 
 `forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` are **done**
-(`specs/progress/2027-01-01-forge-hot-reload-keys-in-march.md`). `status`, `check` and
+(`specs/progress/2027-01-01-forge-hot-reload-keys-in-march.md`). `status` is done
+too (`specs/progress/2027-01-02-forge-hot-reload-status-in-march.md`). `check` and
 `migrate-msg-stub` are part of `cmd_deploy_hot.ml` and move with `deploy hot`.
 `forge cluster keygen`, `cert` and `revoke` are **done** too, without `--deliver`, which sends a
 release (`specs/progress/2027-01-02-forge-cluster-certificates-in-march.md`).

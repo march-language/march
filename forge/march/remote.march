@@ -1,12 +1,16 @@
--- ForgeRemote: run a shell script on a host through ssh.
+-- ForgeRemote: run a shell script on a host through ssh, or reach a socket there.
 --
--- A port of `exec` in forge/lib/remote.ml (see forge/march/README.md).  The
+-- A port of `exec` in forge/lib/remote.ml and of the tunnel in
+-- forge/lib/cmd_deploy_hot.ml (see forge/march/README.md).  The
 -- script goes to `sh -s` on its standard input: it can hold secrets, which
 -- must not be in an argument.  On the way it is in a directory that only its
 -- owner can read.
 mod ForgeRemote do
+  needs IO.Clock
+  needs IO.Console
   needs IO.FileRead
   needs IO.FileWrite
+  needs IO.NetConnect
   needs IO.Process
 
   type RmResult = { status : Int, out : String, err : String }
@@ -52,6 +56,59 @@ mod ForgeRemote do
           Authority.ignore(Dir.rmdir(dir))
           result
         end
+    end
+  end
+
+  -- ── Sockets ───────────────────────────────────────────────────────────
+
+  -- The system's words, under the name OCaml's Unix gives the call.
+  pfn in_words(call : String, m : String) : String do
+    let i = ForgeText.index_of(m, 58)
+    call ++ ": " ++ (if i < 0 do m else ForgeToml.trim(string_slice(m, i + 1, string_byte_length(m) - i - 1)) end)
+  end
+
+  doc "What went wrong with a socket, in the words of OCaml's Unix."
+  fn said(call : String, e : Socket.SocketError) : String do
+    match e do
+      Socket.ConnectionFailed(m) -> in_words(call, m)
+      Socket.WriteFailed(m) -> in_words(call, m)
+      Socket.RecvFailed(m) -> in_words(call, m)
+      -- What a read that took too long says in OCaml.
+      Socket.RecvTimeout(_) -> call ++ ": Resource temporarily unavailable"
+      other -> Socket.error_message(other)
+    end
+  end
+
+  -- ── The ssh tunnel ────────────────────────────────────────────────────
+
+  pfn there(path : String) : Bool do Authority.must(File.exists(path)) end
+
+  -- A tenth of a second at a time, for at most five.
+  pfn wait_for(path : String, tries : Int) : Bool do
+    if tries == 0 do false
+    else
+      sleep_ms(100)
+      there(path) || wait_for(path, tries - 1)
+    end
+  end
+
+  doc "`f` with the path of a local socket that leads to the socket `remote` on the host."
+  fn with_tunnel(host : String, remote : String, f : String -> Result(a, String) needs c) : Result(a, String) needs c do
+    let local = "/tmp/march_forge_" ++ int_to_string(Authority.must(Process.pid())) ++ "_" ++ int_to_string(System.monotonic_ns()) ++ ".sock"
+    let args = ["-N", "-o", "StrictHostKeyChecking=no", "-o", "ExitOnForwardFailure=yes", "-L", local ++ ":" ++ remote, host]
+    match Authority.must(Process.spawn_async("ssh", List.append(config_args(), args))) do
+      Err(e) ->
+        Err("cannot start ssh: " ++ (match e do
+          Process.ProcessFailed(m) -> m
+          Process.Closed -> "it has ended"
+        end))
+      Ok(p) ->
+        if wait_for(local, 50) do () else Authority.ignore(IO.warn("forge deploy hot: warning: tunnel socket not appearing after 5s")) end
+        let answer = f(local)
+        let _ = Process.kill(p)
+        let _ = Process.wait_proc(p)
+        Authority.ignore(File.delete(local))
+        answer
     end
   end
 end

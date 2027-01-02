@@ -40,6 +40,7 @@
 --   forge-march cluster revoke --operator-key FILE --domain D --pool P --serial S --node N
 --   forge-march hot-reload (keygen | rotate | show-pubkey | init DAYS THRESHOLD)
 --   forge-march hot-reload use-key -- FILE
+--   forge-march hot-reload status [--env NAME]
 --   forge-march diagnose [--json] [--socket PATH] [--env NAME] [--window MS] [--dump FILE]
 --   forge-march status [--json] [--socket PATH] [--env NAME]
 --   forge-march top [--json] [--once] [--socket PATH] [--env NAME] [--sort ATTR] [--count N] [--window MS]
@@ -137,7 +138,7 @@ mod ForgeMain do
                  | FmPhases(Int, String) | FmDeployPlan(String)
                  | FmHostInit(ForgeHostInit.HiAsk)
                  | FmOperator(String, Bool) | FmCert(ForgeCmdCluster.CcCert) | FmRevoke(ForgeCmdCluster.CcRevoke)
-                 | FmKeygen | FmRotate | FmPubkey | FmUseKey(String) | FmRarely(Int, Int)
+                 | FmKeygen | FmRotate | FmPubkey | FmUseKey(String) | FmRarely(Int, Int) | FmReloads(String)
                  | FmObserve(FmNode) | FmDiagnose(FmNode) | FmStatus(FmNode) | FmTop(FmNode)
                  | FmInspect(ForgeCapBinary.CbGate, String) | FmSandboxed(Option(List(String)), String, List(String))
                  | FmQuery(Bool, String, String, String)
@@ -636,6 +637,8 @@ mod ForgeMain do
       ["hot-reload", "keygen"] -> FmKeygen
       ["hot-reload", "rotate"] -> FmRotate
       ["hot-reload", "show-pubkey"] -> FmPubkey
+      ["hot-reload", "status"] -> FmReloads("")
+      ["hot-reload", "status", "--env", name] -> FmReloads(name)
       ["hot-reload", "use-key", "--", file] -> FmUseKey(file)
       ["hot-reload", "init", days, threshold] ->
         match (ForgeText.int_of_string(days), ForgeText.int_of_string(threshold)) do
@@ -1119,6 +1122,7 @@ mod ForgeMain do
       FmRevoke(r) -> finish(ForgeCmdCluster.revoke(r))
       FmKeygen -> finish(ForgeCmdHotReload.keygen())
       FmRotate -> finish(ForgeCmdHotReload.rotate())
+      FmReloads(name) -> finish(ForgeReloadStatus.run(world, cwd, name))
       FmPubkey -> finish(ForgeCmdHotReload.show_pubkey())
       FmUseKey(file) -> finish(ForgeCmdHotReload.use_key(file))
       FmRarely(days, threshold) -> finish(ForgeCmdHotReload.suggest(days, threshold))

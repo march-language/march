@@ -2449,6 +2449,7 @@ let hot_reload_status_cmd =
   Cmd.v (Cmd.info "status"
            ~doc:"Show version + epoch status across all registered hot-reload functions")
     Term.(const (fun e ->
+      March_program.run_or ("hot-reload" :: "status" :: (if e = "" then [] else [ "--env"; e ])) @@ fun () ->
       match Cmd_deploy_hot.run_status ~env:e () with
       | Ok () -> ()
       | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1) $ env_name)

@@ -674,6 +674,17 @@
  (modules test_host_init_march)
  (libraries march_forge march_ed25519 alcotest str unix))
 
+; test_reload_status_march.ml: `forge hot-reload status` with the March
+; program and with forge's OCaml code, against stand-in reload servers.
+(test
+ (name test_reload_status_march)
+ (modules test_reload_status_march)
+ (action
+  (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+   (setenv MARCH_TEST_FORGE_BIN %{dep:../bin/main.exe}
+    (run %{exe:test_reload_status_march.exe}))))
+ (libraries alcotest str unix))
+
 ; test_deploy_e2e.ml: `forge host init`, `forge deploy` and `forge deploy
 ; --plan` end to end over real ssh against a Debian sshd container
 ; (distributed-deploys build step 10b): a cross-built base image restarted
