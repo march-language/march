@@ -497,6 +497,12 @@ git log is authoritative for exact commits.
   in the interpreter and on the JS target.** Such a path resolves to nothing, and the string test
   read that as a prefix of any absolute path, so `IO.FileRead("/x/loop")` admitted `/etc/passwd`.
   Compiled programs already refused. Every runtime now refuses.
+
+- **A program with its own `Hash` impl no longer proves the stdlib's `Map` laws again.** The
+  proved-lemma manifest treated every `impl Hash` as a dependency of each lemma that calls `hash`,
+  so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
+  ran out of budget there. The checker reads `hash` as an unknown function, so the manifest now
+  leaves those impls out. `--check --refine-report` of such a program: 34 s to 13 s.
 - **A generic function that compares its arguments is checked where it is called.** `fn lt(x, y) do
   x < y end` called with a type that has no `Ord` passed `--check`; the interpreter then stopped and
   a compiled program answered `false`. The call is now an error that names the type and offers
