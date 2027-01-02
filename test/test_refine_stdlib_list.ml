@@ -967,8 +967,8 @@ let impl_mutation_tests =
     law_mutation "Map: an invariant that forgets the child count no longer gives the path of a hash"
       ~module_file:"map.march"
       ~lemmas:[ "wf_shape"; "wf_path_ok"; "well_formed_paths"; "wf_replaced_from"; "wf_widened_from"; "wf_narrowed_from"; "wf_lone" ]
-      ~target:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 4294967296 && List.length(children) == int_popcount(bitmap)"
-      ~replacement:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 4294967296";
+      ~target:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536 && List.length(children) == int_popcount(bitmap)"
+      ~replacement:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536";
     law_mutation "Map: an invariant the empty trie fails breaks the law of the empty map"
       ~module_file:"map.march" ~lemmas:[ "wf_empty"; "empty_well_formed" ]
       ~target:"    MapEmpty -> true  -- nothing to check"
