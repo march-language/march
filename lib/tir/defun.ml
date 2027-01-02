@@ -81,7 +81,7 @@ let builtin_names : StringSet.t =
       "process_pid"; "process_spawn_sync"; "process_spawn_inherit"; "process_spawn_lines";
       "process_spawn_async"; "process_read_line"; "process_write"; "process_kill_proc"; "process_wait_proc";
       (* TCP/network builtins *)
-      "tcp_connect"; "tcp_connect_timeout"; "tcp_close"; "tcp_shutdown"; "sleep_ms"; "tcp_listen"; "tcp_accept"; "tcp_accept_timeout"; "tcp_local_port";
+      "tcp_connect"; "tcp_connect_timeout"; "unix_connect"; "tcp_close"; "tcp_shutdown"; "sleep_ms"; "tcp_listen"; "tcp_accept"; "tcp_accept_timeout"; "tcp_local_port";
       "udp_open"; "udp_resolve"; "udp_addr_to_string"; "udp_connect"; "udp_close"; "udp_local_addr"; "udp_stats"; "udp_send_batch"; "udp_send_many"; "udp_recv_batch";
       "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint"; "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close"; "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
       "tcp_send_all"; "tcp_recv_all"; "tcp_recv_exact"; "tcp_recv_http"; "tcp_recv_http_headers";

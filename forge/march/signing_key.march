@@ -1,0 +1,39 @@
+-- ForgeSigningKey: the key that signs what forge sends to a node.
+--
+-- A port of `read_sk_raw` in forge/lib/cmd_hot_reload.ml and of the base64 in
+-- lib/ed25519/ed25519.ml (see forge/march/README.md).  `forge hot-reload
+-- keygen` writes the key to ~/.march/ed25519_secret.key.  Only this program
+-- reads it: the key is never an argument or in the environment of another one.
+mod ForgeSigningKey do
+  needs IO.FileRead
+  needs IO.Process
+
+  pfn path() : String do
+    ForgeProject.concat(Option.unwrap_or(Authority.must(Process.env("HOME")), "."), ".march/ed25519_secret.key")
+  end
+
+  pfn first_line(s : String) : String do
+    let i = ForgeText.index_of(s, 10)
+    if i < 0 do s else string_slice(s, 0, i) end
+  end
+
+  doc "The 64 bytes of the secret key."
+  fn read() : Result(Bytes, String) do
+    let file = path()
+    if !Authority.must(File.exists(file)) do Err("no secret key at " ++ file ++ " — run: forge hot-reload keygen")
+    else
+      match File.read(file) do
+        Ok(Ok(text)) ->
+          -- Padding reads as zeros, which are past the 64th byte.
+          match Base64.decode(string_replace_all(ForgeToml.trim(first_line(text)), "=", "A")) do
+            Err(_) -> Err("secret key file is corrupt (bad base64)")
+            Ok(b) -> if Bytes.length(b) < 64 do Err("secret key is too short (expected 64 bytes)") else Ok(Bytes.slice(b, 0, 64)) end
+          end
+        _ -> Err(file ++ ": cannot be read")
+      end
+    end
+  end
+
+  doc "The signature of `text`, in base64."
+  fn sign(key : Bytes, text : String) : String do Base64.encode(ed25519_sign(key, Bytes.from_string(text))) end
+end

@@ -53,6 +53,9 @@ void march_tcp_shutdown(int64_t fd);
 void *march_tcp_connect(void *host, int64_t port);
 void *march_tcp_connect_timeout(void *host, int64_t port, int64_t timeout_ms);
 
+/* Connect to the Unix-domain socket at path.  Returns Result(Int, String). */
+void *march_unix_connect(void *path);
+
 /* Read all bytes from fd until close or max_bytes. */
 void *march_tcp_recv_all(int64_t fd, int64_t max_bytes, int64_t timeout_ms);
 void *march_tcp_recv_chunk(int64_t fd, int64_t max_bytes);
