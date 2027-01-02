@@ -7,20 +7,45 @@
 --   dune build @selfhost/gen/wire --auto-promote
 mod MarchAstShape do
 
-  pfn items(xs : List(String)) : String do
-    string_join(List.map(xs, fn x -> " " ++ x), "")
-  end
+  -- Each `o_` function puts the pieces of its text in front of `out`, which
+  -- holds those before them, last first.  Joining them once, at the end,
+  -- keeps the time linear in the text however deep the tree is.
+  pfn joined(out : List(String)) : String do string_join(List.reverse(out), "") end
 
-  pfn node(xs : List(String)) : String do "(" ++ items(xs) ++ ")" end
-  pfn ctor(k : Int, xs : List(String)) : String do "(" ++ int_to_string(k) ++ items(xs) ++ ")" end
-  pfn list(xs : List(String)) : String do "[" ++ items(xs) ++ "]" end
   pfn bool(b : Bool) : String do if b do "1" else "0" end end
 
-  pfn option(x : Option(String)) : String do
-    match x do
-      Some(s) -> "( " ++ s ++ ")"
-      None -> "()"
+  -- As `float_of_string` in OCaml reads it: `1.0e999` is a literal too.
+  pfn num(f : Float) : String do
+    if float_is_nan(f) do "nan"
+    else if float_is_infinite(f) do (if f > 0.0 do "inf" else "-inf" end)
+    else MarchAstJson.float(f) end end
+  end
+
+  pfn o_items(xs : List(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do
+    match xs do
+      Nil -> out
+      Cons(x, rest) -> o_items(rest, f(x, Cons(" ", out)), f)
     end
+  end
+
+  pfn o_list(xs : List(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do
+    Cons("]", o_items(xs, Cons("[", out), f))
+  end
+
+  pfn o_option(x : Option(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do
+    match x do
+      Some(v) -> Cons(")", f(v, Cons("( ", out)))
+      None -> Cons("()", out)
+    end
+  end
+
+  -- Is `s` written as it is?
+  pfn plain(s : String) : Bool do
+    !(string_contains(s, "\\") || string_contains(s, "\"") || string_contains(s, "\n") || string_contains(s, "\r"))
+  end
+
+  pfn o_str(s : String, out : List(String)) : List(String) do
+    if plain(s) do Cons("\"", Cons(s, Cons("\"", out))) else Cons(str(s), out) end
   end
 
   doc "A string as the wire format writes it: quoted, with `\\\\`, `\\\"`, newline and carriage return escaped."
@@ -32,543 +57,471 @@ mod MarchAstShape do
   end
 
   @[no_warn_recursion]
-  pfn w_name(x : AstName) : String do
-    node([str(x.txt),
-          "_"])
+  pfn o_name(x : AstName, out : List(String)) : List(String) do
+    Cons(")", Cons("_", Cons(" ", o_str(x.txt, Cons("( ", out)))))
   end
 
   @[no_warn_recursion]
-  pfn w_linearity(x : AstLinearity) : String do
+  pfn o_linearity(x : AstLinearity, out : List(String)) : List(String) do
     match x do
-      LinUnrestricted -> ctor(0, [])
-      LinLinear -> ctor(1, [])
-      LinAffine -> ctor(2, [])
-      LinGhost -> ctor(3, [])
+      LinUnrestricted -> Cons("(0)", out)
+      LinLinear -> Cons("(1)", out)
+      LinAffine -> Cons("(2)", out)
+      LinGhost -> Cons("(3)", out)
     end
   end
 
   @[no_warn_recursion]
-  pfn w_visibility(x : AstVisibility) : String do
+  pfn o_visibility(x : AstVisibility, out : List(String)) : List(String) do
     match x do
-      Private -> ctor(0, [])
-      Public -> ctor(1, [])
+      Private -> Cons("(0)", out)
+      Public -> Cons("(1)", out)
     end
   end
 
   @[no_warn_recursion]
-  pfn w_literal(x : AstLiteral) : String do
+  pfn o_literal(x : AstLiteral, out : List(String)) : List(String) do
     match x do
-      AstLitInt(v1) -> ctor(0, [int_to_string(v1)])
-      AstLitFloat(v2) -> ctor(1, [MarchAstJson.float(v2)])
-      AstLitString(v3) -> ctor(2, [str(v3)])
-      AstLitBool(v4) -> ctor(3, [bool(v4)])
-      AstLitAtom(v5) -> ctor(4, [str(v5)])
+      AstLitInt(v1) -> Cons(")", Cons(int_to_string(v1), Cons("(0 ", out)))
+      AstLitFloat(v2) -> Cons(")", Cons(num(v2), Cons("(1 ", out)))
+      AstLitString(v3) -> Cons(")", o_str(v3, Cons("(2 ", out)))
+      AstLitBool(v4) -> Cons(")", Cons(bool(v4), Cons("(3 ", out)))
+      AstLitAtom(v5) -> Cons(")", o_str(v5, Cons("(4 ", out)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_pattern(x : AstPattern) : String do
+  pfn o_pattern(x : AstPattern, out : List(String)) : List(String) do
     match x do
-      PatWild(v6) -> ctor(0, ["_"])
-      PatVar(v7) -> ctor(1, [w_name(v7)])
-      PatCon(v8, v9) -> ctor(2, [w_name(v8), list(List.map(v9, fn v10 -> w_pattern(v10)))])
-      PatAtom(v11, v12, v13) -> ctor(3, [str(v11), list(List.map(v12, fn v14 -> w_pattern(v14))), "_"])
-      PatTuple(v15, v16) -> ctor(4, [list(List.map(v15, fn v17 -> w_pattern(v17))), "_"])
-      PatLit(v18, v19) -> ctor(5, [w_literal(v18), "_"])
-      PatRecord(v20, v21) -> ctor(6, [list(List.map(v20, fn v22 -> w_tuple_0(v22))), "_"])
-      PatAs(v23, v24, v25) -> ctor(7, [w_pattern(v23), w_name(v24), "_"])
-      PatOr(v26, v27) -> ctor(8, [list(List.map(v26, fn v28 -> w_pattern(v28))), "_"])
+      PatWild(v6) -> Cons(")", Cons("_", Cons("(0 ", out)))
+      PatVar(v7) -> Cons(")", o_name(v7, Cons("(1 ", out)))
+      PatCon(v8, v9) -> Cons(")", o_list(v9, Cons(" ", o_name(v8, Cons("(2 ", out))), fn (v10, v11) -> o_pattern(v10, v11)))
+      PatAtom(v12, v13, v14) -> Cons(")", Cons("_", Cons(" ", o_list(v13, Cons(" ", o_str(v12, Cons("(3 ", out))), fn (v15, v16) -> o_pattern(v15, v16)))))
+      PatTuple(v17, v18) -> Cons(")", Cons("_", Cons(" ", o_list(v17, Cons("(4 ", out), fn (v19, v20) -> o_pattern(v19, v20)))))
+      PatLit(v21, v22) -> Cons(")", Cons("_", Cons(" ", o_literal(v21, Cons("(5 ", out)))))
+      PatRecord(v23, v24) -> Cons(")", Cons("_", Cons(" ", o_list(v23, Cons("(6 ", out), fn (v25, v26) -> o_tuple_0(v25, v26)))))
+      PatAs(v27, v28, v29) -> Cons(")", Cons("_", Cons(" ", o_name(v28, Cons(" ", o_pattern(v27, Cons("(7 ", out)))))))
+      PatOr(v30, v31) -> Cons(")", Cons("_", Cons(" ", o_list(v30, Cons("(8 ", out), fn (v32, v33) -> o_pattern(v32, v33)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_expr(x : AstExpr) : String do
+  pfn o_expr(x : AstExpr, out : List(String)) : List(String) do
     match x do
-      ELit(v29, v30) -> ctor(0, [w_literal(v29), "_"])
-      EVar(v31) -> ctor(1, [w_name(v31)])
-      EApp(v32, v33, v34) -> ctor(2, [w_expr(v32), list(List.map(v33, fn v35 -> w_expr(v35))), "_"])
-      ECon(v36, v37, v38) -> ctor(3, [w_name(v36), list(List.map(v37, fn v39 -> w_expr(v39))), "_"])
-      ELam(v40, v41, v42) -> ctor(4, [list(List.map(v40, fn v43 -> w_param(v43))), w_expr(v41), "_"])
-      EBlock(v44, v45) -> ctor(5, [list(List.map(v44, fn v46 -> w_expr(v46))), "_"])
-      ELet(v47, v48) -> ctor(6, [w_binding(v47), "_"])
-      EMatch(v49, v50, v51) -> ctor(7, [w_expr(v49), list(List.map(v50, fn v52 -> w_branch(v52))), "_"])
-      ETuple(v53, v54) -> ctor(8, [list(List.map(v53, fn v55 -> w_expr(v55))), "_"])
-      ERecord(v56, v57) -> ctor(9, [list(List.map(v56, fn v58 -> w_tuple_1(v58))), "_"])
-      ERecordUpdate(v59, v60, v61) -> ctor(10, [w_expr(v59), list(List.map(v60, fn v62 -> w_tuple_1(v62))), "_"])
-      EField(v63, v64, v65) -> ctor(11, [w_expr(v63), w_name(v64), "_"])
-      EIf(v66, v67, v68, v69) -> ctor(12, [w_expr(v66), w_expr(v67), w_expr(v68), "_"])
-      ERestrict(v70, v71, v72) -> ctor(13, [list(List.map(v70, fn v73 -> w_expr(v73))), w_expr(v71), "_"])
-      EMock(v74, v75, v76, v77) -> ctor(14, [list(List.map(v74, fn v78 -> w_expr(v78))), w_expr(v75), w_expr(v76), "_"])
-      ECond(v79, v80) -> ctor(15, [list(List.map(v79, fn v81 -> w_tuple_2(v81))), "_"])
-      EPipe(v82, v83, v84) -> ctor(16, [w_expr(v82), w_expr(v83), "_"])
-      EAnnot(v85, v86, v87) -> ctor(17, [w_expr(v85), w_ty(v86), "_"])
-      EHole(v88, v89) -> ctor(18, [option(Option.map(v88, fn v90 -> w_name(v90))), "_"])
-      EAtom(v91, v92, v93) -> ctor(19, [str(v91), list(List.map(v92, fn v94 -> w_expr(v94))), "_"])
-      ESend(v95, v96, v97) -> ctor(20, [w_expr(v95), w_expr(v96), "_"])
-      ESpawn(v98, v99) -> ctor(21, [w_expr(v98), "_"])
-      EResultRef(v100) -> ctor(22, [option(Option.map(v100, fn v101 -> int_to_string(v101)))])
-      EDbg(v102, v103) -> ctor(23, [option(Option.map(v102, fn v104 -> w_expr(v104))), "_"])
-      ELetFn(v105, v106, v107, v108, v109) -> ctor(24, [w_name(v105), list(List.map(v106, fn v110 -> w_param(v110))), option(Option.map(v107, fn v111 -> w_ty(v111))), w_expr(v108), "_"])
-      ELetQ(v112, v113, v114, v115) -> ctor(25, [w_pattern(v112), w_expr(v113), w_expr(v114), "_"])
-      ELetStar(v116, v117, v118, v119) -> ctor(26, [w_pattern(v116), w_expr(v117), w_expr(v118), "_"])
-      EAssert(v120, v121) -> ctor(27, [w_expr(v120), "_"])
-      ESigil(v122, v123, v124) -> ctor(28, [str(v122), w_expr(v123), "_"])
-      EProof(v125, v126) -> ctor(29, [w_proof(v125), "_"])
-      ERefineMsg(v127, v128, v129) -> ctor(30, [w_expr(v127), str(v128), "_"])
+      ELit(v34, v35) -> Cons(")", Cons("_", Cons(" ", o_literal(v34, Cons("(0 ", out)))))
+      EVar(v36) -> Cons(")", o_name(v36, Cons("(1 ", out)))
+      EApp(v37, v38, v39) -> Cons(")", Cons("_", Cons(" ", o_list(v38, Cons(" ", o_expr(v37, Cons("(2 ", out))), fn (v40, v41) -> o_expr(v40, v41)))))
+      ECon(v42, v43, v44) -> Cons(")", Cons("_", Cons(" ", o_list(v43, Cons(" ", o_name(v42, Cons("(3 ", out))), fn (v45, v46) -> o_expr(v45, v46)))))
+      ELam(v47, v48, v49) -> Cons(")", Cons("_", Cons(" ", o_expr(v48, Cons(" ", o_list(v47, Cons("(4 ", out), fn (v50, v51) -> o_param(v50, v51)))))))
+      EBlock(v52, v53) -> Cons(")", Cons("_", Cons(" ", o_list(v52, Cons("(5 ", out), fn (v54, v55) -> o_expr(v54, v55)))))
+      ELet(v56, v57) -> Cons(")", Cons("_", Cons(" ", o_binding(v56, Cons("(6 ", out)))))
+      EMatch(v58, v59, v60) -> Cons(")", Cons("_", Cons(" ", o_list(v59, Cons(" ", o_expr(v58, Cons("(7 ", out))), fn (v61, v62) -> o_branch(v61, v62)))))
+      ETuple(v63, v64) -> Cons(")", Cons("_", Cons(" ", o_list(v63, Cons("(8 ", out), fn (v65, v66) -> o_expr(v65, v66)))))
+      ERecord(v67, v68) -> Cons(")", Cons("_", Cons(" ", o_list(v67, Cons("(9 ", out), fn (v69, v70) -> o_tuple_1(v69, v70)))))
+      ERecordUpdate(v71, v72, v73) -> Cons(")", Cons("_", Cons(" ", o_list(v72, Cons(" ", o_expr(v71, Cons("(10 ", out))), fn (v74, v75) -> o_tuple_1(v74, v75)))))
+      EField(v76, v77, v78) -> Cons(")", Cons("_", Cons(" ", o_name(v77, Cons(" ", o_expr(v76, Cons("(11 ", out)))))))
+      EIf(v79, v80, v81, v82) -> Cons(")", Cons("_", Cons(" ", o_expr(v81, Cons(" ", o_expr(v80, Cons(" ", o_expr(v79, Cons("(12 ", out)))))))))
+      ERestrict(v83, v84, v85) -> Cons(")", Cons("_", Cons(" ", o_expr(v84, Cons(" ", o_list(v83, Cons("(13 ", out), fn (v86, v87) -> o_expr(v86, v87)))))))
+      EMock(v88, v89, v90, v91) -> Cons(")", Cons("_", Cons(" ", o_expr(v90, Cons(" ", o_expr(v89, Cons(" ", o_list(v88, Cons("(14 ", out), fn (v92, v93) -> o_expr(v92, v93)))))))))
+      ECond(v94, v95) -> Cons(")", Cons("_", Cons(" ", o_list(v94, Cons("(15 ", out), fn (v96, v97) -> o_tuple_2(v96, v97)))))
+      EPipe(v98, v99, v100) -> Cons(")", Cons("_", Cons(" ", o_expr(v99, Cons(" ", o_expr(v98, Cons("(16 ", out)))))))
+      EAnnot(v101, v102, v103) -> Cons(")", Cons("_", Cons(" ", o_ty(v102, Cons(" ", o_expr(v101, Cons("(17 ", out)))))))
+      EHole(v104, v105) -> Cons(")", Cons("_", Cons(" ", o_option(v104, Cons("(18 ", out), fn (v106, v107) -> o_name(v106, v107)))))
+      EAtom(v108, v109, v110) -> Cons(")", Cons("_", Cons(" ", o_list(v109, Cons(" ", o_str(v108, Cons("(19 ", out))), fn (v111, v112) -> o_expr(v111, v112)))))
+      ESend(v113, v114, v115) -> Cons(")", Cons("_", Cons(" ", o_expr(v114, Cons(" ", o_expr(v113, Cons("(20 ", out)))))))
+      ESpawn(v116, v117) -> Cons(")", Cons("_", Cons(" ", o_expr(v116, Cons("(21 ", out)))))
+      EResultRef(v118) -> Cons(")", o_option(v118, Cons("(22 ", out), fn (v119, v120) -> Cons(int_to_string(v119), v120)))
+      EDbg(v121, v122) -> Cons(")", Cons("_", Cons(" ", o_option(v121, Cons("(23 ", out), fn (v123, v124) -> o_expr(v123, v124)))))
+      ELetFn(v125, v126, v127, v128, v129) -> Cons(")", Cons("_", Cons(" ", o_expr(v128, Cons(" ", o_option(v127, Cons(" ", o_list(v126, Cons(" ", o_name(v125, Cons("(24 ", out))), fn (v130, v131) -> o_param(v130, v131))), fn (v132, v133) -> o_ty(v132, v133)))))))
+      ELetQ(v134, v135, v136, v137) -> Cons(")", Cons("_", Cons(" ", o_expr(v136, Cons(" ", o_expr(v135, Cons(" ", o_pattern(v134, Cons("(25 ", out)))))))))
+      ELetStar(v138, v139, v140, v141) -> Cons(")", Cons("_", Cons(" ", o_expr(v140, Cons(" ", o_expr(v139, Cons(" ", o_pattern(v138, Cons("(26 ", out)))))))))
+      EAssert(v142, v143) -> Cons(")", Cons("_", Cons(" ", o_expr(v142, Cons("(27 ", out)))))
+      ESigil(v144, v145, v146) -> Cons(")", Cons("_", Cons(" ", o_expr(v145, Cons(" ", o_str(v144, Cons("(28 ", out)))))))
+      EProof(v147, v148) -> Cons(")", Cons("_", Cons(" ", o_proof(v147, Cons("(29 ", out)))))
+      ERefineMsg(v149, v150, v151) -> Cons(")", Cons("_", Cons(" ", o_str(v150, Cons(" ", o_expr(v149, Cons("(30 ", out)))))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_proof(x : AstProof) : String do
+  pfn o_proof(x : AstProof, out : List(String)) : List(String) do
     match x do
-      PAssertBy(v130, v131) -> ctor(0, [w_expr(v130), list(List.map(v131, fn v132 -> w_expr(v132)))])
-      PExistsBy(v133, v134) -> ctor(1, [w_expr(v133), w_expr(v134)])
-      PReveal(v135) -> ctor(2, [w_expr(v135)])
-      PWithFuel(v136, v137, v138) -> ctor(3, [w_expr(v136), int_to_string(v137), list(List.map(v138, fn v139 -> w_expr(v139)))])
-      PCalc(v140, v141) -> ctor(4, [w_expr(v140), list(List.map(v141, fn v142 -> w_calc_step(v142)))])
+      PAssertBy(v152, v153) -> Cons(")", o_list(v153, Cons(" ", o_expr(v152, Cons("(0 ", out))), fn (v154, v155) -> o_expr(v154, v155)))
+      PExistsBy(v156, v157) -> Cons(")", o_expr(v157, Cons(" ", o_expr(v156, Cons("(1 ", out)))))
+      PReveal(v158) -> Cons(")", o_expr(v158, Cons("(2 ", out)))
+      PWithFuel(v159, v160, v161) -> Cons(")", o_list(v161, Cons(" ", Cons(int_to_string(v160), Cons(" ", o_expr(v159, Cons("(3 ", out))))), fn (v162, v163) -> o_expr(v162, v163)))
+      PCalc(v164, v165) -> Cons(")", o_list(v165, Cons(" ", o_expr(v164, Cons("(4 ", out))), fn (v166, v167) -> o_calc_step(v166, v167)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_calc_step(x : AstCalcStep) : String do
-    node([str(x.cs_op),
-          w_expr(x.cs_rhs),
-          list(List.map(x.cs_hint, fn v143 -> w_expr(v143))),
-          "_"])
+  pfn o_calc_step(x : AstCalcStep, out : List(String)) : List(String) do
+    Cons(")", Cons("_", Cons(" ", o_list(x.cs_hint, Cons(" ", o_expr(x.cs_rhs, Cons(" ", o_str(x.cs_op, Cons("( ", out))))), fn (v168, v169) -> o_expr(v168, v169)))))
   end
 
   @[no_warn_recursion]
-  pfn w_param(x : AstParam) : String do
-    node([w_name(x.param_name),
-          option(Option.map(x.param_ty, fn v144 -> w_ty(v144))),
-          w_linearity(x.param_lin)])
+  pfn o_param(x : AstParam, out : List(String)) : List(String) do
+    Cons(")", o_linearity(x.param_lin, Cons(" ", o_option(x.param_ty, Cons(" ", o_name(x.param_name, Cons("( ", out))), fn (v170, v171) -> o_ty(v170, v171)))))
   end
 
   @[no_warn_recursion]
-  pfn w_binding(x : AstBinding) : String do
-    node([w_pattern(x.bind_pat),
-          option(Option.map(x.bind_ty, fn v145 -> w_ty(v145))),
-          w_linearity(x.bind_lin),
-          w_expr(x.bind_expr)])
+  pfn o_binding(x : AstBinding, out : List(String)) : List(String) do
+    Cons(")", o_expr(x.bind_expr, Cons(" ", o_linearity(x.bind_lin, Cons(" ", o_option(x.bind_ty, Cons(" ", o_pattern(x.bind_pat, Cons("( ", out))), fn (v172, v173) -> o_ty(v172, v173)))))))
   end
 
   @[no_warn_recursion]
-  pfn w_branch(x : AstBranch) : String do
-    node([w_pattern(x.branch_pat),
-          option(Option.map(x.branch_guard, fn v146 -> w_expr(v146))),
-          w_expr(x.branch_body)])
+  pfn o_branch(x : AstBranch, out : List(String)) : List(String) do
+    Cons(")", o_expr(x.branch_body, Cons(" ", o_option(x.branch_guard, Cons(" ", o_pattern(x.branch_pat, Cons("( ", out))), fn (v174, v175) -> o_expr(v174, v175)))))
   end
 
   @[no_warn_recursion]
-  pfn w_ty(x : AstTy) : String do
+  pfn o_ty(x : AstTy, out : List(String)) : List(String) do
     match x do
-      TyCon(v147, v148) -> ctor(0, [w_name(v147), list(List.map(v148, fn v149 -> w_ty(v149)))])
-      TyVar(v150) -> ctor(1, [w_name(v150)])
-      TyArrow(v151, v152) -> ctor(2, [w_ty(v151), w_ty(v152)])
-      TyTuple(v153) -> ctor(3, [list(List.map(v153, fn v154 -> w_ty(v154)))])
-      TyRecord(v155) -> ctor(4, [list(List.map(v155, fn v156 -> w_tuple_3(v156)))])
-      TyLinear(v157, v158) -> ctor(5, [w_linearity(v157), w_ty(v158)])
-      TyScoped(v159) -> ctor(6, [w_ty(v159)])
-      TyNeeds(v160, v161) -> ctor(7, [w_ty(v160), list(List.map(v161, fn v162 -> w_needs_elem(v162)))])
-      TyNat(v163) -> ctor(8, [int_to_string(v163)])
-      TyNatOp(v164, v165, v166) -> ctor(9, [w_nat_op(v164), w_ty(v165), w_ty(v166)])
-      TyChan(v167, v168) -> ctor(10, [w_name(v167), w_name(v168)])
-      TyRefine(v169, v170, v171) -> ctor(11, [w_ty(v169), option(Option.map(v170, fn v172 -> w_name(v172))), w_expr(v171)])
+      TyCon(v176, v177) -> Cons(")", o_list(v177, Cons(" ", o_name(v176, Cons("(0 ", out))), fn (v178, v179) -> o_ty(v178, v179)))
+      TyVar(v180) -> Cons(")", o_name(v180, Cons("(1 ", out)))
+      TyArrow(v181, v182) -> Cons(")", o_ty(v182, Cons(" ", o_ty(v181, Cons("(2 ", out)))))
+      TyTuple(v183) -> Cons(")", o_list(v183, Cons("(3 ", out), fn (v184, v185) -> o_ty(v184, v185)))
+      TyRecord(v186) -> Cons(")", o_list(v186, Cons("(4 ", out), fn (v187, v188) -> o_tuple_3(v187, v188)))
+      TyLinear(v189, v190) -> Cons(")", o_ty(v190, Cons(" ", o_linearity(v189, Cons("(5 ", out)))))
+      TyScoped(v191) -> Cons(")", o_ty(v191, Cons("(6 ", out)))
+      TyNeeds(v192, v193) -> Cons(")", o_list(v193, Cons(" ", o_ty(v192, Cons("(7 ", out))), fn (v194, v195) -> o_needs_elem(v194, v195)))
+      TyNat(v196) -> Cons(")", Cons(int_to_string(v196), Cons("(8 ", out)))
+      TyNatOp(v197, v198, v199) -> Cons(")", o_ty(v199, Cons(" ", o_ty(v198, Cons(" ", o_nat_op(v197, Cons("(9 ", out)))))))
+      TyChan(v200, v201) -> Cons(")", o_name(v201, Cons(" ", o_name(v200, Cons("(10 ", out)))))
+      TyRefine(v202, v203, v204) -> Cons(")", o_expr(v204, Cons(" ", o_option(v203, Cons(" ", o_ty(v202, Cons("(11 ", out))), fn (v205, v206) -> o_name(v205, v206)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_needs_elem(x : AstNeedsElem) : String do
+  pfn o_needs_elem(x : AstNeedsElem, out : List(String)) : List(String) do
     match x do
-      NeedsVar(v173) -> ctor(0, [w_name(v173)])
-      NeedsScope(v174, v175) -> ctor(1, [list(List.map(v174, fn v176 -> w_name(v176))), option(Option.map(v175, fn v177 -> str(v177)))])
+      NeedsVar(v207) -> Cons(")", o_name(v207, Cons("(0 ", out)))
+      NeedsScope(v208, v209) -> Cons(")", o_option(v209, Cons(" ", o_list(v208, Cons("(1 ", out), fn (v210, v211) -> o_name(v210, v211))), fn (v212, v213) -> o_str(v212, v213)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_nat_op(x : AstNatOp) : String do
+  pfn o_nat_op(x : AstNatOp, out : List(String)) : List(String) do
     match x do
-      NatAdd -> ctor(0, [])
-      NatMul -> ctor(1, [])
+      NatAdd -> Cons("(0)", out)
+      NatMul -> Cons("(1)", out)
     end
   end
 
   @[no_warn_recursion]
-  pfn w_transition(x : AstTransition) : String do
-    node([w_name(x.tr_resource),
-          w_name(x.tr_from),
-          w_name(x.tr_to),
-          w_name(x.tr_via),
-          "_"])
+  pfn o_transition(x : AstTransition, out : List(String)) : List(String) do
+    Cons(")", Cons("_", Cons(" ", o_name(x.tr_via, Cons(" ", o_name(x.tr_to, Cons(" ", o_name(x.tr_from, Cons(" ", o_name(x.tr_resource, Cons("( ", out)))))))))))
   end
 
   @[no_warn_recursion]
-  pfn w_decl(x : AstDecl) : String do
+  pfn o_decl(x : AstDecl, out : List(String)) : List(String) do
     match x do
-      DFn(v178, v179) -> ctor(0, [w_fn_def(v178), "_"])
-      DLet(v180, v181, v182) -> ctor(1, [w_visibility(v180), w_binding(v181), "_"])
-      DType(v183, v184, v185, v186, v187) -> ctor(2, [w_visibility(v183), w_name(v184), list(List.map(v185, fn v188 -> w_name(v188))), w_type_def(v186), "_"])
-      DActor(v189, v190, v191, v192) -> ctor(3, [w_visibility(v189), w_name(v190), w_actor_def(v191), "_"])
-      DProtocol(v193, v194, v195) -> ctor(4, [w_name(v193), w_protocol_def(v194), "_"])
-      DMod(v196, v197, v198, v199) -> ctor(5, [w_name(v196), w_visibility(v197), list(List.map(v198, fn v200 -> w_decl(v200))), "_"])
-      DSig(v201, v202, v203) -> ctor(6, [w_name(v201), w_sig_def(v202), "_"])
-      DInterface(v204, v205) -> ctor(7, [w_interface_def(v204), "_"])
-      DImpl(v206, v207) -> ctor(8, [w_impl_def(v206), "_"])
-      DExtern(v208, v209) -> ctor(9, [w_extern_def(v208), "_"])
-      DUse(v210, v211) -> ctor(10, [w_use_decl(v210), "_"])
-      DAlias(v212, v213) -> ctor(11, [w_alias_decl(v212), "_"])
-      DNeeds(v214, v215) -> ctor(12, [list(List.map(v214, fn v216 -> w_tuple_4(v216))), "_"])
-      DProofCap(v217, v218, v219) -> ctor(13, [w_name(v217), option(Option.map(v218, fn v220 -> w_name(v220))), "_"])
-      DOpts(v221, v222) -> ctor(14, [list(List.map(v221, fn v223 -> str(v223))), "_"])
-      DAlwaysLinearType(v224, v225, v226, v227, v228, v229) -> ctor(15, [w_linearity(v224), w_visibility(v225), w_name(v226), list(List.map(v227, fn v230 -> w_name(v230))), w_type_def(v228), "_"])
-      DTransitions(v231, v232, v233) -> ctor(16, [w_name(v231), list(List.map(v232, fn v234 -> w_transition(v234))), "_"])
-      DApp(v235, v236) -> ctor(17, [w_app_def(v235), "_"])
-      DDeriving(v237, v238, v239) -> ctor(18, [w_name(v237), list(List.map(v238, fn v240 -> w_name(v240))), "_"])
-      DSatisfy(v241, v242, v243) -> ctor(19, [list(List.map(v241, fn v244 -> w_name(v244))), list(List.map(v242, fn v245 -> w_name(v245))), "_"])
-      DTest(v246, v247) -> ctor(20, [w_test_def(v246), "_"])
-      DDescribe(v248, v249, v250) -> ctor(21, [str(v248), list(List.map(v249, fn v251 -> w_decl(v251))), "_"])
-      DSetup(v252, v253) -> ctor(22, [w_expr(v252), "_"])
-      DSetupAll(v254, v255) -> ctor(23, [w_expr(v254), "_"])
+      DFn(v214, v215) -> Cons(")", Cons("_", Cons(" ", o_fn_def(v214, Cons("(0 ", out)))))
+      DLet(v216, v217, v218) -> Cons(")", Cons("_", Cons(" ", o_binding(v217, Cons(" ", o_visibility(v216, Cons("(1 ", out)))))))
+      DType(v219, v220, v221, v222, v223) -> Cons(")", Cons("_", Cons(" ", o_type_def(v222, Cons(" ", o_list(v221, Cons(" ", o_name(v220, Cons(" ", o_visibility(v219, Cons("(2 ", out))))), fn (v224, v225) -> o_name(v224, v225)))))))
+      DActor(v226, v227, v228, v229) -> Cons(")", Cons("_", Cons(" ", o_actor_def(v228, Cons(" ", o_name(v227, Cons(" ", o_visibility(v226, Cons("(3 ", out)))))))))
+      DProtocol(v230, v231, v232) -> Cons(")", Cons("_", Cons(" ", o_protocol_def(v231, Cons(" ", o_name(v230, Cons("(4 ", out)))))))
+      DMod(v233, v234, v235, v236) -> Cons(")", Cons("_", Cons(" ", o_list(v235, Cons(" ", o_visibility(v234, Cons(" ", o_name(v233, Cons("(5 ", out))))), fn (v237, v238) -> o_decl(v237, v238)))))
+      DSig(v239, v240, v241) -> Cons(")", Cons("_", Cons(" ", o_sig_def(v240, Cons(" ", o_name(v239, Cons("(6 ", out)))))))
+      DInterface(v242, v243) -> Cons(")", Cons("_", Cons(" ", o_interface_def(v242, Cons("(7 ", out)))))
+      DImpl(v244, v245) -> Cons(")", Cons("_", Cons(" ", o_impl_def(v244, Cons("(8 ", out)))))
+      DExtern(v246, v247) -> Cons(")", Cons("_", Cons(" ", o_extern_def(v246, Cons("(9 ", out)))))
+      DUse(v248, v249) -> Cons(")", Cons("_", Cons(" ", o_use_decl(v248, Cons("(10 ", out)))))
+      DAlias(v250, v251) -> Cons(")", Cons("_", Cons(" ", o_alias_decl(v250, Cons("(11 ", out)))))
+      DNeeds(v252, v253) -> Cons(")", Cons("_", Cons(" ", o_list(v252, Cons("(12 ", out), fn (v254, v255) -> o_tuple_4(v254, v255)))))
+      DProofCap(v256, v257, v258) -> Cons(")", Cons("_", Cons(" ", o_option(v257, Cons(" ", o_name(v256, Cons("(13 ", out))), fn (v259, v260) -> o_name(v259, v260)))))
+      DOpts(v261, v262) -> Cons(")", Cons("_", Cons(" ", o_list(v261, Cons("(14 ", out), fn (v263, v264) -> o_str(v263, v264)))))
+      DAlwaysLinearType(v265, v266, v267, v268, v269, v270) -> Cons(")", Cons("_", Cons(" ", o_type_def(v269, Cons(" ", o_list(v268, Cons(" ", o_name(v267, Cons(" ", o_visibility(v266, Cons(" ", o_linearity(v265, Cons("(15 ", out))))))), fn (v271, v272) -> o_name(v271, v272)))))))
+      DTransitions(v273, v274, v275) -> Cons(")", Cons("_", Cons(" ", o_list(v274, Cons(" ", o_name(v273, Cons("(16 ", out))), fn (v276, v277) -> o_transition(v276, v277)))))
+      DApp(v278, v279) -> Cons(")", Cons("_", Cons(" ", o_app_def(v278, Cons("(17 ", out)))))
+      DDeriving(v280, v281, v282) -> Cons(")", Cons("_", Cons(" ", o_list(v281, Cons(" ", o_name(v280, Cons("(18 ", out))), fn (v283, v284) -> o_name(v283, v284)))))
+      DSatisfy(v285, v286, v287) -> Cons(")", Cons("_", Cons(" ", o_list(v286, Cons(" ", o_list(v285, Cons("(19 ", out), fn (v288, v289) -> o_name(v288, v289))), fn (v290, v291) -> o_name(v290, v291)))))
+      DTest(v292, v293) -> Cons(")", Cons("_", Cons(" ", o_test_def(v292, Cons("(20 ", out)))))
+      DDescribe(v294, v295, v296) -> Cons(")", Cons("_", Cons(" ", o_list(v295, Cons(" ", o_str(v294, Cons("(21 ", out))), fn (v297, v298) -> o_decl(v297, v298)))))
+      DSetup(v299, v300) -> Cons(")", Cons("_", Cons(" ", o_expr(v299, Cons("(22 ", out)))))
+      DSetupAll(v301, v302) -> Cons(")", Cons("_", Cons(" ", o_expr(v301, Cons("(23 ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_test_def(x : AstTestDef) : String do
-    node([str(x.test_name),
-          w_expr(x.test_body)])
+  pfn o_test_def(x : AstTestDef, out : List(String)) : List(String) do
+    Cons(")", o_expr(x.test_body, Cons(" ", o_str(x.test_name, Cons("( ", out)))))
   end
 
   @[no_warn_recursion]
-  pfn w_app_def(x : AstAppDef) : String do
-    node([w_name(x.app_name),
-          w_expr(x.app_body),
-          option(Option.map(x.app_on_start, fn v256 -> w_expr(v256))),
-          option(Option.map(x.app_on_stop, fn v257 -> w_expr(v257)))])
+  pfn o_app_def(x : AstAppDef, out : List(String)) : List(String) do
+    Cons(")", o_option(x.app_on_stop, Cons(" ", o_option(x.app_on_start, Cons(" ", o_expr(x.app_body, Cons(" ", o_name(x.app_name, Cons("( ", out))))), fn (v303, v304) -> o_expr(v303, v304))), fn (v305, v306) -> o_expr(v305, v306)))
   end
 
   @[no_warn_recursion]
-  pfn w_use_decl(x : AstUseDecl) : String do
-    node([list(List.map(x.use_path, fn v258 -> w_name(v258))),
-          w_use_selector(x.use_sel)])
+  pfn o_use_decl(x : AstUseDecl, out : List(String)) : List(String) do
+    Cons(")", o_use_selector(x.use_sel, Cons(" ", o_list(x.use_path, Cons("( ", out), fn (v307, v308) -> o_name(v307, v308)))))
   end
 
   @[no_warn_recursion]
-  pfn w_alias_decl(x : AstAliasDecl) : String do
-    node([list(List.map(x.alias_path, fn v259 -> w_name(v259))),
-          w_name(x.alias_name)])
+  pfn o_alias_decl(x : AstAliasDecl, out : List(String)) : List(String) do
+    Cons(")", o_name(x.alias_name, Cons(" ", o_list(x.alias_path, Cons("( ", out), fn (v309, v310) -> o_name(v309, v310)))))
   end
 
   @[no_warn_recursion]
-  pfn w_use_selector(x : AstUseSelector) : String do
+  pfn o_use_selector(x : AstUseSelector, out : List(String)) : List(String) do
     match x do
-      UseAll -> ctor(0, [])
-      UseNames(v260) -> ctor(1, [list(List.map(v260, fn v261 -> w_name(v261)))])
-      UseSingle -> ctor(2, [])
-      UseExcept(v262) -> ctor(3, [list(List.map(v262, fn v263 -> w_name(v263)))])
+      UseAll -> Cons("(0)", out)
+      UseNames(v311) -> Cons(")", o_list(v311, Cons("(1 ", out), fn (v312, v313) -> o_name(v312, v313)))
+      UseSingle -> Cons("(2)", out)
+      UseExcept(v314) -> Cons(")", o_list(v314, Cons("(3 ", out), fn (v315, v316) -> o_name(v315, v316)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_fn_def(x : AstFnDef) : String do
-    node([w_name(x.fn_name),
-          w_visibility(x.fn_vis),
-          option(Option.map(x.fn_doc, fn v264 -> str(v264))),
-          list(List.map(x.fn_attrs, fn v265 -> str(v265))),
-          option(Option.map(x.fn_ret_ty, fn v266 -> w_ty(v266))),
-          list(List.map(x.fn_clauses, fn v267 -> w_fn_clause(v267))),
-          list(List.map(x.fn_bounds, fn v268 -> w_tuple_3(v268))),
-          list(List.map(x.fn_attr_args, fn v269 -> w_tuple_5(v269))),
-          option(Option.map(x.fn_needs, fn v270 -> w_tuple_6(v270)))])
+  pfn o_fn_def(x : AstFnDef, out : List(String)) : List(String) do
+    Cons(")", o_option(x.fn_needs, Cons(" ", o_list(x.fn_attr_args, Cons(" ", o_list(x.fn_bounds, Cons(" ", o_list(x.fn_clauses, Cons(" ", o_option(x.fn_ret_ty, Cons(" ", o_list(x.fn_attrs, Cons(" ", o_option(x.fn_doc, Cons(" ", o_visibility(x.fn_vis, Cons(" ", o_name(x.fn_name, Cons("( ", out))))), fn (v317, v318) -> o_str(v317, v318))), fn (v319, v320) -> o_str(v319, v320))), fn (v321, v322) -> o_ty(v321, v322))), fn (v323, v324) -> o_fn_clause(v323, v324))), fn (v325, v326) -> o_tuple_3(v325, v326))), fn (v327, v328) -> o_tuple_5(v327, v328))), fn (v329, v330) -> o_tuple_6(v329, v330)))
   end
 
   @[no_warn_recursion]
-  pfn w_fn_clause(x : AstFnClause) : String do
-    node([list(List.map(x.fc_params, fn v271 -> w_fn_param(v271))),
-          option(Option.map(x.fc_guard, fn v272 -> w_expr(v272))),
-          w_expr(x.fc_body),
-          "_",
-          "_"])
+  pfn o_fn_clause(x : AstFnClause, out : List(String)) : List(String) do
+    Cons(")", Cons("_", Cons(" ", Cons("_", Cons(" ", o_expr(x.fc_body, Cons(" ", o_option(x.fc_guard, Cons(" ", o_list(x.fc_params, Cons("( ", out), fn (v331, v332) -> o_fn_param(v331, v332))), fn (v333, v334) -> o_expr(v333, v334)))))))))
   end
 
   @[no_warn_recursion]
-  pfn w_fn_param(x : AstFnParam) : String do
+  pfn o_fn_param(x : AstFnParam, out : List(String)) : List(String) do
     match x do
-      FPPat(v273) -> ctor(0, [w_pattern(v273)])
-      FPNamed(v274) -> ctor(1, [w_param(v274)])
-      FPDefault(v275, v276) -> ctor(2, [w_param(v275), w_expr(v276)])
+      FPPat(v335) -> Cons(")", o_pattern(v335, Cons("(0 ", out)))
+      FPNamed(v336) -> Cons(")", o_param(v336, Cons("(1 ", out)))
+      FPDefault(v337, v338) -> Cons(")", o_expr(v338, Cons(" ", o_param(v337, Cons("(2 ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_type_def(x : AstTypeDef) : String do
+  pfn o_type_def(x : AstTypeDef, out : List(String)) : List(String) do
     match x do
-      TDAlias(v277, v278) -> ctor(0, [w_ty(v277), list(List.map(v278, fn v279 -> w_tuple_3(v279)))])
-      TDVariant(v280) -> ctor(1, [list(List.map(v280, fn v281 -> w_variant(v281)))])
-      TDRecord(v282) -> ctor(2, [list(List.map(v282, fn v283 -> w_field(v283)))])
+      TDAlias(v339, v340) -> Cons(")", o_list(v340, Cons(" ", o_ty(v339, Cons("(0 ", out))), fn (v341, v342) -> o_tuple_3(v341, v342)))
+      TDVariant(v343) -> Cons(")", o_list(v343, Cons("(1 ", out), fn (v344, v345) -> o_variant(v344, v345)))
+      TDRecord(v346) -> Cons(")", o_list(v346, Cons("(2 ", out), fn (v347, v348) -> o_field(v347, v348)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_variant(x : AstVariant) : String do
-    node([w_name(x.var_name),
-          list(List.map(x.var_args, fn v284 -> w_ty(v284))),
-          w_visibility(x.var_vis)])
+  pfn o_variant(x : AstVariant, out : List(String)) : List(String) do
+    Cons(")", o_visibility(x.var_vis, Cons(" ", o_list(x.var_args, Cons(" ", o_name(x.var_name, Cons("( ", out))), fn (v349, v350) -> o_ty(v349, v350)))))
   end
 
   @[no_warn_recursion]
-  pfn w_field(x : AstField) : String do
-    node([w_name(x.fld_name),
-          w_ty(x.fld_ty),
-          w_linearity(x.fld_lin)])
+  pfn o_field(x : AstField, out : List(String)) : List(String) do
+    Cons(")", o_linearity(x.fld_lin, Cons(" ", o_ty(x.fld_ty, Cons(" ", o_name(x.fld_name, Cons("( ", out)))))))
   end
 
   @[no_warn_recursion]
-  pfn w_restart_strategy(x : AstRestartStrategy) : String do
+  pfn o_restart_strategy(x : AstRestartStrategy, out : List(String)) : List(String) do
     match x do
-      StratOneForOne -> ctor(0, [])
-      StratOneForAll -> ctor(1, [])
-      StratRestForOne -> ctor(2, [])
+      StratOneForOne -> Cons("(0)", out)
+      StratOneForAll -> Cons("(1)", out)
+      StratRestForOne -> Cons("(2)", out)
     end
   end
 
   @[no_warn_recursion]
-  pfn w_restart_type(x : AstRestartType) : String do
+  pfn o_restart_type(x : AstRestartType, out : List(String)) : List(String) do
     match x do
-      RestartPermanent -> ctor(0, [])
-      RestartTransient -> ctor(1, [])
-      RestartTemporary -> ctor(2, [])
+      RestartPermanent -> Cons("(0)", out)
+      RestartTransient -> Cons("(1)", out)
+      RestartTemporary -> Cons("(2)", out)
     end
   end
 
   @[no_warn_recursion]
-  pfn w_shutdown_spec(x : AstShutdownSpec) : String do
+  pfn o_shutdown_spec(x : AstShutdownSpec, out : List(String)) : List(String) do
     match x do
-      ShutdownBrutal -> ctor(0, [])
-      ShutdownMs(v285) -> ctor(1, [int_to_string(v285)])
-      ShutdownInfinity -> ctor(2, [])
+      ShutdownBrutal -> Cons("(0)", out)
+      ShutdownMs(v351) -> Cons(")", Cons(int_to_string(v351), Cons("(1 ", out)))
+      ShutdownInfinity -> Cons("(2)", out)
     end
   end
 
   @[no_warn_recursion]
-  pfn w_supervise_field(x : AstSuperviseField) : String do
-    node([w_name(x.sf_name),
-          w_ty(x.sf_ty),
-          list(List.map(x.sf_init_args, fn v286 -> w_expr(v286))),
-          w_restart_type(x.sf_restart),
-          w_shutdown_spec(x.sf_shutdown)])
+  pfn o_supervise_field(x : AstSuperviseField, out : List(String)) : List(String) do
+    Cons(")", o_shutdown_spec(x.sf_shutdown, Cons(" ", o_restart_type(x.sf_restart, Cons(" ", o_list(x.sf_init_args, Cons(" ", o_ty(x.sf_ty, Cons(" ", o_name(x.sf_name, Cons("( ", out))))), fn (v352, v353) -> o_expr(v352, v353)))))))
   end
 
   @[no_warn_recursion]
-  pfn w_backoff_config(x : AstBackoffConfig) : String do
-    node([int_to_string(x.bo_base_ms),
-          int_to_string(x.bo_cap_ms),
-          int_to_string(x.bo_jitter_pct)])
+  pfn o_backoff_config(x : AstBackoffConfig, out : List(String)) : List(String) do
+    Cons(")", Cons(int_to_string(x.bo_jitter_pct), Cons(" ", Cons(int_to_string(x.bo_cap_ms), Cons(" ", Cons(int_to_string(x.bo_base_ms), Cons("( ", out)))))))
   end
 
   @[no_warn_recursion]
-  pfn w_supervise_config(x : AstSuperviseConfig) : String do
-    node([list(List.map(x.sc_fields, fn v287 -> w_supervise_field(v287))),
-          w_restart_strategy(x.sc_strategy),
-          int_to_string(x.sc_max_restarts),
-          int_to_string(x.sc_window_secs),
-          list(List.map(x.sc_order, fn v288 -> w_name(v288))),
-          w_backoff_config(x.sc_backoff)])
+  pfn o_supervise_config(x : AstSuperviseConfig, out : List(String)) : List(String) do
+    Cons(")", o_backoff_config(x.sc_backoff, Cons(" ", o_list(x.sc_order, Cons(" ", Cons(int_to_string(x.sc_window_secs), Cons(" ", Cons(int_to_string(x.sc_max_restarts), Cons(" ", o_restart_strategy(x.sc_strategy, Cons(" ", o_list(x.sc_fields, Cons("( ", out), fn (v354, v355) -> o_supervise_field(v354, v355))))))))), fn (v356, v357) -> o_name(v356, v357)))))
   end
 
   @[no_warn_recursion]
-  pfn w_actor_def(x : AstActorDef) : String do
-    node([list(List.map(x.actor_state, fn v289 -> w_field(v289))),
-          list(List.map(x.actor_init_params, fn v290 -> w_param(v290))),
-          w_expr(x.actor_init),
-          list(List.map(x.actor_handlers, fn v291 -> w_actor_handler(v291))),
-          option(Option.map(x.actor_supervise, fn v292 -> w_supervise_config(v292))),
-          str(x.actor_compat),
-          option(Option.map(x.actor_invariant, fn v293 -> w_expr(v293))),
-          option(Option.map(x.actor_mailbox, fn v294 -> w_tuple_7(v294))),
-          bool(x.actor_remote),
-          option(Option.map(x.actor_on_stop, fn v295 -> w_actor_handler(v295))),
-          option(Option.map(x.actor_migrate, fn v296 -> w_tuple_1(v296))),
-          bool(x.actor_internal)])
+  pfn o_actor_def(x : AstActorDef, out : List(String)) : List(String) do
+    Cons(")", Cons(bool(x.actor_internal), Cons(" ", o_option(x.actor_migrate, Cons(" ", o_option(x.actor_on_stop, Cons(" ", Cons(bool(x.actor_remote), Cons(" ", o_option(x.actor_mailbox, Cons(" ", o_option(x.actor_invariant, Cons(" ", o_str(x.actor_compat, Cons(" ", o_option(x.actor_supervise, Cons(" ", o_list(x.actor_handlers, Cons(" ", o_expr(x.actor_init, Cons(" ", o_list(x.actor_init_params, Cons(" ", o_list(x.actor_state, Cons("( ", out), fn (v358, v359) -> o_field(v358, v359))), fn (v360, v361) -> o_param(v360, v361))))), fn (v362, v363) -> o_actor_handler(v362, v363))), fn (v364, v365) -> o_supervise_config(v364, v365))))), fn (v366, v367) -> o_expr(v366, v367))), fn (v368, v369) -> o_tuple_7(v368, v369))))), fn (v370, v371) -> o_actor_handler(v370, v371))), fn (v372, v373) -> o_tuple_1(v372, v373)))))
   end
 
   @[no_warn_recursion]
-  pfn w_actor_handler(x : AstActorHandler) : String do
-    node([w_name(x.ah_msg),
-          list(List.map(x.ah_params, fn v297 -> w_param(v297))),
-          option(Option.map(x.ah_ensures, fn v298 -> w_expr(v298))),
-          w_expr(x.ah_body)])
+  pfn o_actor_handler(x : AstActorHandler, out : List(String)) : List(String) do
+    Cons(")", o_expr(x.ah_body, Cons(" ", o_option(x.ah_ensures, Cons(" ", o_list(x.ah_params, Cons(" ", o_name(x.ah_msg, Cons("( ", out))), fn (v374, v375) -> o_param(v374, v375))), fn (v376, v377) -> o_expr(v376, v377)))))
   end
 
   @[no_warn_recursion]
-  pfn w_protocol_def(x : AstProtocolDef) : String do
-    node([list(List.map(x.proto_steps, fn v299 -> w_protocol_step(v299))),
-          list(List.map(x.proto_attrs, fn v300 -> str(v300)))])
+  pfn o_protocol_def(x : AstProtocolDef, out : List(String)) : List(String) do
+    Cons(")", o_list(x.proto_attrs, Cons(" ", o_list(x.proto_steps, Cons("( ", out), fn (v378, v379) -> o_protocol_step(v378, v379))), fn (v380, v381) -> o_str(v380, v381)))
   end
 
   @[no_warn_recursion]
-  pfn w_protocol_step(x : AstProtocolStep) : String do
+  pfn o_protocol_step(x : AstProtocolStep, out : List(String)) : List(String) do
     match x do
-      ProtoMsg(v301, v302, v303, v304) -> ctor(0, [w_name(v301), w_name(v302), w_ty(v303), option(Option.map(v304, fn v305 -> w_name(v305)))])
-      ProtoLoop(v306, v307) -> ctor(1, [list(List.map(v306, fn v308 -> w_protocol_step(v308))), bool(v307)])
-      ProtoChoice(v309, v310) -> ctor(2, [w_name(v309), list(List.map(v310, fn v311 -> w_tuple_8(v311)))])
-      ProtoStop(v312) -> ctor(3, ["_"])
-      ProtoMayCrash(v313, v314) -> ctor(4, [list(List.map(v313, fn v315 -> w_name(v315))), "_"])
-      ProtoCrashOr(v316, v317, v318) -> ctor(5, [w_protocol_step(v316), list(List.map(v317, fn v319 -> w_protocol_step(v319))), "_"])
-      ProtoRoleNeeds(v320, v321, v322) -> ctor(6, [w_name(v320), list(List.map(v321, fn v323 -> w_name(v323))), "_"])
+      ProtoMsg(v382, v383, v384, v385) -> Cons(")", o_option(v385, Cons(" ", o_ty(v384, Cons(" ", o_name(v383, Cons(" ", o_name(v382, Cons("(0 ", out))))))), fn (v386, v387) -> o_name(v386, v387)))
+      ProtoLoop(v388, v389) -> Cons(")", Cons(bool(v389), Cons(" ", o_list(v388, Cons("(1 ", out), fn (v390, v391) -> o_protocol_step(v390, v391)))))
+      ProtoChoice(v392, v393) -> Cons(")", o_list(v393, Cons(" ", o_name(v392, Cons("(2 ", out))), fn (v394, v395) -> o_tuple_8(v394, v395)))
+      ProtoStop(v396) -> Cons(")", Cons("_", Cons("(3 ", out)))
+      ProtoMayCrash(v397, v398) -> Cons(")", Cons("_", Cons(" ", o_list(v397, Cons("(4 ", out), fn (v399, v400) -> o_name(v399, v400)))))
+      ProtoCrashOr(v401, v402, v403) -> Cons(")", Cons("_", Cons(" ", o_list(v402, Cons(" ", o_protocol_step(v401, Cons("(5 ", out))), fn (v404, v405) -> o_protocol_step(v404, v405)))))
+      ProtoRoleNeeds(v406, v407, v408) -> Cons(")", Cons("_", Cons(" ", o_list(v407, Cons(" ", o_name(v406, Cons("(6 ", out))), fn (v409, v410) -> o_name(v409, v410)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_interface_def(x : AstInterfaceDef) : String do
-    node([w_name(x.iface_name),
-          w_name(x.iface_param),
-          list(List.map(x.iface_superclasses, fn v324 -> w_tuple_9(v324))),
-          list(List.map(x.iface_assoc_types, fn v325 -> w_assoc_type_decl(v325))),
-          list(List.map(x.iface_methods, fn v326 -> w_method_decl(v326))),
-          list(List.map(x.iface_laws, fn v327 -> w_fn_def(v327)))])
+  pfn o_interface_def(x : AstInterfaceDef, out : List(String)) : List(String) do
+    Cons(")", o_list(x.iface_laws, Cons(" ", o_list(x.iface_methods, Cons(" ", o_list(x.iface_assoc_types, Cons(" ", o_list(x.iface_superclasses, Cons(" ", o_name(x.iface_param, Cons(" ", o_name(x.iface_name, Cons("( ", out))))), fn (v411, v412) -> o_tuple_9(v411, v412))), fn (v413, v414) -> o_assoc_type_decl(v413, v414))), fn (v415, v416) -> o_method_decl(v415, v416))), fn (v417, v418) -> o_fn_def(v417, v418)))
   end
 
   @[no_warn_recursion]
-  pfn w_assoc_type_decl(x : AstAssocTypeDecl) : String do
-    node([w_name(x.at_name),
-          list(List.map(x.at_constraints, fn v328 -> w_ty(v328)))])
+  pfn o_assoc_type_decl(x : AstAssocTypeDecl, out : List(String)) : List(String) do
+    Cons(")", o_list(x.at_constraints, Cons(" ", o_name(x.at_name, Cons("( ", out))), fn (v419, v420) -> o_ty(v419, v420)))
   end
 
   @[no_warn_recursion]
-  pfn w_method_decl(x : AstMethodDecl) : String do
-    node([w_name(x.md_name),
-          w_ty(x.md_ty),
-          option(Option.map(x.md_default, fn v329 -> w_expr(v329))),
-          option(Option.map(x.md_needs, fn v330 -> w_tuple_10(v330)))])
+  pfn o_method_decl(x : AstMethodDecl, out : List(String)) : List(String) do
+    Cons(")", o_option(x.md_needs, Cons(" ", o_option(x.md_default, Cons(" ", o_ty(x.md_ty, Cons(" ", o_name(x.md_name, Cons("( ", out))))), fn (v421, v422) -> o_expr(v421, v422))), fn (v423, v424) -> o_tuple_10(v423, v424)))
   end
 
   @[no_warn_recursion]
-  pfn w_impl_def(x : AstImplDef) : String do
-    node([w_name(x.impl_iface),
-          w_ty(x.impl_ty),
-          list(List.map(x.impl_constraints, fn v331 -> w_tuple_9(v331))),
-          list(List.map(x.impl_assoc_types, fn v332 -> w_tuple_3(v332))),
-          list(List.map(x.impl_methods, fn v333 -> w_tuple_11(v333)))])
+  pfn o_impl_def(x : AstImplDef, out : List(String)) : List(String) do
+    Cons(")", o_list(x.impl_methods, Cons(" ", o_list(x.impl_assoc_types, Cons(" ", o_list(x.impl_constraints, Cons(" ", o_ty(x.impl_ty, Cons(" ", o_name(x.impl_iface, Cons("( ", out))))), fn (v425, v426) -> o_tuple_9(v425, v426))), fn (v427, v428) -> o_tuple_3(v427, v428))), fn (v429, v430) -> o_tuple_11(v429, v430)))
   end
 
   @[no_warn_recursion]
-  pfn w_sig_def(x : AstSigDef) : String do
-    node([list(List.map(x.sig_types, fn v334 -> w_tuple_12(v334))),
-          list(List.map(x.sig_fns, fn v335 -> w_tuple_3(v335)))])
+  pfn o_sig_def(x : AstSigDef, out : List(String)) : List(String) do
+    Cons(")", o_list(x.sig_fns, Cons(" ", o_list(x.sig_types, Cons("( ", out), fn (v431, v432) -> o_tuple_12(v431, v432))), fn (v433, v434) -> o_tuple_3(v433, v434)))
   end
 
   @[no_warn_recursion]
-  pfn w_extern_def(x : AstExternDef) : String do
-    node([str(x.ext_lib_name),
-          w_ty(x.ext_cap_ty),
-          list(List.map(x.ext_fns, fn v336 -> w_extern_fn(v336)))])
+  pfn o_extern_def(x : AstExternDef, out : List(String)) : List(String) do
+    Cons(")", o_list(x.ext_fns, Cons(" ", o_ty(x.ext_cap_ty, Cons(" ", o_str(x.ext_lib_name, Cons("( ", out))))), fn (v435, v436) -> o_extern_fn(v435, v436)))
   end
 
   @[no_warn_recursion]
-  pfn w_extern_fn(x : AstExternFn) : String do
-    node([w_name(x.ef_name),
-          list(List.map(x.ef_params, fn v337 -> w_tuple_3(v337))),
-          list(List.map(x.ef_param_consumed, fn v338 -> bool(v338))),
-          bool(x.ef_blocking),
-          bool(x.ef_raises),
-          w_ty(x.ef_ret_ty),
-          option(Option.map(x.ef_symbol, fn v339 -> str(v339)))])
-  end
-
-  doc "A module as wire text."
-  fn w_module_(x : AstModule) : String do
-    node([w_name(x.mod_name),
-          list(List.map(x.mod_decls, fn v340 -> w_decl(v340)))])
+  pfn o_extern_fn(x : AstExternFn, out : List(String)) : List(String) do
+    Cons(")", o_option(x.ef_symbol, Cons(" ", o_ty(x.ef_ret_ty, Cons(" ", Cons(bool(x.ef_raises), Cons(" ", Cons(bool(x.ef_blocking), Cons(" ", o_list(x.ef_param_consumed, Cons(" ", o_list(x.ef_params, Cons(" ", o_name(x.ef_name, Cons("( ", out))), fn (v437, v438) -> o_tuple_3(v437, v438))), fn (v439, v440) -> Cons(bool(v439), v440))))))))), fn (v441, v442) -> o_str(v441, v442)))
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_0(x : (AstName, AstPattern)) : String do
+  pfn o_module_(x : AstModule, out : List(String)) : List(String) do
+    Cons(")", o_list(x.mod_decls, Cons(" ", o_name(x.mod_name, Cons("( ", out))), fn (v443, v444) -> o_decl(v443, v444)))
+  end
+
+  @[no_warn_recursion]
+  pfn o_repl_input(x : AstReplInput, out : List(String)) : List(String) do
     match x do
-      (v341, v342) -> node([w_name(v341), w_pattern(v342)])
+      ReplDecl(v445) -> Cons(")", o_decl(v445, Cons("(0 ", out)))
+      ReplExpr(v446) -> Cons(")", o_expr(v446, Cons("(1 ", out)))
+      ReplLetQ(v447, v448) -> Cons(")", o_expr(v448, Cons(" ", o_pattern(v447, Cons("(2 ", out)))))
+      ReplLetStar(v449, v450) -> Cons(")", o_expr(v450, Cons(" ", o_pattern(v449, Cons("(3 ", out)))))
+      ReplEOF -> Cons("(4)", out)
+    end
+  end
+
+  doc "What `MarchParse.module_` gives, as wire text."
+  fn w_module_(x : AstModule) : String do joined(o_module_(x, Nil)) end
+
+  @[no_warn_recursion]
+  pfn o_tuple_0(x : (AstName, AstPattern), out : List(String)) : List(String) do
+    match x do
+      (v451, v452) -> Cons(")", o_pattern(v452, Cons(" ", o_name(v451, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_1(x : (AstName, AstExpr)) : String do
+  pfn o_tuple_1(x : (AstName, AstExpr), out : List(String)) : List(String) do
     match x do
-      (v343, v344) -> node([w_name(v343), w_expr(v344)])
+      (v453, v454) -> Cons(")", o_expr(v454, Cons(" ", o_name(v453, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_2(x : (AstExpr, AstExpr)) : String do
+  pfn o_tuple_2(x : (AstExpr, AstExpr), out : List(String)) : List(String) do
     match x do
-      (v345, v346) -> node([w_expr(v345), w_expr(v346)])
+      (v455, v456) -> Cons(")", o_expr(v456, Cons(" ", o_expr(v455, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_3(x : (AstName, AstTy)) : String do
+  pfn o_tuple_3(x : (AstName, AstTy), out : List(String)) : List(String) do
     match x do
-      (v347, v348) -> node([w_name(v347), w_ty(v348)])
+      (v457, v458) -> Cons(")", o_ty(v458, Cons(" ", o_name(v457, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_4(x : (List(AstName), Option(String))) : String do
+  pfn o_tuple_4(x : (List(AstName), Option(String)), out : List(String)) : List(String) do
     match x do
-      (v349, v350) -> node([list(List.map(v349, fn v351 -> w_name(v351))), option(Option.map(v350, fn v352 -> str(v352)))])
+      (v459, v460) -> Cons(")", o_option(v460, Cons(" ", o_list(v459, Cons("( ", out), fn (v461, v462) -> o_name(v461, v462))), fn (v463, v464) -> o_str(v463, v464)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_5(x : (String, List(AstExpr))) : String do
+  pfn o_tuple_5(x : (String, List(AstExpr)), out : List(String)) : List(String) do
     match x do
-      (v353, v354) -> node([str(v353), list(List.map(v354, fn v355 -> w_expr(v355)))])
+      (v465, v466) -> Cons(")", o_list(v466, Cons(" ", o_str(v465, Cons("( ", out))), fn (v467, v468) -> o_expr(v467, v468)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_6(x : (List((List(AstName), Option(String))), AstSpan)) : String do
+  pfn o_tuple_6(x : (List((List(AstName), Option(String))), AstSpan), out : List(String)) : List(String) do
     match x do
-      (v356, v357) -> node([list(List.map(v356, fn v358 -> w_tuple_4(v358))), "_"])
+      (v469, v470) -> Cons(")", Cons("_", Cons(" ", o_list(v469, Cons("( ", out), fn (v471, v472) -> o_tuple_4(v471, v472)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_7(x : (Int, Int)) : String do
+  pfn o_tuple_7(x : (Int, Int), out : List(String)) : List(String) do
     match x do
-      (v359, v360) -> node([int_to_string(v359), int_to_string(v360)])
+      (v473, v474) -> Cons(")", Cons(int_to_string(v474), Cons(" ", Cons(int_to_string(v473), Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_8(x : (AstName, List(AstProtocolStep))) : String do
+  pfn o_tuple_8(x : (AstName, List(AstProtocolStep)), out : List(String)) : List(String) do
     match x do
-      (v361, v362) -> node([w_name(v361), list(List.map(v362, fn v363 -> w_protocol_step(v363)))])
+      (v475, v476) -> Cons(")", o_list(v476, Cons(" ", o_name(v475, Cons("( ", out))), fn (v477, v478) -> o_protocol_step(v477, v478)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_9(x : (AstName, List(AstTy))) : String do
+  pfn o_tuple_9(x : (AstName, List(AstTy)), out : List(String)) : List(String) do
     match x do
-      (v364, v365) -> node([w_name(v364), list(List.map(v365, fn v366 -> w_ty(v366)))])
+      (v479, v480) -> Cons(")", o_list(v480, Cons(" ", o_name(v479, Cons("( ", out))), fn (v481, v482) -> o_ty(v481, v482)))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_10(x : (List(List(AstName)), AstSpan)) : String do
+  pfn o_tuple_10(x : (List(List(AstName)), AstSpan), out : List(String)) : List(String) do
     match x do
-      (v367, v368) -> node([list(List.map(v367, fn v369 -> list(List.map(v369, fn v370 -> w_name(v370))))), "_"])
+      (v483, v484) -> Cons(")", Cons("_", Cons(" ", o_list(v483, Cons("( ", out), fn (v485, v486) -> o_list(v485, v486, fn (v487, v488) -> o_name(v487, v488))))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_11(x : (AstName, AstFnDef)) : String do
+  pfn o_tuple_11(x : (AstName, AstFnDef), out : List(String)) : List(String) do
     match x do
-      (v371, v372) -> node([w_name(v371), w_fn_def(v372)])
+      (v489, v490) -> Cons(")", o_fn_def(v490, Cons(" ", o_name(v489, Cons("( ", out)))))
     end
   end
 
   @[no_warn_recursion]
-  pfn w_tuple_12(x : (AstName, List(AstName))) : String do
+  pfn o_tuple_12(x : (AstName, List(AstName)), out : List(String)) : List(String) do
     match x do
-      (v373, v374) -> node([w_name(v373), list(List.map(v374, fn v375 -> w_name(v375)))])
+      (v491, v492) -> Cons(")", o_list(v492, Cons(" ", o_name(v491, Cons("( ", out))), fn (v493, v494) -> o_name(v493, v494)))
     end
   end
 

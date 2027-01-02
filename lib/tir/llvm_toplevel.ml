@@ -63,6 +63,12 @@ type target_config =
     so a non-pinned cached artifact must never satisfy a --pin-main build. *)
 let pin_main = ref false
 
+(** A March function built into a C library (`--export`): its name after
+    lowering, its C symbol, and which arguments it borrows. *)
+type c_export = { x_fn : string; x_symbol : string; x_borrowed : bool list }
+
+let c_exports : c_export list ref = ref []
+
 (* ── --debug-info: function-granularity DWARF + !march.provenance ─────────
    (specs/plans/incremental-codegen-cas-plan.md §7, A2).  Off by default and
    driver-set, so the emitted text is byte-identical to before when off; the

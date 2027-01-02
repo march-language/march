@@ -1,0 +1,5 @@
+mod App.Config do
+  fn port() : Int do
+    80
+  end
+end

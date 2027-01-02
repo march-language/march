@@ -194,9 +194,9 @@ let process_parts () : (string * string) list =
     "provenance.current_host", marshal !T.Provenance.current_host;
     "switches",
     marshal (!T.Tir_names.fn_local_counters, !T.Llvm_builtins.rc_checks,
-             !T.Llvm_toplevel.pin_main, !T.Llvm_toplevel.debug_info,
+             !T.Llvm_toplevel.pin_main, !T.Llvm_toplevel.c_exports, !T.Llvm_toplevel.debug_info,
              !T.Pass_switch.disabled, Lazy.force T.Llvm_rc_inline.env_disabled,
-             T.Unwind.cas_tag ()) ]
+             !T.Unwind.library, T.Unwind.cas_tag ()) ]
 
 let program_parts (view : T.Llvm_prepass.t) : (string * string) list =
   view_parts view @ process_parts ()

@@ -1,0 +1,13 @@
+-- A task of the program `App`: `App` imports it, and it uses `App.Config`,
+-- which is a module of its own and not a use of `App`.
+mod Jobs.Migrate do
+  needs IO.Console
+
+  fn run_role() : Int do
+    App.Config.port()
+  end
+
+  fn main() needs IO.Console do
+    Authority.must(println(int_to_string(run_role())))
+  end
+end
