@@ -1,8 +1,9 @@
 # Resident compiler: what it can save, and the order to build it in
 
 **Date:** 2026-12-29. Second draft, after an independent review against the source (§10).
-**Status:** proposed. Decisions in §7. Updated 2026-12-29 with the result of experiment S2
-(`specs/plans/audits/2026-12-29-tir-reuse-between-builds.md`).
+**Status (2027-01-01):** R0, R1 and the capability solve have merged. Both experiments have answered
+(`specs/plans/audits/2026-12-29-interface-cutoff.md`, `specs/plans/audits/2026-12-29-tir-reuse-between-builds.md`).
+**The server is dropped** on that evidence. R3 is next, on disk; its start was approved on 2027-01-01.
 **Replaces:** package D3 of `specs/plans/2026-12-21-compiler-speed-parallel-plan.md` and the order
 (not the content) of Phases 3–6 of `specs/plans/incremental-compiler-plan.md`.
 
@@ -16,7 +17,10 @@
   say how much of it could be reused, and whether a file on disk would do as well as a server.
 - **S2 has answered for the whole-program passes:** 73–76% of their time repeats, and about half is left
   after costs, narrowly. Keeping the results in memory beats disk by 0.3 s, so they give no reason to
-  build a server. R4 is now a disk store, after cheaper fixes to single passes. S1 is still open.
+  build a server. R4 is now a disk store, after cheaper fixes to single passes.
+- **S1 has answered for type checking:** 95% of real body edits leave the module's interface unchanged, and
+  memory again beats disk by only 0.3 s. An edit cost 1.74 s against a bar of 0.8 s, so it missed the cost
+  bar. R3 goes ahead anyway: it saved 2.1 s, and the capability solve that was 0.6 s of the rest is fixed.
 - The one-second target still needs incremental type checking, whole-program passes and emission.
   Nothing here makes that cheap.
 
@@ -208,9 +212,17 @@ carry over and seconds do not):
 **Server or disk.** The server is worth building only if keeping the state in memory beats loading it
 by more than 1 s per edit. Otherwise build R3 and R4 on the existing store.
 
-If S1 is a no-go, stop after R1 and R4a. R4b then has to be judged on its own 2.2 s.
+**S1's result.** 56 of 59 body edits (95%) kept the hash. One edit's type check went from 3.85 s to 1.74 s
+with results on disk, on a machine about 1.5 times slower than the one in §2. Keeping them in memory would
+save about 0.3 s more. So the cutoff passes, the 0.8 s cost bar is missed, and disk wins.
 
-## 6. The server (on hold until S1 answers), and the reuse phases
+**Both say disk, so there is no server.** The cost bar was set to decide whether a server's reuse was worth
+a server. Without one, the question for R3 is what it saves: about 2 s there, about 1.4 s scaled to §2.
+
+## 6. The server (dropped), and the reuse phases
+
+§6.1 and R2 are kept as a record of the design. Reopen them only if loading state from disk comes to cost
+more than 1 s per edit. D1 and D2 of the parallel plan are then no longer needed for speed either.
 
 ### 6.1 Shape
 
@@ -251,9 +263,18 @@ If S1 is a no-go, stop after R1 and R4a. R4b then has to be judged on its own 2.
 4. The parent keeps the parsed stdlib, parsed project files (by content) and the dependency layer.
 5. A CI job that runs the suites through the server.
 
-**R3. Typed modules in the parent.** Needs a go from S1. Modules are already checked in dependency
-order (A9). Keep each module's result with its interface hash; recheck a module if its source or the
-interface of something it uses changed. The capability rows get the same cutoff.
+**R3. Typed modules, on disk.** Next. Modules are already checked in dependency order (A9). Store each
+module group's result with its interface hash, one file per group, on top of the dependency layer. Recheck
+a group if its source, or the interface hash of something it uses, changed. S1 defines the interface (§1 of
+its report) and lists what has to be handled first (§5 of it):
+1. type-variable numbers from different builds must not collide;
+2. record definitions and discarded-result records hold more than the module;
+3. stored results refer to other modules by position, which goes wrong when a line is added there;
+4. any new type, constructor, record, interface or impl name rechecks everything. Coarse, correct, and
+   fine for the first version.
+
+It needs a verify mode like the layer's, `march check` as well as the compile, and the edit sequences of
+§6.3, with each build reading what the one before it wrote. S1 tried neither chains nor the binary.
 
 **R4. Function results of the whole-program passes, on disk.** S2 is a narrow go. It needs no server.
 
@@ -292,9 +313,8 @@ check: the same input must give the same output. A missing fact is a miscompile.
 | after | body edit | basis |
 |---|---|---|
 | today | 14.0 s | measured |
-| R1 | 10.7 s | measured with a prototype |
-| R2 | about 10.1 s | estimate: 0.6 s of loading |
-| R3 | about 8 s | estimate, if S1 is a go; the check then bounds the build at 7.8 s |
+| R1 | 10.7 s | measured with a prototype. As merged (#1751): 25.2 s to 20.7 s on a slower machine |
+| R3 | about 9 s | estimate: S1's saving scaled, 1.4 s, and the capability solve |
 | R4a | about 0.45 s less | borrow inference (0.5 s) and single-use inlining (0.13 s), measured on a slower machine and scaled |
 | R4b | up to 2.2 s less for the compile, minus what R4a took | S2; visible only once the check is shorter too |
 
@@ -302,23 +322,20 @@ check: the same input must give the same output. A missing fact is a miscompile.
 
 | # | question | recommendation |
 |---|---|---|
-| 1 | R1 before the server? | Yes. It is the largest single saving measured and has no long-lived process. |
-| 2 | Build the server core before S1 has answered? | No. Alone it saves under 1 s, and S2 found that the disk serves R4 as well. |
-| 3 | On by default? | Opt-in until the CI job has been green for two weeks and edit sequences pass on forgepm. |
-| 4 | One process for builds and the LSP? | Two, as the incremental plan says. Look again after R3. |
+| 1 | R1 before the server? | Done. |
+| 2 | Build the server? | **No.** Disk is within 0.3 s of memory for both kinds of reuse. |
+| 3 | R3 on by default? | Opt-in first. On by default once verify mode and the edit sequences pass on forgepm. |
+| 4 | One process for builds and the LSP? | No longer arises. |
 | 5 | Cross-function inlining in dev builds | Leave as is. S2: it does not limit reuse; a body edit reached 6 to 13 functions through it. |
 
 ## 8. Work that can run at the same time
 
 | session | files | can start |
 |---|---|---|
-| R0 then R1 | `scripts/compile-time-bench.sh`, `bin/main.ml`, `bin/stage_backend.ml` | now |
-| S1 | scratch switch in `lib/typecheck` | now |
-| S2 | scratch switch in `lib/tir` | done |
-| R4a | one pass of `lib/tir` at a time | now |
-| R4b | every pass of `lib/tir` | see its three conditions |
-| D1, D2 | `bin/main.ml` | after R1 has merged: both edit the same functions |
-| R2 | new `bin/serve.ml` | after D2, and only if §5 shows memory beats disk |
+| R0, R1, S1, S2, capability solve | | done |
+| R3 | `lib/typecheck`, `bin/stage_typecheck.ml` | now |
+| R4a | one pass of `lib/tir` at a time | now; two small candidates left |
+| R4b | every pass of `lib/tir` | after R3, and its three conditions |
 
 ## 9. Not covered
 

@@ -289,7 +289,8 @@ let hooks ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
                | Error _ as e -> e)
             else
               Error "the first build with these dependencies; the next one makes the layer" in
-        Some { Layer.lh_is_layer = is_layer; lh_obtain = obtain; lh_note = note }
+        (* No store of the project's own modules yet (specs/features/typecheck-module-store.md). *)
+        Some { Layer.lh_modules = None; lh_is_layer = is_layer; lh_obtain = obtain; lh_note = note }
       end
 
 (* ── Verify mode ─────────────────────────────────────────────────────── *)

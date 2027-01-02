@@ -69,6 +69,7 @@
    copying them, which is what keeps [bin/main.ml]'s marshalling of
    [_counter] / [_record_names] pointing at the cells the checker mutates.
    ================================================================= *)
+open Typecheck_journal
 include Typecheck_types
 
 (* =================================================================
@@ -10565,6 +10566,10 @@ let rec check_decl env (d : Ast.decl) : env =
     untyped_form_actors :=
       { ufa_name = name.txt; ufa_module = env.current_module; ufa_state = state_ty;
         ufa_handlers = actor.actor_handlers } :: !untyped_form_actors;
+    (* What the handlers ask of their types (`state.value + n`) is decided
+       here, as a function's is at its end: left pending, it was decided at the
+       end of whatever function came next, in the next module if need be. *)
+    discharge_constraints env_with_ctors _sp;
     bind_var name.txt (Mono (TCon ("Pid", [state_ty]))) env_with_ctors
 
   | Ast.DMod (name, _vis, decls, sp) ->
@@ -11897,7 +11902,7 @@ let rec check_decl env (d : Ast.decl) : env =
     front, and recomputed after each nested/sibling [DMod] is checked, since a
     fn here may hand a parameter to that module's exported fns
     (`Map.insert(m, k, v, cmp)`) whose entries only exist once it is checked. *)
-and check_decls_with_callarity ?plan env decls =
+and check_decls_with_callarity ?plan ?(last = true) env decls =
   let defs = List.filter_map (function
       | Ast.DFn (def, _) -> Some def | _ -> None) decls in
   let refresh env =
@@ -11911,7 +11916,8 @@ and check_decls_with_callarity ?plan env decls =
           List.fold_left (fun m (n, e) -> StrMap.add n e m)
             env.param_call_arities entries } in
   (* [?plan]: the order, groups and sibling names are the caller's, a part of
-     a larger run's ([check_module_core] with a dependency layer). *)
+     a larger run's ([check_module_core] with a dependency layer).
+     [~last:false]: more of that run follows. *)
   let (ordered, groups, siblings) = match plan with
     | Some p -> p
     | None ->
@@ -11941,7 +11947,7 @@ and check_decls_with_callarity ?plan env decls =
         refresh env
       | _ -> env)
     (refresh env) ordered in
-  if not top_level then env
+  if not top_level || not last then env
   else begin
     let env = finish_early env in
     if !(env.pending_constraints) <> [] || !(env.pending_fields) <> [] then
@@ -15775,6 +15781,885 @@ let layer_install ~(errors : Err.ctx) (blob : string) : env * Err.ctx * scheme S
   errors.Err.diagnostics <- layer_ctx.Err.diagnostics;
   ({ e with errors }, layer_ctx, seed_vars)
 
+
+(* ── The module store ─────────────────────────────────────────────────────
+   specs/features/typecheck-module-store.md.  On top of an installed layer, the
+   result of checking each group of project modules is kept too, and a group is
+   checked again only if its source changed or something its check can read did.
+
+   What a group's check can read is
+   - its own source, with positions;
+   - everything the layer's key names (the dependencies, flags, environment);
+   - the flat namespace of types, constructors, interfaces and impls
+     ([module_world]): one change there and every group is checked again;
+   - the interface of the modules it mentions ([module_interface]);
+   - what the modules before it left for everyone ([module_global]), and
+     whether any of them declares a capability it `needs` (Check 2 of
+     [check_module_needs] asks that of every module, imported or not).
+
+   What it leaves behind is the change to the environment
+   ([Typecheck_modstore.env_delta]), its writes to the shared tables
+   ([Typecheck_journal]), and what it added to the shared lists.  Both lists
+   are spelled out here; test/test_typecheck_layer.ml fails on a cell of the
+   typechecker that neither the layer nor this section accounts for. *)
+
+module MS = Typecheck_modstore
+
+(* How a table takes part.  [Merging]: see [Typecheck_journal.merging].
+   [Never]: a group that writes to it is not stored. *)
+type store_table_kind = Plain | Merging | Never
+
+type store_table = {
+  st_name : string;
+  st_kind : store_table_kind;
+  st_tbl : (Obj.t, Obj.t) Stdlib.Hashtbl.t;
+  st_visit : MS.coder -> Typecheck_journal.op -> unit;  (** its type variables *)
+}
+
+(* MARCH_TYPECHECK_MODULES_TEST_OMIT=<part>[,<part>]: leave a part out of the
+   keys and hashes below.  test/test_typecheck_modules.ml shows with it that each part is
+   needed: without it a stale result is used, and the verify mode sees it. *)
+let store_omits (part : string) : bool =
+  match Sys.getenv_opt "MARCH_TYPECHECK_MODULES_TEST_OMIT" with
+  | None -> false
+  | Some parts -> List.mem part (String.split_on_char ',' parts)
+
+let store_tables (e : env) : store_table list =
+  let open Typecheck_journal in
+  let t ?(kind = Plain) name ?(visit = fun _ _ -> ()) (h : (_, _) Stdlib.Hashtbl.t) =
+    { st_name = name; st_kind = kind; st_tbl = Obj.magic h; st_visit = visit } in
+  let value f c = function
+    | Replace (_, v) | Add (_, v) -> f c (Obj.obj v) | Remove _ -> () in
+  let key_is_id c op = MS.code_field c (Obj.repr op) in
+  [ t "type_map" e.type_map ~visit:(value MS.visit_ty);
+    t "inst_witnesses" e.inst_witnesses
+      ~visit:(value (fun c ((ids, ts) : int list * ty list) ->
+          MS.visit_ids c ids; List.iter (MS.visit_ty c) ts));
+    t "scheme_witnesses" e.scheme_witnesses
+      ~visit:(fun c op ->
+          (match op with
+           | Replace (k, _) | Add (k, _) | Remove k -> MS.visit_ids c (Obj.obj k));
+          value (fun c ((cs, t) : constraint_ list * ty) ->
+              List.iter (MS.visit_constraint c) cs; MS.visit_ty c t) c op);
+    t "linear_generic_uses" e.linear_generic_uses
+      ~visit:(value (fun c ((_, ids, ts, t, _) : string * int list * ty list * ty * bool) ->
+          MS.visit_ids c ids; List.iter (MS.visit_ty c) ts; MS.visit_ty c t));
+    t "linear_ok_ids" e.linear_ok_ids ~visit:key_is_id;
+    t "_tvar_names" Typecheck_types._tvar_names ~visit:key_is_id;
+    t "actor_init_sigs" e.actor_init_sigs
+      ~visit:(value (fun c (l : (string * ty) list) -> List.iter (fun (_, t) -> MS.visit_ty c t) l));
+    t "decl_sites" e.decl_sites; t "vault_calls" e.vault_calls; t "pat_spans" e.pat_spans;
+    t "actor_names" e.actor_names;
+    t "cap_closures" e.cap_closures ~kind:Merging;
+    t "own_cap_closures" e.own_cap_closures ~kind:Merging;
+    t "body_cap_closures" e.body_cap_closures ~kind:Merging;
+    t "fn_refs" e.fn_refs ~kind:Merging;
+    t "fn_row_bodies" e.fn_row_bodies ~kind:Merging;
+    t "module_scopes" e.module_scopes ~kind:Merging;
+    t "stdlib_fns" e.stdlib_fns; t "net_dest_params" e.net_dest_params;
+    t "ceiling_extra_roots" e.ceiling_extra_roots; t "fn_scopes" e.fn_scopes;
+    t "fn_grant_points" e.fn_grant_points; t "scoped_params" e.scoped_params;
+    t "fn_bound_points" e.fn_bound_points; t "restrict_owners" e.restrict_owners;
+    t "edge_module_roots" e.edge_module_roots;
+    t "variant_ctor_order" variant_ctor_order; t "cap_module_let_names" cap_module_let_names;
+    t "cap_fn_leaves" cap_fn_leaves; t "cap_block_tail_leaves" cap_block_tail_leaves;
+    t "stdlib_only_call_spans" stdlib_only_call_spans; t "field_access_keys" field_access_keys;
+    t "field_call_arities" field_call_arities;
+    t "cap_result_rhs" Typecheck_unify.cap_result_rhs;
+    t "used_use_spans" Typecheck_nominal.used_use_spans;
+    (* A granted package's code, the stdlib's own declarations and protocols:
+       not what an ordinary project module writes. *)
+    t "grant_owners" e.grant_owners ~kind:Never; t "grant_module_pkgs" e.grant_module_pkgs ~kind:Never;
+    t "role_grants" e.role_grants ~kind:Never;
+    t "stdlib_internal_actors" e.stdlib_internal_actors ~kind:Never;
+    t "stdlib_internal_fns" e.stdlib_internal_fns ~kind:Never;
+    t "typecheck_views" March_ast.Session_term.typecheck_views ~kind:Never;
+    t "order_ph_by_short" order_ph_by_short ~kind:Never;
+    t "record_home_defs" record_home_defs ~kind:Never;
+    t "program_private_ctors" program_private_ctors ~kind:Never ]
+
+(* A shared list that a check only adds to. *)
+type store_list = {
+  sl_name : string;
+  sl_get : unit -> Obj.t list;
+  sl_set : Obj.t list -> unit;
+  sl_visit : MS.coder -> Obj.t -> unit;
+}
+
+let store_lists (e : env) : store_list list =
+  let l name ?(visit = fun _ _ -> ()) (r : _ list ref) =
+    let r : Obj.t list ref = Obj.magic r in
+    { sl_name = name; sl_get = (fun () -> !r); sl_set = (fun v -> r := v);
+      sl_visit = (fun c o -> visit c (Obj.obj o)) } in
+  [ l "refs" e.refs; l "nonexhaustive_match_spans" e.nonexhaustive_match_spans;
+    l "cap_dict_decl_sites" e.cap_dict_decl_sites; l "cap_dict_sites" e.cap_dict_sites;
+    l "cap_impl_sites" e.cap_impl_sites
+      ~visit:(fun c ((_, a, b, _, _) : Ast.span * ty * ty * bool * string) ->
+          MS.visit_ty c a; MS.visit_ty c b);
+    l "mint_cap_sites" e.mint_cap_sites
+      ~visit:(fun c ((_, t, _, _) : Ast.span * ty * bool * string) -> MS.visit_ty c t);
+    l "node_send_sites" e.node_send_sites
+      ~visit:(fun c ((_, _, t) : Ast.span * string * ty) -> MS.visit_ty c t);
+    l "json_codecs" e.json_codecs ~visit:MS.visit_ty;
+    l "json_cap_sites" e.json_cap_sites
+      ~visit:(fun c ((_, t, _) : Ast.span * ty * string) -> MS.visit_ty c t);
+    l "deferred_check4" e.deferred_check4; l "deferred_unused_needs" e.deferred_unused_needs;
+    l "deprecated_fns" e.deprecated_fns
+      ~visit:(fun c ((s, _, _) : scheme * Ast.span * string) -> MS.visit_scheme c s);
+    l "untyped_reply_handlers" untyped_reply_handlers;
+    l "untyped_form_actors" untyped_form_actors
+      ~visit:(fun c (a : untyped_form_actor) -> MS.visit_ty c a.ufa_state);
+    l "untyped_form_calls" untyped_form_calls;
+    l "field_fn_values" field_fn_values ]
+
+(* The declarations that live in the flat namespace, without the bodies of an
+   actor's handlers and an impl's methods: what a module sees of another it may
+   not even mention.  Positions are left out. *)
+let module_world ~(siblings : StringSet.t) (decls : Ast.decl list) : string =
+  let b = Buffer.create 65536 in
+  let add v = MS.add_raw b (Obj.repr v); Buffer.add_char b '\n' in
+  let fn_head (d : Ast.fn_def) =
+    (d.Ast.fn_name, d.Ast.fn_vis, d.Ast.fn_attrs, d.Ast.fn_ret_ty, d.Ast.fn_bounds, d.Ast.fn_needs,
+     List.map (fun (c : Ast.fn_clause) -> c.Ast.fc_params) d.Ast.fn_clauses) in
+  let rec go (d : Ast.decl) = match d with
+    | Ast.DFn _ | Ast.DLet _ | Ast.DUse _ | Ast.DAlias _ | Ast.DNeeds _ | Ast.DTest _
+    | Ast.DDescribe _ | Ast.DSetup _ | Ast.DSetupAll _ | Ast.DApp _ -> ()
+    | Ast.DMod (n, v, inner, _) ->
+      add ("mod", n, v); List.iter go inner; add "end"
+    | Ast.DActor (v, n, a, _) ->
+      add ("actor", v, n, a.Ast.actor_state, a.Ast.actor_init_params,
+           List.map (fun (h : Ast.actor_handler) -> (h.Ast.ah_msg, h.Ast.ah_params))
+             (a.Ast.actor_handlers @ Option.to_list a.Ast.actor_on_stop),
+           a.Ast.actor_compat, a.Ast.actor_mailbox, a.Ast.actor_remote)
+    | Ast.DImpl (i, _) ->
+      add ("impl", i.Ast.impl_iface, i.Ast.impl_ty, i.Ast.impl_constraints, i.Ast.impl_assoc_types,
+           List.map (fun (n, d) -> (n, fn_head d)) i.Ast.impl_methods)
+    | Ast.DType _ | Ast.DAlwaysLinearType _ | Ast.DProtocol _ | Ast.DSig _ | Ast.DInterface _
+    | Ast.DExtern _ | Ast.DProofCap _ | Ast.DOpts _ | Ast.DTransitions _ | Ast.DDeriving _
+    | Ast.DSatisfy _ -> add d in
+  List.iter go decls;
+  add (StringSet.elements siblings);
+  MS.digest (Buffer.contents b)
+
+(* The entries of [m] whose keys are module [name]'s: under `name.`, and not
+   under a longer sibling name (`A.B.f` is `A.B`'s, not `A`'s). *)
+let own_entries ~(siblings : StringSet.t) (name : string) (m : 'v StrMap.t) : (string * 'v) list =
+  let pre = name ^ "." in
+  let n = String.length pre in
+  let owned k =
+    let rec go i = match String.index_from_opt k i '.' with
+      | None -> true
+      | Some j -> not (StringSet.mem (String.sub k 0 j) siblings) && go (j + 1) in
+    go n in
+  StrMap.to_seq_from pre m
+  |> Seq.take_while (fun (k, _) -> String.starts_with ~prefix:pre k)
+  |> Seq.filter (fun (k, _) -> String.length k > n && owned k)
+  |> List.of_seq
+
+(* What a module that mentions one of [members] can read of them.  Positions,
+   variable numbers and the names of private functions are left out: only error
+   messages have them, and a module with an error is not stored. *)
+let module_interface ~siblings ~(members : string list) ~(deprecated : (scheme * Ast.span * string) list)
+    ~(caps : (string * string list) list) ~(scopes : (string * (string * string option) list) list)
+    ~(view : closure_view) (e : env) : string =
+  let b = Buffer.create 4096 in
+  let add v = MS.add_raw b (Obj.repr v) in
+  let lin_ok id = Hashtbl.mem e.linear_ok_ids id in
+  let part name f = if not (store_omits name) then f () in
+  List.iter (fun m ->
+      add ("module", m);
+      List.iter (fun (k, sch) ->
+          part "names" (fun () -> add k);
+          (* A name can still be bound to its placeholder: its type is then the
+             one found for the placeholder ([early_resolve]). *)
+          part "schemes" (fun () -> Buffer.add_string b (MS.scheme_text ~lin_ok (early_resolve sch)));
+          if StrMap.mem k e.qual_fn_names then begin
+            part "fn_names" (fun () -> add "fn");
+            part "caps" (fun () ->
+                add (List.sort_uniq compare
+                       (Option.value ~default:[] (closure_find view k))))
+          end;
+          part "arities" (fun () -> add (Option.map fst (StrMap.find_opt k e.qual_fn_arities)));
+          part "callback_arities" (fun () ->
+              add (Option.map snd (StrMap.find_opt k e.param_call_arities)));
+          part "net_dest" (fun () -> add (Hashtbl.find_opt e.net_dest_params k));
+          Buffer.add_char b '\n')
+        (own_entries ~siblings m e.vars);
+      part "has_private" (fun () ->
+          add (StrMap.mem m e.local_mods, List.map fst (own_entries ~siblings m e.local_mods))))
+    members;
+  part "needs" (fun () -> add (caps, scopes));
+  part "deprecated" (fun () ->
+      List.iter (fun (s, _, msg) ->
+          Buffer.add_string b (MS.scheme_text ~lin_ok (early_resolve s)); add msg) deprecated);
+  MS.digest (Buffer.contents b)
+
+(* The declarations of [decls] and of the modules nested in them. *)
+let rec all_decls (decls : Ast.decl list) : Ast.decl list =
+  List.concat_map (fun (d : Ast.decl) -> match d with
+      | Ast.DMod (_, _, inner, _) -> d :: all_decls inner
+      | d -> [ d ]) decls
+
+(* Every string in a piece of syntax, cut at its dots: each segment, and each
+   run of segments that does not start at the first. *)
+type written_words = { w_segments : StringSet.t; w_paths : StringSet.t }
+
+let written_words (o : Obj.t) : written_words =
+  let seen : (string, unit) Hashtbl.t = Hashtbl.create 256 in
+  let rec strings o =
+    if Obj.is_block o && not (MS.is_span o) then
+      let tag = Obj.tag o in
+      if tag = Obj.string_tag then Hashtbl.replace seen (Obj.obj o) ()
+      else if tag < Obj.no_scan_tag && tag <> Obj.closure_tag then
+        for i = 0 to Obj.size o - 1 do strings (Obj.field o i) done in
+  strings o;
+  Hashtbl.fold (fun s () w ->
+      (* A long literal is not a name. *)
+      if String.length s > 200 then w
+      else
+        let segments = String.split_on_char '.' s in
+        let w = { w with w_segments =
+                           List.fold_left (fun a x -> StringSet.add x a) w.w_segments segments } in
+        let rec runs w = function
+          | [] | [ _ ] -> w
+          | _ :: rest ->
+            let (_, paths) =
+              List.fold_left (fun (pre, acc) x ->
+                  let p = if pre = "" then x else pre ^ "." ^ x in
+                  (p, StringSet.add p acc)) ("", w.w_paths) rest in
+            runs { w with w_paths = paths } rest in
+        runs w segments)
+    seen { w_segments = StringSet.empty; w_paths = StringSet.empty }
+
+let declared_caps (decls : Ast.decl list) : string list =
+  List.concat_map (function
+      | Ast.DNeeds (caps, _) -> List.map (fun (p, _) -> cap_path_of_names p) caps
+      | _ -> []) decls
+  |> List.sort_uniq String.compare
+
+(* What a group leaves in tables that every later module reads by a bare name
+   or by a walk over all of them, imported or not: "" for the common module
+   that leaves nothing. *)
+let module_global ~(decls : Ast.decl list) ~(journal : (store_table * Typecheck_journal.op array) list)
+    ~(caps_lists : string list * (string * string) list * (string * string) list * string list)
+    ~(view : closure_view) (e : env) : string =
+  let lets =
+    if store_omits "let_names" then []
+    else List.concat_map (function
+        | Ast.DLet (_, b, _) -> free_vars_pattern b.Ast.bind_pat | _ -> []) decls in
+  let dispatches = List.exists (function
+      | Ast.DImpl _ | Ast.DActor _ | Ast.DInterface _ -> true | _ -> false) decls in
+  let actors = List.filter_map (function
+      | Ast.DActor (_, n, _, _) -> Some n.Ast.txt | _ -> None) decls in
+  if lets = [] && not dispatches && caps_lists = ([], [], [], []) then ""
+  else begin
+    let b = Buffer.create 1024 in
+    let add v = MS.add_raw b (Obj.repr v) in
+    let part name f = if not (store_omits name) then f () in
+    add (List.sort_uniq compare lets);
+    part "cap_lists" (fun () -> add caps_lists);
+    if dispatches then begin
+      (* An interface method reaches every impl of it, and a spawn its actor's
+         handlers: what these functions reach is part of what a caller does. *)
+      let lin_ok id = Hashtbl.mem e.linear_ok_ids id in
+      part "dispatch" (fun () ->
+          List.iter (fun (t, ops) ->
+              if t.st_name = "own_cap_closures" || t.st_name = "fn_refs" then
+                Array.iter (function
+                    | Typecheck_journal.(Replace (k, _) | Add (k, _) | Remove k) ->
+                      let k : string = Obj.obj k in
+                      add (k, List.sort_uniq compare (Option.value ~default:[] (closure_find view k))))
+                  ops) journal);
+      part "actors" (fun () ->
+          List.iter (fun a ->
+              add a;
+              List.iter (fun (n, t) ->
+                  add n;
+                  Buffer.add_string b (MS.scheme_text ~lin_ok (Mono t)))
+                (Option.value ~default:[] (Hashtbl.find_opt e.actor_init_sigs a))) actors)
+    end;
+    MS.digest (Buffer.contents b)
+  end
+
+(* A callee's position in another project file, as its name, for a stored
+   [cap_leaf]; and back. *)
+let leaf_mark = "\000fn "
+
+let store_leaf ~(name_of : Ast.span -> string option) = function
+  | CapLeafFn sp ->
+    (match name_of sp with
+     | Some n -> CapLeafFn { Ast.dummy_span with Ast.file = leaf_mark ^ n }
+     | None -> CapLeafFn sp)
+  | l -> l
+
+let load_leaf (e : env) = function
+  | CapLeafFn sp when String.starts_with ~prefix:leaf_mark sp.Ast.file ->
+    let n = String.length leaf_mark in
+    let name = String.sub sp.Ast.file n (String.length sp.Ast.file - n) in
+    (match StrMap.find_opt name e.qual_fn_arities with
+     | Some (_, sp) -> CapLeafFn sp
+     | None -> MS.stale "`%s` is gone" name)
+  | l -> l
+
+let map_leaves (f : cap_leaf -> cap_leaf) (name : string) (ops : Typecheck_journal.op array) =
+  let open Typecheck_journal in
+  let on_value g = Array.map (function
+      | Replace (k, v) -> Replace (k, g v) | Add (k, v) -> Add (k, g v) | Remove k -> Remove k) ops in
+  match name with
+  | "cap_fn_leaves" ->
+    on_value (fun v -> Obj.repr (Option.map (List.map f) (Obj.obj v : cap_leaf list option)))
+  | "cap_block_tail_leaves" ->
+    on_value (fun v -> Obj.repr (List.map f (Obj.obj v : cap_leaf list)))
+  | _ -> ops
+
+(* A group that declares one of these asks about the bodies of what it calls
+   ([check_no_panic_module] and the like), which no interface holds. *)
+let asks_about_bodies (decls : Ast.decl list) =
+  List.find_map (function
+      | Ast.DOpts (os, _) ->
+        List.find_opt (fun o -> List.mem o [ "no_panic"; "pure"; "no_extern"; "deterministic" ]) os
+      | _ -> None) decls
+
+(** [check_decls_with_callarity] over the project's declarations, taking each
+    group's result from the store when it has one that still holds and storing
+    the ones it had to make.  [base_id]: the last type-variable number of the
+    installed layer, and [base_vars] the names it binds.  [prebound]: the
+    numbers pass 1 made for each module. *)
+let check_decls_stored ~(store : Typecheck_layer.module_store) ~(base_id : int)
+    ~(base_vars : scheme StrMap.t)
+    ~(prebound : (string, int * int) Hashtbl.t) (env : env)
+    ((ordered, groups, siblings) : Ast.decl list * (string * int * bool * string list) list * StringSet.t)
+    (decls : Ast.decl list) : env =
+  let counter = Typecheck_types._counter in
+  let note = store.Typecheck_layer.ms_note in
+  let rest ?(last = false) env run =
+    check_decls_with_callarity ~plan:(run, groups, siblings) ~last env decls in
+  let world = if store_omits "world" then "" else module_world ~siblings decls in
+  let tables = Array.of_list (store_tables env) in
+  let raw_tables = Array.map (fun t -> t.st_tbl) tables in
+  let merging = Array.map (fun t -> t.st_kind = Merging) tables in
+  let table_named n = List.find (fun t -> t.st_name = n) (Array.to_list tables) in
+  let lists = store_lists env in
+  (* Every project file, and the group it belongs to ("" for the entry's own
+     declarations and for a file with more than one group's modules). *)
+  let files : (string, unit) Hashtbl.t = Hashtbl.create 128 in
+  let file_group : (string, string) Hashtbl.t = Hashtbl.create 128 in
+  let group_of d = match d with
+    | Ast.DMod (n, _, _, _) ->
+      (match List.find_opt (fun (m, _, _, _) -> m = n.Ast.txt) groups with
+       | Some (_, _, _, first :: _) -> first | _ -> "")
+    | _ -> "" in
+  List.iter (fun d ->
+      let f = Typecheck_layer.decl_file d and g = group_of d in
+      if f <> "" then begin
+        Hashtbl.replace files f ();
+        match Hashtbl.find_opt file_group f with
+        | Some g' when g' <> g -> Hashtbl.replace file_group f ""
+        | _ -> Hashtbl.replace file_group f g
+      end) decls;
+  (* What is known of the groups done so far. *)
+  let interfaces : (string, string) Hashtbl.t = Hashtbl.create 128 in
+  let globals = ref "" in
+  let caps_so_far : (string, unit) Hashtbl.t = Hashtbl.create 32 in
+  (* A quantified variable of a project module's export, by number. *)
+  let quantified : (int, string * int) Hashtbl.t = Hashtbl.create 1024 in
+  (* What a capability question resolves names against ([live_closure_view]). *)
+  let known : (string, unit) Hashtbl.t = Hashtbl.create (1 lsl 15) in
+  Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) env.own_cap_closures;
+  Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) env.fn_refs;
+  let learn_keys ops =
+    List.iter (fun (t, ops) ->
+        if t.st_name = "own_cap_closures" || t.st_name = "fn_refs" then
+          Array.iter (function
+              | Typecheck_journal.(Replace (k, _) | Add (k, _)) -> Hashtbl.replace known (Obj.obj k) ()
+              | Typecheck_journal.Remove _ -> ()) ops) ops in
+  (* A project function's position, and its qualified name. *)
+  let fn_at : (Ast.span, string) Hashtbl.t = Hashtbl.create 1024 in
+  let learn env members =
+    List.iter (fun m ->
+        List.iter (fun (k, s) -> match early_resolve s with
+            | Poly (ids, _, _) ->
+              List.iteri (fun i id ->
+                  if not (Hashtbl.mem quantified id) then Hashtbl.replace quantified id (k, i)) ids
+            | Mono _ -> ()) (own_entries ~siblings m env.vars);
+        List.iter (fun (k, (_, sp)) ->
+            if not (Hashtbl.mem fn_at sp) then Hashtbl.replace fn_at sp k)
+          (own_entries ~siblings m env.qual_fn_arities)) members in
+  (* The sibling a dotted path belongs to: the longest one it is, or is in. *)
+  let owner path =
+    if StringSet.mem path siblings then path
+    else
+      let best = ref "" in
+      String.iteri (fun i c ->
+          if c = '.' then
+            let pre = String.sub path 0 i in
+            if StringSet.mem pre siblings then best := pre) path;
+      !best in
+  (* An interface's methods are bound under their bare names in pass 1, for
+     every module, and stay as they are. *)
+  List.iter (fun (k, s) -> match s with
+      | Some (Poly (ids, _, _) as s) when owner k = "" && early_fn_of_scheme s = None ->
+        List.iteri (fun i id -> Hashtbl.replace quantified id (k, i)) ids
+      | _ -> ()) (MS.map_diff base_vars env.vars);
+  (* Nothing of an earlier module waits for a later one: a use of a function
+     before its definition, a constraint not yet decided. *)
+  let settled env =
+    !early.et_unsettled = 0 && !early.et_open = [] && !early.et_later = []
+    && !(env.pending_constraints) = [] && !(env.pending_fields) = [] in
+  let ranges members =
+    List.map (fun m -> Option.value ~default:(0, 0) (Hashtbl.find_opt prebound m)) members in
+  let prebound_size members = List.fold_left (fun n (a, b) -> n + b - a) 0 (ranges members) in
+  (* The names of the modules nested in each sibling. *)
+  let nested : (string, string list) Hashtbl.t = Hashtbl.create 64 in
+  List.iter (function
+      | Ast.DMod (n, _, inner, _) ->
+        Hashtbl.replace nested n.Ast.txt
+          (List.filter_map (function Ast.DMod (n, _, _, _) -> Some n.Ast.txt | _ -> None)
+             (all_decls inner))
+      | _ -> ()) decls;
+  (* The siblings that checking [run] can read, by the names it writes.  A
+     public type named like a sibling re-exports that sibling's functions
+     (specs/todos/2026-12-26-phantom-sibling-reexport-is-order-dependent.md),
+     so the names it declares count too. *)
+  let deps_of run members =
+    let within = List.fold_left (fun s m -> StringSet.remove m s) siblings members in
+    let inner = List.concat_map (function Ast.DMod (_, _, ds, _) -> ds | _ -> []) run in
+    let written = module_refs_in_decls ~within ~deep:true inner in
+    List.fold_left (fun s d -> match d with
+        | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, _, n, _, _, _)
+        | Ast.DActor (_, n, _, _) | Ast.DMod (n, _, _, _) ->
+          if StringSet.mem n.Ast.txt within then StringSet.add n.Ast.txt s else s
+        | Ast.DInterface (i, _) ->
+          let n = i.Ast.iface_name.Ast.txt in
+          if StringSet.mem n within then StringSet.add n s else s
+        | _ -> s) written (all_decls inner)
+    |> fun refs ->
+    (* Three more ways to reach a sibling, which [module_refs_in_decls] does not
+       follow: a path found by dropping its first segments (`App.Storage.f` is
+       `Storage.f` when nothing nearer is), the short name of a module nested
+       in the sibling (`import Inner`), and a sibling in a module around this
+       one (`Storage.f` in `App.Repo` is `App.Storage.f`: [lexical_lookup]).
+       Any segment of any name written here that could be one of them counts,
+       so this can only say too much. *)
+    let words = written_words (Obj.repr run) in
+    let root m = List.hd (String.split_on_char '.' m) in
+    let roots = List.map root members in
+    let beside m = match String.rindex_opt m '.' with
+      | Some i ->
+        List.mem (root m) roots
+        && StringSet.mem (String.sub m (i + 1) (String.length m - i - 1)) words.w_segments
+      | None -> false in
+    StringSet.fold (fun m refs ->
+        if StringSet.mem m refs then refs
+        else if StringSet.mem m words.w_paths || beside m
+             || List.exists (fun n -> StringSet.mem n words.w_segments)
+                  (Option.value ~default:[] (Hashtbl.find_opt nested m))
+        then StringSet.add m refs else refs) within refs
+    |> StringSet.elements in
+  let input_key ~needs deps =
+    let b = Buffer.create 256 in
+    List.iter (fun d ->
+        Buffer.add_string b d;
+        Buffer.add_char b '=';
+        Buffer.add_string b (Option.value ~default:"not checked yet" (Hashtbl.find_opt interfaces d));
+        Buffer.add_char b '\n') deps;
+    Buffer.add_string b !globals;
+    if not (store_omits "needs_elsewhere") then
+      List.iter (fun need ->
+          Buffer.add_string b
+            (if Hashtbl.fold (fun c () found -> found || cap_subsumes need c) caps_so_far false
+             then "+" else "-")) needs;
+    MS.digest (Buffer.contents b) in
+  (* ── Taking a stored result ── *)
+  let install env members (body : string) : env =
+    let (s : MS.stored) = Marshal.from_string body 0 in
+    if s.MS.s_prebound <> prebound_size members then MS.stale "pass 1 made other names";
+    let start = !counter in
+    let prebound_id k =
+      let rec go k = function
+        | (a, b) :: rest -> if k < b - a then a + 1 + k else go (k - (b - a)) rest
+        | [] -> MS.stale "a number of pass 1 is out of range" in
+      go k (ranges members) in
+    let foreign = Array.map (fun (name, i) ->
+        match Option.map early_resolve (StrMap.find_opt name env.vars) with
+        | Some (Poly (ids, _, _)) ->
+          (match List.nth_opt ids i with Some id -> id | None -> MS.stale "`%s` changed" name)
+        | _ -> MS.stale "`%s` changed" name) s.MS.s_foreign in
+    Array.iter (fun block ->
+        let c = - ((Obj.obj (Obj.field block 0) : int) + 1) in
+        let k = c lsr 2 in
+        let id = match c land 3 with
+          | 0 -> start + 1 + k
+          | 1 -> prebound_id k
+          | _ -> foreign.(k) in
+        Obj.set_field block 0 (Obj.repr id)) s.MS.s_patch;
+    (match s.MS.s_letters with
+     | Some (before, _) when before <> !Typecheck_types._tvar_ctr ->
+       MS.stale "an earlier module's messages use other letters"
+     | _ -> ());
+    let ops = List.map (fun (n, ops) ->
+        (table_named n, map_leaves (load_leaf env) n ops)) s.MS.s_ops in
+    List.iter (fun (t, ops) ->
+        if t.st_kind = Merging then
+          Array.iter (function
+              | Typecheck_journal.(Replace (k, _) | Add (k, _) | Remove k) ->
+                if Stdlib.Hashtbl.mem t.st_tbl k then
+                  MS.stale "another module made an entry it adds to (%s)" t.st_name) ops) ops;
+    let discards : cap_discard_site list =
+      match List.assoc_opt "cap_discard_sites" s.MS.s_lists with
+      | None -> []
+      | Some l ->
+        List.map (fun o ->
+            let d : cap_discard_site = Obj.obj o in
+            { d with cd_errors = env.errors; cd_leaves = List.map (load_leaf env) d.cd_leaves }) l in
+    (* A name still bound to its placeholder is bound to this check's own cell:
+       [close_dep_group] tells placeholders apart by identity.  In place,
+       because [deprecated_fns] holds the same scheme. *)
+    List.iter (fun (k, sch) -> match sch with
+        | Some (Mono (TVar { contents = Unbound (id, _) }) as sch) ->
+          (match Hashtbl.find_opt !early.et_by_id id with
+           | Some f -> Obj.set_field (Obj.repr sch) 0 (Obj.repr f.ef_ph)
+           | None -> if id > base_id then MS.stale "`%s` has no placeholder" k)
+        | _ -> ()) s.MS.s_delta.MS.d_vars;
+    (* From here on nothing fails. *)
+    counter := start + s.MS.s_ids;
+    List.iter (fun (t, ops) -> Typecheck_journal.replay t.st_tbl ops) ops;
+    learn_keys ops;
+    (match s.MS.s_letters with
+     | Some (_, after) -> Typecheck_types._tvar_ctr := after | None -> ());
+    List.iter (fun (name, fields) -> register_record_name ~name fields) s.MS.s_record_names;
+    List.iter (fun (n, added) ->
+        match List.find_opt (fun l -> l.sl_name = n) lists with
+        | Some l -> l.sl_set (added @ l.sl_get ())
+        | None -> ()) s.MS.s_lists;
+    cap_discard_sites := discards @ !cap_discard_sites;
+    env.import_tracker :=
+      List.map (fun (i : MS.stored_import) ->
+          let names = Hashtbl.create (List.length i.MS.si_names + 1) in
+          List.iter (fun n -> Hashtbl.replace names n ()) i.MS.si_names;
+          { ie_span = i.MS.si_span; ie_desc = i.MS.si_desc; ie_matches = (fun _ -> false);
+            ie_used = ref i.MS.si_used; ie_used_names = names }) s.MS.s_imports
+      @ !(env.import_tracker);
+    env.errors.Err.diagnostics <- s.MS.s_diagnostics @ env.errors.Err.diagnostics;
+    List.iter (fun (key, sch) ->
+        match Hashtbl.find_opt !early.et_by_key key with
+        | Some f -> f.ef_state <- Closed sch
+        | None -> ()) s.MS.s_early;
+    incr cap_solve_generation;
+    MS.env_apply env s.MS.s_delta in
+  (* ── Making one ── *)
+  let check_group env run members ~own_files ~deps ~needs ~inner =
+    let start = !counter and letters = !Typecheck_types._tvar_ctr in
+    let clean = settled env in
+    let diagnostics = env.errors.Err.diagnostics in
+    let lists0 = List.map (fun l -> (l, l.sl_get ())) lists in
+    let imports0 = !(env.import_tracker) and discards0 = !cap_discard_sites in
+    let offers0 = !(env.offer_conts) and decl0 = !(env.current_decl) in
+    let module_caps0 = env.module_caps and scopes0 = env.module_need_scopes in
+    let deprecated0 = !(env.deprecated_fns) in
+    let early0 =
+      if not clean then []
+      else
+        Hashtbl.fold (fun ((path, _) as key) f acc ->
+            if List.mem (owner path) members
+            then (fst key, snd key, f) :: acc else acc) !early.et_by_key [] in
+    let env', journal =
+      Typecheck_journal.record ~tables:raw_tables ~merging (fun () ->
+          check_decls_with_callarity ~plan:(run, groups, siblings) ~last:false env []) in
+    let displayed = !Typecheck_journal.displayed in
+    let record_names = List.rev !Typecheck_journal.record_names in
+    let attempt f = match f () with v -> Ok v | exception MS.Refused why -> Error why in
+    let journal = Result.map (List.map (fun (i, ops) -> (tables.(i), ops))) journal in
+    let added what a b = MS.list_diff ~what a b in
+    (match journal with
+     | Ok ops -> learn_keys ops
+     | Error _ ->
+       (* Its writes are not known: ask the tables. *)
+       Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) env'.own_cap_closures;
+       Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) env'.fn_refs);
+    let view = live_closure_view ~known env' in
+    let src_only () = "opaque " ^ MS.digest (Marshal.to_string run [] ^ input_key ~needs deps) in
+    let interface =
+      match attempt (fun () ->
+          module_interface ~siblings ~members ~deprecated:(added "deprecated_fns" deprecated0 !(env.deprecated_fns))
+            ~caps:(added "module_caps" module_caps0 env'.module_caps)
+            ~scopes:(added "module_need_scopes" scopes0 env'.module_need_scopes) ~view env') with
+      | Ok h -> h | Error _ -> src_only () in
+    let global =
+      match attempt (fun () ->
+          module_global ~decls:inner ~journal:(match journal with Ok j -> j | Error why -> MS.refuse "%s" why)
+            ~caps_lists:(added "always_linear_types" env.always_linear_types env'.always_linear_types,
+                         added "proof_caps" env.proof_caps env'.proof_caps,
+                         added "cap_dicts" env.cap_dicts env'.cap_dicts,
+                         added "no_panic_modules" env.no_panic_modules env'.no_panic_modules)
+            ~view env') with
+      | Ok g -> g | Error _ -> src_only () in
+    let made () : string =
+      let ops = match journal with Ok j -> j | Error why -> MS.refuse "%s" why in
+      if not clean then MS.refuse "an earlier module waits for a later one";
+      if not (settled env') then MS.refuse "it uses a function that is checked later";
+      (match asks_about_bodies inner with
+       | Some o -> MS.refuse "`cap %s` reads the bodies of what it calls" o | None -> ());
+      if List.exists (function Ast.DProtocol _ -> true | _ -> false) inner then
+        MS.refuse "it declares a protocol";
+      if List.exists (fun f -> Hashtbl.find_opt file_group f <> Some (List.hd members)) own_files
+      || own_files = [] then
+        MS.refuse "its file holds another module too";
+      let diags = added "diagnostics" diagnostics env.errors.Err.diagnostics in
+      if List.exists (fun (d : Err.diagnostic) -> d.Err.severity = Err.Error) diags then
+        MS.refuse "it has an error";
+      if displayed && diags <> [] then MS.refuse "a message may name a record of another module";
+      if !(env.offer_conts) != offers0 then MS.refuse "it uses session channels";
+      if !(env.current_decl) <> decl0 then MS.refuse "it leaves a declaration open";
+      (match List.find_opt (fun (t, _) -> t.st_kind = Never) ops with
+       | Some (t, _) -> MS.refuse "it writes to %s" t.st_name | None -> ());
+      let name_of (sp : Ast.span) =
+        if List.mem sp.Ast.file own_files || not (Hashtbl.mem files sp.Ast.file) then None
+        else match Hashtbl.find_opt fn_at sp with
+          | Some n -> Some n
+          | None -> MS.refuse "it calls a function with no exported name" in
+      let discards =
+        List.map (fun d ->
+            if d.cd_errors != env.errors then MS.refuse "a discarded result is reported elsewhere";
+            Obj.repr { d with cd_errors = Err.create ();
+                              cd_leaves = List.map (store_leaf ~name_of) d.cd_leaves })
+          (added "cap_discard_sites" discards0 !cap_discard_sites) in
+      (* A name still bound to what pass 1 gave it, by way of which its final
+         type is found, is kept as it is ([s_early] has the type).  One bound to
+         a placeholder made in pass 2 gets its final type now, which
+         [finish_early] would give it: the same value each time it is asked, so
+         [deprecated_fns] still holds the scheme the name is bound to. *)
+      let final what s =
+        match early_fn_of_scheme s with
+        | Some f when List.exists (fun (_, _, g) -> g == f) early0 -> s
+        | Some { ef_state = Closed s; _ } -> s
+        | Some _ -> MS.refuse "`%s` has no final type" what
+        | None -> s in
+      let delta = MS.env_delta env env' in
+      let delta = { delta with MS.d_vars =
+                                 List.map (fun (k, s) -> (k, Option.map (final k) s)) delta.MS.d_vars } in
+      let s_lists =
+        List.filter_map (fun (l, old) ->
+            match added l.sl_name old (l.sl_get ()) with
+            | [] -> None
+            | a when l.sl_name = "deprecated_fns" ->
+              Some (l.sl_name, List.map (fun o ->
+                  let (s, sp, msg) : scheme * Ast.span * string = Obj.obj o in
+                  Obj.repr (final msg s, sp, msg)) a)
+            | a -> Some (l.sl_name, a)) lists0
+        @ (if discards = [] then [] else [ ("cap_discard_sites", discards) ]) in
+      let result = {
+        MS.s_ids = !counter - start; s_prebound = prebound_size members;
+        s_foreign = [||]; s_patch = [||]; s_delta = delta;
+        s_ops = List.map (fun (t, o) -> (t.st_name, map_leaves (store_leaf ~name_of) t.st_name o)) ops;
+        s_record_names = List.map (fun (n, f) -> (n, (Obj.obj f : (string * Ast.ty) list))) record_names;
+        s_lists;
+        s_imports =
+          List.map (fun ie ->
+              { MS.si_span = ie.ie_span; si_desc = ie.ie_desc; si_used = !(ie.ie_used);
+                si_names = Hashtbl.fold (fun k () acc -> k :: acc) ie.ie_used_names [] })
+            (added "import_tracker" imports0 !(env.import_tracker));
+        s_diagnostics = diags;
+        s_early = List.filter_map (fun (path, span, f) -> match f.ef_state with
+            | Closed s -> Some ((path, span), s)
+            (* A nested module's function is checked under another path: its
+               pass-1 entry is never used, here or in a full check. *)
+            | Unchecked | Checking _ | Open _ -> None) early0;
+        s_letters = (let now = !Typecheck_types._tvar_ctr in
+                     if now = letters then None else Some (letters, now)) } in
+      (* The numbers are replaced in a copy: the values themselves are in use.
+         No closure is stored: one here would be something this section does
+         not know about, and [Marshal] refuses it. *)
+      let copy : MS.stored =
+        match Marshal.to_string result [] with
+        | s -> Marshal.from_string s 0
+        | exception (Failure why | Invalid_argument why) -> MS.refuse "%s" why in
+      let foreign = ref [] and n_foreign = ref 0 in
+      let foreign_index : (string * int, int) Hashtbl.t = Hashtbl.create 16 in
+      let coded k tag = - ((k lsl 2) lor tag) - 1 in
+      let code id =
+        if id <= base_id then id
+        else if id > start && id <= start + result.MS.s_ids then coded (id - start - 1) 0
+        else
+          let rec own skipped = function
+            | (a, b) :: _ when id > a && id <= b -> Some (skipped + id - a - 1)
+            | (a, b) :: rest -> own (skipped + b - a) rest
+            | [] -> None in
+          match own 0 (ranges members) with
+          | Some k -> coded k 1
+          | None ->
+            match Hashtbl.find_opt quantified id with
+            | None -> MS.refuse "it holds type variable %d, which is not its own" id
+            | Some key ->
+              let i = match Hashtbl.find_opt foreign_index key with
+                | Some i -> i
+                | None ->
+                  let i = !n_foreign in
+                  incr n_foreign; foreign := key :: !foreign;
+                  Hashtbl.replace foreign_index key i; i in
+              coded i 2 in
+      let c = { MS.code; patch = []; steps = 0 } in
+      List.iter (fun (_, s) -> Option.iter (MS.visit_scheme c) s) copy.MS.s_delta.MS.d_vars;
+      List.iter (fun (n, ops) -> Array.iter ((table_named n).st_visit c) ops) copy.MS.s_ops;
+      List.iter (fun (n, l) ->
+          match List.find_opt (fun l -> l.sl_name = n) lists with
+          | Some sl -> List.iter (sl.sl_visit c) l | None -> ()) copy.MS.s_lists;
+      List.iter (fun (_, s) -> MS.visit_scheme c s) copy.MS.s_early;
+      let body =
+        Marshal.to_string { copy with MS.s_patch = Array.of_list c.MS.patch;
+                                      s_foreign = Array.of_list (List.rev !foreign) } [] in
+      (match MS.foreign_file ~own:own_files ~files body with
+       | Some f ->
+         (* Name the part that has it: this is what MARCH_TYPECHECK_MODULES_DEBUG
+            shows. *)
+         let holds v = MS.foreign_file ~own:own_files ~files (Marshal.to_string v []) <> None in
+         let where =
+           if holds copy.MS.s_delta then "environment"
+           else match List.find_opt (fun (_, ops) -> holds ops) copy.MS.s_ops with
+             | Some (n, _) -> n
+             | None ->
+               match List.find_opt (fun (_, l) -> holds l) copy.MS.s_lists with
+               | Some (n, _) -> n
+               | None ->
+                 if holds copy.MS.s_diagnostics then "diagnostics"
+                 else if holds copy.MS.s_imports then "imports"
+                 else if holds copy.MS.s_early then "early"
+                 else if holds copy.MS.s_record_names then "record names" else "rest" in
+         MS.refuse "it holds a position in %s (%s)" f where
+       | None -> ());
+      body in
+    (env', interface, global, attempt made) in
+  let step env (run : Ast.decl list) (members : string list) : env =
+    let name = String.concat "," members in
+    let source = match Marshal.to_string run [] with
+      | _ when store_omits "source" -> Some ""
+      | s -> Some (MS.digest s) | exception (Failure _ | Invalid_argument _) -> None in
+    let key = Option.map (fun src ->
+        MS.digest (String.concat "\n" (world :: src :: members))) source in
+    let found = Option.bind key store.Typecheck_layer.ms_find in
+    let inner = all_decls (List.concat_map (function Ast.DMod (_, _, ds, _) -> ds | d -> [ d ]) run) in
+    let finish env ~interface ~global ~caps =
+      List.iter (fun m -> Hashtbl.replace interfaces m interface) members;
+      if global <> "" then globals := MS.digest (!globals ^ global);
+      List.iter (fun c -> Hashtbl.replace caps_so_far c ()) caps;
+      learn env members;
+      rest env [] in
+    let taken =
+      match Option.bind found MS.of_file with
+      | None -> Error (if found = None then "no stored result" else "the stored result is damaged")
+      | Some (h, _) when not (settled env) -> ignore h; Error "an earlier module waits for a later one"
+      | Some (h, _) when h.MS.h_key <> input_key ~needs:h.MS.h_caps h.MS.h_deps ->
+        Error "something it uses changed"
+      | Some (h, at) ->
+        let file = Option.get found in
+        (match install env members (String.sub file at (String.length file - at)) with
+         | env -> Ok (env, h)
+         | exception MS.Stale why -> Error why) in
+    match taken with
+    | Ok (env, h) ->
+      note ("reused " ^ name);
+      finish env ~interface:h.MS.h_interface ~global:h.MS.h_global ~caps:h.MS.h_caps
+    | Error why ->
+      note (Printf.sprintf "checked %s: %s" name why);
+      let own_files =
+        List.sort_uniq compare (List.filter (( <> ) "") (List.map Typecheck_layer.decl_file run)) in
+      let deps = deps_of run members and needs = declared_caps inner in
+      let h_key = input_key ~needs deps in
+      let env', interface, global, made = check_group env run members ~own_files ~deps ~needs ~inner in
+      (match key, made with
+       | Some key, Ok body ->
+         store.Typecheck_layer.ms_put key
+           (MS.to_file { MS.h_deps = deps; h_key; h_interface = interface; h_global = global;
+                         h_caps = needs } body)
+       | _, Error why -> note (Printf.sprintf "not stored %s: %s" name why)
+       | None, _ -> note (Printf.sprintf "not stored %s: its source cannot be digested" name));
+      finish env' ~interface ~global ~caps:needs in
+  (* A declaration that is in no group (the entry module's own) is checked
+     every time.  The modules after it see what it binds, so its source counts
+     for them. *)
+  let alone env d =
+    (match Marshal.to_string d [] with
+     | s -> globals := MS.digest (!globals ^ s)
+     | exception (Failure _ | Invalid_argument _) -> globals := MS.digest (!globals ^ "?"));
+    let env = rest env [ d ] in
+    env in
+  let rec go env run = function
+    | [] -> rest env (List.rev run)
+    | (Ast.DMod (n, _, _, _) as d) :: more ->
+      (match List.find_opt (fun (m, _, _, _) -> m = n.Ast.txt) groups with
+       | Some (_, _, true, members) -> go (step env (List.rev (d :: run)) members) [] more
+       | Some (_, _, false, _) -> go env (d :: run) more
+       | None -> go (alone env d) run more)
+    | d :: more -> go (alone env d) run more in
+  rest ~last:true (go (rest env []) [] ordered) []
+
+(** Everything a check leaves in the shared tables and lists, as lines, with
+    type variables by number and solved ones replaced by their solution: what the
+    verify mode of the module store compares.
+    Lists are in order; table entries are sorted. *)
+let store_state_lines (e : env) : string list =
+  (* [TVar { contents = Link t }] is [t] to every reader ([repr]), and which of
+     the two a type is depends on how it was inferred: a parameter annotated
+     with the type it already had leaves the same interface and one link less. *)
+  let block tag o = Obj.is_block o && Obj.tag o = tag && Obj.size o = 1 in
+  let rec solved o =
+    if block 1 o && block 0 (Obj.field o 0) && block 1 (Obj.field (Obj.field o 0) 0) then
+      solved (Obj.field (Obj.field (Obj.field o 0) 0) 0)
+    else o in
+  let rec add b (o : Obj.t) =
+    let o = solved o in
+    if Obj.is_int o then Buffer.add_string b (string_of_int (Obj.obj o))
+    else if MS.is_span o then
+      let sp : Ast.span = Obj.obj o in
+      Buffer.add_string b (Printf.sprintf "@%s:%d:%d-%d:%d" sp.Ast.file sp.Ast.start_line
+                             sp.Ast.start_col sp.Ast.end_line sp.Ast.end_col)
+    else
+      let tag = Obj.tag o in
+      if tag = Obj.string_tag then Buffer.add_string b (Printf.sprintf "%S" (Obj.obj o : string))
+      else if tag = Obj.double_tag then Buffer.add_string b (Printf.sprintf "%h" (Obj.obj o : float))
+      else if tag >= Obj.no_scan_tag || tag = Obj.closure_tag || tag = Obj.infix_tag then
+        Buffer.add_string b "<opaque>"
+      else begin
+        Buffer.add_string b (Printf.sprintf "(%d" tag);
+        for i = 0 to Obj.size o - 1 do Buffer.add_char b ' '; add b (Obj.field o i) done;
+        Buffer.add_char b ')'
+      end in
+  let text o = let b = Buffer.create 256 in add b o; Buffer.contents b in
+  let short s = if String.length s <= 200 then s else String.sub s 0 120 ^ "... " ^ MS.digest s in
+  let table_lines =
+    List.concat_map (fun t ->
+        Stdlib.Hashtbl.fold (fun k v acc ->
+            (* A record's home definition holds a whole environment. *)
+            let v = if t.st_name = "record_home_defs" then Obj.repr 0 else v in
+            Printf.sprintf "H %s %s = %s" t.st_name (short (text k)) (short (text v)) :: acc)
+          t.st_tbl []) (store_tables e) in
+  let list_lines =
+    List.concat_map (fun l ->
+        List.mapi (fun i o -> Printf.sprintf "L %s %06d %s" l.sl_name i (short (text o))) (l.sl_get ()))
+      (store_lists e) in
+  let imports =
+    List.mapi (fun i ie ->
+        Printf.sprintf "I %06d %s %s %b %s" i (text (Obj.repr ie.ie_span)) ie.ie_desc !(ie.ie_used)
+          (String.concat "," (List.sort compare
+                                (Hashtbl.fold (fun k () acc -> k :: acc) ie.ie_used_names []))))
+      !(e.import_tracker) in
+  let map name m = StrMap.fold (fun k v acc ->
+      Printf.sprintf "E %s %s = %s" name k (short (text (Obj.repr v))) :: acc) m [] in
+  let env_lines =
+    List.concat [ map "vars" e.vars; map "types" e.types; map "ctors" e.ctors;
+                  map "records" e.records; map "qual_fn_names" e.qual_fn_names;
+                  map "qual_fn_arities" e.qual_fn_arities;
+                  map "param_call_arities" e.param_call_arities; map "local_mods" e.local_mods ]
+    @ List.map (fun (n, o) -> Printf.sprintf "E %s %s" n (short (text o)))
+      [ "module_caps", Obj.repr e.module_caps; "module_need_scopes", Obj.repr e.module_need_scopes;
+        "proof_caps", Obj.repr e.proof_caps; "cap_dicts", Obj.repr e.cap_dicts;
+        "always_linear_types", Obj.repr e.always_linear_types;
+        "no_panic_modules", Obj.repr e.no_panic_modules ] in
+  let counters =
+    [ Printf.sprintf "N type variables %d" !Typecheck_types._counter;
+      Printf.sprintf "N letters %d" !Typecheck_types._tvar_ctr ] in
+  counters @ env_lines @ table_lines @ list_lines @ imports
+
 (** The references from [m]'s library modules to [m] itself, its entry module
     ([Typecheck_entry]).  [stdlib] has the builtins and the standard library
     in scope; it is forced only when a name might be theirs. *)
@@ -16102,7 +16987,14 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
         StrMap.add sname.Ast.txt ts m
       | _ -> m) StrMap.empty m.Ast.mod_decls in
   let prebind = prebind_own_fn () in
+  let prebound_ids : (string, int * int) Hashtbl.t = Hashtbl.create 64 in
   let pass1_fold init decls = List.fold_left (fun env d ->
+      let before = !Typecheck_types._counter in
+      (fun env -> (match d with
+           | Ast.DMod (n, _, _, _) ->
+             Hashtbl.replace prebound_ids n.Ast.txt (before, !Typecheck_types._counter)
+           | _ -> ());
+         env) @@
       match d with
       | Ast.DFn (def, _) ->
         (* Record the name as locally defined so bulk imports cannot clobber
@@ -16244,6 +17136,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
                | Error why -> lh.Typecheck_layer.lh_note ("off: " ^ why); None)))
     | _ -> None in
   let layer_errors_base = ref None in
+  let layer_last_id = ref 0 and layer_vars = ref StrMap.empty in
   (* The seed's own bindings, for [Ghost.check] below. *)
   let seed_vars = ref (lazy (match seed with
       | Some (_, se) -> Some (Lazy.force se).vars
@@ -16254,6 +17147,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
       Tc_prof.stamp "layer-read";
       let (e, layer_ctx, vars) = layer_install ~errors blob in
       layer_errors_base := Some (layer_ctx, layer_ctx.Err.diagnostics);
+      layer_last_id := !Typecheck_types._counter;
+      layer_vars := e.vars;
       seed_vars := Lazy.from_val (Some vars);
       Tc_prof.stamp "layer-install";
       (* Pass 1 of the project's declarations sees the context fields a
@@ -16303,7 +17198,16 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
     Fun.protect ~finally:(fun () -> early := outer_early) @@ fun () ->
     match staged with
     | None -> check_decls_with_callarity pre_env m.Ast.mod_decls
-    | Some (r, r_plan, _, _) -> check_decls_with_callarity ~plan:r_plan pre_env r in
+    | Some (r, r_plan, _, _) ->
+      (match Option.bind layer (fun lh -> lh.Typecheck_layer.lh_modules) with
+       | Some store when !early.et_covered = [] ->
+         check_decls_stored ~store ~base_id:!layer_last_id ~base_vars:!layer_vars
+           ~prebound:prebound_ids pre_env r_plan r
+       | Some store ->
+         store.Typecheck_layer.ms_note
+           "off: the program declares a function named like a library's";
+         check_decls_with_callarity ~plan:r_plan pre_env r
+       | None -> check_decls_with_callarity ~plan:r_plan pre_env r) in
   Tc_prof.stamp "pass2";
   (* MARCH_TC_ORDER_TRACE: the scheme every pre-bound public fn ended with, one
      line each, variables lettered afresh per line so two runs compare. *)

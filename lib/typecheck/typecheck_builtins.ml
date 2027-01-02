@@ -20,6 +20,7 @@
     See specs/plans/2026-08-19-compiler-file-decomposition.md (Phase 6,
     Task 6.4). *)
 
+open Typecheck_journal
 open Typecheck_types
 open Typecheck_env
 
