@@ -20801,6 +20801,21 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias entry-and-module)
  (action (diff entry_and_module/expected.txt entry_and_module.out)))
 
+; ── --bisect-pass builds at the level given with it ─────────────────────
+; specs/progress/2027-01-01-bisect-pass-ignores-opt.md
+(rule
+ (targets bisect_pass_opt.out)
+ (deps (file %{exe:../bin/main.exe}) bisect_pass_opt.sh
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib))
+ (action
+  (with-stdout-to bisect_pass_opt.out
+   (run sh bisect_pass_opt.sh %{exe:../bin/main.exe}))))
+
+(rule
+ (alias runtest)
+ (action (diff bisect_pass_opt.expected bisect_pass_opt.out)))
+
 ; ── Library modules that refer to the entry module ───────────────────────
 ; test/entry_module/run.sh: refused in the same places by check, run, --jit,
 ; native, JS and the REPL; look-alikes accepted and run by each.

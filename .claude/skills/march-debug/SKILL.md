@@ -172,6 +172,7 @@ does not restage `runtime/`, and the stale `_build` stdlib copy leaks in.
 ./_build/default/bin/main.exe --bisect-pass FILE              # vs the interpreter
 ./_build/default/bin/main.exe --bisect-pass FILE --expect OUT # vs a known-good stdout
 ```
+Add `--opt 2` or `--release` for a program that is wrong only when optimised.
 It reports the smallest set of optional TIR passes whose removal makes the
 compiled output right. If disabling all of them does not help, it says so; then
 the bug is in a mandatory pass, codegen or the runtime. Any build takes

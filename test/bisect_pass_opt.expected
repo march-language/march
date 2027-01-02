@@ -1,0 +1,6 @@
+bisect-pass: the default compiled build already matches the reference; nothing to bisect.
+-O0
+bisect-pass: the --opt 1 compiled build already matches the reference; nothing to bisect.
+-O1
+bisect-pass: the --release compiled build already matches the reference; nothing to bisect.
+-O2

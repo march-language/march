@@ -8510,7 +8510,9 @@ let () =
   if !bisect_pass_file <> "" then
     exit (Pass_tools.bisect ~file:!bisect_pass_file
             ~expect:(if !bisect_expect = "" then None else Some !bisect_expect)
-            ~extra:(if !opt_enabled then [] else [ "--no-opt" ]));
+            ~extra:(if !opt_enabled then [] else [ "--no-opt" ])
+            ~build_flags:((if !opt_level >= 0 then [ "--opt"; string_of_int !opt_level ] else [])
+                          @ (if !release then [ "--release" ] else [])));
   if !reduce_file <> "" then begin
     if !reduce_oracle = "" then begin
       prerr_endline "march: --reduce needs --oracle CMD (exit 0 = the candidate is still interesting)";

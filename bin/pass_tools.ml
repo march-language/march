@@ -82,7 +82,10 @@ let first_lines n s =
 
 type outcome = Ran of string * int | Build_failed of string
 
-let bisect ~(file : string) ~(expect : string option) ~(extra : string list) : int =
+(** [extra] goes to the interpreted reference and to every build, [build_flags]
+    (the optimisation level) to the builds alone. *)
+let bisect ~(file : string) ~(expect : string option) ~(extra : string list)
+    ~(build_flags : string list) : int =
   let exe = exe () in
   (* each probe states its own disabled set; an inherited one would leak
      into the "all passes on" probe *)
@@ -104,7 +107,7 @@ let bisect ~(file : string) ~(expect : string option) ~(extra : string list) : i
     let flags = match disabled with
       | [] -> [] | ps -> [ "--disable-pass"; String.concat "," ps ] in
     let log, code =
-      run ~merge:true (Array.of_list ((exe :: "--compile" :: flags) @ extra @ [ "-o"; bin; file ])) in
+      run ~merge:true (Array.of_list ((exe :: "--compile" :: build_flags @ flags) @ extra @ [ "-o"; bin; file ])) in
     if code <> 0 || not (Sys.file_exists bin) then Build_failed log
     else begin
       let out, code = run [| bin |] in
@@ -136,7 +139,8 @@ let bisect ~(file : string) ~(expect : string option) ~(extra : string list) : i
   let candidates = List.filter (fun p -> p <> "opt") March_tir.Pass_switch.names in
   let base = probe [] in
   if good base then begin
-    print_endline "bisect-pass: the default compiled build already matches the reference; nothing to bisect.";
+    Printf.printf "bisect-pass: the %s compiled build already matches the reference; nothing to bisect.\n"
+      (if build_flags = [] then "default" else String.concat " " build_flags);
     0
   end else
     let all = probe candidates in
@@ -154,8 +158,8 @@ let bisect ~(file : string) ~(expect : string option) ~(extra : string list) : i
       List.iter (fun p ->
           Printf.printf "  %-24s %s\n" p (List.assoc p March_tir.Pass_switch.known)) set;
       Printf.printf "Each one is needed: re-enabling any of them makes it wrong again.\n\
-                     Reproduce: march --compile --disable-pass %s %s\n"
-        (String.concat "," set) file;
+                     Reproduce: march --compile %s--disable-pass %s %s\n"
+        (String.concat "" (List.map (fun f -> f ^ " ") build_flags)) (String.concat "," set) file;
       (try Sys.rmdir dir with Sys_error _ -> ());
       1
     end

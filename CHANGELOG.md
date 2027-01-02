@@ -439,6 +439,8 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`march --opt 2 --bisect-pass FILE` bisects a build at `-O2`.** It ignored `--opt` and `--release`, so a program
+  that fails only when optimised was reported as having nothing to bisect.
 - **`march check` accepts a call of an imported function that has no parameters, whichever module it checks
   first.** When the entry and a library each declared a type of one name, `seven()` under `import Own` could be
   refused with "expected `() -> Int` but got `Int`". `march --check` and builds accepted it.
