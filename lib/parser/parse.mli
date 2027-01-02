@@ -33,6 +33,7 @@ val code_lex_error    : string
 val module_    : ?filename:string -> ?stuck:string -> string -> March_ast.Ast.module_ result_
 val repl_input : ?filename:string -> ?stuck:string -> string -> March_ast.Ast.repl_input result_
 val expr       : ?filename:string -> ?stuck:string -> string -> March_ast.Ast.expr result_
+val ty         : ?filename:string -> ?stuck:string -> string -> March_ast.Ast.ty result_
 val repl_sequence : ?filename:string -> ?stuck:string -> string -> March_ast.Ast.repl_input list result_
 
 (** {1 Raising forms}

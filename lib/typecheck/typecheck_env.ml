@@ -2957,14 +2957,21 @@ let unknown_record_fields env t =
 
 (** Interfaces whose use-site constraint on a type variable a function is
     about to generalize is carried into that function's scheme, so the
-    function's own callers are checked.  Only [Hash]: a hashing call on a key
-    type with no [Hash] impl runs interpreted (structural fallback) but
-    cannot be compiled, so an unannotated generic wrapper such as
-    `fn add(m, k) do HashMap.put(m, k, 1) end` used to defer the error from
-    [--check] to [--compile].  Other interfaces keep the old rule: a
-    constraint on a variable the function generalizes is dropped unless its
-    `when` clause states it. *)
-let inferred_scheme_ifaces = [ "Hash" ]
+    function's own callers are checked.
+
+    [Hash]: a hashing call on a key type with no [Hash] impl runs interpreted
+    (structural fallback) but cannot be compiled, so an unannotated generic
+    wrapper such as `fn add(m, k) do HashMap.put(m, k, 1) end` used to defer
+    the error from [--check] to [--compile].
+
+    [Ord]: there is no structural fallback.  `fn lt(x, y) do x < y end`
+    called at a type with no [Ord] impl passed [--check]; the interpreter
+    then stopped ("no `Ord` implementation for this type") and compiled code
+    and [--target js] answered [false].
+
+    Other interfaces keep the old rule: a constraint on a variable the
+    function generalizes is dropped unless its `when` clause states it. *)
+let inferred_scheme_ifaces = [ "Hash"; "Ord" ]
 
 (** [lift_pending_constraints env level sch] adds to [sch] each pending
     constraint of an [inferred_scheme_ifaces] interface whose type is a

@@ -15794,7 +15794,9 @@ let entry_references ~(stdlib : env Lazy.t) (m : Ast.module_) : Typecheck_entry.
     ~iter_scoped:(fun f locals e ->
         iter_expr_scoped (fun scope e -> f (fun n -> List.mem_assoc n scope) e)
           (List.map (fun n -> (n, LOpaque)) locals) e)
-    ~refs:(fun ds -> let refs = module_refs_in_decls ~deep:true ds in fun n -> StringSet.mem n refs)
+    ~refs:(fun ~within ds ->
+        let refs = module_refs_in_decls ~within:(StringSet.of_list within) ~deep:true ds in
+        fun n -> StringSet.mem n refs)
 
 let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =

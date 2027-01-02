@@ -42,6 +42,8 @@ let install_dep_grants () =
       (match line with Some n -> " (line " ^ string_of_int n ^ ")" | None -> "")
       msg
 
+let () = March_inproc.Inproc.register ()
+
 let () =
   (* Without this, the backtrace printed on a fatal error is empty. *)
   Printexc.record_backtrace true;

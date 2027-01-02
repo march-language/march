@@ -10,18 +10,16 @@
    Unset, empty or `off`: the OCaml frontend runs, as before.  That is the
    default, and the only way the compiler is shipped.
 
-   Two functions cross here.  [Parse.module_] takes text and gives a tree or
-   a diagnostic; that is the frontend's own answer.  [Parse.module_of_lexbuf]
-   takes a lexbuf and raises on a syntax error; it crosses when the lexbuf
-   still holds a whole unread text (see [whole_text]), and for a text the
-   March frontend rejects the OCaml parser then parses it too, to raise the
-   exception its callers catch.
+   Every entry point of [Parse] crosses here, in two forms.  The text form
+   ([Parse.module_], [repl_input], ...) gives a tree or a diagnostic; that is
+   the frontend's own answer.  The lexbuf form ([Parse.module_of_lexbuf], ...)
+   raises on a syntax error; it crosses when the lexbuf still holds a whole
+   unread text (see [whole_text]), and for a text the March frontend rejects
+   the OCaml parser then parses it too, to raise the exception its callers
+   catch.
 
-   What does NOT cross, and so stays OCaml whatever the variable says: the
-   REPL entry points ([Parse.repl_input], [repl_sequence], [expr] and their
-   [*_of_lexbuf] forms) and [ty_of_lexbuf], which the March side does not
-   have yet, and a lexbuf that reads from a channel or does not start at
-   line 1.
+   What does NOT cross, and so stays OCaml whatever the variable says: a
+   lexbuf that reads from a channel or does not start at line 1.
 
    A program that cannot be run, exits with an error or answers with
    something that is not wire text is a broken toolchain, not a syntax error:
@@ -40,6 +38,10 @@ let program () : string option =
   | None | Some "" | Some "off" -> None
   | Some path -> Some path
 
+(** Set by lib/inproc (a native library this one cannot link: it is also built
+    for the browser).  Calls a frontend built as a shared library. *)
+let in_process : (lib:string -> entry:string -> filename:string -> string -> string) option ref = ref None
+
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
 let fail fmt = Printf.ksprintf (fun m -> failwith (Printf.sprintf "%s=%s: %s" env_var (Option.value (program ()) ~default:"") m)) fmt
@@ -50,22 +52,43 @@ let split_line s =
   | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
   | None -> (s, "")
 
-(** [Parse.module_] by way of the March frontend [exe].  [stuck] replaces the
-    text of the generic syntax error, as it does in [Parse.run]. *)
-let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : string) :
-    (March_ast.Ast.module_, Errors.diagnostic list) result =
+(** An entry point of the parser: its name on the March side, and the readers
+    of its tree, from wire text and from bytes at an offset. *)
+type 'a entry = { name : string; text : string -> 'a; bytes : string -> int -> 'a }
+
+let module_entry = March_wire.{ name = "module"; text = Ast_wire.read_module; bytes = Ast_bytes.read_module }
+let repl_input = March_wire.{ name = "repl_input"; text = Ast_wire.read_repl_input; bytes = Ast_bytes.read_repl_input }
+let repl_sequence = March_wire.{ name = "repl_sequence"; text = Ast_wire.read_repl_sequence; bytes = Ast_bytes.read_repl_sequence }
+let expr = March_wire.{ name = "expr"; text = Ast_wire.read_expr; bytes = Ast_bytes.read_expr }
+let ty = March_wire.{ name = "ty"; text = Ast_wire.read_ty; bytes = Ast_bytes.read_ty }
+
+let run_program (exe : string) ~(entry : string) ~(filename : string) (src : string) : string =
   let input = Filename.temp_file "march-frontend" ".march" in
   let output = Filename.temp_file "march-frontend" ".wire" in
   let cleanup () = (try Sys.remove input with Sys_error _ -> ()); (try Sys.remove output with Sys_error _ -> ()) in
   Fun.protect ~finally:cleanup (fun () ->
       Out_channel.with_open_bin input (fun oc -> Out_channel.output_string oc src);
-      let status = Sys.command (Filename.quote_command exe ~stdout:output [ filename; input ]) in
+      let status = Sys.command (Filename.quote_command exe ~stdout:output [ entry; filename; input ]) in
       if status <> 0 then fail "the frontend exited with status %d on %s" status (if filename = "" then "its input" else filename);
-      let verdict, rest = split_line (read_file output) in
-      let body, _ = split_line rest in
+      read_file output)
+
+(** An entry point of [Parse] by way of the March frontend [exe].  [stuck]
+    replaces the text of the generic syntax error, as it does in [Parse.run]. *)
+let parse (exe : string) (entry : 'a entry) ~(filename : string) ~(stuck : string option) (src : string) :
+    ('a, Errors.diagnostic list) result =
+  let answer =
+    if Filename.check_suffix exe ".so" || Filename.check_suffix exe ".dylib" then
+      match !in_process with
+      | Some call -> call ~lib:exe ~entry:entry.name ~filename src
+      | None -> fail "this program cannot load a frontend library"
+    else run_program exe ~entry:entry.name ~filename src
+  in
+      let verdict, rest = split_line answer in
+      let body, _ = if verdict = "bytes" then ("", "") else split_line rest in
       try
         match verdict with
-        | "ok" -> Ok (March_wire.Ast_wire.read_module body)
+        | "bytes" -> Ok (entry.bytes answer (String.length "bytes\n"))
+        | "ok" -> Ok (entry.text body)
         | "error" ->
           let d = March_wire.Diag_wire.read body in
           (* The generic message is the caller's to word; a refined one is not. *)
@@ -76,7 +99,7 @@ let module_ (exe : string) ~(filename : string) ~(stuck : string option) (src : 
           in
           Error [ d ]
         | other -> fail "the frontend answered %S, not `ok` or `error`" (if String.length other > 40 then String.sub other 0 40 else other)
-      with March_wire.Wire_io.Bad what -> fail "%s" what)
+      with March_wire.Wire_io.Bad what -> fail "%s" what
 
 (** The file name and the whole text of a lexbuf made by [Lexing.from_string]
     that nothing has read yet and that starts at line 1, column 0: the only
@@ -88,13 +111,12 @@ let whole_text (lexbuf : Lexing.lexbuf) : (string * string) option =
   then Some (p.pos_fname, Bytes.sub_string lexbuf.lex_buffer 0 lexbuf.lex_buffer_len)
   else None
 
-(** [Parse.module_of_lexbuf] by way of the March frontend [exe].  [ocaml] is
+(** A [Parse.*_of_lexbuf] by way of the March frontend [exe].  [ocaml] is
     the OCaml parser on the same lexbuf.  It runs only for a text the March
     frontend rejects, and must then raise; if it gives a tree, the two
     frontends disagree and that is reported, not hidden. *)
-let module_of_lexbuf (exe : string) ~(filename : string) (src : string) ~(ocaml : unit -> March_ast.Ast.module_) :
-    March_ast.Ast.module_ =
-  match module_ exe ~filename ~stuck:None src with
+let of_lexbuf (exe : string) (entry : 'a entry) ~(filename : string) (src : string) ~(ocaml : unit -> 'a) : 'a =
+  match parse exe entry ~filename ~stuck:None src with
   | Ok m -> m
   | Error ds ->
     let _ = ocaml () in

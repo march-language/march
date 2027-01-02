@@ -2135,6 +2135,43 @@ let test_qualified_alias_no_cross_module_hijack () =
       "unqualified global alias still applies"
       "Some.Mod.helper" (resolve_use_alias non_importer "helper"))
 
+(* A module's own extern is not the function another module imported under that
+   name.  Pre-fix, `start()` in a module with `extern ... fn start()` called
+   `Other.start` once any module of the program had `import Other`; the
+   interpreter called the extern. *)
+let lowered_body (src : string) : string -> string =
+  let m = match March_parser.Parse.module_ ~filename:"t.march" src with
+    | Ok m -> March_desugar.Desugar.desugar_module m
+    | Error _ -> Alcotest.fail "the program does not parse" in
+  let tir = March_tir.Lower.lower_module m in
+  fun name ->
+    match List.find_opt (fun (f : March_tir.Tir.fn_def) -> f.fn_name = name) tir.March_tir.Tir.tm_fns with
+    | Some f -> March_tir.Pp.string_of_fn_def f
+    | None -> Alcotest.failf "no function %s" name
+
+let test_extern_not_hijacked_by_another_import () =
+  let body = lowered_body {|mod M do
+    mod Other do fn start() : Int do 99 end end
+    mod User do
+      import Other
+      fn twice() : Int do start() * 2 end
+    end
+    mod Dev do
+      extern "x" : Cap(IO.Foreign) do fn start() : Int = "x_start" end
+      fn go() : Int do start() end
+      mod Inner do fn go() : Int do start() end end
+    end
+    extern "y" : Cap(IO.Foreign) do fn stop() : Int = "y_stop" end
+    fn main() : Int do stop() + User.twice() end
+  end|} in
+  let has s sub =
+    let n = String.length sub in
+    let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in at 0 in
+  Alcotest.(check bool) "the importer calls Other.start" true (has (body "User.twice") "Other.start");
+  List.iter (fun f ->
+      Alcotest.(check bool) (f ^ " calls the extern") false (has (body f) "Other.start"))
+    [ "Dev.go"; "Dev.Inner.go" ]
+
 (* Companion to the hijack guard: the entry file's OWN top-level bulk import
    must still resolve the partial-qualified call form.  `import Foo` (UseAll,
    where Foo has a sub-module Foo.Sub) registers the DOTTED short name
@@ -25718,6 +25755,8 @@ let codegen_suites =
       ( "name_resolution", [
           Alcotest.test_case "qualified call not hijacked by another module's global import" `Quick
             test_qualified_alias_no_cross_module_hijack;
+          Alcotest.test_case "a module's extern is not another module's import" `Quick
+            test_extern_not_hijacked_by_another_import;
           Alcotest.test_case "entry-file bulk import resolves partial-qualified call" `Quick
             test_entry_bulk_import_resolves_partial_qualified;
           Alcotest.test_case "module aliases stay in their lexical scope" `Quick
