@@ -64,14 +64,14 @@ the interpreter and compiled code under B is a separate bug and is not filed her
 - `merge`'s doc says: the values of one register must print differently for `merge` to
   converge; otherwise use `merge_ord` or `merge_by`.
 - `LWWRegister.merge_ord(a, b)`, for a value type with `Ord`: `merge` with the last step
-  replaced by `compare(va, vb) > 0`. With it are `later_ord_by` and `merge_ord_by(a, b, total,
+  replaced by `compare(va, vb) > 0`. With it are `later_ord_by` and `merge_ord_by(a, b, weigh,
   key, above)`, the same merge for any ranking of the clocks and any `above`.
-- Proved, for every `total`, `key` and `above`:
+- Proved, for every `weigh`, `key` and `above`:
   - `merge_ord_by_commutes_in_get`: `get(merge_ord_by(a, b, ..)) == get(merge_ord_by(b, a, ..))`
     when `above` orders the two values (at most one is above the other, and two values with
     neither above are equal). No condition on the clocks and none on how the values print.
   - `merge_ord_by_commutes_in_clock`: the two orders keep clocks with the same `key` and the
-    same `total`, with no condition at all.
+    same `weigh`, with no condition at all.
   - `merge_ord_by_idempotent`, `merge_ord_by_picks`.
 - Planted bugs (`test/test_refine_stdlib_list.ml`): a key step where both count as later, a
   merge that keeps the earlier write, a merge that resets the clock it keeps.

@@ -495,7 +495,7 @@ git log is authoritative for exact commits.
   doc now states when it converges.
 - **`CRDT.LWWRegister.merge` is proved associative and idempotent, and commutative except for
   two writes its order cannot tell apart.** The laws are stated of the new
-  `LWWRegister.merge_by(a, b, total, key, text)`, the merge for any three ranking functions
+  `LWWRegister.merge_by(a, b, weigh, key, text)`, the merge for any three ranking functions
   (`merge_by_associative`, `merge_by_idempotent`, `merge_by_commutes`, `merge_by_tied`,
   `set_wins`); `merge` is `merge_by` with the clock's sum, its entries as a string and
   `to_string`. Two cases where `merge(a, b)` and `merge(b, a)` differ were found: two `Float`s that

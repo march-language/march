@@ -1118,7 +1118,7 @@ more for `id` than `a`, which holds when only one replica counts under each acto
 **The register.** `CRDT.LWWRegister.merge(a, b)` keeps the later of two writes in an order
 given by three functions: the clock's sum, the clock's entries as one string, and `to_string`
 of the value. The checker reads none of the three, so the laws are stated of
-`LWWRegister.merge_by(a, b, total, key, text)`, which takes them as arguments, for every
+`LWWRegister.merge_by(a, b, weigh, key, text)`, which takes them as arguments, for every
 choice of the three; `merge(a, b)` is `merge_by(a, b, VectorClock.sum, ..)` with its own `key`
 and `text`. `merge_by_associative` and `merge_by_idempotent` hold with no condition.
 `merge_by_commutes` holds for two registers that are not TIED (`tied_by`: the three functions
@@ -1128,7 +1128,7 @@ register it was given first. So the two orders always give a value with the same
 `to_string` does not for every type: two `Float`s can print alike, and then
 `get(merge(a, b))` and `get(merge(b, a))` differ. `LWWRegister.merge_ord(a, b)` (the value
 type has `Ord`) breaks that tie with `compare` instead. Its laws are stated of
-`merge_ord_by(a, b, total, key, above)` for any `above`: `merge_ord_by_commutes_in_get` (the
+`merge_ord_by(a, b, weigh, key, above)` for any `above`: `merge_ord_by_commutes_in_get` (the
 two orders read the same value when, of the two values, at most one is above the other and
 two with neither above are equal), `merge_ord_by_commutes_in_clock` (the two orders keep
 clocks with the same key and total), `merge_ord_by_idempotent`. Not proved: associativity,

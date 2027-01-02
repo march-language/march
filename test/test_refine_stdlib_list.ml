@@ -1278,8 +1278,8 @@ let impl_mutation_tests =
       ~replacement:"          if ka != kb do true";
     law_mutation "LWWRegister: a merge that keeps the earlier write breaks what it picks"
       ~module_file:"crdt.march" ~lemmas:[ "merge_by_picks"; "merge_by_tied"; "set_wins" ]
-      ~target:"      if later_by(b, a, total, key, text) do b else a end"
-      ~replacement:"      if later_by(b, a, total, key, text) do a else b end";
+      ~target:"      if later_by(b, a, weigh, key, text) do b else a end"
+      ~replacement:"      if later_by(b, a, weigh, key, text) do a else b end";
     law_mutation "LWWRegister: a merge that swaps its arguments is not merge_by of them"
       ~module_file:"crdt.march" ~lemmas:[ "merge_is_merge_by" ]
       ~target:"      merge_by(a, b, VectorClock.sum, clock_key, text_of)"
@@ -1290,12 +1290,12 @@ let impl_mutation_tests =
       ~replacement:"          if ja != jb do true";
     law_mutation "LWWRegister: a merge_ord that keeps the earlier write breaks what it picks"
       ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_picks" ]
-      ~target:"      if later_ord_by(b, a, total, key, above) do b else a end"
-      ~replacement:"      if later_ord_by(b, a, total, key, above) do a else b end";
+      ~target:"      if later_ord_by(b, a, weigh, key, above) do b else a end"
+      ~replacement:"      if later_ord_by(b, a, weigh, key, above) do a else b end";
     law_mutation "LWWRegister: a merge_ord that resets the clock it keeps is not idempotent"
       ~module_file:"crdt.march" ~lemmas:[ "merge_ord_by_idempotent" ]
-      ~target:"      if later_ord_by(b, a, total, key, above) do b else a end"
-      ~replacement:"      if later_ord_by(b, a, total, key, above) do b else LWWRegister(get(a), VectorClock.new()) end";
+      ~target:"      if later_ord_by(b, a, weigh, key, above) do b else a end"
+      ~replacement:"      if later_ord_by(b, a, weigh, key, above) do b else LWWRegister(get(a), VectorClock.new()) end";
     law_mutation "VectorClock: a sum that starts at one is not the sum of the counts"
       ~module_file:"vector_clock.march" ~lemmas:[ "sum_is_total"; "sum_of_new" ]
       ~target:"    VectorClock(m) -> Map.fold(m, 0, Map.add_value)"

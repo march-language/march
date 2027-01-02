@@ -29,11 +29,11 @@ No `@[trusted]`, no new `@[assume]`, no admitted lemma, no checker change.
 which the checker reads (a fold and a sort with lambdas, an interface dispatch). The decision
 is now a function of its own that takes the three as arguments:
 
-    later_by(a, b, total, key, text)     -- a is later than b
-    merge_by(a, b, total, key, text)     -- if later_by(b, a, ..) do b else a end
+    later_by(a, b, weigh, key, text)     -- a is later than b
+    merge_by(a, b, weigh, key, text)     -- if later_by(b, a, ..) do b else a end
     merge(a, b) = merge_by(a, b, VectorClock.sum, clock_key, text_of)
 
-and the laws are proved of `merge_by` for EVERY `total`, `key` and `text`, so they hold of
+and the laws are proved of `merge_by` for EVERY `weigh`, `key` and `text`, so they hold of
 `merge` whatever those three compute (`stdlib/crdt.march`, 12 lemmas):
 
 - `later_asymmetric`, `later_transitive`, `later_or_tied` (two writes are tied, `tied_by`,

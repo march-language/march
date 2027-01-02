@@ -1155,15 +1155,15 @@ mod CRDT do
 
     doc """
     Whether `a` is later than `b` in the order three functions give: the
-    `total` of the clock first, then the clock's `key`, then the `text` of
+    `weigh` of the clock first, then the clock's `key`, then the `text` of
     the value. `merge` uses `VectorClock.sum`, the clock's sorted entries as
     one string, and `to_string`.
     """
-    fn later_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
+    fn later_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
       match (a, b) do
       (LWWRegister(va, vca), LWWRegister(vb, vcb)) -> do
-        let sa = total(vca)
-        let sb = total(vcb)
+        let sa = weigh(vca)
+        let sb = weigh(vcb)
         if sa != sb do sa > sb
         else do
           let ka = key(vca)
@@ -1177,7 +1177,7 @@ mod CRDT do
     end
 
     doc """
-    The later of two writes in the order `total`, `key` and `text` give
+    The later of two writes in the order `weigh`, `key` and `text` give
     (`later_by`); `a` when neither is later. `merge(a, b)` is
     `merge_by(a, b, VectorClock.sum, ..)` with its own `key` and `text`.
 
@@ -1186,8 +1186,8 @@ mod CRDT do
         march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge_by(CRDT.LWWRegister.new(1, VectorClock.new()), CRDT.LWWRegister.new(2, VectorClock.new()), VectorClock.sum, fn _ -> "", int_to_string))
         2
     """
-    fn merge_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : T(x) do
-      if later_by(b, a, total, key, text) do b else a end
+    fn merge_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : T(x) do
+      if later_by(b, a, weigh, key, text) do b else a end
     end
 
     doc """
@@ -1219,17 +1219,17 @@ mod CRDT do
 
     doc """
     Whether `a` is later than `b` when a tie in the clocks is decided by an
-    order on the values: the `total` of the clock first, then the clock's
+    order on the values: the `weigh` of the clock first, then the clock's
     `key`, then `above(va, vb)`, "the value of `a` is above the value of `b`".
     `merge_ord` uses `VectorClock.sum`, the clock's sorted entries as one
     string, and `compare(va, vb) > 0`.
     """
-    fn later_ord_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn later_ord_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                     above : x -> x -> Bool) : Bool do
       match (a, b) do
       (LWWRegister(va, vca), LWWRegister(vb, vcb)) -> do
-        let ta = total(vca)
-        let tb = total(vcb)
+        let ta = weigh(vca)
+        let tb = weigh(vcb)
         if ta != tb do ta > tb
         else do
           let ja = key(vca)
@@ -1246,9 +1246,9 @@ mod CRDT do
     `merge_ord` for any ranking of the clocks and any order on the values:
     `b` when `b` is later than `a` by `later_ord_by`, and `a` otherwise.
     """
-    fn merge_ord_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn merge_ord_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                     above : x -> x -> Bool) : T(x) do
-      if later_ord_by(b, a, total, key, above) do b else a end
+      if later_ord_by(b, a, weigh, key, above) do b else a end
     end
 
     doc """
@@ -1295,7 +1295,7 @@ mod CRDT do
 
     -- ── Laws ──
     --
-    -- Stated of `merge_by`, for every `total`, `key` and `text`: `merge` is
+    -- Stated of `merge_by`, for every `weigh`, `key` and `text`: `merge` is
     -- the instance with `VectorClock.sum`, the clock's entries as a string
     -- and `to_string`, none of which the checker reads. Two registers are
     -- TIED when the three functions agree on them. `merge_by` is
@@ -1307,10 +1307,10 @@ mod CRDT do
     -- breaks them on an order of the values.
 
     doc "The three functions agree on the two registers: neither write is later."
-    ghost fn tied_by(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
+    ghost fn tied_by(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String) : Bool do
       match (a, b) do
       (LWWRegister(va, vca), LWWRegister(vb, vcb)) ->
-        total(vca) == total(vcb) && key(vca) == key(vcb) && text(va) == text(vb)
+        weigh(vca) == weigh(vcb) && key(vca) == key(vcb) && text(va) == text(vb)
       end
     end
 
@@ -1323,8 +1323,8 @@ mod CRDT do
 
     doc "Of two writes, at most one is later than the other."
     @[lemma]
-    fn later_asymmetric(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
-      : {Unit | !later_by(a, b, total, key, text) || !later_by(b, a, total, key, text)} do
+    fn later_asymmetric(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | !later_by(a, b, weigh, key, text) || !later_by(b, a, weigh, key, text)} do
       match a do
       LWWRegister(_, _) ->
         match b do
@@ -1335,9 +1335,9 @@ mod CRDT do
 
     doc "Two writes are tied exactly when neither is later."
     @[lemma]
-    fn later_or_tied(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
-      : {Unit | tied_by(a, b, total, key, text)
-                == (!later_by(a, b, total, key, text) && !later_by(b, a, total, key, text))} do
+    fn later_or_tied(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | tied_by(a, b, weigh, key, text)
+                == (!later_by(a, b, weigh, key, text) && !later_by(b, a, weigh, key, text))} do
       match a do
       LWWRegister(_, _) ->
         match b do
@@ -1348,10 +1348,10 @@ mod CRDT do
 
     doc "Later than a later write is later."
     @[lemma]
-    fn later_transitive(a : T(x), b : T(x), c : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn later_transitive(a : T(x), b : T(x), c : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                         text : x -> String)
-      : {Unit | !later_by(a, b, total, key, text) || !later_by(b, c, total, key, text)
-                || later_by(a, c, total, key, text)} do
+      : {Unit | !later_by(a, b, weigh, key, text) || !later_by(b, c, weigh, key, text)
+                || later_by(a, c, weigh, key, text)} do
       match a do
       LWWRegister(_, _) ->
         match b do
@@ -1365,11 +1365,11 @@ mod CRDT do
 
     doc "A write tied with a second one stands to any third as the second does."
     @[lemma]
-    fn tied_same_rank(a : T(x), b : T(x), c : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn tied_same_rank(a : T(x), b : T(x), c : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                       text : x -> String)
-      : {Unit | !tied_by(a, b, total, key, text)
-                || (later_by(a, c, total, key, text) == later_by(b, c, total, key, text)
-                    && later_by(c, a, total, key, text) == later_by(c, b, total, key, text))} do
+      : {Unit | !tied_by(a, b, weigh, key, text)
+                || (later_by(a, c, weigh, key, text) == later_by(b, c, weigh, key, text)
+                    && later_by(c, a, weigh, key, text) == later_by(c, b, weigh, key, text))} do
       match a do
       LWWRegister(_, _) ->
         match b do
@@ -1400,10 +1400,10 @@ mod CRDT do
 
     doc "`merge_ord_by` returns one of its two registers."
     @[lemma]
-    fn merge_ord_by_picks(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn merge_ord_by_picks(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                           above : x -> x -> Bool)
-      : {Unit | merge_ord_by(a, b, total, key, above)
-                == (if later_ord_by(b, a, total, key, above) do b else a end)} do () end
+      : {Unit | merge_ord_by(a, b, weigh, key, above)
+                == (if later_ord_by(b, a, weigh, key, above) do b else a end)} do () end
 
     doc """
     `merge_ord_by` reads the same value in both orders, when `above` orders
@@ -1411,12 +1411,12 @@ mod CRDT do
     neither above are the same value. No condition on the clocks.
     """
     @[lemma]
-    fn merge_ord_by_commutes_in_get(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn merge_ord_by_commutes_in_get(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                                     above : x -> x -> Bool)
       : {Unit | !one_way(a, b, above) || (level(a, b, above) && get(a) != get(b))
-                || get(merge_ord_by(a, b, total, key, above)) == get(merge_ord_by(b, a, total, key, above))} do
-      merge_ord_by_picks(a, b, total, key, above)
-      merge_ord_by_picks(b, a, total, key, above)
+                || get(merge_ord_by(a, b, weigh, key, above)) == get(merge_ord_by(b, a, weigh, key, above))} do
+      merge_ord_by_picks(a, b, weigh, key, above)
+      merge_ord_by_picks(b, a, weigh, key, above)
       match a do
       LWWRegister(_, _) ->
         match b do
@@ -1427,17 +1427,17 @@ mod CRDT do
 
     doc """
     The two orders of `merge_ord_by` keep clocks with the same `key` and the
-    same `total`, whatever `above` is. (Whether two clocks
+    same `weigh`, whatever `above` is. (Whether two clocks
     with one key are the same clock is a fact about `key`, not proved here.)
     """
     @[lemma]
-    fn merge_ord_by_commutes_in_clock(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn merge_ord_by_commutes_in_clock(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                                       above : x -> x -> Bool)
-      : {Unit | key(clock(merge_ord_by(a, b, total, key, above))) == key(clock(merge_ord_by(b, a, total, key, above)))
-                && total(clock(merge_ord_by(a, b, total, key, above)))
-                   == total(clock(merge_ord_by(b, a, total, key, above)))} do
-      merge_ord_by_picks(a, b, total, key, above)
-      merge_ord_by_picks(b, a, total, key, above)
+      : {Unit | key(clock(merge_ord_by(a, b, weigh, key, above))) == key(clock(merge_ord_by(b, a, weigh, key, above)))
+                && weigh(clock(merge_ord_by(a, b, weigh, key, above)))
+                   == weigh(clock(merge_ord_by(b, a, weigh, key, above)))} do
+      merge_ord_by_picks(a, b, weigh, key, above)
+      merge_ord_by_picks(b, a, weigh, key, above)
       match a do
       LWWRegister(_, _) ->
         match b do
@@ -1448,43 +1448,43 @@ mod CRDT do
 
     doc "`merge_ord_by` of a register with itself is that register, whatever `above` is."
     @[lemma]
-    fn merge_ord_by_idempotent(a : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn merge_ord_by_idempotent(a : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                                above : x -> x -> Bool)
-      : {Unit | merge_ord_by(a, a, total, key, above) == a} do
-      merge_ord_by_picks(a, a, total, key, above)
+      : {Unit | merge_ord_by(a, a, weigh, key, above) == a} do
+      merge_ord_by_picks(a, a, weigh, key, above)
     end
 
     doc "`merge_by` returns one of its two registers."
     @[lemma]
-    fn merge_by_picks(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
-      : {Unit | merge_by(a, b, total, key, text) == (if later_by(b, a, total, key, text) do b else a end)} do () end
+    fn merge_by_picks(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | merge_by(a, b, weigh, key, text) == (if later_by(b, a, weigh, key, text) do b else a end)} do () end
 
     doc "`merge_by` is idempotent."
     @[lemma]
-    fn merge_by_idempotent(a : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
-      : {Unit | merge_by(a, a, total, key, text) == a} do
-      merge_by_picks(a, a, total, key, text)
+    fn merge_by_idempotent(a : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | merge_by(a, a, weigh, key, text) == a} do
+      merge_by_picks(a, a, weigh, key, text)
     end
 
     doc "`merge_by` is commutative for two registers that are not tied."
     @[lemma]
-    fn merge_by_commutes(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
-      : {Unit | tied_by(a, b, total, key, text)
-                || merge_by(a, b, total, key, text) == merge_by(b, a, total, key, text)} do
-      merge_by_picks(a, b, total, key, text)
-      merge_by_picks(b, a, total, key, text)
-      later_asymmetric(a, b, total, key, text)
-      later_or_tied(a, b, total, key, text)
+    fn merge_by_commutes(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | tied_by(a, b, weigh, key, text)
+                || merge_by(a, b, weigh, key, text) == merge_by(b, a, weigh, key, text)} do
+      merge_by_picks(a, b, weigh, key, text)
+      merge_by_picks(b, a, weigh, key, text)
+      later_asymmetric(a, b, weigh, key, text)
+      later_or_tied(a, b, weigh, key, text)
     end
 
     doc "Of two tied registers, `merge_by` keeps the one it is given first."
     @[lemma]
-    fn merge_by_tied(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
-      : {Unit | !tied_by(a, b, total, key, text)
-                || (merge_by(a, b, total, key, text) == a && merge_by(b, a, total, key, text) == b)} do
-      merge_by_picks(a, b, total, key, text)
-      merge_by_picks(b, a, total, key, text)
-      later_or_tied(a, b, total, key, text)
+    fn merge_by_tied(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String, text : x -> String)
+      : {Unit | !tied_by(a, b, weigh, key, text)
+                || (merge_by(a, b, weigh, key, text) == a && merge_by(b, a, weigh, key, text) == b)} do
+      merge_by_picks(a, b, weigh, key, text)
+      merge_by_picks(b, a, weigh, key, text)
+      later_or_tied(a, b, weigh, key, text)
     end
 
     doc """
@@ -1492,11 +1492,11 @@ mod CRDT do
     orders give the same register, or two tied ones.
     """
     @[lemma]
-    fn merge_by_commutes_in_text(a : T(x), b : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn merge_by_commutes_in_text(a : T(x), b : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                                  text : x -> String)
-      : {Unit | shown(merge_by(a, b, total, key, text), text) == shown(merge_by(b, a, total, key, text), text)} do
-      merge_by_commutes(a, b, total, key, text)
-      merge_by_tied(a, b, total, key, text)
+      : {Unit | shown(merge_by(a, b, weigh, key, text), text) == shown(merge_by(b, a, weigh, key, text), text)} do
+      merge_by_commutes(a, b, weigh, key, text)
+      merge_by_tied(a, b, weigh, key, text)
       match a do
       LWWRegister(_, _) ->
         match b do
@@ -1507,25 +1507,25 @@ mod CRDT do
 
     doc "`merge_by` is associative."
     @[lemma]
-    fn merge_by_associative(a : T(x), b : T(x), c : T(x), total : VectorClock -> Int, key : VectorClock -> String,
+    fn merge_by_associative(a : T(x), b : T(x), c : T(x), weigh : VectorClock -> Int, key : VectorClock -> String,
                             text : x -> String)
-      : {Unit | merge_by(merge_by(a, b, total, key, text), c, total, key, text)
-                == merge_by(a, merge_by(b, c, total, key, text), total, key, text)} do
-      merge_by_picks(a, b, total, key, text)
-      merge_by_picks(b, c, total, key, text)
-      merge_by_picks(merge_by(a, b, total, key, text), c, total, key, text)
-      merge_by_picks(a, merge_by(b, c, total, key, text), total, key, text)
-      merge_by_picks(a, c, total, key, text)
-      later_asymmetric(a, b, total, key, text)
-      later_asymmetric(b, c, total, key, text)
-      later_asymmetric(a, c, total, key, text)
-      later_or_tied(a, b, total, key, text)
-      later_or_tied(b, c, total, key, text)
-      later_transitive(c, b, a, total, key, text)
-      tied_same_rank(a, b, c, total, key, text)
-      tied_same_rank(b, a, c, total, key, text)
-      tied_same_rank(b, c, a, total, key, text)
-      tied_same_rank(c, b, a, total, key, text)
+      : {Unit | merge_by(merge_by(a, b, weigh, key, text), c, weigh, key, text)
+                == merge_by(a, merge_by(b, c, weigh, key, text), weigh, key, text)} do
+      merge_by_picks(a, b, weigh, key, text)
+      merge_by_picks(b, c, weigh, key, text)
+      merge_by_picks(merge_by(a, b, weigh, key, text), c, weigh, key, text)
+      merge_by_picks(a, merge_by(b, c, weigh, key, text), weigh, key, text)
+      merge_by_picks(a, c, weigh, key, text)
+      later_asymmetric(a, b, weigh, key, text)
+      later_asymmetric(b, c, weigh, key, text)
+      later_asymmetric(a, c, weigh, key, text)
+      later_or_tied(a, b, weigh, key, text)
+      later_or_tied(b, c, weigh, key, text)
+      later_transitive(c, b, a, weigh, key, text)
+      tied_same_rank(a, b, c, weigh, key, text)
+      tied_same_rank(b, a, c, weigh, key, text)
+      tied_same_rank(b, c, a, weigh, key, text)
+      tied_same_rank(c, b, a, weigh, key, text)
     end
 
     doc """
