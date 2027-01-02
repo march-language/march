@@ -1,0 +1,276 @@
+-- ForgeProtocols: the versions of a protocol the compiler records
+-- (`--emit-protocols`), and what kind of change lies between two of them.
+--
+-- A port of `compare_versions` and the baseline reader in
+-- lib/desugar/desugar_endpoints.ml, and of forge/lib/protocol_split.ml (see
+-- forge/march/README.md); their comments say why each rule is as it is.
+-- forge/test/test_deploy_plan.ml holds the two equal.
+mod ForgeProtocols do
+  needs IO.FileRead
+
+  -- What two programs have to agree on.  PvMsg(sender, receiver, wire tag,
+  -- payload); PvChoice(who chooses, each label and its steps); PvCrashOr(a
+  -- message, the steps when its sender crashed).
+  type PvStep = PvMsg(String, String, String, String) | PvLoop(List(PvStep)) | PvChoice(String, List((String, List(PvStep)))) | PvStop
+              | PvCrashOr(PvStep, List(PvStep))
+
+  type PvVersion = { proto : String, fingerprint : String, roles : List(String), steps : List(PvStep) }
+
+  -- A choice that gained one branch: who chooses, the branch, who receives.
+  type PvChoiceAdded = { by : String, label : String, receivers : List(String) }
+
+  type PvVerdict = PvSame | PvCompatible(PvChoiceAdded) | PvIncompatible(String)
+
+  -- ── Reading a baseline ────────────────────────────────────────────────
+
+  pfn steps_of(j : Json.JsonValue, key : String) : Option(List(PvStep)) do
+    match ForgeJsonRead.array_opt(j, key) do
+      Some(xs) -> ForgeJsonRead.every(xs, fn x -> step_of(x))
+      None -> None
+    end
+  end
+
+  pfn branch_of(j : Json.JsonValue) : Option((String, List(PvStep))) do
+    match (ForgeJsonRead.text_opt(j, "label"), steps_of(j, "steps")) do
+      (Some(l), Some(steps)) -> Some((l, steps))
+      _ -> None
+    end
+  end
+
+  pfn message_of(m : Json.JsonValue) : Option(PvStep) do
+    match (ForgeJsonRead.text_opt(m, "from"), ForgeJsonRead.text_opt(m, "to"), ForgeJsonRead.text_opt(m, "tag"), ForgeJsonRead.text_opt(m, "payload")) do
+      (Some(f), Some(t), Some(tag), Some(payload)) -> Some(PvMsg(f, t, tag, payload))
+      _ -> None
+    end
+  end
+
+  pfn choice_of(c : Json.JsonValue) : Option(PvStep) do
+    match (ForgeJsonRead.text_opt(c, "by"), ForgeJsonRead.array_opt(c, "branches")) do
+      (Some(by), Some(bs)) ->
+        match ForgeJsonRead.every(bs, fn b -> branch_of(b)) do
+          Some(branches) -> Some(PvChoice(by, branches))
+          None -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn crash_of(c : Json.JsonValue) : Option(PvStep) do
+    match (Json.get(c, "msg"), steps_of(c, "crash")) do
+      (Some(m), Some(crash)) ->
+        match step_of(m) do
+          Some(step) -> Some(PvCrashOr(step, crash))
+          None -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn step_of(j : Json.JsonValue) : Option(PvStep) do
+    match j do
+      Json.Str(s) -> if s == "stop" do Some(PvStop) else None end
+      Json.Object(Cons((key, v), Nil)) ->
+        match key do
+          "msg" -> message_of(v)
+          "choose" -> choice_of(v)
+          "crash_or" -> crash_of(v)
+          "loop" ->
+            match steps_of(j, "loop") do
+              Some(steps) -> Some(PvLoop(steps))
+              None -> None
+            end
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn version_of(j : Json.JsonValue) : Option(PvVersion) do
+    match (ForgeJsonRead.text_opt(j, "protocol"), ForgeJsonRead.text_opt(j, "fingerprint"), ForgeJsonRead.texts_opt(j, "roles"), steps_of(j, "steps")) do
+      (Some(proto), Some(fingerprint), Some(roles), Some(steps)) -> Some({ proto: proto, fingerprint: fingerprint, roles: roles, steps: steps })
+      _ -> None
+    end
+  end
+
+  doc "The version a baseline file records as current; None for a file in another format."
+  fn current_of_text(text : String) : Option(PvVersion) do
+    match Json.parse(text) do
+      Err(_) -> None
+      Ok(j) ->
+        let sound = match Json.get(j, "previous") do
+          None -> true
+          Some(Json.Null) -> true
+          Some(p) -> Option.is_some(version_of(p))
+        end
+        if ForgeJsonRead.int_opt(j, "format") != Some(1) || !sound do None
+        else
+          match Json.get(j, "current") do
+            Some(c) -> version_of(c)
+            None -> None
+          end
+        end
+    end
+  end
+
+  doc "The current version of each protocol with a baseline in `dir`, in the order of the files' names."
+  fn versions_in(dir : String) : List(PvVersion) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) ->
+        List.filter_map(ForgeTopologyCheck.sorted(List.filter(names, fn n -> string_ends_with(n, ".json"))), fn n ->
+          match File.read(ForgeProject.concat(dir, n)) do
+            Ok(Ok(text)) -> current_of_text(text)
+            _ -> None
+          end)
+      _ -> Nil
+    end
+  end
+
+  -- ── Comparing two versions ────────────────────────────────────────────
+
+  -- What the comparison met so far: the choice that gained a branch (who
+  -- chooses, the branch, all its branches), and a reason to refuse.
+  type PvMet = { found : Option((String, String, List((String, List(PvStep))))), refused : Option(String) }
+
+  pfn arm(branches : List((String, List(PvStep))), label : String) : Option(List(PvStep)) do
+    match List.find(branches, fn b -> Tuple.first(b) == label) do
+      Some((_, steps)) -> Some(steps)
+      None -> None
+    end
+  end
+
+  pfn same_steps(a : List(PvStep), b : List(PvStep), met : PvMet) : (Bool, PvMet) do
+    if List.length(a) != List.length(b) do (false, met) else same_each(a, b, met) end
+  end
+
+  -- Stops at the first difference.
+  pfn same_each(a : List(PvStep), b : List(PvStep), met : PvMet) : (Bool, PvMet) do
+    match (a, b) do
+      (Cons(x, xs), Cons(y, ys)) ->
+        match same_step(x, y, met) do
+          (true, met) -> same_each(xs, ys, met)
+          (false, met) -> (false, met)
+        end
+      _ -> (true, met)
+    end
+  end
+
+  pfn same_arms(old : List((String, List(PvStep))), now : List((String, List(PvStep))), met : PvMet) : (Bool, PvMet) do
+    match old do
+      Nil -> (true, met)
+      Cons((label, steps), rest) ->
+        match arm(now, label) do
+          None -> (false, met)
+          Some(steps2) ->
+            match same_steps(steps, steps2, met) do
+              (true, met) -> same_arms(rest, now, met)
+              (false, met) -> (false, met)
+            end
+        end
+    end
+  end
+
+  pfn same_choice(by : String, old : List((String, List(PvStep))), now : List((String, List(PvStep))), met : PvMet) : (Bool, PvMet) do
+    match same_arms(old, now, met) do
+      (false, met) -> (false, met)
+      (true, met) ->
+        let more = List.length(now) - List.length(old)
+        if more == 0 do (true, met)
+        else if more != 1 do (false, met)
+        else
+          match List.filter(now, fn b -> Option.is_none(arm(old, Tuple.first(b)))) do
+            Cons((label, _), Nil) ->
+              if label == "crash" do (false, { met with refused: Some("`choose by " ++ by ++ "` gained a crash branch") })
+              else
+                match met.found do
+                  None -> (true, { met with found: Some((by, label, now)) })
+                  Some(_) -> (false, { met with refused: Some("more than one `choose` gained a branch") })
+                end
+              end
+            _ -> (false, met)
+          end
+        end end
+    end
+  end
+
+  pfn same_step(a : PvStep, b : PvStep, met : PvMet) : (Bool, PvMet) do
+    match (a, b) do
+      (PvMsg(f1, t1, c1, p1), PvMsg(f2, t2, c2, p2)) -> (f1 == f2 && t1 == t2 && c1 == c2 && p1 == p2, met)
+      (PvLoop(x), PvLoop(y)) -> same_steps(x, y, met)
+      (PvStop, PvStop) -> (true, met)
+      (PvCrashOr(m1, c1), PvCrashOr(m2, c2)) ->
+        match same_step(m1, m2, met) do
+          (true, met) -> same_steps(c1, c2, met)
+          (false, met) -> (false, met)
+        end
+      (PvChoice(by1, b1), PvChoice(by2, b2)) -> if by1 == by2 do same_choice(by1, b1, b2, met) else (false, met) end
+      _ -> (false, met)
+    end
+  end
+
+  pfn receivers_in(steps : List(PvStep)) : List(String) do
+    List.flat_map(steps, fn s ->
+      match s do
+        PvMsg(_, to, _, _) -> [to]
+        PvLoop(inner) -> receivers_in(inner)
+        PvChoice(_, bs) -> List.flat_map(bs, fn b -> receivers_in(Tuple.second(b)))
+        PvStop -> Nil
+        PvCrashOr(m, crash) -> List.append(receivers_in([m]), receivers_in(crash))
+      end)
+  end
+
+  -- The unlabelled messages that carry another tag now: the two lists of steps
+  -- side by side, branches by their label.
+  pfn moved(a : List(PvStep), b : List(PvStep)) : List(String) do
+    match (a, b) do
+      (Cons(x, xs), Cons(y, ys)) -> List.append(moved_step(x, y), moved(xs, ys))
+      _ -> Nil
+    end
+  end
+
+  pfn moved_step(a : PvStep, b : PvStep) : List(String) do
+    match (a, b) do
+      (PvMsg(_, _, c1, _), PvMsg(_, _, c2, _)) -> if c1 != c2 && string_starts_with(c1, "Msg_") do [c1 ++ " is now " ++ c2] else Nil end
+      (PvLoop(x), PvLoop(y)) -> moved(x, y)
+      (PvCrashOr(m1, c1), PvCrashOr(m2, c2)) -> List.append(moved_step(m1, m2), moved(c1, c2))
+      (PvChoice(_, b1), PvChoice(_, b2)) ->
+        List.flat_map(b1, fn b ->
+          match arm(b2, Tuple.first(b)) do
+            Some(steps) -> moved(Tuple.second(b), steps)
+            None -> Nil
+          end)
+      _ -> Nil
+    end
+  end
+
+  doc "May programs of both versions talk to each other while a deploy rolls through?"
+  fn compared(old : PvVersion, now : PvVersion) : PvVerdict do
+    if old.fingerprint == now.fingerprint do PvSame
+    else if old.roles != now.roles do
+      PvIncompatible("the roles changed (" ++ string_join(now.roles, ", ") ++ ", was " ++ string_join(old.roles, ", ") ++ ")")
+    else
+      let (same, met) = same_steps(old.steps, now.steps, { found: None, refused: None })
+      match met.refused do
+        Some(why) -> PvIncompatible(why)
+        None ->
+          if same do
+            match met.found do
+              Some((by, label, branches)) ->
+                let to = List.filter(receivers_in([PvChoice(by, branches)]), fn r -> r != by)
+                PvCompatible({ by: by, label: label, receivers: ForgeTopologyCheck.sorted(to) })
+              None -> PvIncompatible("the fingerprint changed without a change the compatibility rule allows")
+            end
+          else
+            match moved(old.steps, now.steps) do
+              Nil -> PvIncompatible("the steps differ by more than one added `choose` branch")
+              ms ->
+                PvIncompatible("unlabelled messages change their wire tags (" ++ string_join(ms, ", ")
+                  ++ "): a step was inserted before them. Label them (`label: A -> B : T`) to pin their tags")
+            end
+          end
+      end
+    end end
+  end
+
+  doc "The compiler's flag for the first of two deploys."
+  fn expand_flag(proto : String, label : String) : String do "--protocol-expand " ++ proto ++ ":" ++ label end
+end

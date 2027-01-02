@@ -354,7 +354,8 @@ let call_fn_typed_module_lets (lets : (string, Tir.ty) Hashtbl.t)
     match e with
     (* Every [EApp] of a let here is a source call of its closure, including
        a zero-argument one ([let thunk = fn () -> 42]; [Cst.thunk()]):
-       lowering itself never emits [EApp (let, [])] to read the value. *)
+       lowering itself emits [EApp (let, [])] to read the value only
+       where [Module_lets] binds it, below. *)
     | Tir.EApp (f, args) when is_let bound f.Tir.v_name ->
       let args = atoms args in
       let t, call = call_var f in
@@ -363,6 +364,9 @@ let call_fn_typed_module_lets (lets : (string, Tir.ty) Hashtbl.t)
     | Tir.EApp (f, args) -> let args = atoms args in wrap (Tir.EApp (f, args))
     | Tir.ECallPtr (a, args) ->
       let a = atom a in let args = atoms args in wrap (Tir.ECallPtr (a, args))
+    (* [Module_lets] has read this one already. *)
+    | Tir.ELet (v, (Tir.EApp (_, []) as read), e2) when Lower_state.is_module_let_binder v.Tir.v_name ->
+      Tir.ELet (v, read, go (SSet.add v.Tir.v_name bound) e2)
     | Tir.ELet (v, e1, e2) ->
       Tir.ELet (v, go bound e1, go (SSet.add v.Tir.v_name bound) e2)
     | Tir.ELetRec (fns, body) ->

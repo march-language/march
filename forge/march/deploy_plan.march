@@ -1,0 +1,560 @@
+-- ForgeDeployPlan: what a deploy will do to each pool, and why: patch it,
+-- drain it, restart it, send it the topology, or nothing.
+--
+-- A port of `classify` in forge/lib/deploy_plan.ml (see
+-- forge/march/README.md), whose comments hold the reasons for the rules.
+-- Everything it works from is in DpInput, so it touches nothing.
+-- forge/test/test_deploy_plan.ml holds the two equal.
+mod ForgeDeployPlan do
+
+  -- The slots of a node's dispatch table.
+  type DpSlots = { base : Int, added : Int, max : Int, images : Int }
+
+  -- A node: `running` sessions, and how many patches it would replay.
+  type DpLive = { node : String, pool : String, running : Int, stack : Option(Int), usage : Option(DpSlots) }
+
+  -- One program of the topology, as deployed and as built now.  `slots`: what
+  -- the nodes that run it have; None when none answered.
+  type DpBuild = { name : String, pools : List(String), old : Option(ForgeManifest.HmManifest), now : ForgeManifest.HmManifest,
+                   old_schemas : List(ForgeSchemaDiff.SdSchema), new_schemas : List(ForgeSchemaDiff.SdSchema),
+                   old_runtime : Option(String), new_runtime : Option(String), slots : Option(List(String)) }
+
+  -- The first of two deploys went out; the second is due.
+  type DpPending = { proto : String, label : String, fingerprint : String }
+
+  type DpProtocol = { proto_name : String, before : Option(ForgeProtocols.PvVersion), after : Option(ForgeProtocols.PvVersion) }
+
+  type DpInput = { env : Option(String), old_topology : Option(ForgeTopology.TpTopology), topology : ForgeTopology.TpTopology,
+                   builds : List(DpBuild), protocols : List(DpProtocol), pending : List(DpPending),
+                   old_derived : Option(List(ForgeTopologyCheck.TcDerived)), derived : Option(List(ForgeTopologyCheck.TcDerived)),
+                   grants : List(String), live : List(DpLive), compact : Bool, compact_after : Option(Int), new_slots : Bool,
+                   parents : List((String, String)) }
+
+  -- From the weakest to the strongest.
+  type DpMechanism = DpNothing | DpPush | DpHot | DpMigrate | DpDrain(List(String)) | DpRestart | DpBlocked
+
+  type DpFnDiff = { changed : List(String), added : List(String), removed : List(String), sig_changed : List(String) }
+
+  type DpMigrateMsg = DpNoMigrateMsg | DpMatches | DpWrongOldType
+
+  -- `compat_error`: its state changed and nothing migrates it.  `msgs`: its
+  -- messages changed.
+  type DpActor = { actor_name : String, changes : List(ForgeSchemaDiff.SdChange), migrates : Bool, compat_error : Option(String), msgs : Bool,
+                   migrate_msg : DpMigrateMsg }
+
+  type DpBuilt = { build : DpBuild, diff : DpFnDiff, actors : List(DpActor) }
+
+  type DpProtoChange = DpAdded | DpRemoved | DpSame | DpChoice(ForgeProtocols.PvChoiceAdded) | DpBreaking(String)
+
+  type DpProtoRow = { name : String, old_fp : Option(String), new_fp : Option(String), change : DpProtoChange, pools : List(String) }
+
+  -- A protocol whose change takes two deploys.  `expand`: this is the first.
+  type DpSplit = { proto : String, builds : List(String), choice : ForgeProtocols.PvChoiceAdded, old_fp : String, new_fp : String, expand : Bool }
+
+  type DpPoolPlan = { pool : String, build : String, hosts : Int, mechanism : DpMechanism, why : List(String), push : Bool }
+
+  type DpWidening = { where_ : String, what : String, caps : List(String), granted : Bool }
+
+  type DpPlan = { input : DpInput, built : List(DpBuilt), protocols : List(DpProtoRow), placement : List(ForgeTopologyDigest.TdChange),
+                  hooks : List((String, String)), runtime : List((String, String)), pools : List(DpPoolPlan), order_why : List(String),
+                  splits : List(DpSplit), widenings : List(DpWidening), compacting : List((String, String)), first : Bool }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn after(s : String, n : Int) : String do string_slice(s, n, len(s) - n) end
+  pfn count(xs : List(a)) : String do int_to_string(List.length(xs)) end
+  pfn in_order(xs : List(String)) : List(String) do List.sort_by(xs, fn (a, b) -> a < b) end
+  pfn when_(b : Bool, x : a) : List(a) do if b do [x] else Nil end end
+
+  doc "The first `n` of them, and how many more there are."
+  fn some_of(xs : List(String)) : String do
+    let n = List.length(xs)
+    string_join(List.take(xs, 6), ", ") ++ (if n > 6 do ", ... (" ++ int_to_string(n - 6) ++ " more)" else "" end)
+  end
+
+  -- ── Two manifests ─────────────────────────────────────────────────────
+
+  pfn fn_table(m : ForgeManifest.HmManifest) : Map(String, ForgeManifest.HmFn) do
+    List.fold_left(m.fns, Map.empty(), fn (acc, f) -> Map.insert(acc, f.name, f, Map.str_cmp))
+  end
+
+  pfn fn_diff(old : Option(ForgeManifest.HmManifest), now : ForgeManifest.HmManifest) : DpFnDiff do
+    match old do
+      None -> { changed: Nil, added: List.map(now.fns, fn f -> f.name), removed: Nil, sig_changed: Nil }
+      Some(o) ->
+        let before = fn_table(o)
+        let here = ForgeManifest.names_set(List.map(now.fns, fn f -> f.name))
+        let added = List.filter(now.fns, fn f -> !Map.contains_key(before, f.name, Map.str_cmp))
+        let differs = fn (test) -> List.filter_map(now.fns, fn f ->
+          match Map.get(before, f.name, Map.str_cmp) do
+            Some(g) -> if test(g, f) do Some(f.name) else None end
+            None -> None
+          end)
+        { changed: in_order(differs(fn (g, f) -> g.code != f.code)),
+          added: in_order(List.map(added, fn f -> f.name)),
+          removed: in_order(List.filter_map(o.fns, fn f -> if Set.contains(here, f.name, Map.str_cmp) do None else Some(f.name) end)),
+          sig_changed: in_order(differs(fn (g, f) -> g.sig_hash != "" && f.sig_hash != "" && g.sig_hash != f.sig_hash)) }
+    end
+  end
+
+  pfn impl_of(m : ForgeManifest.HmManifest, name : String) : Option(String) do
+    match List.find(m.fns, fn f -> f.name == name) do
+      Some(f) -> Some(f.code)
+      None -> None
+    end
+  end
+
+  -- The topology says App.Back.start; the manifest may say Back.start.
+  pfn impl_of_qualified(m : ForgeManifest.HmManifest, name : String) : Option(String) do
+    match impl_of(m, name) do
+      Some(h) -> Some(h)
+      None ->
+        match m.module_prefix do
+          Some(p) -> if p != "" && len(name) > len(p) + 1 && string_starts_with(name, p ++ ".") do impl_of(m, after(name, len(p) + 1)) else None end
+          None -> None
+        end
+    end
+  end
+
+  doc "Does this deploy register the slots that are new in the build?"
+  fn registers(new_slots : Bool, b : DpBuild) : Bool do new_slots && !ForgeManifest.is_legacy(b.now) end
+
+  -- ── Actors ────────────────────────────────────────────────────────────
+
+  pfn last_part(name : String) : String do Option.unwrap_or(List.head_opt(List.reverse(ForgeText.split_on(name, 46))), name) end
+
+  pfn cased(s : String, from : Int, to : Int, by : Int) : String do
+    if s == "" do s
+    else
+      let b = string_byte_at(s, 0)
+      if b >= from && b <= to do char_from_int(b + by) ++ after(s, 1) else s end
+    end
+  end
+
+  fn lower_first(s : String) : String do cased(s, 65, 90, 32) end
+  pfn upper_first(s : String) : String do cased(s, 97, 122, 0 - 32) end
+
+  -- The compiler names an actor's migration counter_migrate_state.
+  pfn has_migration(m : ForgeManifest.HmManifest, actor_name : String) : Bool do
+    let suffix = "_migrate_state"
+    let want = last_part(actor_name)
+    List.any(m.fns, fn f ->
+      len(f.name) > len(suffix) && string_ends_with(f.name, suffix)
+        && upper_first(last_part(string_slice(f.name, 0, len(f.name) - len(suffix)))) == want)
+  end
+
+  pfn message_change(old : Option(ForgeSchemaDiff.SdSchema), now : ForgeSchemaDiff.SdSchema) : Option(DpMigrateMsg) do
+    match old do
+      None -> None
+      Some(o) ->
+        match (o.handlers, now.handlers) do
+          (Some(before), Some(here)) ->
+            if !ForgeSchemaDiff.messages_changed(before, here) do None
+            else
+              match now.migrate_msg_from do
+                None -> Some(DpNoMigrateMsg)
+                Some(from) -> Some(if ForgeSchemaDiff.same_messages(from, before) do DpMatches else DpWrongOldType end)
+              end
+            end
+          _ -> None
+        end
+    end
+  end
+
+  pfn actor_changes(b : DpBuild) : List(DpActor) do
+    let all = List.filter_map(b.new_schemas, fn s ->
+      let old = ForgeSchemaDiff.named(b.old_schemas, s.actor_name)
+      let changes = match old do
+        Some(o) -> ForgeSchemaDiff.changes(o, s)
+        None -> Nil
+      end
+      let msgs = message_change(old, s)
+      if List.is_empty(changes) && Option.is_none(msgs) do None
+      else
+        let migrates = !List.is_empty(changes) && has_migration(b.now, s.actor_name)
+        Some({ actor_name: s.actor_name, changes: changes, migrates: migrates,
+               compat_error: (if List.is_empty(changes) || migrates do None else Some(ForgeSchemaDiff.compat_error(s.compat, changes)) end),
+               msgs: !Option.is_none(msgs), migrate_msg: Option.unwrap_or(msgs, DpNoMigrateMsg) })
+      end)
+    List.sort_by(all, fn (x, y) -> x.actor_name < y.actor_name)
+  end
+
+  -- ── Pools and roles ───────────────────────────────────────────────────
+
+  pfn derived_of(d : Option(List(ForgeTopologyCheck.TcDerived)), pool : String) : Option(ForgeTopologyCheck.TcDerived) do
+    match d do
+      Some(ds) -> List.find(ds, fn x -> x.pool == pool)
+      None -> None
+    end
+  end
+
+  -- What a pool serves, and what it initiates: written, else derived.
+  pfn pool_roles(i : DpInput, p : ForgeTopology.TpPool) : List(String) do
+    let initiates = match p.initiates do
+      Some(l) -> l
+      None ->
+        match derived_of(i.derived, p.name) do
+          Some(d) -> d.initiates
+          None -> Nil
+        end
+    end
+    ForgeTopologyCheck.sorted(List.append(p.serves, initiates))
+  end
+
+  pfn pool_protocols(i : DpInput, p : ForgeTopology.TpPool) : List(String) do
+    List.filter_map(pool_roles(i, p), fn r ->
+      match ForgeText.split_on(r, 46) do
+        [proto, _] -> Some(proto)
+        _ -> None
+      end)
+  end
+
+  pfn build_name(p : ForgeTopology.TpPool) : String do if p.isolate do p.name else "shared" end end
+
+  -- The pools a change of the topology is about.
+  pfn pools_of(t : ForgeTopology.TpTopology, subject : String) : List(String) do
+    if len(subject) > 5 && string_starts_with(subject, "pool ") do [after(subject, 5)]
+    else List.filter_map(t.pools, fn p -> if List.member(p.serves, subject) do Some(p.name) else None end) end
+  end
+
+  -- ── Protocols ─────────────────────────────────────────────────────────
+
+  pfn proto_change(old : Option(ForgeProtocols.PvVersion), now : Option(ForgeProtocols.PvVersion)) : DpProtoChange do
+    match (old, now) do
+      (None, None) -> DpSame
+      (None, Some(_)) -> DpAdded
+      (Some(_), None) -> DpRemoved
+      (Some(o), Some(n)) ->
+        match ForgeProtocols.compared(o, n) do
+          ForgeProtocols.PvSame -> DpSame
+          ForgeProtocols.PvCompatible(c) -> DpChoice(c)
+          ForgeProtocols.PvIncompatible(why) -> DpBreaking(why)
+        end
+    end
+  end
+
+  -- The hash of the generated <P>_Msg.fingerprint: what the manifests say of a
+  -- protocol that has no deploy baseline.
+  pfn fingerprint_fn(m : ForgeManifest.HmManifest, proto : String) : Option(String) do
+    let target = proto ++ "_Msg.fingerprint"
+    match List.find(m.fns, fn f -> f.name == target || string_ends_with(f.name, "." ++ target)) do
+      Some(f) -> Some(f.code)
+      None -> None
+    end
+  end
+
+  pfn first_some(xs : List(a), f : a -> Option(b)) : Option(b) do List.head_opt(List.filter_map(xs, f)) end
+
+  pfn fp(v : Option(ForgeProtocols.PvVersion)) : Option(String) do
+    match v do
+      Some(x) -> Some(x.fingerprint)
+      None -> None
+    end
+  end
+
+  pfn proto_row(i : DpInput, first : Bool, p : DpProtocol) : Option(DpProtoRow) do
+    let pools = List.filter_map(i.topology.pools, fn q -> if List.member(pool_protocols(i, q), p.proto_name) do Some(q.name) else None end)
+    let h_old = first_some(i.builds, fn b ->
+      match b.old do
+        Some(m) -> fingerprint_fn(m, p.proto_name)
+        None -> None
+      end)
+    let h_new = first_some(i.builds, fn b -> fingerprint_fn(b.now, p.proto_name))
+    let row = fn (change, old_fp, new_fp) -> { name: p.proto_name, old_fp: old_fp, new_fp: new_fp, change: change, pools: pools }
+    let found = match (p.before, p.after) do
+      (Some(_), _) -> row(proto_change(p.before, p.after), fp(p.before), fp(p.after))
+      (None, after_) ->
+        if !Option.is_none(after_) && (Option.is_none(h_old) || first) do row(DpAdded, None, fp(after_))
+        else if h_old == h_new do row(DpSame, h_old, h_new)
+        else
+          row(DpBreaking("its wire fingerprint changed, and this environment has no deploy baseline to compare it against (so the kind of change is unknown)"),
+              h_old, h_new)
+        end end
+    end
+    match found.change do
+      DpSame -> None
+      DpAdded -> if first do None else Some(found) end
+      _ -> Some(found)
+    end
+  end
+
+  pfn holds(roles : List(String), proto : String, role : String) : Bool do List.member(roles, proto ++ "." ++ role) end
+
+  -- A choice that gained a branch takes two deploys when one build both
+  -- chooses and receives: no order inside one deploy puts the receiver first.
+  pfn split_of(i : DpInput, builds : List((String, List(String))), p : DpProtocol) : Option(DpSplit) do
+    match (p.before, p.after) do
+      (Some(o), Some(n)) ->
+        match ForgeProtocols.compared(o, n) do
+          ForgeProtocols.PvCompatible(c) ->
+            let both = List.filter_map(builds, fn b ->
+              let (name, roles) = b
+              if holds(roles, n.proto, c.by) && List.any(c.receivers, fn r -> holds(roles, n.proto, r)) do Some(name) else None end)
+            if both == Nil do None
+            else
+              let out = List.any(i.pending, fn e -> e.proto == n.proto && e.label == c.label && e.fingerprint == n.fingerprint)
+              Some({ proto: n.proto, builds: both, choice: c, old_fp: o.fingerprint, new_fp: n.fingerprint, expand: !out })
+            end
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn splits_of(i : DpInput) : List(DpSplit) do
+    let builds = List.map(i.builds, fn b ->
+      (b.name, List.flat_map(b.pools, fn n ->
+        match ForgeTopologyDigest.pool_in(i.topology, n) do
+          Some(p) -> pool_roles(i, p)
+          None -> Nil
+        end)))
+    List.filter_map(i.protocols, fn p -> split_of(i, builds, p))
+  end
+
+  -- ── The base image, hooks, capabilities ───────────────────────────────
+
+  pfn or_unknown(v : Option(String)) : String do Option.unwrap_or(v, "?") end
+
+  pfn base_changes(b : DpBuild) : List((String, String)) do
+    match b.old do
+      None -> Nil
+      Some(o) ->
+        let runtime = match (b.old_runtime, b.new_runtime) do
+          (Some(x), Some(y)) ->
+            when_(x != y, (b.name, "C runtime " ++ ForgeManifest.first_bytes(x, 12) ++ " -> " ++ ForgeManifest.first_bytes(y, 12)))
+          _ -> Nil
+        end
+        List.concat([
+          when_(o.target != b.now.target, (b.name, "target " ++ or_unknown(o.target) ++ " -> " ++ or_unknown(b.now.target))),
+          when_(!Option.is_none(o.abi) && o.abi != b.now.abi, (b.name, "HCR ABI " ++ or_unknown(o.abi) ++ " -> " ++ or_unknown(b.now.abi))),
+          runtime])
+    end
+  end
+
+  pfn hook_changes(i : DpInput) : List((String, String)) do
+    List.filter_map(i.topology.pools, fn p ->
+      match (p.start, List.find(i.builds, fn b -> b.name == build_name(p))) do
+        (Some(hook), Some(b)) ->
+          match b.old do
+            Some(o) -> if impl_of_qualified(o, hook) != impl_of_qualified(b.now, hook) do Some((p.name, hook)) else None end
+            None -> None
+          end
+        _ -> None
+      end)
+  end
+
+  pfn widenings_of(i : DpInput) : List(DpWidening) do
+    let granted = fn w -> ForgeManifest.widening(i.parents, i.grants, w) == Nil
+    let of_pools = match (i.old_derived, i.derived) do
+      (Some(_), Some(now)) ->
+        List.filter_map(now, fn d ->
+          let held = match derived_of(i.old_derived, d.pool) do
+            Some(o) -> o.caps
+            None -> Nil
+          end
+          match ForgeManifest.widening(i.parents, held, d.caps) do
+            Nil -> None
+            w -> Some({ where_: d.pool, what: "derived caps (D26)", caps: w, granted: granted(w) })
+          end)
+      _ -> Nil
+    end
+    let of_roles = List.flat_map(i.builds, fn b ->
+      match b.old do
+        None -> Nil
+        Some(o) ->
+          List.map(ForgeManifest.role_widening(i.parents, o, b.now), fn rw ->
+            let (role, w) = rw
+            let pools = List.filter_map(i.topology.pools, fn p -> if List.member(p.serves, role) && build_name(p) == b.name do Some(p.name) else None end)
+            { where_: (if pools == Nil do "build " ++ b.name else string_join(pools, ",") end), what: "role " ++ role ++ "'s closure", caps: w,
+              granted: granted(w) })
+      end)
+    List.append(of_pools, of_roles)
+  end
+
+  -- ── Compaction: a base image rebuilt from the current version ─────────
+
+  pfn nearly_full(u : DpSlots) : Bool do u.max > 0 && u.added * 10 >= u.max * 9 end
+
+  pfn compaction(i : DpInput, b : DpBuild) : Option((String, String)) do
+    let mine = List.filter(i.live, fn l -> List.member(b.pools, l.pool))
+    let full = first_some(mine, fn l ->
+      match l.usage do
+        Some(u) ->
+          if nearly_full(u) do
+            Some("the slot table is nearly full on " ++ l.node ++ " (" ++ int_to_string(u.added) ++ " of " ++ int_to_string(u.max) ++ " added slots used)")
+          else None end
+        None -> None
+      end)
+    if Option.is_none(b.old) do None
+    else if i.compact do Some((b.name, "--compact"))
+    else
+      match (full, i.compact_after) do
+        (Some(why), _) -> Some((b.name, why))
+        (None, Some(limit)) ->
+          let stack = List.fold_left(mine, 0, fn (acc, l) ->
+            let n = Option.unwrap_or(l.stack, 0)
+            if n > acc do n else acc end)
+          if stack > limit do
+            Some((b.name, "a persisted patch stack of " ++ int_to_string(stack) ++ " entries is above compact_after = " ++ int_to_string(limit)))
+          else None end
+        _ -> None
+      end
+    end end
+  end
+
+  -- ── One pool ──────────────────────────────────────────────────────────
+
+  pfn blocked_by(widenings : List(DpWidening), b : DpBuilt, pool : String) : List(String) do
+    List.concat([
+      List.filter_map(b.actors, fn a ->
+        match a.compat_error do
+          Some(m) ->
+            Some("actor " ++ a.actor_name ++ ": " ++ m ++ ", and no " ++ lower_first(a.actor_name) ++ "_migrate_state"
+              ++ ForgeSchemaDiff.not_derived_note(b.build.new_schemas, a.actor_name))
+          None -> None
+        end),
+      List.filter_map(b.actors, fn a ->
+        match a.migrate_msg do
+          DpWrongOldType -> Some("actor " ++ a.actor_name ++ ": " ++ lower_first(a.actor_name) ++ "_migrate_msg's old type is not the running version's handlers")
+          _ -> None
+        end),
+      List.filter_map(widenings, fn w ->
+        if !w.granted && List.member(ForgeText.split_on(w.where_, 44), pool) do Some(w.what ++ " widens to " ++ string_join(w.caps, ", ") ++ ": needs --grant-cap")
+        else None end)])
+  end
+
+  -- What a patch cannot do on nodes with these slots.
+  pfn beyond_a_patch(new_slots : Bool, b : DpBuilt) : List(String) do
+    match (b.build.slots, b.build.old) do
+      (Some(slots), Some(old)) ->
+        let lost = match ForgeManifest.undeliverable(new_slots, slots, b.diff.changed, b.build.now) do
+          Nil -> Nil
+          fs ->
+            [count(fs) ++ " changed function(s) have no dispatch slot in the running base build and no changed caller that has one, so a hot patch cannot reach them: "
+              ++ some_of(fs)]
+        end
+        match ForgeManifest.too_many(ForgeManifest.activation(new_slots, slots, old, b.build.now)) do
+          Some(m) -> List.append(lost, [m])
+          None -> lost
+        end
+      _ -> Nil
+    end
+  end
+
+  pfn restart_because(p : DpPlan, b : DpBuilt, pool : String) : List(String) do
+    let t = p.input.topology
+    let about = fn (rows, name, f) -> List.filter_map(rows, fn r -> if Tuple.first(r) == name do Some(f(Tuple.second(r))) else None end)
+    let stdlib = match b.build.old do
+      Some(o) ->
+        match ForgeManifest.stdlib_change(o, b.build.now) do
+          Some(why) -> [why]
+          None -> Nil
+        end
+      None -> Nil
+    end
+    List.concat([
+      when_(Option.is_none(b.build.old), "nothing is deployed yet: install the base build and start it"),
+      about(p.hooks, pool, fn hook -> "hook " ++ hook ++ " changed (hooks run once, at start)"),
+      about(p.runtime, b.build.name, fn what -> what ++ " (the base image changes)"),
+      stdlib,
+      List.filter_map(p.placement, fn c -> if c.restart && List.member(pools_of(t, c.subject), pool) do Some(c.subject ++ ": " ++ c.detail) else None end),
+      beyond_a_patch(registers(p.input.new_slots, b.build), b),
+      List.take(about(p.compacting, b.build.name, fn why -> "compaction: " ++ why ++ "; the base image is rebuilt from the current version"), 1)])
+  end
+
+  pfn drain_text(splits : List(DpSplit), proto : String) : String do
+    match List.find(splits, fn s -> s.proto == proto) do
+      Some(s) ->
+        let chooser = proto ++ "." ++ s.choice.by
+        if s.expand do
+          proto ++ ": the expand of a D21 split: its receivers' offers reopen under the new fingerprint and drain the old; " ++ chooser ++ "'s stay"
+        else proto ++ ": the contract of a D21 split: " ++ chooser ++ "'s offers reopen under the new fingerprint and drain the old" end
+      None -> proto ++ ": fingerprint changed; its offers close and drain"
+    end
+  end
+
+  pfn drains(change : DpProtoChange) : Bool do
+    match change do
+      DpAdded -> false
+      DpSame -> false
+      _ -> true
+    end
+  end
+
+  pfn mechanism_of(p : DpPlan, b : DpBuilt, pool : String, push : Bool) : (DpMechanism, List(String)) do
+    let blocked = blocked_by(p.widenings, b, pool)
+    let restart = restart_because(p, b, pool)
+    let drained = List.filter_map(p.protocols, fn r -> if List.member(r.pools, pool) && drains(r.change) do Some(r.name) else None end)
+    let migrated = List.filter_map(b.actors, fn a ->
+      if !List.is_empty(a.changes) && a.migrates do Some(a.actor_name ++ ": state changed, migrate_state found") else None end)
+    let d = b.diff
+    if blocked != Nil do (DpBlocked, blocked)
+    else if restart != Nil do (DpRestart, restart)
+    else if drained != Nil do (DpDrain(drained), List.append(List.map(drained, fn n -> drain_text(p.splits, n)), migrated))
+    else if migrated != Nil do (DpMigrate, migrated)
+    else if d.changed != Nil || d.added != Nil || d.removed != Nil do
+      (DpHot, [count(d.changed) ++ " function(s) changed, " ++ count(d.added) ++ " added, " ++ count(d.removed) ++ " removed"])
+    else if push do (DpPush, ["the topology alone changed: pushed, the nodes re-read it (D16)"])
+    else (DpNothing, ["no change"]) end end end end end end
+  end
+
+  pfn pool_plan(p : DpPlan, q : ForgeTopology.TpPool) : DpPoolPlan do
+    let name = build_name(q)
+    let none = { name: name, pools: [q.name], old: None, now: ForgeManifest.empty(), old_schemas: Nil, new_schemas: Nil, old_runtime: None,
+                 new_runtime: None, slots: None }
+    let b = match List.find(p.built, fn x -> x.build.name == name) do
+      Some(x) -> x
+      None -> { build: none, diff: { changed: Nil, added: Nil, removed: Nil, sig_changed: Nil }, actors: Nil }
+    end
+    let pushed = List.filter(p.placement, fn c -> !c.restart)
+    let push = List.any(pushed, fn c -> List.member(pools_of(p.input.topology, c.subject), q.name))
+    let (mechanism, why) = mechanism_of(p, b, q.name, push)
+    { pool: q.name, build: name, hosts: List.length(q.hosts), mechanism: mechanism, why: why, push: !List.is_empty(pushed) || Option.is_none(p.input.old_topology) }
+  end
+
+  -- ── The whole plan ────────────────────────────────────────────────────
+
+  -- Does the pool make a choice that gained a branch, and not receive it?  It
+  -- goes after the pools that do.
+  pfn goes_later(p : DpPlan, pool : String) : Bool do
+    match ForgeTopologyDigest.pool_in(p.input.topology, pool) do
+      None -> false
+      Some(q) ->
+        let roles = pool_roles(p.input, q)
+        List.any(p.protocols, fn r ->
+          match r.change do
+            DpChoice(c) -> List.member(r.pools, pool) && holds(roles, r.name, c.by) && !List.any(c.receivers, fn x -> holds(roles, r.name, x))
+            _ -> false
+          end)
+    end
+  end
+
+  pfn order_text(splits : List(DpSplit), r : DpProtoRow) : Option(String) do
+    match r.change do
+      DpChoice(c) ->
+        if List.any(splits, fn s -> s.proto == r.name) do None
+        else
+          Some(r.name ++ " gained the branch `" ++ c.label ++ "` of `choose by " ++ c.by ++ "`: pools receiving it ("
+            ++ string_join(List.map(c.receivers, fn x -> r.name ++ "." ++ x), ", ") ++ ") go before pools choosing it (6.4)")
+        end
+      _ -> None
+    end
+  end
+
+  doc "What the deploy does."
+  fn plan(i : DpInput) : DpPlan do
+    let first = List.all(i.builds, fn b -> Option.is_none(b.old))
+    let rows = List.filter_map(i.protocols, fn p -> proto_row(i, first, p))
+    let splits = splits_of(i)
+    let start = {
+      input: i, built: List.map(i.builds, fn b -> { build: b, diff: fn_diff(b.old, b.now), actors: actor_changes(b) }), protocols: rows,
+      placement: (match i.old_topology do
+        Some(o) -> ForgeTopologyDigest.changes(o, i.topology)
+        None -> Nil
+      end),
+      hooks: hook_changes(i), runtime: List.flat_map(i.builds, fn b -> base_changes(b)), pools: Nil,
+      order_why: List.filter_map(rows, fn r -> order_text(splits, r)), splits: splits, widenings: widenings_of(i),
+      compacting: List.filter_map(i.builds, fn b -> compaction(i, b)), first: first }
+    let (later, sooner) = List.partition(List.map(i.topology.pools, fn q -> pool_plan(start, q)), fn x -> goes_later(start, x.pool))
+    { start with pools: List.append(sooner, later) }
+  end
+end

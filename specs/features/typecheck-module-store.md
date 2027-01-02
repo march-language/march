@@ -69,7 +69,9 @@ by the digest of:
 The file's header then holds a digest of what the group read beyond that, and the names needed to work
 it out again. It must match:
 
-- the **interface** of each module it mentions;
+- the **interface** of each module it mentions. A name counts if it could mean the module under any
+  lookup rule: `C.f` written in `App.B` also mentions `App.C` (`lexical_lookup`). A new lookup rule in
+  the checker needs a matching case in `deps_of`, or a stale result is used;
 - what the modules before it left **for everyone**;
 - for each capability it `needs`, whether any earlier module declares it (the unused-`needs` warning
   asks that of every module, imported or not).

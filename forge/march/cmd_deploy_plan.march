@@ -1,0 +1,139 @@
+-- ForgeCmdDeployPlan: `forge deploy --plan` on an environment reached by ssh.
+--
+-- forge's OCaml code builds the patches and asks the nodes what they run; it
+-- writes that, and where the files are, into a question (`ask_json` in
+-- forge/lib/deploy_plan.ml).  This reads the files, with what was deployed
+-- before (`.forge/deploy/<env>/`), and prints the plan.  It changes nothing.
+mod ForgeCmdDeployPlan do
+  needs IO.Console
+  needs IO.FileRead
+
+  pfn lookup(j : Json.JsonValue, pool : String) : Option(ForgeTopologyCheck.TcDerived) do
+    match (ForgeJsonRead.texts_opt(j, "caps"), ForgeJsonRead.texts_opt(j, "initiates")) do
+      (Some(caps), Some(initiates)) -> Some({ pool: pool, caps: caps, initiates: initiates })
+      _ -> None
+    end
+  end
+
+  -- Each pool's derived capabilities and roles, as derived.json has them.
+  pfn derived_of(j : Option(Json.JsonValue)) : Option(List(ForgeTopologyCheck.TcDerived)) do
+    match j do
+      Some(Json.Object(entries)) -> ForgeJsonRead.every(entries, fn e -> lookup(Tuple.second(e), Tuple.first(e)))
+      _ -> None
+    end
+  end
+
+  pfn pending_of(j : Json.JsonValue) : Option(ForgeDeployPlan.DpPending) do
+    match (ForgeJsonRead.text_opt(j, "protocol"), ForgeJsonRead.text_opt(j, "label"), ForgeJsonRead.text_opt(j, "fingerprint")) do
+      (Some(p), Some(l), Some(f)) -> Some({ proto: p, label: l, fingerprint: f })
+      _ -> None
+    end
+  end
+
+  -- An older forge kept something else under this name: nothing is pending.
+  pfn pending_in(dir : String) : List(ForgeDeployPlan.DpPending) do
+    match ForgeJsonRead.file(ForgeProject.concat(dir, "pending_split.json")) do
+      None -> Nil
+      Some(j) ->
+        if ForgeJsonRead.int_opt(j, "format") != Some(2) do Nil
+        else Option.unwrap_or(ForgeJsonRead.every(Option.unwrap_or(ForgeJsonRead.array_opt(j, "pending"), Nil), fn p -> pending_of(p)), Nil) end
+    end
+  end
+
+  pfn usage_of(j : Json.JsonValue) : Option(ForgeDeployPlan.DpSlots) do
+    match (ForgeJsonRead.int_opt(j, "base"), ForgeJsonRead.int_opt(j, "added"), ForgeJsonRead.int_opt(j, "max"), ForgeJsonRead.int_opt(j, "images")) do
+      (Some(b), Some(a), Some(m), Some(i)) -> Some({ base: b, added: a, max: m, images: i })
+      _ -> None
+    end
+  end
+
+  pfn live_of(j : Json.JsonValue) : Option(ForgeDeployPlan.DpLive) do
+    match (ForgeJsonRead.text_opt(j, "node"), ForgeJsonRead.text_opt(j, "pool"), ForgeJsonRead.int_opt(j, "running")) do
+      (Some(n), Some(p), Some(r)) ->
+        let usage = match ForgeJsonRead.object_opt(j, "slots") do
+          Some(u) -> usage_of(u)
+          None -> None
+        end
+        Some({ node: n, pool: p, running: r, stack: ForgeJsonRead.int_opt(j, "stack"), usage: usage })
+      _ -> None
+    end
+  end
+
+  pfn runtime_in(path : String) : Option(String) do
+    match ForgeJsonRead.file(path) do
+      Some(j) ->
+        match ForgeJsonRead.text_opt(j, "runtime") do
+          Some(r) -> if r == "" do None else Some(r) end
+          None -> None
+        end
+      None -> None
+    end
+  end
+
+  pfn build_of(dir : String, runtime : Option(String), j : Json.JsonValue) : Option(ForgeDeployPlan.DpBuild) do
+    match (ForgeJsonRead.text_opt(j, "name"), ForgeJsonRead.texts_opt(j, "pools"), ForgeJsonRead.text_opt(j, "manifest"), ForgeJsonRead.text_opt(j, "schemas")) do
+      (Some(name), Some(pools), Some(manifest), Some(schemas)) ->
+        match (ForgeManifest.read(manifest), ForgeSchemaDiff.read(ForgeProject.concat(dir, name ++ ".schemas.json")), ForgeSchemaDiff.read(schemas)) do
+          (Some(now), Some(old_schemas), Some(new_schemas)) ->
+            Some({ name: name, pools: pools, old: ForgeManifest.read(ForgeProject.concat(dir, name ++ ".hcr_manifest")), now: now,
+                   old_schemas: old_schemas, new_schemas: new_schemas, old_runtime: runtime_in(ForgeProject.concat(dir, name ++ ".base.json")),
+                   new_runtime: runtime, slots: ForgeJsonRead.texts_opt(j, "slots") })
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn version_of(vs : List(ForgeProtocols.PvVersion), name : String) : Option(ForgeProtocols.PvVersion) do List.find(vs, fn v -> v.proto == name) end
+
+  pfn protocols_of(before : List(ForgeProtocols.PvVersion), now : List(ForgeProtocols.PvVersion)) : List(ForgeDeployPlan.DpProtocol) do
+    List.map(ForgeTopologyCheck.sorted(List.map(List.append(before, now), fn v -> v.proto)), fn n ->
+      { proto_name: n, before: version_of(before, n), after: version_of(now, n) })
+  end
+
+  pfn parents_of(j : Json.JsonValue) : List((String, String)) do
+    match Json.get(j, "parents") do
+      Some(Json.Object(entries)) ->
+        List.filter_map(entries, fn e ->
+          match Tuple.second(e) do
+            Json.Str(p) -> Some((Tuple.first(e), p))
+            _ -> None
+          end)
+      _ -> Nil
+    end
+  end
+
+  pfn input_of(j : Json.JsonValue) : Option(ForgeDeployPlan.DpInput) do
+    match (ForgeJsonRead.text_opt(j, "deployed"), ForgeJsonRead.text_opt(j, "topology"), ForgeJsonRead.text_opt(j, "protocols"),
+           ForgeJsonRead.array_opt(j, "builds"), ForgeJsonRead.array_opt(j, "live")) do
+      (Some(dir), Some(topology), Some(protocols), Some(builds), Some(live)) ->
+        let runtime = ForgeJsonRead.text_opt(j, "runtime")
+        match (ForgeTopologyDigest.read(topology), ForgeJsonRead.every(builds, fn b -> build_of(dir, runtime, b)), ForgeJsonRead.every(live, fn l -> live_of(l))) do
+          (Some(t), Some(bs), Some(nodes)) ->
+            Some({ env: ForgeJsonRead.text_opt(j, "env"), old_topology: ForgeTopologyDigest.read(ForgeProject.concat(dir, "topology.json")), topology: t,
+                   builds: bs,
+                   protocols: protocols_of(ForgeProtocols.versions_in(ForgeProject.concat(dir, "protocols")), ForgeProtocols.versions_in(protocols)),
+                   pending: pending_in(dir), old_derived: derived_of(ForgeJsonRead.file(ForgeProject.concat(dir, "derived.json"))),
+                   derived: derived_of(Json.get(j, "derived")), grants: Option.unwrap_or(ForgeJsonRead.texts_opt(j, "grants"), Nil), live: nodes,
+                   compact: ForgeJsonRead.is_true(j, "compact"), compact_after: ForgeJsonRead.int_opt(j, "compact_after"),
+                   new_slots: ForgeJsonRead.is_true(j, "new_slots"), parents: parents_of(j) })
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  doc "Print the plan for the question in `file`.  False, and nothing printed, when it or a file it names cannot be read."
+  fn run(file : String) : Bool do
+    match ForgeJsonRead.file(file) do
+      None -> false
+      Some(j) ->
+        match input_of(j) do
+          None -> false
+          Some(i) ->
+            Authority.ignore(IO.write(ForgeDeployPlanText.text(ForgeDeployPlan.plan(i))))
+            true
+        end
+    end
+  end
+end

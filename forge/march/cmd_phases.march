@@ -1,0 +1,107 @@
+-- ForgeCmdPhases: `forge phases`: the phase viewer, and the phases.json of the
+-- last compile with --dump-phases, for a browser on this machine.
+--
+-- A port of forge/lib/cmd_phases.ml (see forge/march/README.md).  The page is
+-- tools/phase-viewer.html; forge passes the file with its text.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeCmdPhases do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.NetListen
+  needs IO.Process
+
+  pfn phases_file() : String do "march-phases/phases.json" end
+
+  -- How long a connection may take to say what it wants.  A browser opens
+  -- some that never do, and one connection is served at a time.
+  pfn patience_ms() : Int do 2000 end
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  doc "The path a request asks for, without what follows a `?`. What is no request asks for \"/\"."
+  fn path_of(request : String) : String do
+    let line = match ForgeText.split_on(request, 10) do
+      Cons(l, _) -> l
+      Nil -> ""
+    end
+    match ForgeText.split_on(ForgeCheck.trim(line), 32) do
+      Cons(_, Cons(path, _)) ->
+        match ForgeText.split_on(path, 63) do
+          Cons(p, _) -> p
+          Nil -> "/"
+        end
+      _ -> "/"
+    end
+  end
+
+  pfn response(status : String, kind : String, body : String) : String do
+    "HTTP/1.1 " ++ status ++ "\r\nContent-Type: " ++ kind ++ "\r\nContent-Length: " ++ int_to_string(string_byte_length(body))
+    ++ "\r\nConnection: close\r\n\r\n" ++ body
+  end
+
+  pfn answer(page : String, path : String) : String do
+    match path do
+      "/" -> response("200 OK", "text/html; charset=utf-8", page)
+      "/index.html" -> response("200 OK", "text/html; charset=utf-8", page)
+      "/phases.json" ->
+        match read(phases_file()) do
+          Some(json) -> response("200 OK", "application/json", json)
+          None -> response("404 Not Found", "text/plain", "march-phases/phases.json not found.\nRun: march --dump-phases --compile yourfile.march")
+        end
+      _ -> response("404 Not Found", "text/plain", "Not found")
+    end
+  end
+
+  pfn serve(l : Listener, page : String) : Result((), String) do
+    match Socket.accept(l) do
+      Err(e) -> Err("cannot accept a connection: " ++ Socket.error_message(e))
+      Ok(client) ->
+        let _ = match Socket.recv_timeout(client, 4096, patience_ms()) do
+          Ok("") -> Ok(())
+          Ok(request) -> Socket.write(client, answer(page, path_of(request)))
+          Err(e) -> Err(e)
+        end
+        let _ = Socket.close(client)
+        serve(l, page)
+    end
+  end
+
+  doc "`forge phases --port PORT`: serve until Ctrl-C.  `page` is the file with the viewer, which this removes."
+  fn run(port : Int, page : String) : Result((), String) do
+    match read(page) do
+      None -> Err("cannot read " ++ page)
+      Some(html) ->
+        -- Ctrl-C ends both programs: nobody would remove it later.
+        Authority.ignore(File.delete(page))
+        -- Only this machine: what the compiler made of the program is not for the network.
+        Authority.must(HttpServer.bind_host("127.0.0.1"))
+        match Authority.must(Socket.listen(port)) do
+          Err(_) -> Err("cannot listen on port " ++ int_to_string(port) ++ ": is it in use?")
+          Ok(l) ->
+            let url = "http://localhost:" ++ int_to_string(port)
+            out("Phase viewer at " ++ url)
+            if exists(phases_file()) do () else out("  (no phases.json yet — run: march --dump-phases --compile yourfile.march)") end
+            let _ = ForgeRun.status("sh", ["-c", "open '" ++ url ++ "' 2>/dev/null || xdg-open '" ++ url ++ "' 2>/dev/null || true"])
+            serve(l, html)
+        end
+    end
+  end
+end

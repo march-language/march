@@ -18,7 +18,7 @@ calls kind.ml build canonical_name empty is_actor_struct_type is_niche_shaped ll
 calls llvm_prepass.ml p_facts p_module p_mutual_fn_names p_mutual_groups p_target p_type_decls prepass t unit_view
 calls llvm_repl.ml emit_fns_fragment emit_repl_decl emit_repl_expr emit_repl_fn_with_closure_slot repl_slot_info
 calls llvm_shared.ml emit_shared fn_table_predicted
-calls lower_state.ml get_iface_methods is_module_init_fn
+calls lower_state.ml get_iface_methods is_module_init_fn name_module
 calls lower_types.ml record_type_params reply_tir_name
 calls migrate_msg_pins.ml actor_of_decl has_actor_msg_repr
 calls mono.ml stdlib_impl_syms
@@ -81,7 +81,7 @@ state unwind.ml recorded hashed how many entries of the table each function has:
 state unwind.ml supported hashed cleared for targets with no unwinder
 state unwind.ml table hashed the releases of each call, keyed by the call node: found by walking the unit's own bodies (Unit_key.unwind_of, which names Unwind.releases)
 state borrow.ml * not-read the emitter calls is_borrowed on the empty map, which falls through to the hardcoded extern table; the two tables it could reach are hashed above
-state lower_state.ml * not-read lowering's own state; the two functions called read the two tables above and nothing else
+state lower_state.ml * not-read lowering's own state; the functions called read the two tables above and nothing else (name_module is a function of its argument)
 state mono.ml * not-read monomorphisation's own state; the emitter reads one table, above
 state provenance.ml * not-read lowering and partition bookkeeping; emission reads positions through find and effective_span (traced), display_file is a function of its argument, origin_resolver runs in the partition, whose result is the unit's own functions, and host and render_meta are read under --debug-info only
 state tir_verify.ml * not-read --verify-tir switches: no unit is left out when the verifier is on (Stage_backend.run)

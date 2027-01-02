@@ -12583,6 +12583,71 @@ let test_library_fn_named_like_method () =
           (read_cmd_output (Filename.quote bin)))
     [ "dev", ""; "opt2", "--opt 2" ]
 
+(* [row]'s parameters keep a type variable, and [None] is a null pointer.  The
+   emitter declared them `nonnull`: with --opt 2 LLVM inlined [row] and [fp],
+   dropped the test for None, and read the fingerprint of nothing
+   (specs/progress/2027-01-01-erased-parameter-was-declared-nonnull.md). *)
+let erased_none_main = {|mod Main do
+  needs IO.Console
+  type V = { proto : String, fingerprint : String }
+  type P = { name : String, before : Option(V), after : Option(V) }
+  type R = { title : String, old_fp : Option(String), new_fp : Option(String), change : C }
+  type C = CAdded | CRemoved | CSame | CBreak(String)
+  pfn change_of(old : Option(V), now : Option(V)) : C do
+    match (old, now) do
+      (None, None) -> CSame
+      (None, Some(_)) -> CAdded
+      (Some(_), None) -> CRemoved
+      (Some(o), Some(n)) -> if o.fingerprint == n.fingerprint do CSame else CBreak(o.fingerprint ++ n.fingerprint) end
+    end
+  end
+  pfn fp(v : Option(V)) : Option(String) do
+    match v do
+      Some(x) -> Some(x.fingerprint)
+      None -> None
+    end
+  end
+  pfn found(first : Bool, h_old : Option(String), p : P) : Option(R) do
+    let row = fn (change, old_fp, new_fp) -> { title: p.name, old_fp: old_fp, new_fp: new_fp, change: change }
+    let r = match (p.before, p.after) do
+      (Some(_), _) -> row(change_of(p.before, p.after), fp(p.before), fp(p.after))
+      (None, after) -> if Option.is_some(after) && first do row(CAdded, None, fp(after)) else row(CSame, h_old, None) end
+    end
+    match r.change do
+      CSame -> None
+      CAdded -> if first do None else Some(r) end
+      _ -> Some(r)
+    end
+  end
+  pfn show_row(r : Option(R)) : String do
+    match r do
+      None -> "nothing"
+      Some(x) -> x.title ++ " " ++ Option.unwrap_or(x.old_fp, "-") ++ " " ++ Option.unwrap_or(x.new_fp, "-")
+    end
+  end
+  fn main() do
+    let v = fn n -> Some({ proto: "E", fingerprint: "fp" ++ int_to_string(n) })
+    let ps = [{ name: "a", before: v(1), after: v(1) }, { name: "b", before: v(1), after: v(2) }, { name: "c", before: None, after: v(2) },
+              { name: "d", before: v(3), after: None }, { name: "e", before: None, after: None }]
+    List.each(ps, fn p -> println(show_row(found(false, Some("h"), p))))
+  end
+end
+|}
+
+let test_erased_parameter_holds_none () =
+  let project_root, main_exe, src, tmp = write_march_source ~name:"march_erased_none" erased_none_main in
+  let cmd_prefix = Printf.sprintf "cd %s && " (Filename.quote project_root) in
+  List.iter (fun (what, extra_args) ->
+      let bin = Filename.concat tmp ("erased_none_" ^ what) in
+      match compile_march_or_skip ~cmd_prefix ~extra_args ~main_exe ~bin ~src () with
+      | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+      | Some bin ->
+        Alcotest.(check string) ("compiled, " ^ what) "nothing\nb fp1 fp2\nnothing\nd fp3 -\nnothing"
+          (read_cmd_output (Filename.quote bin ^ " 2>&1")))
+    [ "dev", ""; "opt2", "--opt 2" ];
+  Alcotest.(check string) "an erased parameter promises nothing" "ptr"
+    (March_tir.Llvm_ctx.llvm_param_ty (March_tir.Tir.TVar "'_1"))
+
 (* The stdlib is not a library here: its modules have no span of their own
    (the loader wraps each file), and going by that span renamed every one. *)
 let test_stdlib_fn_named_like_method_keeps_name () =
@@ -22940,7 +23005,27 @@ let test_derive_json_single_from_json_compiled () =
        (used to be a raw `_from_json` linker error)"
       "ok: a" run_out
 
+(* Both records have the one field read, so nothing says which is meant. *)
 let derive_json_ambiguous_src = {|mod JsonTwo do
+  needs IO.Console
+  type Flat = { name : String, age : Int }
+  derive Json for Flat
+  type Other = { name : String, id : Int }
+  derive Json for Other
+
+  fn main() needs IO.Console do
+    match Json.parse("{\"name\":\"a\",\"age\":3}") do
+    Err(e) -> println("parse err")
+    Ok(v) -> match from_json(v) do
+      Ok(x) -> println("ok: " ++ x.name)
+      Err(e) -> println("decode err")
+      end
+    end
+  end
+end|}
+
+(* Two derives, and only one of the records has the field read. *)
+let derive_json_by_field_src = {|mod JsonByField do
   needs IO.Console
   type Flat = { name : String, age : Int }
   derive Json for Flat
@@ -22957,6 +23042,18 @@ let derive_json_ambiguous_src = {|mod JsonTwo do
     end
   end
 end|}
+
+let test_derive_json_by_field_compiled () =
+  let (project_root, main_exe, src, tmp) =
+    write_march_source ~name:"march_json_by_field" derive_json_by_field_src in
+  let bin = Filename.concat tmp "json_by_field_bin" in
+  match compile_march_or_skip
+          ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "decodes the record that has the field read" "ok: a"
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
 
 let test_derive_json_ambiguous_from_json_diagnostic () =
   let (project_root, main_exe, src, _tmp) =
@@ -25159,6 +25256,8 @@ let codegen_suites =
             test_derive_json_single_from_json_compiled;
           Alcotest.test_case "ambiguous multi-derive from_json: clean diagnostic, not ICE" `Quick
             test_derive_json_ambiguous_from_json_diagnostic;
+          Alcotest.test_case "multi-derive from_json: the field read picks the record" `Quick
+            test_derive_json_by_field_compiled;
         ] );
       ( "nested_module_parent_call", [
           Alcotest.test_case "MARCH_LIB_PATH nested module calls enclosing fns (compiled)" `Quick
@@ -25171,6 +25270,10 @@ let codegen_suites =
             test_nested_module_parent_call_entry_interpreted;
           Alcotest.test_case "qualified parent pfn is not shadowed by an inner fn" `Quick
             test_nested_module_qualified_parent_pfn_not_shadowed;
+        ] );
+      ( "erased_parameter", [
+          Alcotest.test_case "an erased parameter may hold None (dev and --opt 2)" `Quick
+            test_erased_parameter_holds_none;
         ] );
       ( "library_fn_named_like_method", [
           Alcotest.test_case "a library fn named like an interface method is the one called" `Quick

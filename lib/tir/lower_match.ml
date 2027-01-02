@@ -196,6 +196,10 @@ let pat_tag_and_subs (env : Lower_state.env) (scrut : Tir.atom) (pat : Ast.patte
        `Type.Ctor` reference (e.g. `List.Cons`, "List" a type, not a
        module) likewise has no [shared_ctor_collision_type] entry and is
        unchanged. *)
+    let tag = Lower_state.absolute_ctor_name env tag
+        ~type_name:(match scrut with
+            | Tir.AVar { Tir.v_ty = Tir.TCon (n, _); _ } -> Some n
+            | _ -> None) in
     let reserved_monitor_tag =
       let type_name = match scrut with
         | Tir.AVar { Tir.v_ty = Tir.TCon (name, _); _ } -> Some name

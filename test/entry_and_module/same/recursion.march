@@ -1,0 +1,26 @@
+-- The warning about recursion that is not in tail position, and hints.
+mod Recursion do
+  needs IO.Console
+
+  type T = Tip | Fork(T, T)
+
+  fn grow(d : Int) : T do if d == 0 do Tip else Fork(grow(d - 1), grow(d - 1)) end end
+
+  fn count(t : T) : Int do
+    match t do
+    Tip -> 1
+    Fork(a, b) -> count(a) + count(b)
+    end
+  end
+
+  mod Inner do
+    fn len(xs : List(Int)) : Int do
+      match xs do
+      Nil -> 0
+      Cons(_, rest) -> 1 + len(rest)
+      end
+    end
+  end
+
+  fn main() do println(int_to_string(count(grow(3)) + Inner.len([1, 2]))) end
+end
