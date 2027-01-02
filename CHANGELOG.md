@@ -514,11 +514,6 @@ git log is authoritative for exact commits.
 - **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
   parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
   check for it after inlining. A dev build was right.
-- **A program with its own `Hash` impl no longer proves the stdlib's `Map` laws again.** The
-  proved-lemma manifest treated every `impl Hash` as a dependency of each lemma that calls `hash`,
-  so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
-  ran out of budget there. The checker reads `hash` as an unknown function, so the manifest now
-  leaves those impls out. `--check --refine-report` of such a program: 34 s to 13 s.
 - **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
   The launch check compares the grant with the request as written, and a capability check compares
   the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
@@ -2176,9 +2171,6 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
-- **A damaged signing key no longer crashes forge.** With a character in `~/.march/ed25519_secret.key` that is not base64,
-  `forge observe --state` and `forge hot-reload show-pubkey` ended in `internal error, uncaught exception`. They now say that
-  the key file is corrupt.
 - **`forge cluster keygen --force` closes the key file.** Over an `operator.key` that other users could read, it wrote the new
   key and left the file open to them. A node's key file had the same problem. `keygen` and `cert` also say so when a file
   cannot be written, where they ended in an internal error.
