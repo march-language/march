@@ -213,6 +213,23 @@ let test_short_sibling_names () =
   let body = check ~dir (program "(1 + x, x)") in
   Alcotest.(check (list string)) "an edit of a body" [ "App.C" ] (named "checked " body.notes)
 
+(* `<` on a generic parameter puts an [Ord] constraint in the function's inferred
+   scheme: an edit of the body alone, with the same type, makes a call in
+   another module an error. *)
+let test_constraint_from_a_body () =
+  with_dir @@ fun dir ->
+  let program cond =
+    [ dep;
+      ("c.march", "mod C do\n  fn pick(x, y) do if " ^ cond ^ " do x else y end end\nend\n");
+      ("b.march", "mod B do\n  type Blob = Blob(Int)\n  fn go() do C.pick(Blob(1), Blob(2)) end\nend\n") ] in
+  let first = check ~dir (program "true") in
+  Alcotest.(check int) "the program is accepted" 0 first.errors;
+  let edited = program "x < y" in
+  let reusing = check ~dir edited in
+  Alcotest.(check int) "the call is now refused" 1 reusing.errors;
+  same_state "the constraint of C.pick" (check ~store:false ~dir edited) reusing;
+  Alcotest.(check (list string)) "both are checked again" [ "B"; "C" ] (named "checked " reusing.notes)
+
 (* The state comparison can fail: a stored result put in the place of one made
    from another source is noticed. *)
 let test_comparison_can_fail () =
@@ -306,6 +323,7 @@ let tests = [
   Alcotest.test_case "the difference of two maps" `Quick test_map_diff;
   Alcotest.test_case "which edits change a module's interface, and the same state after each" `Quick test_edits;
   Alcotest.test_case "a sibling written by its short name" `Quick test_short_sibling_names;
+  Alcotest.test_case "a constraint that comes from a body" `Quick test_constraint_from_a_body;
   Alcotest.test_case "a stale result shows in the comparison" `Quick test_comparison_can_fail;
   Alcotest.test_case "a damaged file is not read" `Quick test_file;
   Alcotest.test_case "positions in other files are found" `Quick test_foreign_file;
