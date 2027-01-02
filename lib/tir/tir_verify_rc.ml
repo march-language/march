@@ -237,7 +237,9 @@ let check_fn ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
   let seq_of = Pp.string_of_expr in
   let short e = let s = seq_of e in if String.length s > 60 then String.sub s 0 57 ^ "..." else s in
   (* ── evaluation ── *)
-  let rec eval ~tail st (e : Tir.expr) : (st * value) option =
+  (* [dropped]: [e] is the first half of an [ESeq], whose value nothing binds,
+     so an arm may end in a field without a reference of its own. *)
+  let rec eval ?(dropped = false) ~tail st (e : Tir.expr) : (st * value) option =
     match e with
     | Tir.ELet (v, rhs, body) ->
       (match eval ~tail:false st rhs with
@@ -245,12 +247,12 @@ let check_fn ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
        | Some (st', value) ->
          let st' = { st' with names = st.names; path = st.path } in
          let st' = bind st' v value ~origin:(Printf.sprintf "bound to `%s`" (short rhs)) in
-         eval ~tail st' body)
+         eval ~dropped ~tail st' body)
     | Tir.ESeq (a, b) ->
-      (match eval ~tail:false st a with
+      (match eval ~dropped:true ~tail:false st a with
        | None -> None
-       | Some (st', _) -> eval ~tail { st' with names = st.names } b)
-    | Tir.ECase (scrut, brs, default) -> eval_case ~tail st scrut brs default
+       | Some (st', _) -> eval ~dropped ~tail { st' with names = st.names } b)
+    | Tir.ECase (scrut, brs, default) -> eval_case ~dropped ~tail st scrut brs default
     | _ ->
       (match eval_simple st e with
        | None -> None
@@ -355,7 +357,7 @@ let check_fn ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
             report "leak" c.label (path_str st)
               (Printf.sprintf "still holds %d reference(s) at the end of the path (%s)" c.held c.origin))
         st.cls
-  and eval_case ~tail st scrut brs default : (st * value) option =
+  and eval_case ~dropped ~tail st scrut brs default : (st * value) option =
     let st = match class_of st scrut with Some id -> read st id "a case scrutinee" | None -> st in
     let scrut_name = match scrut with Tir.AVar v -> v.Tir.v_name | _ -> "" in
     let sc = class_of st scrut in
@@ -398,9 +400,9 @@ let check_fn ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
            | None ->
              (bind_all st (fun st v -> bind st v (VChild id) ~origin:"a field of the scrutinee"),
               b.Tir.br_body)) in
-      eval ~tail st body in
+      eval ~dropped ~tail st body in
     let def_arm d =
-      eval ~tail { st with path = Printf.sprintf "case %s: _" scrut_name :: st.path } d in
+      eval ~dropped ~tail { st with path = Printf.sprintf "case %s: _" scrut_name :: st.path } d in
     let results = List.map arm brs @ (match default with Some d -> [ def_arm d ] | None -> []) in
     if tail then None
     else begin
@@ -425,7 +427,7 @@ let check_fn ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
                 | VCls id -> (consume st_a id "the case's result", v)
                 | VChild p ->
                   let c = find st_a p in
-                  if not (c.immortal || c.opaque) then
+                  if not (dropped || c.immortal || c.opaque) then
                     report "over-release" c.label (path_str st_a)
                       "a field of it is the arm's result, not dup'd (the case binding would own a borrowed reference)";
                   (st_a, v)

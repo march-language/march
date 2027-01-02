@@ -23629,6 +23629,25 @@ let test_tir_verify_rc_case_arms_join () =
   Alcotest.(check bool) "an over-release on one arm is reported on that arm's path" true
     (tv_rc_has "on path `case b: False`" m)
 
+(* A field that an arm ends in needs a reference only when something binds the
+   case's value.  As a statement the value is thrown away, and the check must
+   not ask for one (specs/progress/2027-01-01-verify-tir-flags-a-discarded-field.md). *)
+let test_tir_verify_rc_discarded_field () =
+  let open March_tir.Tir in
+  let r = TV.v "r" (TRecord [ ("text", TString) ]) and b = TV.v "b" TBool and t = TV.v "t" TString in
+  let arm tag = { br_tag = tag; br_vars = []; br_body = EField (AVar r, "text") } in
+  let case = ECase (AVar b, [ arm "True"; arm "False" ], None) in
+  let rest = tv_seq (EDecRC (AVar r)) (EAtom (TV.int 0)) in
+  let findings body = tv_rc (TV.modl [ TV.fn "f" ~params:[ b; r ] body ]) in
+  let reported body =
+    List.exists (Test_helpers.contains "a field of it is the arm's result") (findings body) in
+  Alcotest.(check (list string)) "thrown away: clean" [] (findings (tv_seq case rest));
+  Alcotest.(check (list string)) "thrown away below another case: clean" []
+    (findings (tv_seq (ECase (AVar b, [ { (arm "True") with br_body = case }; arm "False" ], None)) rest));
+  Alcotest.(check bool) "bound by a let: reported" true (reported (ELet (t, case, rest)));
+  Alcotest.(check bool) "bound inside a statement: reported" true
+    (reported (tv_seq (ELet (t, case, EAtom (TV.int 1))) rest))
+
 (* The three Perceus bugs check 3 found (specs/progress/
    2026-10-08-perceus-parent-released-before-field-use.md), through the real
    pipeline.  Before the fix each reported a use-after-release (and each
@@ -24408,6 +24427,7 @@ let codegen_suites =
           Alcotest.test_case "rc: use after release (RED)" `Quick test_tir_verify_rc_use_after_release;
           Alcotest.test_case "rc: leak, opt-in (RED)" `Quick test_tir_verify_rc_leak;
           Alcotest.test_case "rc: per-arm path (RED)" `Quick test_tir_verify_rc_case_arms_join;
+          Alcotest.test_case "rc: a field as a thrown-away result" `Quick test_tir_verify_rc_discarded_field;
           Alcotest.test_case "rc: perceus parent-released-before-field-use fixed" `Quick test_tir_verify_rc_perceus_bugs_fixed;
           Alcotest.test_case "rc: indirect $dps call borrows its destination" `Quick test_tir_verify_rc_indirect_dps_call;
           Alcotest.test_case "rc: a unit lambda parameter is not released" `Quick test_unit_param_not_released;

@@ -439,6 +439,8 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`--verify-tir` no longer refuses a correct program that throws away a branch's value**, such as
+  `if c do r.text else r.other end` as a statement.
 - **`march --opt 2 --bisect-pass FILE` bisects a build at `-O2`.** It ignored `--opt` and `--release`, so a program
   that fails only when optimised was reported as having nothing to bisect.
 - **`march check` accepts a call of an imported function that has no parameters, whichever module it checks
