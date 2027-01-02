@@ -3186,6 +3186,16 @@ let cap_scrutinee env (scrut : Ast.expr) (scrut_ty : ty) (branches : Ast.branch 
     end else scrut_ty
   | _ -> scrut_ty
 
+(** [foo] for the arity variant [foo$2] of a fn with default arguments
+    (`Desugar.expand_defaults_decl`). *)
+let default_arg_base (k : string) : string option =
+  match String.rindex_opt k '$' with
+  | Some i when i > 0 && i < String.length k - 1
+             && String.for_all (function '0'..'9' -> true | _ -> false)
+                  (String.sub k (i + 1) (String.length k - i - 1)) ->
+    Some (String.sub k 0 i)
+  | _ -> None
+
 (* [@[stdlib_internal]] members cannot be imported by `use` or `alias` from
    user code: an import rebinds the member under another key, which the
    reference gate's spelled name would not see. [import_blocked env sp k sch]
@@ -4041,6 +4051,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
                   inc2 = compose(inc, inc)`) is not a misspelled module. *)
                let cur = env.current_module in
                not (cur = q || String.ends_with ~suffix:("." ^ q) cur)
+               (* Nor is a module around it. *)
+               && not (List.mem q (String.split_on_char '.' env.cap_qual_prefix))
                && not (StrMap.mem q env.types)
                && not (StrMap.mem q env.records)
                && not (StrMap.mem q env.ty_aliases)
@@ -5710,7 +5722,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
                let t = fresh_var env.level in
                (* The record an early use will turn out to give: ask for the
                   field, so the read is checked when the use is settled. *)
-               if awaits_early_use e_ty then need_field ~read:true env ~span:sp e_ty name.txt t;
+               if awaits_early_use e_ty || is_json_payload env e_ty
+               then need_field ~read:true env ~span:sp e_ty name.txt t;
                t)
           | other ->
             (* Name what the user actually wrote when we can. A bare variable
@@ -8487,6 +8500,18 @@ let register_impl_shape ?(decl_module="") ?(own_types=[]) env (idef : Ast.impl_d
     else { env with impls =
              StrMap.add key ((inst_ty, sp, head_type_module, bounds) :: lst) env.impls }
 
+(** Register the impls of the module at [path] and of every module in it, so
+    that a use anywhere in the program finds them whatever the order modules
+    are checked in.  Only the first level was registered: a nested module's
+    impls were found from the entry, and not when the same code was a library,
+    one level further down. *)
+let rec register_module_impls ~path env decls =
+  List.fold_left (fun env d -> match d with
+      | Ast.DImpl (idef, _) -> register_impl_shape env idef ~decl_module:path
+      | Ast.DMod (n, _, inner, _) ->
+        register_module_impls ~path:(path ^ "." ^ n.Ast.txt) env inner
+      | _ -> env) env decls
+
 (** Pre-register a forward-reference interface declared in [prefix]: its name
     (qualified `Mod.Iface` AND bare `Iface`) plus each method (qualified and
     bare) with an interface-constrained scheme, so a sibling module's `impl` /
@@ -8728,6 +8753,7 @@ let drop_pending_fields env =
     [keep_fields]: leave the fields asked of a record that is still unknown,
     for the binding about to be generalized over it. *)
 let discharge_constraints ?(keep_fields = false) env span =
+  if not keep_fields then settle_json_records env ~span;
   settle_fields env ~span;
   if not keep_fields then drop_pending_fields env;
   (* Linearity is transparent to constraint discharge: `linear T` satisfies
@@ -10862,6 +10888,20 @@ let rec check_decl env (d : Ast.decl) : env =
         StrMap.add key (prev @ List.filter (fun ci ->
             not (List.exists (fun c -> c.ci_type = ci.ci_type) prev)) cis) acc
       ) actor_msg_ctors qual_ctors in
+    (* And a public submodule's, which it exported to this module the same way:
+       [D.Dp] here is [C.D.Dp] outside.  From the entry that name was there
+       already, from the first pass over the program's modules; from a library
+       it was unknown, because the first pass files it as [Lib.C.D.Dp]. *)
+    let qual_ctors =
+      let submodules = List.filter_map (function
+          | Ast.DMod (n, Ast.Public, _, _) -> Some n.Ast.txt | _ -> None) decls in
+      if submodules = [] then qual_ctors
+      else StrMap.fold (fun key cis acc ->
+          match String.index_opt key '.' with
+          | Some i when List.mem (String.sub key 0 i) submodules
+                        && not (inherited_qualified key cis) ->
+            StrMap.add (name.txt ^ "." ^ key) cis acc
+          | _ -> acc) inner_env.ctors qual_ctors in
     (* Collect this module's declared capabilities for transitive enforcement *)
     let inner_needs = List.concat_map (function
         | Ast.DNeeds (caps, _) -> List.map (fun (p, _) -> cap_path_of_names p) caps
@@ -11527,8 +11567,16 @@ let rec check_decl env (d : Ast.decl) : env =
        end;
        bind_vars matching env
      | Ast.UseNames names ->
+       (* A fn with default arguments is its `foo$n`s: there is no `foo`. *)
+       let variants (n : Ast.name) =
+         StrMap.to_seq_from (prefix ^ n.txt ^ "$") env.vars
+         |> Seq.take_while (fun (k, _) -> default_arg_base k = Some (prefix ^ n.Ast.txt))
+         |> List.of_seq in
        List.fold_left (fun env n ->
-           match StrMap.find_opt (prefix ^ n.Ast.txt) env.vars with
+           let found = match StrMap.find_opt (prefix ^ n.Ast.txt) env.vars, variants n with
+             | Some sch, _ | None, (_, sch) :: _ -> Some sch
+             | None, [] -> None in
+           match found with
            | Some sch when import_blocked env sp (prefix ^ n.Ast.txt) sch ->
              Err.error ~code:Err.Code.stdlib_internal env.errors ~span:n.Ast.span
                (stdlib_internal_fn_msg (prefix ^ n.Ast.txt)
@@ -11541,12 +11589,18 @@ let rec check_decl env (d : Ast.decl) : env =
                          ; ie_desc = Printf.sprintf
                              "Unused import `%s` from `%s`.\n\
                               Remove it from the import list or use it." n.Ast.txt mod_str
-                         ; ie_matches = (fun name -> name = n.Ast.txt)
+                         ; ie_matches = (fun name ->
+                             name = n.Ast.txt || default_arg_base name = Some n.Ast.txt)
                          ; ie_used = ref false
                          ; ie_used_names = Hashtbl.create 8 } in
              env.import_tracker := entry :: !(env.import_tracker);
-             import_index_add_exact env.import_idx n.Ast.txt entry;
-             bind_var n.Ast.txt sch env
+             let plen = String.length prefix in
+             let bound = match variants n with
+               | [] -> [ (n.Ast.txt, sch) ]
+               | vs -> List.map (fun (k, sch) ->
+                   (String.sub k plen (String.length k - plen), sch)) vs in
+             List.iter (fun (k, _) -> import_index_add_exact env.import_idx k entry) bound;
+             bind_vars bound env
            | None ->
              Err.error ~code:Err.Code.unknown_export env.errors ~span:n.Ast.span
                (Printf.sprintf "Module `%s` does not export `%s`."
@@ -11560,7 +11614,7 @@ let rec check_decl env (d : Ast.decl) : env =
               && String.sub k 0 plen = prefix
            then
              let short = String.sub k plen (String.length k - plen) in
-             if List.mem short excl_set then acc
+             if List.mem (Option.value ~default:short (default_arg_base short)) excl_set then acc
              (* Local definitions shadow bulk imports — see UseAll. *)
              else if StrMap.mem short env.local_fns then acc
              else if import_blocked env sp k sch then acc
@@ -12220,6 +12274,60 @@ let check_restrict_reach ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t) (
          culprits)
     blocks
 
+(* Builtins that take a value of any type and never run a function in it: they
+   compare, print or keep it.  Every other builtin with such a parameter is
+   taken to run it ([invokes_only_own]). *)
+let only_looks_at = [
+  "+"; "-"; "*"; "/"; "negate"; "<"; ">"; "<="; ">="; "=="; "!="; "to_string"; "__show_elem";
+  "record_keys"; "record_values"; "record_entries"; "record_get"; "record_put"; "record_has_key";
+  "vault_set"; "vault_set_ttl"; "vault_get"; "vault_drop"; "vault_put_new"; "vault_ns_set";
+  "vault_ns_get"; "vault_ns_drop"; "typed_array_create"; "typed_array_set"; "ring_buf_push";
+  (* A socket, file or process handle. *)
+  "handle_enter"; "handle_leave"; "handle_close"; "handle_detach"; "handle_is_closed"; "handle_aux" ]
+
+(* Whether every function value that [root]'s reach invokes was made in that
+   reach, so that its capabilities are in [root]'s row ([March_caps.Cap_flow]):
+   the second look at a function [Cap_rows] calls [unknown]. *)
+let invokes_only_own ~rows ~refs (env : env) (root : string) : bool =
+  let resolve owner name =
+    March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes ~mods:env.module_scopes rows owner name in
+  let rec no_fn t = match repr t with
+    | TCon (("Int" | "Float" | "Bool" | "String" | "Unit" | "Atom"), []) -> true
+    | TCon (("List" | "Option" | "Result"), ts) | TTuple ts -> List.for_all no_fn ts
+    | TRecord fs -> List.for_all (fun (_, t) -> no_fn t) fs
+    | TLin (_, t) | TRefine (t, _, _) -> no_fn t
+    | _ -> false in
+  let rec holds_arrow t = match repr t with
+    | TArrow _ -> true
+    | TCon (_, ts) | TTuple ts -> List.exists holds_arrow ts
+    | TRecord fs -> List.exists (fun (_, t) -> holds_arrow t) fs
+    | TLin (_, t) | TRefine (t, _, _) -> holds_arrow t
+    | _ -> false in
+  let rec nth_param i t = match repr t with
+    | TArrow (a, b) -> if i = 0 then Some a else nth_param (i - 1) b
+    | _ -> None in
+  let fn_param i =
+    match lookup_var root env with
+    | Some (Mono t | Poly (_, _, t)) ->
+      (match Option.map repr (nth_param i t) with Some (TArrow _) -> true | _ -> false)
+    | None -> false in
+  March_caps.Cap_flow.traced root ~resolve ~fn_param
+    ~bodies:(fun k -> Option.value ~default:[] (Hashtbl.find_opt env.fn_row_bodies k))
+    ~refs:(fun k -> List.filter_map (resolve k) (Option.value ~default:[] (Hashtbl.find_opt refs k)))
+    ~is_builtin:(fun n -> List.mem_assoc n Typecheck_builtins.builtin_bindings)
+    ~builtin_runs:(fun n i ->
+        match List.assoc_opt n Typecheck_builtins.builtin_bindings with
+        | Some (Mono t | Poly (_, _, t)) ->
+          (match Option.map repr (nth_param i t) with
+           (* Of any type: `logger_register_appender` runs what it is given. *)
+           | Some (TVar _) | None -> not (List.mem n only_looks_at)
+           | Some a -> holds_arrow a)
+        | None -> true)
+    ~no_fn:(fun e ->
+        match Hashtbl.find_opt env.type_map (span_of_expr e) with
+        | Some t -> no_fn t
+        | None -> false)
+
 let check_fn_bounds ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t) (env : env) : unit =
   (* [rows] is the caps-only solve.  A bound point's [unknown] flag is
      computed by walking only what that point reaches, classifying only the
@@ -12251,6 +12359,7 @@ let check_fn_bounds ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t) (env :
            March_caps.Cap_rows.reaches_unknown ~scopes:env.fn_scopes ~mods:env.module_scopes ~known:rows ~refs
              ~seed_unknown qname
          in
+          let unknown = unknown && not (invokes_only_own ~rows ~refs env qname) in
          Hashtbl.replace out qname { row with March_caps.Cap_rows.unknown })
       env.fn_bound_points;
     out
@@ -16125,15 +16234,24 @@ let check_decls_stored ~(store : Typecheck_layer.module_store) ~(base_id : int)
           if StringSet.mem n within then StringSet.add n s else s
         | _ -> s) written (all_decls inner)
     |> fun refs ->
-    (* Two more ways to reach a sibling, which [module_refs_in_decls] does not
+    (* Three more ways to reach a sibling, which [module_refs_in_decls] does not
        follow: a path found by dropping its first segments (`App.Storage.f` is
-       `Storage.f` when nothing nearer is), and the short name of a module
-       nested in the sibling (`import Inner`).  Any segment of any name
-       written here that could be either counts, so this can only say too much. *)
+       `Storage.f` when nothing nearer is), the short name of a module nested
+       in the sibling (`import Inner`), and a sibling in a module around this
+       one (`Storage.f` in `App.Repo` is `App.Storage.f`: [lexical_lookup]).
+       Any segment of any name written here that could be one of them counts,
+       so this can only say too much. *)
     let words = written_words (Obj.repr run) in
+    let root m = List.hd (String.split_on_char '.' m) in
+    let roots = List.map root members in
+    let beside m = match String.rindex_opt m '.' with
+      | Some i ->
+        List.mem (root m) roots
+        && StringSet.mem (String.sub m (i + 1) (String.length m - i - 1)) words.w_segments
+      | None -> false in
     StringSet.fold (fun m refs ->
         if StringSet.mem m refs then refs
-        else if StringSet.mem m words.w_paths
+        else if StringSet.mem m words.w_paths || beside m
              || List.exists (fun n -> StringSet.mem n words.w_segments)
                   (Option.value ~default:[] (Hashtbl.find_opt nested m))
         then StringSet.add m refs else refs) within refs
@@ -16542,9 +16660,6 @@ let store_state_lines (e : env) : string list =
       Printf.sprintf "N letters %d" !Typecheck_types._tvar_ctr ] in
   counters @ env_lines @ table_lines @ list_lines @ imports
 
-(** Whether [decls] mention the module [name], or something in it. *)
-let mentions_module name decls = StringSet.mem name (module_refs_in_decls ~deep:true decls)
-
 (** The references from [m]'s library modules to [m] itself, its entry module
     ([Typecheck_entry]).  [stdlib] has the builtins and the standard library
     in scope; it is forced only when a name might be theirs. *)
@@ -16675,8 +16790,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
            every earlier check's bodies under the same name, and the capture
            pass walks them all: each check slower than the one before.  Each
            check gets its own copy; the seed keeps only its own bodies. *)
-        { se with errors; fn_row_bodies = Hashtbl.copy se.fn_row_bodies }
-      | None -> base_env errors (Hashtbl.create 256)) in
+        { se with errors; fn_row_bodies = Hashtbl.copy se.fn_row_bodies; json_derive_sites }
+      | None -> { (base_env errors (Hashtbl.create 256)) with json_derive_sites }) in
   (* Refused references to the entry module: reported at the end of the check. *)
   let entry_references = entry_references ~stdlib:pass1_init m in
   (* A fresh placeholder registry per check ([close_dep_group] reads it). *)
@@ -16895,10 +17010,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
         let child_opaque = Option.value ~default:StringSet.empty
             (StrMap.find_opt mname.Ast.txt top_sub_opaque) in
         let env = prebind_mod_members ~opaque:child_opaque mname.txt env inner_decls in
-        List.fold_left (fun e d -> match d with
-            | Ast.DImpl (idef, _) -> register_impl_shape e idef ~decl_module:mname.Ast.txt
-            | _ -> e
-          ) env inner_decls
+        register_module_impls ~path:mname.Ast.txt env inner_decls
       | Ast.DType (_, name, params, typedef, _)
       | Ast.DAlwaysLinearType (_, _, name, params, typedef, _) ->
         let env1 = { env with types = add_decl_type name (List.length params) env.types } in
@@ -16942,10 +17054,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
            CInterface constraints discharge at declaration boundaries, so an
            impl that is only registered when its defining module is reached
            cannot satisfy constraints from modules checked earlier. *)
-        List.fold_left (fun e d -> match d with
-            | Ast.DImpl (idef, _) -> register_impl_shape e idef ~decl_module:mname.Ast.txt
-            | _ -> e
-          ) env inner_decls
+        register_module_impls ~path:mname.Ast.txt env inner_decls
       | _ -> env
     ) init decls in
   let ctx_env pre_env =
@@ -17049,7 +17158,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
                    own_records = ss.ss_own_records;
                    enclosing_package = ss.ss_enclosing_package }
         | None -> e in
-      pass1_fold e r
+      pass1_fold { e with json_derive_sites } r
   in
   (* With a layer installed, the table every environment of the layer
      writes to is the layer's own: it is this check's type map from here. *)
@@ -17261,7 +17370,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
   Tc_prof.stamp "ceiling-ghost-misc";
   (* Pass 3: tail-call enforcement *)
   check_nonregular_types errors m.Ast.mod_decls;
-  enforce_tail_calls_in_decls ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
+  enforce_tail_calls_in_decls ~entry_file:m.Ast.mod_name.span.Ast.file ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
   last_nonexhaustive_match_spans := !(final_env.nonexhaustive_match_spans);
   Tc_prof.stamp "tailcalls";
   !capture_escape_hook ~raise_on_failure:true final_env errors m.Ast.mod_decls;
@@ -17867,10 +17976,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
         let child_opaque = Option.value ~default:StringSet.empty
             (StrMap.find_opt mname.Ast.txt top_sub_opaque) in
         let env = prebind_mod_members_inc ~opaque:child_opaque mname.txt env inner_decls in
-        List.fold_left (fun e d -> match d with
-            | Ast.DImpl (idef, _) -> register_impl_shape e idef ~decl_module:mname.Ast.txt
-            | _ -> e
-          ) env inner_decls
+        register_module_impls ~path:mname.Ast.txt env inner_decls
       | Ast.DType (_, name, params, typedef, _)
       | Ast.DAlwaysLinearType (_, _, name, params, typedef, _) ->
         let env1 = { env with types = add_decl_type name (List.length params) env.types } in
@@ -17922,7 +18028,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
   last_with_env_final := { final_env with record_names_snapshot = record_names_dump () };
   (* Pass 3: tail-call enforcement *)
   check_nonregular_types errors m.Ast.mod_decls;
-  enforce_tail_calls_in_decls ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
+  enforce_tail_calls_in_decls ~entry_file:m.Ast.mod_name.span.Ast.file ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
   (* The retired capability forms (ocap phase 7b) are refused at the REPL, in
      `--shell` and in the editor's incremental check as by [check_module_core]. *)
   Typecheck_retire.check_module ~iter_expr errors m.Ast.mod_decls;

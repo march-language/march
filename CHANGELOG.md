@@ -433,11 +433,23 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
+  parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
+  check for it after inlining. A dev build was right.
+- **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
+  The launch check compares the grant with the request as written, and a capability check compares
+  the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
+  passed as narrower than a request for `IO.FileRead("/srv/a")` and then admitted files under `b`.
+  A request that carries a scope now stays in force under the grant, and an operation needs both.
+  The launch error for a grant that is not inside the request is unchanged. A path check under such
+  a grant costs one more layer (about 0.9 µs natively).
 - **`march --proof-diagnostics-json` lists the trusted declarations of a proof again when the standard
   library has many lemmas.** The compiler passed one id per lemma on a command line. Linux refuses an
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
   `--recheck-proof` could not name them either.
 
+- **`forge phases` answers while a browser holds a silent connection open.** Browsers open some in
+  advance, and the server waited for the first of them for good.
 - **A lemma about a type that holds a list of itself can now be proved.** For
   `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
   types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
@@ -680,6 +692,38 @@ git log is authoritative for exact commits.
   module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
+- **Code in a library, or in a second test file, behaves as it does in the file you build.** Several programs worked
+  only at the top level of the entry file:
+  - A compiled library's module-level `let` was computed again each time it was read, so `let c = spawn(Counter)` was
+    another actor at each use. It is computed once per call of the function that reads it, as in the entry file. A
+    `let` whose type is not fully known (`let e = Err("x")`) no longer stops the build with "undefined value".
+  - Interpreted, a library's `let` can read a module that is loaded later; it was an unbound variable.
+  - A nested module's `Show`, `Eq` and other impls are found from the library's outer module, and so is a constructor
+    two modules down (`C.D.Leaf`).
+  - Types that share a short name: `Some(1) == Some(1)` was false in the interpreter beside a module's own `type
+    Option`, and a compiled library could crash on two types that share a constructor name.
+  - Compiled, a library's function with default arguments could only be called by its full path (`Lib.f(1)`). A call
+    from the library itself, or through an `alias` or `import`, did not build. `import Lib, only: [f]` was refused.
+  - Compiled, `show` of a record with a record in it did not use the library's own `derive Show`, `to_string` of a
+    library type inside another printed `Box(1)` for `Box(true)` or `#<tag:0>`, and a derived `==` ignored a
+    field's hand-written `Eq`.
+  - Compiled, a library function named like a builtin (`fn string_reverse`) was called by the standard library in place
+    of the builtin.
+  - A submodule can use the name of a module around it (`Outer.f` inside `Outer.Inner`), and a function can use a
+    constructor of a module declared further down.
+- **Errors in a library's `derive`, `satisfy`, `actor` and `~H` are reported.** An unknown `derive` target, a `derive
+  Json` of a type that holds a capability, a `satisfy` without its function, and two actors with one name were errors in
+  the entry file and were ignored in a library. They now stop the build, so a dependency with such a mistake is refused.
+  Warnings of this kind are shown too.
+- **An `impl` method can call a function with default arguments.** Compiled code did not build, and the interpreter
+  found only a function declared above the `impl`.
+- **`from_json` finds the record type by the fields you read.** `match from_json(j) do Ok(p) -> p.x ...` with several
+  types that derive Json was a build error, and the interpreter ran the wrong decoder.
+- **A `needs` clause on a function that builds a table of handlers.** `HttpServer.new(80) |> HttpServer.plug(router) |>
+  HttpServer.spawn_n(3)` in a function with `needs` was refused (`cap_bound`), because the server calls `router` out
+  of a list. It is accepted when every function in the table comes from the function itself.
+- **`forge test`: each test file's `setup` and `setup_all` run for its own tests.** The last file's ran for all of
+  them. A test file also no longer behaves differently because another one refers to it.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
 - **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
@@ -692,6 +736,8 @@ git log is authoritative for exact commits.
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
   every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
   from 23 s to 0.02 s. An array that is a direct field was already handled.
+- **Interpreted code in a module runs as fast as in the entry file.** It was about three times slower, because
+  every name was searched for in a list. `march test` and `--coverage` gain most: `test_map.march` went from 57 to 12 s.
 - **`march repl` starts faster.** Loading a stdlib module into the interpreter compared every
   binding already loaded with every name the module declares, and the stdlib's 2,700 new lemmas
   made that cost about 0.8 s per session. It is a set lookup now. The REPL also hashed the whole
@@ -850,8 +896,10 @@ git log is authoritative for exact commits.
   refused too**: move them into a module that both import.
 - **Test files are ordinary modules.** `forge test` built them as one program that started from the first
   file, which made that file special: another test file could not use its `let`s, or did not build. The program
-  now starts from an empty main module where it matters. One test file's `needs IO.FileRead` no longer has to be
-  repeated in the first file.
+  now always starts from an empty main module. One test file's `needs IO.FileRead` no longer has to be
+  repeated in the first file. **A test file that relied on another test file's `needs` is now refused**: add the
+  missing `needs` line to the file that uses the capability. Property tests are the likely case, because
+  `Check.all` needs `IO.Clock` and `IO.Process`.
 - **`test/test_helpers.march` is the place for functions that tests share.** `forge test FILE` and `march test
   FILE` load it. With `MARCH_TEST_INTERPRETER=1` or `--coverage`, a helper or another test file needed an
   `import` before its module could be used. See [Testing](docs/tooling.md#functions-that-tests-share).
@@ -1160,6 +1208,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
+  The plan is the same text as before, and deploying itself has not changed.
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
   OCaml linter still runs when that program is missing.
 - **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
@@ -1302,6 +1352,9 @@ git log is authoritative for exact commits.
   forgepm application (4 cores) the refinement stage of a compile after an edit drops from
   9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
   Diagnostics are unchanged.
+- **Recursion that is not in tail position is reported in a library's functions too** (`non_tail_recursion`). They got
+  no report at all. In a library it is always a warning, also for unbounded recursion, which is an error in the file
+  you build. Use an accumulator, or `@[no_warn_recursion]` on a function whose depth is bounded.
 - **Refinement checking does less repeated work on large programs.** The second pass of a
   two-pass check (see the next entry) no longer evaluates the program again to reduce
   `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole
@@ -2024,6 +2077,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Compiled: a record's field as the value of a branch, in the argument of a call, was freed too early.**
+  `say(if plain do r.text else "no" end)`, written as a statement, released the field that `r` still held. The
+  program could abort with `local RC underflow` or read freed memory. The interpreter was right.
 - **Actor-qualified message constructors in renamed actors.** `Box.Poke(1)` (and `A.Box.Poke(1)`) now resolves when the actor `Box` was renamed to keep same-named nested actors apart, or because it is a standard-library actor. Before, it failed with "I don't know a constructor called `Box.Poke`"; in the standard library that error was hidden, so the REPL's whole-program capability check stopped early and accepted a module whose scoped file handle escaped its callback.
 - **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
 - **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A heartbeat, a join, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`.

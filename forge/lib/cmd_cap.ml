@@ -379,7 +379,7 @@ let ceiling_violations (t : Cap_binary.t) =
   March_caps.Cap_ceiling.check ~module_caps ~module_spans:[]
     ~attribution:t.Cap_binary.attribution ~caps:t.Cap_binary.caps
 
-let inspect ~bin ~json ~deny ~allow_only ~allow_foreign ~strict () =
+let inspect_here ~bin ~json ~deny ~allow_only ~allow_foreign ~strict () =
   match Cap_binary.read bin with
   | Error e -> Error e
   | Ok t ->
@@ -413,7 +413,7 @@ let inspect ~bin ~json ~deny ~allow_only ~allow_foreign ~strict () =
 (* Policy source.  For an UNTRUSTED binary the caller supplies --allow-only:
    deriving the policy from the binary's own claim only defeats
    under-claiming, since a hostile binary can over-claim freely. *)
-let cap_run ~bin ~args ~allow_only () =
+let run_here ~bin ~args ~allow_only () =
   match Cap_binary.read bin with
   | Error e -> Error e
   | Ok t ->
@@ -474,8 +474,67 @@ let cap_run ~bin ~args ~allow_only () =
        it needs no proof from emitted code. *)
     List.iter
       (fun n -> Printf.eprintf "forge cap run: %s\n%!" n)
-      (Cap_sandbox.scope_notes ~caps ~scopes);
+      (Cap_sandbox.scope_notes ~caps ~scopes ());
     (match Cap_sandbox.run ~scopes ~caps ~binary:bin ~args () with
      | Error e -> Error e
      | Ok 0 -> Ok ()
      | Ok rc -> Error (Printf.sprintf "process exited %d" rc))
+
+(* ------------------------------------------------------------------ *)
+(* What the March program asks (forge/march/cap_binary.march)          *)
+(* ------------------------------------------------------------------ *)
+
+(** What `march cap-binary FILE` prints: the line `march-cap-binary 1`, then a
+    line for each fact, its fields between tabs and escaped as `march facts`
+    escapes them. Reading a binary, the tables of symbols and the ceiling stay
+    here; what the facts mean for a report, a gate and a sandbox is decided
+    there. The last line is [end]: an answer that was cut short must not pass for
+    a program that can do less. A file that cannot be read is the one line [error]. *)
+let binary_text bin : string =
+  let b = Buffer.create 4096 in
+  let line fields = Buffer.add_string b (March_typecheck.Typecheck_facts.line fields ^ "\n") in
+  Buffer.add_string b "march-cap-binary 1\n";
+  (match Cap_binary.read bin with
+   | Error e -> line [ "error"; e ]
+   | Ok t ->
+     line [ "build"; build_str t.Cap_binary.build ];
+     line [ "coverage"; (match coverage_of t with `Full -> "full" | `Partial _ -> "partial" | `Limited _ -> "limited");
+            coverage_str (coverage_of t) ];
+     List.iter (fun c -> line ("cap" :: c :: witnesses_for t c)) t.Cap_binary.caps;
+     List.iter (fun (c, o) -> line [ "uses"; c; o ]) t.Cap_binary.attribution;
+     List.iter (fun (c, o) -> line [ "declares"; c; o ]) t.Cap_binary.declarations;
+     List.iter (fun v -> line [ "ceiling"; March_caps.Cap_ceiling.describe v ]) (ceiling_violations t);
+     (match Cap_binary.scope_decls t with
+      | Error e -> line [ "scope-error"; e ]
+      | Ok scopes ->
+        List.iter (fun klass ->
+            Option.iter (fun dirs -> line ("scoped" :: klass :: dirs)) (Cap_sandbox.class_scopes ~scopes klass))
+          [ "IO.FileRead"; "IO.FileWrite" ]);
+     line [ "json"; render_json ~bin t ];
+     List.iter (fun (k, parents) -> List.iter (fun p -> line [ "parent"; k; p ]) parents)
+       (List.map (fun (k, _) -> (k, List.filter (( <> ) k) (March_caps.Cap_lattice.cap_ancestors k))) March_caps.Cap_lattice.hierarchy);
+     line [ "end" ]);
+  Buffer.contents b
+
+(* The March program does these when there is one and the compiler it asks has
+   `cap-binary` (it exits with 3 otherwise, having done nothing). It prints
+   its own errors. *)
+let in_march args here =
+  match March_program.run args with
+  | None | Some 3 -> here ()
+  | Some 0 -> Ok ()
+  | Some status -> exit status
+
+let allowed = function
+  | None -> []
+  | Some caps -> "--allow-only" :: List.concat_map (fun c -> [ "--allow"; c ]) caps
+
+let inspect ~bin ~json ~deny ~allow_only ~allow_foreign ~strict () =
+  let flag on name = if on then [ name ] else [] in
+  in_march
+    ([ "cap-inspect" ] @ flag json "--json" @ List.concat_map (fun c -> [ "--deny"; c ]) deny @ allowed allow_only
+     @ flag allow_foreign "--allow-foreign" @ flag strict "--strict" @ [ "--"; bin ])
+    (inspect_here ~bin ~json ~deny ~allow_only ~allow_foreign ~strict)
+
+let cap_run ~bin ~args ~allow_only () =
+  in_march ([ "cap-run" ] @ allowed allow_only @ ("--" :: bin :: args)) (run_here ~bin ~args ~allow_only)

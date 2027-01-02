@@ -605,13 +605,18 @@
 ; test_deploy_plan.ml: `forge deploy --plan`'s classification
 ; (Deploy_plan.classify) on fixture pairs, one per branch, and the six-block
 ; rendering (distributed-deploys build step 10b). In-process, no toolchain.
+; Every input it classifies also goes to the built forge-march, whose plan
+; (forge/march/deploy_plan.march) has to be the same text.
 ; test/hcr_stub.so: the reload test's stub patch, whose __march_hcr_sigs
 ; table Cmd_deploy_hot.so_declared_slots reads (found exe-relative).
 (test
  (name test_deploy_plan)
  (modules test_deploy_plan)
  (deps ../../test/hcr_stub.so)
- (libraries march_forge march_ast march_desugar march_errors alcotest str unix))
+ (action
+  (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+   (run %{exe:test_deploy_plan.exe})))
+ (libraries march_forge march_ast march_desugar march_errors yojson alcotest str unix))
 
 ; test_deploy_e2e.ml: `forge host init`, `forge deploy` and `forge deploy
 ; --plan` end to end over real ssh against a Debian sshd container

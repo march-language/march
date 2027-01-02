@@ -926,10 +926,19 @@ let needs_eq_dispatch
     match !repr_table with
     | None -> []
     | Some k ->
+      let variant ctors = List.concat_map snd ctors and record fs = List.map snd fs in
       (match Kind.find_variant k n, Kind.record_fields k n with
-       | Some ctors, _ -> List.concat_map snd ctors
-       | None, Some fs -> List.map snd fs
-       | None, None -> [])
+       | Some ctors, _ -> variant ctors
+       | None, Some fs -> record fs
+       | None, None when List.mem_assoc n March_typecheck.Typecheck_builtins.builtin_types -> []
+       | None, None ->
+         (* A module's type is declared under its full name.  Of several that
+            end in [n], any may be the one meant: look into them all. *)
+         let suffix = "." ^ n in
+         List.concat_map (function
+             | Tir.TDVariant (q, ctors) when String.ends_with ~suffix q -> variant ctors
+             | Tir.TDRecord (q, fs) when String.ends_with ~suffix q -> record fs
+             | _ -> []) (Kind.type_defs k))
   in
   let rec go (t : Tir.ty) =
     match t with
@@ -2014,26 +2023,36 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
     | Tir.TDRecord (name, fields) -> Hashtbl.replace record_fields name fields
     | _ -> ()
   ) record_types;
-  let rec expand seen (t : Tir.ty) : Tir.ty =
+  (* A field names a type as its record's own module sees it: in module [M],
+     `inner : R` is [M.R] if [M] declares one, else an enclosing module's. *)
+  let declared_record ~home n =
+    let rec go prefix =
+      let q = match prefix with Some m -> m ^ "." ^ n | None -> n in
+      match Hashtbl.find_opt record_fields q, prefix with
+      | Some fs, _ -> Some (q, fs)
+      | None, Some m -> go (Lower_state.name_module m)
+      | None, None -> None in
+    go home in
+  let rec expand ~home seen (t : Tir.ty) : Tir.ty =
+    let go = expand ~home seen in
     match t with
-    | Tir.TCon (n, []) when not (SSet.mem n seen) ->
-      (match Hashtbl.find_opt record_fields n with
-       | Some fs ->
-         let seen' = SSet.add n seen in
-         Tir.TRecord (sort_fields
-                        (List.map (fun (f, ft) -> (f, expand seen' ft)) fs))
-       | None -> t)
-    | Tir.TCon (n, args) -> Tir.TCon (n, List.map (expand seen) args)
-    | Tir.TRecord fs ->
-      Tir.TRecord (sort_fields (List.map (fun (f, ft) -> (f, expand seen ft)) fs))
-    | Tir.TTuple ts -> Tir.TTuple (List.map (expand seen) ts)
-    | Tir.TFn (ps, r) -> Tir.TFn (List.map (expand seen) ps, expand seen r)
-    | Tir.TPtr t' -> Tir.TPtr (expand seen t')
+    | Tir.TCon (n, []) ->
+      (match declared_record ~home n with
+       | Some (q, fs) when not (SSet.mem q seen) ->
+         let inside = expand ~home:(Lower_state.name_module q) (SSet.add q seen) in
+         Tir.TRecord (sort_fields (List.map (fun (f, ft) -> (f, inside ft)) fs))
+       | _ -> t)
+    | Tir.TCon (n, args) -> Tir.TCon (n, List.map go args)
+    | Tir.TRecord fs -> Tir.TRecord (sort_fields (List.map (fun (f, ft) -> (f, go ft)) fs))
+    | Tir.TTuple ts -> Tir.TTuple (List.map go ts)
+    | Tir.TFn (ps, r) -> Tir.TFn (List.map go ps, go r)
+    | Tir.TPtr t' -> Tir.TPtr (go t')
     | _ -> t
   in
   List.iter (function
     | Tir.TDRecord (name, fields) ->
-      let deep = expand (SSet.singleton name) (Tir.TRecord (sort_fields fields)) in
+      let deep = expand ~home:(Lower_state.name_module name) (SSet.singleton name)
+          (Tir.TRecord (sort_fields fields)) in
       let key = mangle_ty deep in
       if not (Hashtbl.mem record_to_typename key) then
         Hashtbl.replace record_to_typename key name

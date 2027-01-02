@@ -772,7 +772,11 @@ let disown_closure_value ctx value =
       header (rc:i64 + tag:i32 + pad:i32), so the pointer can always be
       safely dereferenced for 16 bytes.
     EXCEPTION: niche-encoded Option-shaped types can carry None=0 (null), so
-    [nonnull] and [dereferenceable] must be suppressed for them. *)
+    [nonnull] and [dereferenceable] must be suppressed for them.  A parameter
+    whose type is still a variable (a lambda's, say) may hold such a value, or
+    a tagged scalar, so it gets neither.  It used to get both: LLVM, having
+    inlined the lambda, dropped the caller's check for None
+    (specs/progress/2027-01-01-erased-parameter-was-declared-nonnull.md). *)
 let llvm_param_ty ?(k_table : Kind.table option) (ty : Tir.ty) : string =
   (* [None]: no shapes and nothing unboxed.  The one caller without a
      table is [Llvm_toplevel.fn_declare_str], the JIT-fragment forward
@@ -787,8 +791,10 @@ let llvm_param_ty ?(k_table : Kind.table option) (ty : Tir.ty) : string =
      attributes below apply.  Delegate to the table's spelling. *)
   | Tir.TCon (name, _) when Kind.unboxed_of_type_name t name <> None -> Kind.llvm_ty_of t ty
   | Tir.TCon (name, _) when Kind.is_niche_shaped t name -> "ptr"
+  (* An erased value: the null of a niche None, or a tagged scalar. *)
+  | Tir.TVar _ -> "ptr"
   | Tir.TString | Tir.TCon _ | Tir.TTuple _ | Tir.TRecord _ | Tir.TFn _
-  | Tir.TPtr _ | Tir.TVar _ ->
+  | Tir.TPtr _ ->
     "ptr nonnull dereferenceable(16)"
   | other -> Kind.llvm_ty_of t other
 

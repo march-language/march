@@ -480,6 +480,12 @@ let rec run_modes ~src ~envs : (string * string list) list = run_modes_setup ~se
 
 (* [run_modes] with [setup] run on each mode's fresh cwd before the build. *)
 and run_modes_setup ~(setup : string -> unit) ~src ~envs : (string * string list) list =
+  run_modes_in ~setup ~src:(fun _ -> src) ~envs:(fun _ -> envs)
+
+(* [run_modes_setup] with the source and the environments computed from each
+   mode's fresh cwd (a program whose request names a path under it). *)
+and run_modes_in ~(setup : string -> unit) ~(src : string -> string) ~(envs : string -> string list)
+  : (string * string list) list =
   let exe = Filename.quote (Test_helpers.find_main_exe ()) in
   let modes = [ "interp"; "jit"; "compiled" ] @ (if Lazy.force have_node then [ "js" ] else []) in
   List.map (fun mode ->
@@ -489,6 +495,7 @@ and run_modes_setup ~(setup : string -> unit) ~src ~envs : (string * string list
       Unix.mkdir (Filename.concat home ".cache") 0o755;
       Fun.protect ~finally:(fun () -> try rm_rf dir with _ -> ()) (fun () ->
           setup dir;
+          let src = src dir and envs = envs dir in
           let oc = open_out_bin (Filename.concat dir "launch.march") in
           output_string oc src;
           close_out oc;
@@ -543,8 +550,10 @@ end
 
 let test_launch () =
   let req = "IO.Console, IO.FileRead(\"/srv/\")" in
-  let tail launch =
-    [ "frame layers 2";
+  (* [layers]: the frame's layer over the launch layers (one, or two when a
+     grant narrows the scoped request: the grant, then the request). *)
+  let tail ?(layers = 2) launch =
+    [ Printf.sprintf "frame layers %d" layers;
       "IO.FileRead(\"/srv/b\") refused by function f's needs (IO.FileRead(\"/srv/a/\"))";
       "ok";
       "IO.Console(\"stdout\") refused by function f's needs (IO.FileRead(\"/srv/a/\"))";
@@ -563,7 +572,7 @@ let test_launch () =
          ([ "ok";
             "IO.FileRead(\"/etc/a\") refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))";
             "IO.Clock refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))" ]
-          @ tail "IO.FileRead(\"/srv/b\") refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))"));
+          @ tail ~layers:3 "IO.FileRead(\"/srv/b\") refused by the launch grant (IO.Console, IO.FileRead(\"/srv/a/\"))"));
       ("MARCH_GRANT='IO.Console('",
        "<exit 2>\nmarch: MARCH_GRANT is not a scope list: a scope is not closed: expected `)`\n");
       ("MARCH_GRANT='IO.FileRead(\"data/\")'",
@@ -812,6 +821,68 @@ let test_symlinks () =
         outs)
     (run_modes_setup ~setup:link_layout ~src:link_src ~envs:[ "" ])
 
+(* A MARCH_GRANT written through a symbolic link
+   (specs/progress/2027-01-01-authority-launch-keeps-request.md).  With
+   `a/link -> b`, the grant `IO.FileRead("…/a/link")` is inside the request
+   `IO.FileRead("…/a")` as written, so the launch check accepts it; what it
+   reaches (`…/b`) is outside the request.  The request stays in force as a
+   second launch layer, so a file under `b` is refused by it, by either
+   spelling.  Before the fix both were admitted. *)
+let grant_link_layout dir =
+  let fs = Filename.concat dir ".fs" in
+  Unix.mkdir fs 0o755;
+  let p s = Filename.concat fs s in
+  Unix.mkdir (p "a") 0o755;
+  Unix.mkdir (p "b") 0o755;
+  close_out (open_out_bin (p "a/f"));
+  close_out (open_out_bin (p "b/x"));
+  Unix.symlink (p "b") (p "a/link")
+
+let grant_link_src dir = Printf.sprintf {|mod GrantLinkFixture do
+  needs IO
+  fn v(p : String) : String do
+    match Authority.check("IO.FileRead", p) do
+    Ok(_) -> "ok"
+    Err(e) -> Authority.describe(e)
+    end
+  end
+  fn main() needs IO.Console, IO.FileRead("%s/.fs/a") do
+    let b = "%s/.fs"
+    println(v(b ++ "/a/f"))
+    println(v(b ++ "/b/x"))
+    println(v(b ++ "/a/link/x"))
+    println("layers " ++ int_to_string(List.length(cap_layers())))
+  end
+end
+|} dir dir
+
+let test_grant_through_link () =
+  let fs dir = Filename.concat dir ".fs" in
+  let request dir = Printf.sprintf "IO.Console, IO.FileRead(\"%s/a\")" (fs dir) in
+  let grant dir = Printf.sprintf "IO.Console, IO.FileRead(\"%s/a/link\")" (fs dir) in
+  let refused dir target by =
+    Printf.sprintf "IO.FileRead(\"%s/%s\") refused by the launch grant (%s)" (fs dir) target by in
+  let want dir =
+    [ (* No grant: `a/link/x` is under `a` as written, and the check follows
+         the link out of it. *)
+      String.concat "\n"
+        [ "ok"; refused dir "b/x" (request dir); refused dir "a/link/x" (request dir);
+          "layers 1"; "" ];
+      String.concat "\n"
+        [ refused dir "a/f" (grant dir);
+          refused dir "b/x" (request dir);
+          refused dir "a/link/x" (request dir);
+          "layers 2"; "" ] ]
+  in
+  let dirs = ref [] in
+  let outs =
+    run_modes_in ~setup:(fun d -> dirs := d :: !dirs; grant_link_layout d) ~src:grant_link_src
+      ~envs:(fun dir -> [ ""; Printf.sprintf "MARCH_GRANT=%s" (Filename.quote (grant dir)) ])
+  in
+  List.iter2 (fun (mode, outs) dir ->
+      List.iter2 (fun want got -> Alcotest.(check string) mode want got) (want dir) outs)
+    outs (List.rev !dirs)
+
 (* When the current directory cannot be read (here: it was removed), cap_cwd
    is "" in every runtime and a relative target is refused, never resolved
    against "/".  Each mode's program is built in a live dir and then run
@@ -898,7 +969,8 @@ let test_entry_order () =
   let req = "IO.Console, IO.FileRead(\"/srv/\")" in
   let cases =
     [ ("", "init\nok refused layers 1\n");
-      ("MARCH_GRANT='IO.Console'", "init\nrefused refused layers 1\n");
+      (* two launch layers: the grant, and the scoped request under it *)
+      ("MARCH_GRANT='IO.Console'", "init\nrefused refused layers 2\n");
       ("MARCH_GRANT='IO.FileRead(\"/etc/\")'",
        "<exit 2>\nmarch: MARCH_GRANT grants IO.FileRead(\"/etc\"), which main does not request (main requests: "
        ^ req ^ ")\n") ]
@@ -1140,9 +1212,9 @@ let test_grant_flag () =
       write "entry.march" entry_src;
       write "launch_test.march" test_file_src;
       let flag = " --grant 'IO.Console'" in
-      Alcotest.(check string) "interp --grant" "init\nrefused refused layers 1\n"
+      Alcotest.(check string) "interp --grant" "init\nrefused refused layers 2\n"
         (sh ~dir ~home (exe ^ flag ^ " --stdlib-source entry.march"));
-      Alcotest.(check string) "--jit --grant" "init\nrefused refused layers 1\n"
+      Alcotest.(check string) "--jit --grant" "init\nrefused refused layers 2\n"
         (sh ~dir ~home (exe ^ flag ^ " --jit --stdlib-source entry.march"));
       let t = sh ~dir ~home (exe ^ " test --grant IO.Clock launch_test.march") in
       Alcotest.(check bool) ("march test --grant\n" ^ t) true
@@ -1228,6 +1300,8 @@ let tests =
           test_unscoped;
         Alcotest.test_case "relative targets resolve against the cwd" `Quick test_cwd;
         Alcotest.test_case "symbolic links and .. are resolved before matching" `Quick test_symlinks;
+        Alcotest.test_case "a grant through a symbolic link stays inside main's request" `Quick
+          test_grant_through_link;
         Alcotest.test_case "enter_grant pushes a grant once" `Quick test_enter_grant;
         Alcotest.test_case "a mock layer admits what it covers and never refuses" `Quick
           test_mock_layer;

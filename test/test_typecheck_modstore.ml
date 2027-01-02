@@ -196,6 +196,23 @@ let test_edits () =
       Alcotest.(check (list string)) (what ^ ": what is checked again") expected (named "checked " reusing.notes);
       same_state what (check ~store:false ~dir edited) reusing) edits
 
+(* A name is also looked up in the modules around the one that writes it: `C.f`
+   in `App.B` is `App.C.f`, a module that `App.B` never writes in full. *)
+let test_short_sibling_names () =
+  with_dir @@ fun dir ->
+  let c body = ("c.march", "mod App.C do\n  fn f(x) do " ^ body ^ " end\nend\n") in
+  let program body =
+    [ dep; c body; ("b.march", "mod App.B do\n  fn go(x) do C.f(x) end\nend\n") ] in
+  let first = check ~dir (program "x + 1") in
+  Alcotest.(check int) "the program is accepted" 0 first.errors;
+  Alcotest.(check (list string)) "every module is stored" [] (named "not stored " first.notes);
+  let edited = program "(x + 1, x)" in
+  let reusing = check ~dir edited in
+  same_state "the type of App.C.f" (check ~store:false ~dir edited) reusing;
+  Alcotest.(check (list string)) "both are checked again" [ "App.B"; "App.C" ] (named "checked " reusing.notes);
+  let body = check ~dir (program "(1 + x, x)") in
+  Alcotest.(check (list string)) "an edit of a body" [ "App.C" ] (named "checked " body.notes)
+
 (* The state comparison can fail: a stored result put in the place of one made
    from another source is noticed. *)
 let test_comparison_can_fail () =
@@ -288,6 +305,7 @@ let test_map_diff () =
 let tests = [
   Alcotest.test_case "the difference of two maps" `Quick test_map_diff;
   Alcotest.test_case "which edits change a module's interface, and the same state after each" `Quick test_edits;
+  Alcotest.test_case "a sibling written by its short name" `Quick test_short_sibling_names;
   Alcotest.test_case "a stale result shows in the comparison" `Quick test_comparison_can_fail;
   Alcotest.test_case "a damaged file is not read" `Quick test_file;
   Alcotest.test_case "positions in other files are found" `Quick test_foreign_file;

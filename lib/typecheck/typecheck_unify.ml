@@ -1844,6 +1844,66 @@ let settle_fields env ~span =
     end in
   go ()
 
+(* -----------------------------------------------------------------
+   The record a `from_json` call decodes to, known by its fields.
+
+   [from_json]'s result type is whatever its use asks for.  A use that only
+   reads or matches fields (`match from_json(j) do Ok(p) -> p.x ...`) names no
+   type, so nothing said which `derive Json` decoder to run: compiled code
+   stopped with an "ambiguous interface-method call" and the interpreter ran
+   the decoder of whichever type came last.  When one type that derives Json,
+   declared in the call's module or a module around it, has all the fields, it
+   is the one.  (Not a type of any other module: what a library's call means
+   must not depend on the program that loads the library.)
+   ----------------------------------------------------------------- *)
+
+(** The decoded types still unknown among the `from_json` calls so far. *)
+let json_payloads env : ty list =
+  List.filter_map (fun (_, f_ty, jname) ->
+      let payload = match repr f_ty with
+        | TArrow (_, res) when jname <> "to_json" ->
+          (match repr res with
+           | TCon ("Result", p :: _) ->
+             if jname <> "from_json_events" then Some p
+             else (match repr p with TTuple (t :: _) -> Some t | _ -> None)
+           | _ -> None)
+        | _ -> None in
+      Option.bind payload (fun p -> if unknown_record_var p = None then None else Some p))
+    !(env.json_cap_sites)
+
+let is_json_payload env t =
+  match unknown_record_var t with
+  | None -> false
+  | Some r -> List.exists (fun p -> match unknown_record_var p with
+      | Some r' -> r' == r | None -> false) (json_payloads env)
+
+(** Give each `from_json` result known only by its fields its record type, if
+    exactly one type in reach has them all.  With none or several it stays
+    unknown.  Call at the end of a declaration. *)
+let settle_json_records env ~span =
+  let around (name, (site : Ast.span)) =
+    match String.rindex_opt name '.' with
+    | None -> site.Ast.file = span.Ast.file
+    | Some i ->
+      let path = String.sub name 0 i and here = env.cap_qual_prefix in
+      here = path || String.starts_with ~prefix:(path ^ ".") here in
+  if !(env.pending_fields) <> [] then
+    List.iter (fun payload ->
+        match unknown_record_fields env payload with
+        | [] -> ()
+        | needs ->
+          let records =
+            List.sort_uniq compare (List.map fst (List.filter around env.json_derive_sites))
+            |> List.filter_map (fun name ->
+                match expand_nominal_record env (TCon (name, [])) with
+                | Some (TRecord flds)
+                  when List.for_all (fun (f, _) -> List.mem_assoc f flds) needs -> Some (TRecord flds)
+                | _ -> None) in
+          (match records with
+           | [ t ] -> unify env ~span payload t
+           | _ -> ()))
+      (json_payloads env)
+
 (** A type whose values must be consumed exactly once: a [TLin Linear] wrapper
     (session channels excluded; they are tracked affine) or an
     [always_linear] type. *)

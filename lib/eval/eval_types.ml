@@ -73,6 +73,10 @@ type value =
         (** FFI extern: (lib_name, symbol_name, raises, param_types, return_type).
             The types drive interpreter-side marshalling for the dynamic
             (dlopen+trampoline) call path. *)
+  | VScopeTable of env * (string, value) Hashtbl.t Lazy.t
+      (** Not a value of the language: the head of a module's finished
+          environment holds the tail it stands in front of, and that tail as
+          a table ([Eval.with_scope_table]). *)
   | VMultiarity of (int * value) list   (** Arity-dispatched fn: [(arity, closure)] sorted ascending *)
   | VNativeIntArr   of int array        (** Flat OCaml int array — fast numeric loops *)
   | VNativeFloatArr of float array      (** Flat OCaml float array — fast numeric loops *)

@@ -1,0 +1,112 @@
+-- A branch whose value is a field, in the argument of a call that is a
+-- STATEMENT: `say(if c do r.text else "no" end)`.  The let that binds the
+-- argument is the first half of a sequence, which the pass that gives such a
+-- field a reference of its own (Perceus.dup_field_results) did not enter.  The
+-- drop after the call freed the string the record still held, and the record
+-- released it again: `march: local RC underflow`, or a read of freed memory.
+-- SIGNAL: the values, and no object left alive by 200 rounds of every shape.
+-- specs/progress/2027-01-01-branch-value-field-released-twice.md
+mod Main do
+  needs IO.Console
+
+  type In = { b : String, n : Int }
+  type R = { text : String, other : String, inner : In, items : List(String) }
+  type P = Pair(R, Int) | Nope
+
+  pfn say(s : String) : Unit do
+    Authority.ignore(println(s))
+    ()
+  end
+  pfn eat(s : String) : Unit do say(s ++ ".") end
+  pfn give(s : String) : String do s end
+  pfn len(xs : List(String)) : Int do List.length(xs) end
+  pfn num(n : Int) : Unit do say(int_to_string(n)) end
+  pfn make(n : Int) : R do
+    { text: "text" ++ int_to_string(n), other: "other" ++ int_to_string(n), inner: { b: "inner" ++ int_to_string(n), n: n }, items: ["i" ++ int_to_string(n), "j" ++ int_to_string(n)] }
+  end
+
+  -- A statement with a branch as its argument.
+  pfn one(r : R, c : Bool) : Unit do
+    say(if c do r.text else "no" end)
+    say(r.text ++ r.other)
+  end
+  -- Nested, and each arm a field.
+  pfn two(r : R, n : Int) : Unit do
+    eat(if n == 0 do r.text else if n == 1 do r.other else r.inner.b end end)
+    eat(r.text ++ r.other ++ r.inner.b)
+  end
+  -- A list, and a branch inside a branch that is a statement.
+  pfn three(r : R, c : Bool) : Unit do
+    if c do num(len(if c do r.items else Nil end)) else say(if c do "no" else r.other end) end
+    num(len(r.items))
+  end
+  -- The value of the statement is a field, and thrown away.
+  pfn four(r : R, c : Bool) : Unit do
+    let _ = if c do r.text else r.other end
+    let _ = give(if c do r.text else r.other end)
+    say(r.text)
+  end
+  -- Out of a match, as in forge.
+  pfn five(p : P, c : Bool) : Unit do
+    match p do
+      Nope -> say("nope")
+      Pair(r, n) ->
+        say(if c do r.text else int_to_string(n) end)
+        say(match n do
+          0 -> r.other
+          _ -> r.inner.b
+        end)
+        say(r.text ++ r.inner.b)
+    end
+  end
+  -- Two arguments, and a use of the record as a whole behind it.
+  pfn both(a : String, b : String) : Unit do say(a ++ b) end
+  pfn six(r : R, c : Bool) : R do
+    both(if c do r.text else "x" end, if c do r.text else r.other end)
+    r
+  end
+
+  pfn round(n : Int) : Int do
+    if n == 0 do 0
+    else
+      one(make(n), true)
+      one(make(n), false)
+      two(make(n), n % 3)
+      three(make(n), true)
+      three(make(n), false)
+      four(make(n), true)
+      five(Pair(make(n), n % 2), true)
+      five(Pair(make(n), n % 2), false)
+      let back = six(make(n), true)
+      say(back.text)
+      round(n - 1)
+    end
+  end
+
+  -- The same shapes with a callee that prints nothing, many times.
+  pfn size(s : String) : Int do string_byte_length(s) end
+  pfn note(t : Int, s : String) : Unit do if size(s) + t < 0 do say(s) else () end end
+  pfn silent(r : R, n : Int) : Unit do
+    note(n, if n % 2 == 0 do r.text else "no" end)
+    note(n, if n % 3 == 0 do r.other else if n % 3 == 1 do r.inner.b else r.text end end)
+    if n % 5 == 0 do note(len(if n % 2 == 0 do r.items else Nil end), r.text) else note(n, if n % 2 == 0 do "no" else r.other end) end
+    let _ = if n % 2 == 0 do r.text else r.other end
+    note(n, r.text ++ r.other ++ r.inner.b)
+  end
+  pfn quiet(n : Int) : Int do
+    if n == 0 do 0
+    else
+      silent(make(n), n)
+      quiet(n - 1)
+    end
+  end
+
+  fn main() do
+    let _ = round(2)
+    -- The first rounds make what is made once.
+    let _ = quiet(30)
+    let before = live_allocs()
+    let _ = quiet(200)
+    say("left alive: " ++ int_to_string(live_allocs() - before))
+  end
+end
