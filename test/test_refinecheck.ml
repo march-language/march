@@ -32102,13 +32102,17 @@ end
         hcr_expect ~rc:1 ~has:[ "Tally.state: REFUSED, a counterexample exists" ]
           (hcr_check ~src:(src "{ count: old.count, history: Nil }") prior next)) ]
 
-(* ~first: the five slowest groups (7-11 min each on CI's 4-vCPU runner,
-   December 2026) start before the rest. In list order reflect-lemma was
+(* ~first: the slowest groups start before the rest.  The five
+   `reflect-stdlib-*` groups of planted-bug cases lead (2027-01-01: as one
+   group they ran 83 min, started late and finished alone; see
+   [Test_refine_stdlib_list.map_tests]).  Then the five that were slowest in
+   December 2026 (7-11 min each on CI's 4-vCPU runner). In list order reflect-lemma was
    handed out ~34 min into the run and finished last, alone; heavy first
    measured ~10% off the wall (2071 s -> ~1860 s, 4 processes). *)
 let () =
   Test_helpers.run_groups "march-refinecheck"
-    ~first:[ "audit-baseline"; "reflect-lemma"; "reflect-unfold"; "reflect-report"; "infer-apply" ]
+    ~first:[ "reflect-stdlib-map-1"; "reflect-stdlib-map-2"; "reflect-stdlib-web"; "reflect-stdlib-list";
+             "reflect-stdlib-trie"; "audit-baseline"; "reflect-lemma"; "reflect-unfold"; "reflect-report"; "infer-apply" ]
     [ ("refinecheck", suite);
       ("hcr-variance", hcr_variance_suite);
       ("bounds-a2", a2_suite);
@@ -32268,6 +32272,10 @@ let () =
       ("reflect-int-ops", Test_refine_int_ops.tests);
       ("reflect-partial", Test_refine_partial.tests);
       ("reflect-stdlib-list", Test_refine_stdlib_list.tests);
+      ("reflect-stdlib-map-1", Test_refine_stdlib_list.map_tests_1);
+      ("reflect-stdlib-map-2", Test_refine_stdlib_list.map_tests_2);
+      ("reflect-stdlib-trie", Test_refine_stdlib_list.trie_tests);
+      ("reflect-stdlib-web", Test_refine_stdlib_list.web_tests);
       ("reflect-stdlib-values", Test_refine_stdlib_list.value_tests);
       ("reflect-stdlib-data", Test_refine_stdlib_list.data_tests);
       ("reflect-stdlib-fields", Test_refine_stdlib_list.field_tests);

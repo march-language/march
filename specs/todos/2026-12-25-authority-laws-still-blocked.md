@@ -15,8 +15,9 @@ the name-scope laws, the laws of the layered check and the lattice laws. What is
    - `cap_realpath` cannot be read that way: it reads the filesystem, so two calls need not
      agree. And on real paths the law is false (item 2).
 2. **`subset(a, b)` and `admits(a, ..)` give `admits(b, ..)`, for path scopes.** False through a
-   symbolic link: `specs/todos/2026-12-31-authority-subset-compares-paths-as-written.md`. It is
-   proved for name scopes and for the capability.
+   symbolic link. `launch_init` no longer rests on it: it keeps both layers
+   (`specs/progress/2027-01-01-authority-launch-keeps-request.md`). It is proved for name scopes and
+   for the capability.
 3. **Host scopes.** `host_permits`, `host_matches` and `host_subsumes` parse the packed host spec
    with `string_index_of`, `string_last_index_of`, `string_slice`, `string_split`,
    `string_contains` and `string_to_lowercase`, and `all_chars` counts up to a length. Nothing

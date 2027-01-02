@@ -1,0 +1,40 @@
+-- A function with default arguments, called every way a module can name it:
+-- by a sibling, from a nested module, by a relative path and
+-- from an impl's method.  Through an import: test/imports/default_args/.
+mod DefaultArgs do
+  needs IO.Console
+
+  fn plain(a : Int, b : Int \\ 10) : Int do a + b end
+
+  mod Inner do
+    fn deep(a : Int, flag : Bool \\ true) : Int do if flag do a else 0 - a end end
+    fn sibling() : Int do deep(5) + deep(6, false) end
+    fn outer() : Int do plain(3) end
+  end
+
+  mod Nearer do
+    -- its own, without a default
+    fn plain(a : Int) : Int do a end
+    fn mine() : Int do plain(1) end
+    mod Low do
+      fn nearest() : Int do plain(2) end
+    end
+  end
+
+  interface Sized(a) do
+    fn size : a -> Int
+  end
+  type Thing = Thing(Int)
+  impl Sized(Thing) do
+    fn size(t) do match t do Thing(n) -> plus_default(n) end end
+  end
+  fn plus_default(a : Int, b : Int \\ 100) : Int do a + b end
+
+  fn main() do
+    println(int_to_string(plain(1)) ++ " " ++ int_to_string(plain(1, 2)))
+    println(int_to_string(Inner.sibling()) ++ " " ++ int_to_string(Inner.outer()))
+    println(int_to_string(Inner.deep(4)) ++ " " ++ int_to_string(Inner.deep(4, false)))
+    println(int_to_string(Nearer.mine()) ++ " " ++ int_to_string(Nearer.Low.nearest()))
+    println(int_to_string(size(Thing(1))) ++ " " ++ int_to_string(5 |> Inner.deep |> plain(1)))
+  end
+end

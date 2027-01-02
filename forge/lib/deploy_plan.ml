@@ -1002,3 +1002,37 @@ let render (p : plan) : string =
   Buffer.contents b
 
 let blocked (p : plan) = List.exists (fun pp -> match pp.pp_mechanism with Blocked _ -> true | _ -> false) p.pools
+
+(* ── The question for the March port ──────────────────────────────────── *)
+
+(** What `forge-march deploy-plan FILE` reads (forge/march/cmd_deploy_plan.march),
+    which then classifies and renders by itself. What was deployed it reads from
+    [deployed] (.forge/deploy/<env>/), this version's topology from the digest
+    [topology] and its protocols from the directory [protocols]; [files] gives a
+    build's new manifest and schemas. The rest of [i], which forge had to run
+    something or ask a node for, is in the question itself. *)
+let ask_json ~deployed ~topology ~protocols ~(files : string -> string * string) (i : input) : Yojson.Safe.t =
+  let strings xs = `List (List.map (fun s -> `String s) xs) in
+  let opt f = function Some x -> f x | None -> `Null in
+  let int n = `Int n in
+  `Assoc
+    [ ("env", opt (fun e -> `String e) i.i_env);
+      ("deployed", `String deployed); ("topology", `String topology); ("protocols", `String protocols);
+      ("runtime", opt (fun r -> `String r) (List.find_map (fun b -> b.b_new_runtime) i.i_builds));
+      ("builds", `List (List.map (fun b ->
+           let (manifest, schemas) = files b.b_name in
+           `Assoc [ ("name", `String b.b_name); ("pools", strings b.b_pools); ("manifest", `String manifest);
+                    ("schemas", `String schemas); ("slots", opt strings b.b_slots) ]) i.i_builds));
+      ("derived", opt (fun d ->
+           `Assoc (List.map (fun (pool, (caps, inits)) ->
+               (pool, `Assoc [ ("caps", strings caps); ("initiates", strings inits) ])) d)) i.i_new_derived);
+      ("grants", strings i.i_grant_caps);
+      ("live", `List (List.map (fun l ->
+           `Assoc [ ("node", `String l.l_node); ("pool", `String l.l_pool); ("running", `Int l.l_running);
+                    ("stack", opt int l.l_stack);
+                    ("slots", opt (fun (u : Cmd_deploy_hot.slot_usage) ->
+                         `Assoc [ ("base", `Int u.base); ("added", `Int u.added); ("max", `Int u.max);
+                                  ("images", `Int u.images) ]) l.l_slots) ]) i.i_live));
+      ("compact", `Bool i.i_compact); ("compact_after", opt int i.i_compact_after); ("new_slots", `Bool i.i_new_slots);
+      ("parents", `Assoc (List.filter_map (fun (c, p) -> Option.map (fun p -> (c, `String p)) p)
+                            March_caps.Cap_lattice.hierarchy)) ]

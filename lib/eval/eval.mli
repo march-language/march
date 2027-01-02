@@ -49,6 +49,7 @@ type value =
   | VMChan of mpst_endpoint
   | VForeign of string * string * bool * March_ast.Ast.ty list *
       March_ast.Ast.ty
+  | VScopeTable of Eval_types.env * (string, value) Hashtbl.t Lazy.t
   | VMultiarity of (int * value) list
   | VNativeIntArr of int array
   | VNativeFloatArr of float array

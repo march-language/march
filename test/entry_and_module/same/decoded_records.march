@@ -1,0 +1,56 @@
+-- A decoded record known only by the fields read from it, beside other types
+-- that derive Json.  The interpreter ran the last type's decoder.
+mod DecodedRecords do
+  needs IO.Console
+
+  type Point = { x : Int, y : Int }
+  derive Json for Point
+
+  type Person = { name : String, age : Int }
+  derive Json for Person
+
+  type Shape = Circle(Int) | Rect(Int, Int)
+  derive Json for Shape
+
+  -- A record with a record in it, written as literals.
+  type Visit = { who : Person, at : List(Int) }
+  derive Show for Person
+  derive Show for Visit
+
+  mod Inner do
+    type Size = { w : Int, h : Int }
+    derive Json for Size
+    fn width(j) : Int do
+      match from_json(j) do
+      Ok(s) -> s.w
+      Err(_) -> 0 - 1
+      end
+    end
+    -- A type of the module around it.
+    fn age(j) : Int do
+      match from_json(j) do
+      Ok(p) -> p.age
+      Err(_) -> 0 - 1
+      end
+    end
+    fn size() : Size do { w: 5, h: 6 } end
+  end
+
+  fn x_of(j) : Int do
+    match from_json(j) do
+    Ok(p) -> p.x
+    Err(_) -> 0 - 1
+    end
+  end
+
+  fn main() do
+    println(int_to_string(x_of(to_json({ x: 42, y: 99 }))))
+    match from_json(to_json({ name: "Ada", age: 36 })) do
+    Ok({ name: n }) -> println(n)
+    Err(_) -> println("not decoded")
+    end
+    println(int_to_string(Inner.width(to_json(Inner.size()))))
+    println(int_to_string(Inner.age(to_json({ name: "Ada", age: 36 }))))
+    println(show({ who: { name: "Ada", age: 36 }, at: [1, 2] }))
+  end
+end

@@ -5,7 +5,118 @@
     the six-block rendering. In-process; no toolchain. *)
 
 open March_forge
-module P = Deploy_plan
+
+(* ── the March port (forge/march/deploy_plan.march) ────────────────────── *)
+
+(** Every input a case of this file classifies also goes to the March program,
+    as the files forge would have kept of it, and its plan has to be the same
+    text. [MARCH_TEST_FORGE_MARCH_BIN] is set by the dune rule. *)
+module March_side = struct
+  module J = Yojson.Safe
+
+  let asked = ref 0
+
+  let bin () =
+    match Sys.getenv_opt "MARCH_TEST_FORGE_MARCH_BIN" with
+    | Some b when Sys.file_exists b -> if Filename.is_relative b then Filename.concat (Sys.getcwd ()) b else b
+    | _ -> Alcotest.fail "MARCH_TEST_FORGE_MARCH_BIN does not name the forge-march program"
+
+  let write path text = Out_channel.with_open_bin path (fun oc -> output_string oc text)
+
+  let manifest_text (m : Cmd_deploy_hot.manifest) =
+    let b = Buffer.create 4096 in
+    let header k = Option.iter (fun v -> Printf.bprintf b "# %s %s\n" k v) in
+    Buffer.add_string b "# march-hcr-manifest v2\n";
+    header "cas_hash" (Some m.cas_hash); header "target" m.target; header "hcr_abi" m.hcr_abi;
+    header "module_prefix" m.module_prefix; header "stdlib_hash" m.stdlib_hash;
+    header "slots" (Option.map (String.concat ",") m.slots);
+    List.iter (fun (r : Cmd_deploy_hot.role_manifest) ->
+        Printf.bprintf b "ROLE %s caps=%s\n" r.role_name (String.concat "," r.role_caps)) m.roles;
+    List.iter (fun (f : Cmd_deploy_hot.fn_manifest) ->
+        Printf.bprintf b "%s %s %s%s%s\n" f.fn_name f.fn_impl_hash f.fn_sig_hash
+          (if f.fn_callers = [] then "" else " callers:" ^ String.concat "," f.fn_callers)
+          (if f.fn_has_caps then " caps=" ^ String.concat "," f.fn_caps else "")) m.functions;
+    Buffer.contents b
+
+  let write_manifest path (m : Cmd_deploy_hot.manifest) =
+    write path (manifest_text m);
+    (* The file says what the case said, or the comparison is of something else. *)
+    match Cmd_deploy_hot.parse_manifest path with
+    | Error e -> Alcotest.failf "the written manifest does not read back: %s" e
+    | Ok back ->
+      let plain (m : Cmd_deploy_hot.manifest) =
+        { m with version = 2; roles = List.map (fun (r : Cmd_deploy_hot.role_manifest) -> { r with role_chains = [] }) m.roles } in
+      if plain back <> plain m then Alcotest.failf "the written manifest reads back as another one:\n%s" (manifest_text m)
+
+  let schemas_json (ss : (string * Schema_diff.actor_schema) list) : J.t =
+    let str s = `String s in
+    let opt f = function Some x -> f x | None -> `Null in
+    let ctors cs = `List (List.map (fun (c : Schema_diff.ctor) ->
+        `Assoc [ ("name", str c.cname); ("params", `List (List.map str c.params));
+                 ("refines", `List (List.map (opt str) c.refines)); ("tag", opt (fun n -> `Int n) c.tag) ]) cs) in
+    `Assoc (List.map (fun (actor, (s : Schema_diff.actor_schema)) ->
+        (actor, `Assoc [ ("compat", str s.compat);
+                         ("state_fields", `List (List.map (fun (f : Schema_diff.field) ->
+                              `Assoc [ ("name", str f.name); ("ty", str f.ty); ("refine", opt str f.refine) ]) s.state_fields));
+                         ("handlers", opt ctors s.handlers); ("migrate_msg_from", opt ctors s.migrate_msg_from);
+                         ("contracts", if s.contracts then `Bool true else `Null);
+                         ("migrate_not_derived", opt str s.not_derived) ])) ss)
+
+  let digest_of (t : Topology.t) path =
+    write path (Topology.digest_text t)
+
+  (** The plan the March program prints for [i]. [spoil] changes the written
+      files before it runs; its status is then the answer. *)
+  let run ?(spoil = fun _ -> ()) (i : Deploy_plan.input) : int * string =
+    let dir = Filename.temp_dir "deploy_plan_" "" in
+    let ( / ) = Filename.concat in
+    let deployed = dir / "deployed" and now = dir / "now" and protocols = dir / "protocols" in
+    List.iter (fun d -> Unix.mkdir d 0o755) [ deployed; now; protocols; deployed / "protocols" ];
+    List.iter (fun (b : Deploy_plan.build_in) ->
+        Option.iter (write_manifest (deployed / (b.b_name ^ ".hcr_manifest"))) b.b_old;
+        write_manifest (now / (b.b_name ^ ".so.hcr_manifest")) b.b_new;
+        J.to_file (deployed / (b.b_name ^ ".schemas.json")) (schemas_json b.b_old_schemas);
+        J.to_file (now / (b.b_name ^ ".so.schemas.json")) (schemas_json b.b_new_schemas);
+        J.to_file (deployed / (b.b_name ^ ".base.json"))
+          (`Assoc [ ("runtime", match b.b_old_runtime with Some r -> `String r | None -> `Null) ])) i.i_builds;
+    List.iter (fun (n, o, v) ->
+        let put d = Option.iter (fun v ->
+            write (d / (n ^ ".json"))
+              (March_desugar.Desugar_endpoints.baseline_to_string { current = v; previous = None })) in
+        put (deployed / "protocols") o; put protocols v) i.i_protocols;
+    if i.i_pending <> [] then J.to_file (deployed / "pending_split.json") (Deploy_plan.pending_json i.i_pending);
+    Option.iter (fun d -> J.to_file (deployed / "derived.json") (Pool_caps.derived_json d)) i.i_old_derived;
+    Option.iter (fun t -> digest_of t (deployed / "topology.json")) i.i_old_topology;
+    digest_of i.i_new_topology (dir / "topology.json");
+    J.to_file (dir / "ask.json")
+      (Deploy_plan.ask_json ~deployed ~topology:(dir / "topology.json") ~protocols
+         ~files:(fun n -> (now / (n ^ ".so.hcr_manifest"), now / (n ^ ".so.schemas.json"))) i);
+    spoil dir;
+    let out = dir / "out.txt" in
+    let status =
+      Sys.command (Printf.sprintf "%s deploy-plan %s > %s 2>&1" (Filename.quote (bin ()))
+                     (Filename.quote (dir / "ask.json")) (Filename.quote out)) in
+    let text = In_channel.with_open_bin out In_channel.input_all in
+    (* A crash keeps its input. *)
+    if status > 3 then Printf.printf "forge-march ended with status %d on %s\n" status (dir / "ask.json")
+    else ignore (Sys.command ("rm -rf " ^ Filename.quote dir));
+    (status, text)
+
+  let agrees (i : Deploy_plan.input) (p : Deploy_plan.plan) =
+    incr asked;
+    let (status, text) = run i in
+    Alcotest.(check int) "forge-march deploy-plan" 0 status;
+    Alcotest.(check string) "the plan, from OCaml and from March" (Deploy_plan.render p) text
+end
+
+module P = struct
+  include Deploy_plan
+
+  let classify i =
+    let p = Deploy_plan.classify i in
+    March_side.agrees i p;
+    p
+end
 
 let contains s sub =
   let n = String.length s and k = String.length sub in
@@ -867,6 +978,185 @@ let test_nearly_full_compacts () =
   let p = P.classify (input ~live:(live (Some usage)) [ b ]) in
   check_mech "roomy" (mech p "back") (fun m -> m = P.Nothing)
 
+(* ── many inputs, both versions ────────────────────────────────────────── *)
+
+(** A protocol of random steps, and the next version of it: changed in none,
+    one or two places. *)
+let random_versions st : E.version * E.version =
+  let int n = Random.State.int st n in
+  let pick xs = List.nth xs (int (List.length xs)) in
+  let roles = [ "Client"; "Server"; "Third" ] in
+  let fresh = ref 0 in
+  let msg () =
+    incr fresh;
+    let f = pick roles in
+    let t = pick (List.filter (( <> ) f) roles) in
+    E.WMsg (f, t, (if int 3 = 0 then Printf.sprintf "Msg_%s_%s_%d" f t !fresh else Printf.sprintf "M%d" !fresh), pick [ "Int"; "String" ]) in
+  let rec step depth =
+    match if depth = 0 then 0 else int 7 with
+    | 0 | 1 | 2 -> msg ()
+    | 3 -> E.WLoop (steps (depth - 1))
+    | 4 -> E.WCrashOr (msg (), steps (depth - 1))
+    | 5 -> if int 2 = 0 then E.WStop else msg ()
+    | _ -> choice depth
+  and choice depth = E.WChoice (pick roles, List.map (fun l -> (l, steps (depth - 1))) (List.filter (fun _ -> int 3 > 0) [ "ok"; "fail"; "more" ]))
+  and steps depth = List.init (1 + int 2) (fun _ -> step depth) in
+  (* At the [n]th place met, a change. *)
+  let at = ref 0 in
+  let hit () = decr at; !at = 0 in
+  let rec edit_all ws = List.concat_map edit ws
+  and edit w =
+    if hit () && int 2 = 0 then pick [ [ msg (); w ]; []; [ msg () ] ]
+    else match w with
+      | E.WMsg (f, t, c, k) -> if hit () then [ E.WMsg (f, t, c ^ "x", k) ] else [ w ]
+      | E.WLoop ws -> [ E.WLoop (edit_all ws) ]
+      | E.WCrashOr (m, c) -> [ E.WCrashOr (m, edit_all c) ]
+      | E.WStop -> [ w ]
+      | E.WChoice (by, bs) ->
+        let bs = List.map (fun (l, arm) -> (l, edit_all arm)) bs in
+        let extra = if int 2 = 0 then [ (pick [ "new"; "new"; "new"; "crash"; "ok" ], steps 1) ] else [] in
+        let extra = List.filter (fun (l, _) -> not (List.mem_assoc l bs)) extra in
+        [ E.WChoice (by, if int 2 = 0 then extra @ bs else bs @ extra) ] in
+  let old_steps = if int 3 = 0 then steps 2 else choice 2 :: steps 1 in
+  at := 1 + int 12;
+  let new_steps = edit_all old_steps in
+  let print steps = Digest.to_hex (Digest.string (Yojson.Safe.to_string (`List (List.map E.wstep_to_json steps)))) in
+  let version roles steps = { E.v_proto = "Echo"; v_fingerprint = print steps; v_roles = roles; v_steps = steps } in
+  let n = version (if int 25 = 0 then List.tl roles else roles) new_steps in
+  (* A fingerprint can change when nothing on the wire does. *)
+  (version roles old_steps, if int 20 = 0 then { n with v_fingerprint = "other" } else n)
+
+(** A plan's input put together at random from parts that each matter to some
+    rule: slots and callers, changed hashes, actors, protocols, topologies,
+    capabilities, nodes. *)
+let random_input st : P.input =
+  let pick xs = List.nth xs (Random.State.int st (List.length xs)) in
+  let some_of n xs = List.filter (fun _ -> Random.State.int st n = 0) xs in
+  let maybe n f = if Random.State.int st n = 0 then Some (f ()) else None in
+  let usually n f = if Random.State.int st n = 0 then None else Some (f ()) in
+  (* Two in three change little: with a change of every kind at once, almost
+     every pool is restarted or blocked. *)
+  let calm = Random.State.int st 3 > 0 in
+  let often n f = if calm then Some (f ()) else usually n f in
+  let caps = [ "IO.Console"; "IO.FileRead"; "IO.FileWrite"; "IO.FileSystem"; "IO.NetConnect"; "LibC" ] in
+  let pool_names = [ "Back.start"; "Front.start"; "Back.serve"; "Back.helper"; "$lam1$apply"; "Echo_Msg.fingerprint"; "extra"; "orphan";
+                     "App.Deep.Echo_Msg.fingerprint"; "counter_migrate_state"; "App.Deep.ledger_migrate_state"; "tick"; "f1"; "f2"; "f3" ] in
+  let fns = List.map (fun n -> (n, some_of 5 pool_names)) (List.filter (fun _ -> Random.State.int st 8 > 0) pool_names) in
+  let legacy = Random.State.int st 8 = 0 in
+  let many = if Random.State.int st 6 = 0 then List.init (250 + Random.State.int st 12) (Printf.sprintf "many%d") else [] in
+  let slots_of () = if Random.State.int st 6 = 0 then None else Some (many @ some_of 2 pool_names) in
+  let change = pick [ 0; 1; 4 ] in
+  let closures = List.map (fun r -> (r, some_of 2 caps)) [ "Echo.Server"; "Echo.Client" ] in
+  let stdlib = pick [ None; Some "0123456789abcdef" ] in
+  let mk ~is_new () =
+    let touched () = is_new && change > 0 && Random.State.int st (5 - change) = 0 in
+    let gone () = (not calm) && Random.State.int st 20 = 0 in
+    let f (n, callers) =
+      { (fm ~sig_:(if touched () then pick [ "s"; "t"; "" ] else "s") ~caps:(some_of 6 caps) n (if touched () then "h2" else "h1")) with
+        Cmd_deploy_hot.fn_callers = callers; fn_has_caps = not legacy } in
+    let f x = let f = f x in if legacy then { f with Cmd_deploy_hot.fn_caps = [] } else f in
+    let m = manifest
+        ~target:(if (not calm) && Random.State.int st 25 = 0 then "linux/amd64" else "linux/arm64")
+        ~abi:(if (not calm) && Random.State.int st 25 = 0 then "march-hcr-v3;ptr=8" else abi_arm)
+        ~roles:(List.map (fun (r, cs) -> { Cmd_deploy_hot.role_name = r; role_caps = (if calm then cs else some_of 2 caps); role_chains = [] })
+                  (if calm then closures else some_of 2 closures))
+        (List.filter_map (fun x -> if gone () then None else Some (f x)) fns
+         @ List.map (fun n -> fm n (if is_new then "h2" else "h1")) many) in
+    { m with Cmd_deploy_hot.slots = slots_of ();
+             target = often 20 (fun () -> Option.get m.target); hcr_abi = often 20 (fun () -> Option.get m.hcr_abi);
+             module_prefix = pick [ Some "App"; None; Some "App.Deep"; Some "Other" ];
+             stdlib_hash = if calm then stdlib else pick [ None; Some "0123456789abcdef"; Some "0123456789abcdef"; (if Random.State.int st 4 = 0 then Some "fedcba9876543210" else None) ] }
+  in
+  let msgs () = some_of 2 [ ctor "Inc" [ "Int" ]; ctor "Inc2" [ pick [ "Int"; "String" ] ]; { (ctor "Get" []) with refines = [ Some "p0 > 0"; None ] } ] in
+  let schemas () =
+    List.map (fun a ->
+        let handlers = usually 6 msgs in
+        (a, { (schema ~compat:(pick [ "full"; "forward"; "any" ]) ?handlers ?migrate_msg_from:(maybe 2 msgs)
+                 (some_of 2 [ ("count", pick [ "Int"; "Int"; "Float" ]); ("hist", "List(Int)"); ("name", "String") ])) with
+              Schema_diff.not_derived = pick [ None; Some "it removes count"; Some "it removes count (a list)"; Some "no init" ] }))
+      (some_of 2 [ "Counter"; "App.Ledger"; "other" ]) in
+  let same = calm || Random.State.bool st in
+  let build name pools =
+    let old = often 8 (mk ~is_new:false) in
+    let old_schemas = schemas () in
+    let old_schemas = if old = None then [] else old_schemas in
+    { P.b_name = name; b_pools = pools; b_old = old; b_new = mk ~is_new:true (); b_old_schemas = old_schemas;
+      b_new_schemas =
+        (if calm && Random.State.int st 3 = 0 then
+           List.map (fun (a, (s : Schema_diff.actor_schema)) ->
+               (* Counter gets a field, or loses a message and converts the old
+                  ones, perhaps with a refinement the running version lacks. *)
+               if a <> "Counter" then (a, s)
+               else match s.handlers with
+                 | Some (_ :: rest as old) when Random.State.bool st ->
+                   let refined = List.map (fun (c : Schema_diff.ctor) -> { c with refines = [ Some "p0 > 1" ] }) old in
+                   (a, { s with handlers = Some rest; migrate_msg_from = Some (pick [ old; refined ]) })
+                 | _ -> (a, { s with state_fields = { name = "fresh"; ty = "Int"; refine = None } :: s.state_fields }))
+             old_schemas
+         else if same then old_schemas else schemas ());
+      b_old_runtime = if calm then Some "rt1" else pick [ Some "rt1"; Some "rt1"; Some "rt1"; Some "0123456789abcdef"; None ];
+      b_new_runtime = Some "rt1"; b_slots = (if calm then None else usually 3 (fun () -> many @ some_of 2 (List.map fst fns))) } in
+  let base =
+    pick [ topology_text; topology_text;
+           replace ~sub:"[pool.front]\n" ~by:"[pool.front]\nisolate = true\n" topology_text;
+           replace ~sub:"capacity = 8" ~by:"place = { on = \"x\", count = 2 }" topology_text ^ "\n[drain]\nsoft_ms = 10\n";
+           replace ~sub:"labels = [\"x\"]" ~by:"labels = [\"x\", \"y\"]" topology_text;
+           replace ~sub:"initiates = [\"Echo.Client\"]" ~by:"caps = [\"IO.Console\"]" topology_text ^ "\n[drain]\nhard_ms = 99\n" ] in
+  let other = if Random.State.int st 3 > 0 then base else if calm then replace ~sub:"capacity = 8" ~by:"capacity = 9" base else
+      pick [ topology_text; replace ~sub:"[pool.front]" ~by:"[pool.web]" base; replace ~sub:"App.Back.serve" ~by:"App.Back.helper" base;
+             replace ~sub:"capacity = 8" ~by:"capacity = 9" base; replace ~sub:"serves = [\"Echo.Server\"]\n" ~by:"" base ] in
+  let new_t = topo ~text:base () in
+  let builds =
+    let (alone, shared) = List.partition (fun (p : Topology.pool) -> p.isolate) new_t.pools in
+    List.map (fun (p : Topology.pool) -> build p.pool_name [ p.pool_name ]) alone
+    @ (if Random.State.int st 20 = 0 then [] else [ build "shared" (List.map (fun (p : Topology.pool) -> p.pool_name) shared) ]) in
+  let versions = List.map (proto_named "Echo") [ echo_v1; echo_v2_breaking; retry_v1; retry_v2; unlabelled_v1; unlabelled_v2 ] in
+  let pair () = match Random.State.int st 3 with
+    | 0 -> (List.nth versions 2, List.nth versions 3)
+    | 1 -> random_versions st
+    | _ ->
+      let a = pick versions in (a, if Random.State.bool st then a else pick versions) in
+  let (o, n) = pair () in
+  let ca_pending = { P.pe_protocol = "Echo"; pe_label = "retry"; pe_fingerprint = pick [ n.v_fingerprint; "0123456789" ]; pe_builds = [ "shared" ] } in
+  let derived () = List.map (fun p -> (p, (some_of 2 caps, pick [ []; [ "Echo.Client" ] ]))) (some_of 8 [ "gone" ] @ [ "back"; "front" ]) in
+  let old_derived = usually 5 derived in
+  let live = List.map (fun (node, pool) ->
+      { P.l_node = node; l_pool = pool; l_up = true; l_running = pick [ 0; 3 ]; l_offers = []; l_stack = pick [ None; Some 2; Some 12 ];
+        l_slots = maybe 3 (fun () -> { Cmd_deploy_hot.base = 4; added = pick [ 1; 89; 90 ]; max = pick [ 0; 100 ]; slot_bytes = 8; images = pick [ 1; 2 ] }) })
+      (some_of 2 [ ("back-b1", "back"); ("back-b2", "back"); ("front-f1", "front") ]) in
+  { P.i_env = pick [ None; Some "prod" ]; i_old_topology = often 8 (fun () -> topo ~text:other ()); i_new_topology = new_t; i_builds = builds;
+    (* forge lists a protocol that one side has at least *)
+    i_protocols = if calm && Random.State.bool st then [ ("Echo", Some o, Some o) ] else pick [ []; [ ("Echo", None, Some n) ]; [ ("Echo", Some o, None) ]; [ ("Echo", Some o, Some n) ]; [ ("Echo", Some o, Some n) ];
+                         [ ("Echo", Some o, Some n) ]; [ ("Echo", Some o, Some n) ] ];
+    i_pending = some_of 3 [ ca_pending ]; i_old_derived = old_derived;
+    i_new_derived = (if calm || Random.State.bool st then old_derived else usually 6 derived);
+    i_grant_caps = some_of 4 caps; i_live = live; i_compact = (not calm && Random.State.int st 12 = 0); i_compact_after = (if calm then None else maybe 2 (fun () -> 10));
+    i_new_slots = Random.State.int st 4 > 0 }
+
+let test_random_inputs_agree () =
+  let st = Random.State.make [| 20270101 |] in
+  let seen = Hashtbl.create 8 in
+  for _ = 1 to 600 do
+    let p = P.classify (random_input st) in
+    List.iter (fun (pp : P.pool_plan) -> Hashtbl.add seen (P.mechanism_text pp.pp_mechanism) ()) p.pools
+  done;
+  (* The inputs reach every kind of answer, or agreement says little. *)
+  List.iter (fun m ->
+      let n = List.length (Hashtbl.find_all seen m) in
+      Printf.printf "%s: %d\n" m n;
+      if n < 10 then Alcotest.failf "only %d random pools got %S" n m)
+    [ "nothing to do"; "topology push only"; "hot patch"; "hot patch + migration"; "hot patch + protocol drain"; "restart"; "BLOCKED" ]
+
+(** A file it cannot read: nothing is printed, and forge's OCaml code answers. *)
+let test_unreadable_is_left_to_ocaml () =
+  let i = input [ build ~old:(manifest base_fns) (manifest base_fns) ] in
+  List.iter (fun (what, file, text) ->
+      let (status, out) = March_side.run ~spoil:(fun dir -> March_side.write (Filename.concat dir file) text) i in
+      Alcotest.(check int) what 3 status;
+      Alcotest.(check string) (what ^ ": nothing printed") "" out)
+    [ ("the question is not JSON", "ask.json", "{"); ("a schema of another shape", "now/shared.so.schemas.json", {|{"Counter": {"state_fields": 1}}|});
+      ("no manifest", "now/shared.so.hcr_manifest", "Back.start h1 s\n"); ("a topology of another version", "topology.json", {|{"version": 2}|}) ]
+
 let test_six_blocks () =
   let p = P.classify (input [ build ~old:(manifest base_fns) (manifest (replace_fn "Back.helper" "x2" base_fns)) ]) in
   let r = P.render p in
@@ -1225,6 +1515,10 @@ let () =
         Alcotest.test_case "a granted widening is not recorded when a later stage refuses" `Quick test_pool_gate_not_recorded_when_later_refused;
       ]);
     ("render", [ Alcotest.test_case "the six blocks of 6.8, in order" `Quick test_six_blocks ]);
+    ("in March", [
+        Alcotest.test_case "600 random inputs get the same plan" `Slow test_random_inputs_agree;
+        Alcotest.test_case "what it cannot read is left to OCaml" `Quick test_unreadable_is_left_to_ocaml;
+      ]);
     ("cluster backend", [
         Alcotest.test_case "segments: releases between restarts, the topology last" `Quick test_cluster_segments;
         Alcotest.test_case "a halted release after restarts: the retry skips them" `Quick test_cluster_halted_release_records_restarts;
