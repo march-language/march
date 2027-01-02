@@ -757,6 +757,111 @@ mod Hamt do
   @[lemma]
   fn bitmap_set_nonneg(b : Int, i : {Int | _ >= 0 && _ < 32}) : {Unit | b < 0 || bitmap_set(b, i) >= 0} do () end
 
+  -- The rank of the next slot is one more exactly when this slot is occupied.
+  -- (`i + 1` may be 32: the rank of slot 32 counts every slot.)
+  @[lemma]
+  pfn bitmap_rank_halve_top(b : Int, i : {Int | _ >= 1 && _ <= 32})
+    : {Unit | bitmap_rank(b, i) == bitmap_rank(int_shr(b, 1), i - 1) + int_and(b, 1)} do () end
+
+  @[lemma]
+  fn bitmap_rank_step(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | (bitmap_has(b, i) && bitmap_rank(b, i + 1) == bitmap_rank(b, i) + 1)
+              || (!bitmap_has(b, i) && bitmap_rank(b, i + 1) == bitmap_rank(b, i))} do
+    if i == 0 do () else
+      bitmap_rank_halve_top(b, i + 1)
+      bitmap_rank_halve(b, i)
+      bitmap_has_halve(b, i)
+      bitmap_rank_step(int_shr(b, 1), i - 1)
+    end
+  end
+
+  -- A bitmap below `2^i` has no slot from `i` up, so the rank of `i` counts
+  -- every occupied slot.
+  @[lemma]
+  fn bitmap_rank_all(b : Int, i : {Int | _ >= 0 && _ <= 32})
+    : {Unit | b < 0 || b >= int_shl(1, i) || bitmap_rank(b, i) == int_popcount(b)} do
+    if i == 0 do () else
+      bitmap_rank_halve_top(b, i)
+      bitmap_rank_all(int_shr(b, 1), i - 1)
+    end
+  end
+
+  -- 2^32 is written `65536 * 65536` in this file and in map.march: the
+  -- in-browser REPL has 32-bit integers and refuses to load a file that holds
+  -- a literal above 2147483647, and every program loads these two files.
+  -- A bitmap of 32 slots: the rank of slot 32 is the number of children.
+  @[lemma]
+  fn bitmap_rank_top(b : Int)
+    : {Unit | b < 0 || b >= 65536 * 65536 || bitmap_rank(b, 32) == int_popcount(b)} do
+    bitmap_rank_all(b, 32)
+  end
+
+  -- Setting a slot below `n` keeps a bitmap below `2^n`.
+  @[lemma]
+  fn bitmap_set_below(b : Int, i : {Int | _ >= 0 && _ < 32}, n : {Int | _ > i && _ <= 32})
+    : {Unit | b < 0 || b >= int_shl(1, n) || bitmap_set(b, i) < int_shl(1, n)} do
+    if i == 0 do () else
+      bitmap_set_halve(b, i)
+      bitmap_set_below(int_shr(b, 1), i - 1, n - 1)
+    end
+  end
+
+  @[lemma]
+  fn bitmap_set_32(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | b < 0 || b >= 65536 * 65536 || bitmap_set(b, i) < 65536 * 65536} do
+    bitmap_set_below(b, i, 32)
+  end
+
+  -- Clearing a slot of a bitmap that is not negative gives one that is not
+  -- negative and not larger. (No induction: see `bitmap_set_nonneg`.)
+  @[lemma]
+  fn bitmap_clear_range(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | b < 0 || (bitmap_clear(b, i) >= 0 && bitmap_clear(b, i) <= b)} do () end
+
+  -- Clearing slot `i` leaves the rank of `i` and of every lower slot alone.
+  @[lemma]
+  fn bitmap_rank_clear_higher(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ >= 0 && _ <= i})
+    : {Unit | bitmap_rank(bitmap_clear(b, i), j) == bitmap_rank(b, j)} do
+    if j == 0 do () else
+      bitmap_clear_halve(b, i)
+      bitmap_rank_halve(b, j)
+      bitmap_rank_halve(bitmap_clear(b, i), j)
+      bitmap_rank_clear_higher(int_shr(b, 1), i - 1, j - 1)
+    end
+  end
+
+  @[lemma]
+  pfn bitmap_clear_shift(b : Int, i : {Int | _ >= 1 && _ < 32})
+    : {Unit | int_shr(bitmap_clear(b, i), 1) == bitmap_clear(int_shr(b, 1), i - 1)
+              && int_and(bitmap_clear(b, i), 1) == int_and(b, 1)} do
+    bitmap_clear_halve(b, i)
+  end
+
+  -- Clearing an occupied slot `i` moves every higher slot down by one.
+  @[lemma]
+  fn bitmap_rank_clear_lower(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ > i && _ < 32})
+    : {Unit | !bitmap_has(b, i) || bitmap_rank(bitmap_clear(b, i), j) == bitmap_rank(b, j) - 1} do
+    if i == 0 do () else
+      bitmap_rank_halve(b, j)
+      bitmap_rank_halve(bitmap_clear(b, i), j)
+      bitmap_clear_shift(b, i)
+      bitmap_has_halve(b, i)
+      bitmap_rank_clear_lower(int_shr(b, 1), i - 1, j - 1)
+    end
+  end
+
+  -- Clearing an occupied slot takes one occupied slot away.
+  @[lemma]
+  fn bitmap_popcount_clear(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | b < 0 || !bitmap_has(b, i) || int_popcount(bitmap_clear(b, i)) == int_popcount(b) - 1} do
+    if i == 0 do () else
+      bitmap_clear_halve(b, i)
+      bitmap_has_halve(b, i)
+      bitmap_clear_range(int_shr(b, 1), i - 1)
+      bitmap_popcount_clear(int_shr(b, 1), i - 1)
+    end
+  end
+
   -- ── Laws: the dense list ───────────────────────────────────────────────────
   --
   -- Each loop carries the elements it has passed in `acc`, reversed. The
@@ -883,6 +988,29 @@ mod Hamt do
   fn list_insert_at_after(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, elem : a, j : {Int | _ >= i})
     : {Unit | List.nth_opt(list_insert_at(xs, i, elem), j + 1) == List.nth_opt(xs, j)} do
     nth_insert_at_go_after(xs, i, Nil, elem, j)
+  end
+
+  -- Inserting into a list of no or one element, written out.
+  @[lemma]
+  fn list_insert_at_nil(c : a, none : List(a)) : {Unit | none != Nil || list_insert_at(none, 0, c) == Cons(c, Nil)} do
+    with fuel(insert_at_go, 3) do with fuel(rev_onto, 3) do () end end
+  end
+
+  @[lemma]
+  fn list_insert_at_front(c : a, x : a) : {Unit | list_insert_at(Cons(x, Nil), 0, c) == Cons(c, Cons(x, Nil))} do
+    with fuel(insert_at_go, 3) do with fuel(rev_onto, 3) do () end end
+  end
+
+  @[lemma]
+  pfn rev_onto_one(x : a, ys : List(a)) : {Unit | rev_onto(Cons(x, Nil), ys) == Cons(x, ys)} do () end
+
+  @[lemma]
+  pfn insert_at_go_last(x : a, c : a) : {Unit | insert_at_go(Cons(x, Nil), 1, Nil, c) == rev_onto(Cons(x, Nil), Cons(c, Nil))} do () end
+
+  @[lemma]
+  fn list_insert_at_back(c : a, x : a) : {Unit | list_insert_at(Cons(x, Nil), 1, c) == Cons(x, Cons(c, Nil))} do
+    insert_at_go_last(x, c)
+    rev_onto_one(x, Cons(c, Nil))
   end
 
   @[lemma]

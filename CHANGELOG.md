@@ -42,9 +42,24 @@ git log is authoritative for exact commits.
   found. `Map.get_after_insert_other`: every other key keeps its answer. `Map.get_empty`, and
   `Map.insert_keeps_paths`: insert keeps the trie well formed along the path of every key. They hold
   for any key type and any comparator, and say in their condition what they need of the key (for
-  example, that it is equal to itself). Removal is proved for one bucket and one leaf, not yet for a
-  whole trie. The laws are about `Map.raw_get` and `Map.raw_insert`, the code `Map.get` and
-  `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
+  example, that it is equal to itself). The laws are about `Map.raw_get` and `Map.raw_insert`, the
+  code `Map.get` and `Map.insert` run. See "Lemmas from the standard library" in the lemmas guide.
+- **`Map` has an invariant over its whole trie, proved from the code.** `Map.well_formed(m, cmp)`:
+  every leaf and bucket is where the hash of its keys puts it, every branch has one child per
+  occupied slot, and no bucket holds two equal keys. `Map.empty_well_formed`,
+  `Map.insert_keeps_well_formed` and `Map.remove_keeps_well_formed` show the map operations keep
+  it, and `Map.well_formed_paths` gives the condition of the lookup laws from it.
+- **`Map`: laws for `remove`, `entries`, `fold` and `merge_with`, proved from the code.**
+  `Map.get_after_remove` and `Map.get_after_remove_other`: a removed key is gone and every other key
+  keeps its answer, through the whole trie. `Map.entries_match_get`: the entries a key matches are
+  exactly the one `get` finds. `Map.fold_over_entries`: `fold` is a fold over `entries`, for every
+  callback. `Map.get_after_merge_with`: a lookup after `merge_with` gives the combination of the two
+  lookups. Each law says in its condition what it needs of the comparator.
+- **`Map.merge_with` is commutative, associative and idempotent, one key at a time**, where the
+  joining function is: `Map.merge_with_commutes`, `Map.merge_with_associative`,
+  `Map.merge_with_idempotent`. The laws compare lookups, not maps, and are for any comparator and
+  any joining function. They do not yet reach `VectorClock.merge` or the CRDT merges, which pass a
+  named comparator and a lambda: a lemma cannot name either.
 - **`hash(x)` can be used in a function a lemma is about.** The checker knows that the same value has
   the same hash, and nothing else about it. A function with a `when Hash(k)` clause is no longer kept
   out of the logic by that clause.
@@ -433,11 +448,40 @@ git log is authoritative for exact commits.
   indicators and an explicit indentation digit. The body is raw text and the value is always
   a `YStr`. Every GitHub workflow with a `run: |` step now parses; before, block scalars
   were an error.
+- **Inside a lemma, a function's name can stand for the function.** A law proved for every
+  comparator can be applied to one: `insert_len(x, xs, by_lt)`, and a theorem can say
+  `len(insert_by(x, xs, by_lt)) == len(xs) + 1`. The name may be a function usable in a predicate,
+  or one that only curries such a function (`fn by_lt(a) do fn b -> lt(a, b) end`). A function
+  with an effect, without a termination proof, `@[opaque]` or with an `@[assume]` contract is
+  refused with the reason, and so is a lambda. See "Lemmas over functions" in the lemmas guide.
+- **A law for a polymorphic function can be used at a `String`.** `pick(s, t) == s` for
+  `fn pick(x : k, y : k) : k` and strings `s`, `t` was skipped as a sort conflict, and a lemma
+  with a parameter of type `k` gave its caller no fact when called with a `String`, without a
+  warning. Both are checked now.
+- **A function that passes named functions on can be used in a predicate.**
+  `fn merge(a, b) do Map.merge_with(a, b, max_of, Map.str_cmp) end` was not reflected, because
+  it names functions as values. It is now, when each name is a function the checker knows (or
+  only curries one), so laws can be stated about `merge` itself. A lambda among the arguments
+  still keeps the function out.
+- **`VectorClock.merge` is proved commutative, associative and idempotent, and to dominate both
+  clocks.** Each law is about one actor's slot (`VectorClock.merge_commutes`,
+  `merge_associative`, `merge_idempotent`, `merge_dominates`), for every pair of clocks whose
+  maps are well formed. `CRDT.max_merge`, the join that `GCounter.merge` and `PNCounter.merge`
+  apply to their maps, has the same three laws. They rest on new laws of `Map.merge_with` at
+  String keys (`Map.str_get_after_merge_with`), which need no condition on the comparator.
+- `Math.max_of(a)`: `max_int` one argument at a time, the joining function the clocks and
+  counters pass to `Map.merge_with`. `Map.int_lt` and `Map.str_lt`: the orders `Map.int_cmp` and
+  `Map.str_cmp` curry. `CRDT.max_merge`: the join of two count maps.
 
 ### Fixed
 - **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
   parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
   check for it after inlining. A dev build was right.
+- **A program with its own `Hash` impl no longer proves the stdlib's `Map` laws again.** The
+  proved-lemma manifest treated every `impl Hash` as a dependency of each lemma that calls `hash`,
+  so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
+  ran out of budget there. The checker reads `hash` as an unknown function, so the manifest now
+  leaves those impls out. `--check --refine-report` of such a program: 34 s to 13 s.
 - **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
   The launch check compares the grant with the request as written, and a capability check compares
   the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
@@ -1215,6 +1259,15 @@ git log is authoritative for exact commits.
   print is the same. When a node's answer is not JSON, the end of the error message has other words.
 - **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
   The plan is the same text as before, and deploying itself has not changed.
+- **`Map.int_cmp` and `Map.str_cmp` have parameter types.** They were untyped and compared through
+  `Ord`, so `Map.str_cmp` also accepted keys of another type. `int_cmp` now takes `Int` and
+  `str_cmp` takes `String`, as their names and docs said. A map with another key type needs its
+  own comparator (`fn a -> fn b -> a < b`).
+
+- **`Map.entries` and `Map.to_list` build their list in one pass**, without a closure and without
+  reversing it. Same entries, same order. The lemmas `Map.entries_in_fold_order` and
+  `Map.to_list_in_fold_order`, which described the old code, are replaced by
+  `Map.fold_over_entries`.
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
   OCaml linter still runs when that program is missing.
 - **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
