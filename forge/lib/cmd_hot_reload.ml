@@ -33,6 +33,9 @@ let b64_decode_raw (s : string) : bytes option =
 
 let bytes_to_b64 = March_ed25519.Ed25519.pk_to_base64
 
+(* The first line of a key file; an empty file has an empty one. *)
+let first_line ic = try String.trim (input_line ic) with End_of_file -> ""
+
 let read_sk_raw () : (bytes, string) result =
   let path = secret_key_path () in
   if not (Sys.file_exists path) then
@@ -40,9 +43,9 @@ let read_sk_raw () : (bytes, string) result =
   else begin
     try
       let ic = open_in path in
-      let line = input_line ic in
+      let line = first_line ic in
       close_in ic;
-      match b64_decode_raw (String.trim line) with
+      match b64_decode_raw line with
       | None -> Error "secret key file is corrupt (bad base64)"
       | Some b ->
         if Bytes.length b < 64 then Error "secret key is too short (expected 64 bytes)"
@@ -50,18 +53,22 @@ let read_sk_raw () : (bytes, string) result =
     with Sys_error m -> Error m
   end
 
-let save_sk (sk : bytes) : (unit, string) result =
-  let path = secret_key_path () in
-  let dir = Filename.dirname path in
-  (try Unix.mkdir dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+(* Write a file only its owner can read.  It is closed to others before the
+   key is in it, also when it was there with other permissions. *)
+let save_secret (path : string) (text : string) : (unit, string) result =
   try
-    let oc = open_out path in
-    output_string oc (bytes_to_b64 sk);
-    output_char oc '\n';
-    close_out oc;
-    Unix.chmod path 0o600;
+    (try Unix.mkdir (Filename.dirname path) 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+    let oc = open_out_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o600 path in
+    Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
+        Unix.fchmod (Unix.descr_of_out_channel oc) 0o600;
+        output_string oc text;
+        close_out oc);
     Ok ()
-  with Sys_error m -> Error m
+  with
+  | Sys_error m -> Error m
+  | Unix.Unix_error (e, _, file) -> Error (Printf.sprintf "%s: %s" file (Unix.error_message e))
+
+let save_sk (sk : bytes) : (unit, string) result = save_secret (secret_key_path ()) (bytes_to_b64 sk ^ "\n")
 
 let keygen () : (unit, string) result =
   let (pk, sk) = March_ed25519.Ed25519.keygen () in
@@ -91,11 +98,11 @@ let show_pubkey () : (unit, string) result =
     Printf.printf "Public key (hex):    %s\n" pk_hex;
     Ok ()
 
-let run_keygen () = match keygen () with
+let run_keygen () = March_program.run_or [ "hot-reload"; "keygen" ] @@ fun () -> match keygen () with
   | Ok () -> ()
   | Error m -> Printf.eprintf "error: %s\n" m; exit 1
 
-let run_show_pubkey () = match show_pubkey () with
+let run_show_pubkey () = March_program.run_or [ "hot-reload"; "show-pubkey" ] @@ fun () -> match show_pubkey () with
   | Ok () -> ()
   | Error m -> Printf.eprintf "error: %s\n" m; exit 1
 
@@ -132,9 +139,9 @@ let init ?(lookback_days=90) ?(threshold=3) () : (unit, string) result =
      end
    done with End_of_file -> ());
   (match Unix.close_process_in ic with _ -> ());
-  (* Sort by commit count. *)
+  (* By commit count, then by name. *)
   let entries = Hashtbl.fold (fun k v acc -> (k, v) :: acc) counts [] in
-  let sorted = List.sort (fun (_, a) (_, b) -> compare a b) entries in
+  let sorted = List.sort (fun (x, a) (y, b) -> compare (a, x) (b, y)) entries in
   let exclude = List.filter (fun (_, n) -> n < threshold) sorted in
   let keep    = List.filter (fun (_, n) -> n >= threshold) sorted in
   Printf.printf "Analyzing git history (last %d days)...\n\n" lookback_days;
@@ -167,6 +174,7 @@ let init ?(lookback_days=90) ?(threshold=3) () : (unit, string) result =
   end
 
 let run_init ?(lookback_days=90) ?(threshold=3) () =
+  March_program.run_or [ "hot-reload"; "init"; string_of_int lookback_days; string_of_int threshold ] @@ fun () ->
   match init ~lookback_days ~threshold () with
   | Ok () -> ()
   | Error m -> Printf.eprintf "error: %s\n" m; exit 1
@@ -208,15 +216,9 @@ let keygen_rotate () : (unit, string) result =
     Filename.concat march_dir
       (Printf.sprintf "ed25519_secret_v%d.key" next_ver)
   in
-  (* Save the versioned key file. *)
-  (try Unix.mkdir march_dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
-  (try
-    let oc = open_out key_path in
-    output_string oc (bytes_to_b64 sk);
-    output_char oc '\n';
-    close_out oc;
-    Unix.chmod key_path 0o600
-  with Sys_error m -> failwith m);
+  match save_secret key_path (bytes_to_b64 sk ^ "\n") with
+  | Error _ as e -> e
+  | Ok () ->
   let pk_b64 = March_ed25519.Ed25519.pk_to_base64 pk in
   let pk_hex = March_ed25519.Ed25519.pk_to_hex pk in
   Printf.printf "New keypair generated: %s\n" key_path;
@@ -237,35 +239,28 @@ let use_key (path : string) : (unit, string) result =
     Error (Printf.sprintf "key file not found: %s" path)
   else begin
     (* Read the key to validate it before symlinking. *)
-    match (try let ic = open_in path in
-               let line = String.trim (input_line ic) in
-               close_in ic;
-               b64_decode_raw line
-           with Sys_error m -> failwith m) with
+    match In_channel.with_open_bin path In_channel.input_all with
+    | exception Sys_error m -> Error m
+    | content ->
+    match b64_decode_raw (String.trim (List.hd (String.split_on_char '\n' content))) with
     | None -> Error "key file is corrupt (bad base64)"
     | Some b when Bytes.length b < 64 -> Error "key too short (expected 64 bytes)"
     | Some _ ->
       (* Copy to the canonical secret_key_path so subsequent deploys use it. *)
       let dest = secret_key_path () in
-      (try
-        let ic = open_in_bin path in
-        let content = In_channel.input_all ic in
-        close_in ic;
-        let oc = open_out dest in
-        output_string oc content;
-        close_out oc;
-        Unix.chmod dest 0o600
-      with Sys_error m -> failwith m);
-      Printf.printf "Active key updated → %s\n" dest;
-      Ok ()
+      (match save_secret dest content with
+       | Error _ as e -> e
+       | Ok () -> Printf.printf "Active key updated → %s\n" dest; Ok ())
   end
 
 let run_keygen_rotate () =
+  March_program.run_or [ "hot-reload"; "rotate" ] @@ fun () ->
   match keygen_rotate () with
   | Ok () -> ()
   | Error m -> Printf.eprintf "error: %s\n" m; exit 1
 
 let run_use_key path =
+  March_program.run_or [ "hot-reload"; "use-key"; "--"; path ] @@ fun () ->
   match use_key path with
   | Ok () -> ()
   | Error m -> Printf.eprintf "error: %s\n" m; exit 1

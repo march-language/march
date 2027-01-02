@@ -34,6 +34,8 @@
 --   forge-march deploy-plan FILE
 --   forge-march observe [--json] [--socket PATH] [--env NAME] [--section NAME]... -- [REQUEST...]
 --     --debug COUNT, and COUNT words: (state PID MS | crashes [N] | drain SESSION [N] | stop SESSION | trace (max N | rate N SECS) FNS EVENTS PIDS)
+--   forge-march hot-reload (keygen | rotate | show-pubkey | init DAYS THRESHOLD)
+--   forge-march hot-reload use-key -- FILE
 --   forge-march diagnose [--json] [--socket PATH] [--env NAME] [--window MS] [--dump FILE]
 --   forge-march status [--json] [--socket PATH] [--env NAME]
 --   forge-march top [--json] [--once] [--socket PATH] [--env NAME] [--sort ATTR] [--count N] [--window MS]
@@ -129,6 +131,7 @@ mod ForgeMain do
                  -- FmPlan(what to run, the file for the plan, for an error)
                  | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmPhases(Int, String) | FmDeployPlan(String)
+                 | FmKeygen | FmRotate | FmPubkey | FmUseKey(String) | FmRarely(Int, Int)
                  | FmObserve(FmNode) | FmDiagnose(FmNode) | FmStatus(FmNode) | FmTop(FmNode)
                  | FmInspect(ForgeCapBinary.CbGate, String) | FmSandboxed(Option(List(String)), String, List(String))
                  | FmQuery(Bool, String, String, String)
@@ -617,6 +620,15 @@ mod ForgeMain do
       Cons("cap-inspect", rest) -> inspect_args(rest, { json: false, deny: Nil, allow_only: None, allow_foreign: false, strict: false })
       Cons("cap-run", rest) -> sandbox_args(rest, None)
       ["deploy-plan", file] -> FmDeployPlan(file)
+      ["hot-reload", "keygen"] -> FmKeygen
+      ["hot-reload", "rotate"] -> FmRotate
+      ["hot-reload", "show-pubkey"] -> FmPubkey
+      ["hot-reload", "use-key", "--", file] -> FmUseKey(file)
+      ["hot-reload", "init", days, threshold] ->
+        match (ForgeText.int_of_string(days), ForgeText.int_of_string(threshold)) do
+          (Some(d), Some(t)) -> FmRarely(d, t)
+          _ -> FmUsage
+        end
       Cons("observe", rest) -> node_args(rest, plain_node(), fn o -> FmObserve(o))
       Cons("diagnose", rest) -> node_args(rest, plain_node(), fn o -> FmDiagnose(o))
       Cons("status", rest) -> node_args(rest, plain_node(), fn o -> FmStatus(o))
@@ -1050,6 +1062,11 @@ mod ForgeMain do
         let env = outside()
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_or_old(ForgeCapBinary.run(Authority.must(Process.env("FORGE_MARCH_FORGE")), env.march_home, cwd, env.tmp, grant, bin, rest, allowed))
+      FmKeygen -> finish(ForgeCmdHotReload.keygen())
+      FmRotate -> finish(ForgeCmdHotReload.rotate())
+      FmPubkey -> finish(ForgeCmdHotReload.show_pubkey())
+      FmUseKey(file) -> finish(ForgeCmdHotReload.use_key(file))
+      FmRarely(days, threshold) -> finish(ForgeCmdHotReload.suggest(days, threshold))
       FmObserve(o) -> finish(ForgeCmdObserve.run(world, cwd, o.at, o.json, o.debug, List.reverse(o.sections), o.words))
       FmDiagnose(o) -> exit_with(ForgeCmdObserve.run_diagnose(world, cwd, o.at, o.json, o.window, o.dump))
       FmStatus(o) -> finish_or_old(ForgeCmdObserve.run_status(world, cwd, o.at, o.json))

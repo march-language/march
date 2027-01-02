@@ -175,6 +175,10 @@ This is the natural place to stop and look at D2.
 `forge deploy --plan` is **done** for the ssh backend, with `schema_diff`, the protocol
 split and the topology diff (`specs/progress/2027-01-01-forge-deploy-plan-in-march.md`).
 
+`forge hot-reload keygen`, `show-pubkey`, `use-key` and `init` are **done**
+(`specs/progress/2027-01-01-forge-hot-reload-keys-in-march.md`). `status`, `check` and
+`migrate-msg-stub` are part of `cmd_deploy_hot.ml` and move with `deploy hot`.
+
 Order, each on top of the one before: `schema_diff` and the deploy plan (both
 pure); hosts and ssh; `hot-reload`; `cluster`; `deploy hot` (3,457 lines, at
 least two rounds); the reconciler; `host init`; `deploy`.
