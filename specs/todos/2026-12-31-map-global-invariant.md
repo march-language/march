@@ -1,4 +1,23 @@
-`[P2]` `Map`: an invariant over the whole trie (2026-12-31)
+`[P2]` `Map`: what the invariant over the whole trie still has to buy (2026-12-31)
+
+**The invariant itself is done** (`specs/progress/2026-12-31-map-trie-invariant.md`):
+`Map.well_formed`, true of the empty map, kept by `raw_insert` and `raw_remove`, and it gives
+`path_valid` for every key. **Items 1 and 2 below are done**
+(`specs/progress/2027-01-01-map-remove-entries-merge.md`): lookup after `remove` in a whole
+trie, `entries` and `to_list` against `get`, `fold` against `entries`, and lookup after
+`merge_with` under a condition on every step of the merge.
+
+Still open:
+
+- ~~**A law for one named comparator**~~ and ~~**the merge laws of `VectorClock` and
+  `CRDT`**~~: done 2027-01-01 for `Map.str_cmp`, `VectorClock.merge` and the two counters
+  (`specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md`). What is left is in
+  `specs/todos/2027-01-01-clock-and-crdt-laws-open.md`.
+- **`keys`, `values`** against `get` (folds with a closure; `keys` is also assumed), and the
+  lookup laws of `merge`, `filter`, `from_list`, `map_values`.
+- **Item 3 below** (`get`, `insert`, `remove` themselves; rule R9).
+
+What follows is the plan as first written.
 
 After `specs/progress/2026-12-31-map-lookup-laws.md`. The insert laws are proved with
 `path_ok`, which is about the path of one hash. What that cannot give:

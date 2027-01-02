@@ -391,6 +391,30 @@ end
         expect_fragment focused "Limits.bank_limit (assumed-return)";
         if U.contains focused "Limits.backup_limit (assumed-return)" then
           Alcotest.failf "focused recheck reported unused trust:\n%s" focused));
+    (* 2027-01-01.  The probe behind `trusted_dependencies` is given the ids
+       it may trust.  The standard library has more lemmas than fit in one
+       command-line argument (128 KiB), so a long list goes in a file.  The
+       case above is the real thing (about 4000 ids); this one does not depend
+       on how many lemmas the library has. *)
+    U.gated "a trust probe reads a list of ids too long for one argument from a file" (fun () ->
+      let dir = Filename.temp_dir "trust-probe-ids" "" in
+      Fun.protect ~finally:(fun () -> U.remove_tree dir) (fun () ->
+        let write file source = Out_channel.with_open_bin (Filename.concat dir file) (fun oc -> output_string oc source) in
+        write "entry.march" {|mod Entry do
+  fn same(n: Int) : {Int | _ == n} do n end
+end
+|};
+        (* 5000 ids are 165 KiB: more than one argument may hold (128 KiB on
+           Linux), so the probe takes the ids in a file, one per line. *)
+        write "ids.txt" (String.concat "\n" (List.init 5000 (fun i -> Printf.sprintf "%032x" i)));
+        let from_file = U.run_in ~dir "--proof-trust-probe ids.txt" "entry.march" in
+        if not (U.contains from_file "\"proved\":[") then
+          Alcotest.failf "the probe did not report:\n%s" from_file;
+        (* The argument names a file: one that is not there stops the probe.
+           (Read as an id, it would match nothing and the probe would report.) *)
+        let missing = U.run_in ~dir "--proof-trust-probe no-such-file.txt" "entry.march" in
+        if U.contains missing "\"proved\":[" then
+          Alcotest.failf "`no-such-file.txt` was read as an id, not as a file:\n%s" missing));
     U.gated "local delivery preserves the order and multiplicity of a symbolic batch" (fun () ->
       proved (U.run ordered_delivery_fixture) "deliver.delivery";
       expect_fragment (U.run ~args:"" ordered_delivery_fixture) "ordered batch received");

@@ -46,6 +46,7 @@ let table : (string * cls) list = [
   (* IO.NetConnect and descendants *)
   ("tcp_connect",            c ~gated:false ["Socket.connect"]);
   ("tcp_connect_timeout",    c ~gated:false ["Socket.connect_timeout"]);
+  ("unix_connect",           c ~gated:false ["Socket.connect_unix"]);
   ("dist_monitor_register",  Internal);
   ("dist_monitor_pending",   Internal);
   ("dist_monitor_ack",       Internal);

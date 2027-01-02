@@ -695,6 +695,10 @@ let rec smt_of_r_marked ?(term_decls = fun () -> []) ?(logical_binders = []) ?(v
                 Result.map (ctor_term adt ctor)
                   (all (List.map (fun n -> r (snd (List.find (fun ((m : A.name), _) -> m.A.txt = n) fs))) names))
             | _ -> r a)
+          (* A function named as a value in a lemma: its constant
+             ([Reflect_state.fn_value_term]). *)
+          | A.EVar x, _ when !Reflect_state.fn_value_term x.A.span <> None ->
+            Ok (Option.get (!Reflect_state.fn_value_term x.A.span))
           | _ -> r a
         in
         Result.bind (all (List.map2 arg args psorts)) (fun ts ->
@@ -1119,7 +1123,7 @@ let is_stage2_literal (k : string) : bool =
    depends on the query alone.  A variable precedes its derived entries
    (`n` before `n$in`, shown `n(in)`). *)
 let visible_model (model : (string * string) list) : (string * string) list =
-  List.filter (fun (k, v) -> not (is_opaque_witness v || is_stage2_literal k)) model
+  List.filter (fun (k, v) -> not (is_opaque_witness v || is_stage2_literal k || Reflect_state.is_fn_const_name k)) model
   |> List.stable_sort (fun (a, _) (b, _) -> String.compare a b)
 
 (* Inline counterexample suffix for call-site errors (e.g. precondition checks).

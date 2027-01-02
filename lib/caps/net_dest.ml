@@ -30,8 +30,9 @@ let builtin_dest (name : string) : dest option =
   | "tls_client_ctx" | "tls_ctx_set_groups" | "udp_open" | "udp_resolve" ->
     Some Neutral
   (* Addresses the compiler does not read: a resolved UDP address string, a
-     cluster node. *)
-  | "udp_connect" | "udp_send_batch" | "udp_send_many"
+     cluster node, the path of a socket on this machine (no host scope names
+     one). *)
+  | "unix_connect" | "udp_connect" | "udp_send_batch" | "udp_send_many"
   | "dist_monitor_register" | "dist_monitor_pending" | "dist_monitor_ack"
   | "dist_monitor_forget_node" ->
     Some Unknown

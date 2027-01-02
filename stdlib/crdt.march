@@ -38,6 +38,86 @@
 
 mod CRDT do
 
+  -- ── The join of two count maps ──
+  --
+  -- `GCounter.merge` and `PNCounter.merge` join maps from actor to count
+  -- with this one function: each actor keeps its larger count. The laws
+  -- below are about it, one actor at a time (two maps with the same counts
+  -- can differ as tries, so whole maps are never compared). `counts_ok` is
+  -- `Map.well_formed`: every map this module builds satisfies it.
+  --
+  -- The laws are stated of `max_merge`, not of the counters' `merge`: all
+  -- four types of this module are named `T`, and the checker cannot tell
+  -- same-named types apart in a predicate
+  -- (specs/todos/2027-01-01-same-named-types-in-predicates.md).
+  -- `GCounter.merge(a, b)` is `max_merge` of the two maps (the symbolic
+  -- lemma `GCounter.pointwise_max` checks that), and `PNCounter.merge` is
+  -- `max_merge` of the increments and of the decrements.
+
+  doc """
+  Joins two count maps: every actor of either map, with the larger of its
+  two counts.
+
+  ## Examples
+
+      march> Map.get_or(CRDT.max_merge(Map.from_list_string([("a", 2)]), Map.from_list_string([("a", 3), ("b", 1)])), "a", 0, Map.str_cmp)
+      3
+  """
+  fn max_merge(ma : Map(String, Int), mb : Map(String, Int)) : Map(String, Int) do
+    Map.merge_with(ma, mb, Math.max_of, Map.str_cmp)
+  end
+
+  doc "The count stored for `id`: `None` when the map has no entry for it."
+  ghost fn count_at(m : Map(String, Int), id : String) : Option(Int) do Map.raw_get(m, id, Map.str_cmp) end
+
+  doc "The map satisfies `Map.well_formed` for the String order."
+  ghost fn counts_ok(m : Map(String, Int)) : Bool do Map.well_formed(m, Map.str_cmp) end
+
+  doc "`max_merge` keeps the map's invariant."
+  @[lemma]
+  fn max_merge_keeps_ok(a : Map(String, Int), b : Map(String, Int)) : {Unit | !counts_ok(a) || counts_ok(max_merge(a, b))} do
+    Map.str_merge_with_keeps_well_formed(a, b, Math.max_of)
+  end
+
+  doc "A count of the join is the two counts joined with the larger one."
+  @[lemma]
+  fn count_after_max_merge(a : Map(String, Int), b : Map(String, Int), id : String)
+    : {Unit | !counts_ok(a) || !counts_ok(b)
+              || count_at(max_merge(a, b), id) == Map.merge_opt(count_at(a, id), count_at(b, id), Math.max_of)} do
+    Map.str_get_after_merge_with(a, b, id, Math.max_of)
+  end
+
+  doc "`max_merge` is commutative, actor by actor."
+  @[lemma]
+  fn max_merge_commutes(a : Map(String, Int), b : Map(String, Int), id : String)
+    : {Unit | !counts_ok(a) || !counts_ok(b) || count_at(max_merge(a, b), id) == count_at(max_merge(b, a), id)} do
+    count_after_max_merge(a, b, id)
+    count_after_max_merge(b, a, id)
+    VectorClock.join_commutes(count_at(a, id), count_at(b, id))
+  end
+
+  doc "`max_merge` is idempotent, actor by actor."
+  @[lemma]
+  fn max_merge_idempotent(a : Map(String, Int), id : String)
+    : {Unit | !counts_ok(a) || count_at(max_merge(a, a), id) == count_at(a, id)} do
+    count_after_max_merge(a, a, id)
+    VectorClock.join_idempotent(count_at(a, id))
+  end
+
+  doc "`max_merge` is associative, actor by actor."
+  @[lemma]
+  fn max_merge_associative(a : Map(String, Int), b : Map(String, Int), c : Map(String, Int), id : String)
+    : {Unit | !counts_ok(a) || !counts_ok(b) || !counts_ok(c)
+              || count_at(max_merge(max_merge(a, b), c), id) == count_at(max_merge(a, max_merge(b, c)), id)} do
+    max_merge_keeps_ok(a, b)
+    max_merge_keeps_ok(b, c)
+    count_after_max_merge(a, b, id)
+    count_after_max_merge(b, c, id)
+    count_after_max_merge(max_merge(a, b), c, id)
+    count_after_max_merge(a, max_merge(b, c), id)
+    VectorClock.join_associative(count_at(a, id), count_at(b, id), count_at(c, id))
+  end
+
   -- ── GCounter ──────────────────────────────────────────────────────────────
   -- Grow-only counter. Each actor has its own slot; value = sum of all slots.
 
@@ -129,8 +209,7 @@ mod CRDT do
     fn merge(a : T, b : T) : T do
       match (a, b) do
       (GCounter(ma), GCounter(mb)) ->
-        let merged = Map.merge_with(ma, mb, fn va -> fn vb -> Math.max_int(va, vb), Map.str_cmp)
-        GCounter(merged)
+        GCounter(CRDT.max_merge(ma, mb))
       end
     end
 
@@ -172,12 +251,14 @@ mod CRDT do
     end
 
 
+    -- The entries are those of the map, in the map's own order
+    -- (`Map.fold_over_entries` says what that order is).
     @[lemma]
     @[symbolic]
-    fn entries_in_fold_order(x : T, reply : List((String, Int)))
+    fn entries_of_map(x : T, reply : List((String, Int)))
       : {Unit | on_result(entries(x),
-                  Map.fold(match x do GCounter(m) -> m end, Nil, fn (acc, key, value) -> Cons((key, value), acc)), reply,
-                  List.reverse(reply))} do () end
+                  Map.to_list(match x do GCounter(m) -> m end), reply,
+                  reply)} do () end
 
     @[lemma]
     @[symbolic]
@@ -190,7 +271,7 @@ mod CRDT do
     @[symbolic]
     fn pointwise_max(a : T, b : T, reply : Map(String, Int))
       : {Unit | on_result(merge(a, b),
-                  Map.merge_with(match a do GCounter(x) -> x end, match b do GCounter(y) -> y end, fn left -> fn right -> Math.max_int(left, right), Map.str_cmp), reply,
+                  CRDT.max_merge(match a do GCounter(x) -> x end, match b do GCounter(y) -> y end), reply,
                   GCounter(reply))} do () end
   end
 
@@ -217,10 +298,6 @@ mod CRDT do
 
     pfn map_sum(m : Map(String, Int)) : Int do
       Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
-    end
-
-    pfn map_max_merge(ma : Map(String, Int), mb : Map(String, Int)) : Map(String, Int) do
-      Map.merge_with(ma, mb, fn va -> fn vb -> Math.max_int(va, vb), Map.str_cmp)
     end
 
     doc """
@@ -290,7 +367,7 @@ mod CRDT do
     fn merge(a : T, b : T) : T do
       match (a, b) do
       (PNCounter(pa, na), PNCounter(pb, nb)) ->
-        PNCounter(map_max_merge(pa, pb), map_max_merge(na, nb))
+        PNCounter(CRDT.max_merge(pa, pb), CRDT.max_merge(na, nb))
       end
     end
 

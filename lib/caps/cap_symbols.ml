@@ -64,6 +64,7 @@ let table : (string * string) list = [
   (* IO.NetConnect *)
   ("march_tcp_connect",            "IO.NetConnect");
   ("march_tcp_connect_timeout",    "IO.NetConnect");
+  ("march_unix_connect",           "IO.NetConnect");
   ("march_dist_monitor_register_pid", "IO.NetConnect");
   ("march_dist_monitor_pending",   "IO.NetConnect");
   ("march_dist_monitor_ack_pid",   "IO.NetConnect");

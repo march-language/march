@@ -878,7 +878,12 @@ let impl_mutation_tests =
                   Alcotest.failf "%s is not proved after an edit of a comment:\n%s" lemma out)
               [ "split_get_first"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
                 "insert_keeps_path"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths";
-                "bucket_remove_hit"; "remove_bucket_hit" ]));
+                "bucket_remove_hit"; "remove_bucket_hit"; "wf_path_ok"; "split_wf"; "insert_keeps_wf"; "remove_keeps_wf";
+                "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed"; "well_formed_paths";
+                "remove_then_get"; "remove_other"; "get_after_remove"; "get_after_remove_other"; "matching_node";
+                "entries_match_get"; "fold_over_entries"; "merge_go_hit"; "get_after_merge_with_absent";
+                "get_after_merge_with_present"; "get_after_merge_with"; "merge_with_commutes";
+                "merge_with_idempotent"; "merge_with_associative" ]));
     law_mutation "Map: a bucket insert that keeps the old value breaks get after insert in a bucket"
       ~module_file:"map.march" ~lemmas:[ "bucket_insert_hit" ]
       ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
@@ -927,6 +932,170 @@ let impl_mutation_tests =
       ~module_file:"hamt.march" ~rows_file:"map.march" ~lemmas:[ "apart_step" ]
       ~target:"    int_and(int_shr(h, level * 5), 31)"
       ~replacement:"    int_and(int_shr(h, level * 4), 31)";
+    (* 2026-12-31: the invariant of a whole trie
+       (specs/progress/2026-12-31-map-trie-invariant.md).  A planted bug in
+       the code of insert or remove, in a bit helper, or in the invariant
+       itself must break the laws that depend on it. *)
+    law_mutation "Map: a new leaf with another hash breaks insert keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "insert_keeps_wf"; "insert_keeps_well_formed" ]
+      ~target:"    MapEmpty -> MapLeaf(h, key, val)"
+      ~replacement:"    MapEmpty -> MapLeaf(h + 1, key, val)";
+    law_mutation "Map: a bucket insert that keeps the old entry too breaks the bucket's invariant"
+      ~module_file:"map.march" ~lemmas:[ "bucket_insert_ok"; "insert_keeps_wf"; "insert_keeps_well_formed" ]
+      ~target:"      if cmp_eq(cmp, k, key) do Cons((key, val), rest)"
+      ~replacement:"      if cmp_eq(cmp, k, key) do Cons((key, val), pairs)";
+    law_mutation "Map: a split that sets one slot for two children breaks the invariant of its branch"
+      ~module_file:"map.march" ~lemmas:[ "split_wf"; "insert_keeps_wf"; "insert_keeps_well_formed" ]
+      ~target:"        let bm = Hamt.bitmap_set(Hamt.bitmap_set(0, s1), s2)"
+      ~replacement:"        let bm = Hamt.bitmap_set(Hamt.bitmap_set(0, s2), s2)";
+    law_mutation "Map: a removal that keeps the old bitmap breaks remove keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_wf"; "remove_keeps_wf"; "remove_keeps_well_formed" ]
+      ~target:"            _ -> MapBranch(new_bm, new_children)"
+      ~replacement:"            _ -> MapBranch(bitmap, new_children)";
+    law_mutation "Map: a removal that pulls a lone branch up a level breaks remove keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_wf"; "remove_keeps_wf"; "remove_keeps_well_formed" ]
+      ~target:"              _ -> MapBranch(new_bm, new_children)"
+      ~replacement:"              _ -> sole";
+    law_mutation "Map: a bucket that shrinks to a leaf of another hash breaks remove keeps the invariant"
+      ~module_file:"map.march" ~lemmas:[ "remove_bucket_wf"; "remove_keeps_wf"; "remove_keeps_well_formed" ]
+      ~target:"          MapLeaf(ch, ok, ov)"
+      ~replacement:"          MapLeaf(ch + 1, ok, ov)";
+    law_mutation "Map: a bucket removal that repeats the entries it passes breaks the bucket's invariant"
+      ~module_file:"map.march" ~lemmas:[ "absent_remove"; "bucket_remove_ok"; "remove_bucket_wf"; "remove_keeps_well_formed" ]
+      ~target:"      else Cons(pair, coll_remove(rest, key, cmp)) end"
+      ~replacement:"      else Cons(pair, Cons(pair, coll_remove(rest, key, cmp))) end";
+    law_mutation "Map: an invariant that forgets the child count no longer gives the path of a hash"
+      ~module_file:"map.march"
+      ~lemmas:[ "wf_shape"; "wf_path_ok"; "well_formed_paths"; "wf_replaced_from"; "wf_widened_from"; "wf_narrowed_from"; "wf_lone" ]
+      ~target:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536 && List.length(children) == int_popcount(bitmap)"
+      ~replacement:"    level >= 0 && level < 6 && bitmap >= 0 && bitmap < 65536 * 65536";
+    law_mutation "Map: an invariant the empty trie fails breaks the law of the empty map"
+      ~module_file:"map.march" ~lemmas:[ "wf_empty"; "empty_well_formed" ]
+      ~target:"    MapEmpty -> true  -- nothing to check"
+      ~replacement:"    MapEmpty -> false";
+    law_mutation "Hamt: a rank that skips slot 0 breaks the rank of the last slot, and the lone child of a branch in Map"
+      ~module_file:"hamt.march" ~lemmas:[ "bitmap_rank_step"; "bitmap_rank_all"; "bitmap_rank_top" ]
+      ~target:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))"
+      ~replacement:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 2))";
+    law_mutation "Hamt: a rank that skips slot 0 breaks the first-slot law and the invariant laws in Map"
+      ~module_file:"hamt.march" ~rows_file:"map.march"
+      ~lemmas:[ "low_slot_found"; "wf_lone"; "branch_delete_others"; "wf_single"; "wf_pair" ]
+      ~target:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))"
+      ~replacement:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 2))";
+    law_mutation "Hamt: a set that marks the next slot breaks the 32-slot bound"
+      ~module_file:"hamt.march" ~lemmas:[ "bitmap_set_below"; "bitmap_set_32" ]
+      ~target:"    int_or(bitmap, int_shl(1, idx))"
+      ~replacement:"    int_or(bitmap, int_shl(1, idx + 1))";
+    law_mutation "Hamt: a clear that sets every other slot breaks the laws of a cleared bitmap"
+      ~module_file:"hamt.march"
+      ~lemmas:[ "bitmap_clear_range"; "bitmap_popcount_clear"; "bitmap_rank_clear_higher"; "bitmap_rank_clear_lower" ]
+      ~target:"    int_and(bitmap, int_not(int_shl(1, idx)))"
+      ~replacement:"    int_or(bitmap, int_not(int_shl(1, idx)))";
+    (* 2027-01-01: what the invariant buys
+       (specs/progress/2027-01-01-map-remove-entries-merge.md): lookup after
+       remove in a whole trie, the entries against lookup, fold against the
+       entries, lookup after merge_with. *)
+    law_mutation "Map: a removal that puts the old child back breaks get after remove"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_get_kept"; "remove_then_get"; "get_after_remove" ]
+      ~target:"            MapBranch(bitmap, Hamt.list_replace_at(children, idx, new_child))"
+      ~replacement:"            MapBranch(bitmap, Hamt.list_replace_at(children, idx, child))";
+    law_mutation "Map: a removal that drops the next child breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_get_gone"; "remove_other"; "get_after_remove_other" ]
+      ~target:"            let new_children = Hamt.list_delete_at(children, idx)"
+      ~replacement:"            let new_children = Hamt.list_delete_at(children, idx + 1)";
+    law_mutation "Map: a removal that loses the lone leaf of a branch breaks the other keys' law"
+      ~module_file:"map.march" ~lemmas:[ "remove_branch_get_gone"; "remove_other"; "get_after_remove_other" ]
+      ~target:"              MapLeaf(_, _, _) -> sole"
+      ~replacement:"              MapLeaf(_, _, _) -> MapEmpty";
+    law_mutation "Map: entries that skip the leaves break the entries law and the fold law"
+      ~module_file:"map.march"
+      ~lemmas:[ "matching_node"; "entries_match_get"; "to_list_match_get"; "fold_node_entries"; "fold_over_entries" ]
+      ~target:"    MapLeaf(_, k, v) -> Cons((k, v), tail)"
+      ~replacement:"    MapLeaf(_, k, v) -> tail";
+    law_mutation "Map: entries that skip the buckets break the entries law and the fold law"
+      ~module_file:"map.march"
+      ~lemmas:[ "matching_bucket_hit"; "entries_match_get"; "fold_pairs_onto"; "fold_over_entries" ]
+      ~target:"    Cons(pair, rest) -> Cons(pair, pairs_onto(rest, tail))"
+      ~replacement:"    Cons(pair, rest) -> pairs_onto(rest, tail)";
+    law_mutation "Map: entries that list the children backwards break the fold law"
+      ~module_file:"map.march" ~lemmas:[ "entries_step_in"; "fold_children_entries"; "fold_over_entries" ]
+      ~target:"    Cons(c, rest) -> node_entries(c, children_entries(rest, tail))"
+      ~replacement:"    Cons(c, rest) -> children_entries(rest, node_entries(c, tail))";
+    law_mutation "Map: a fold that skips the branches breaks the fold law"
+      ~module_file:"map.march" ~lemmas:[ "fold_node_entries"; "fold_children_entries"; "fold_over_entries" ]
+      ~target:"    MapBranch(_, children) -> fold_children(acc, children, f)"
+      ~replacement:"    MapBranch(_, children) -> acc";
+    law_mutation "Map: a merge that overwrites instead of combining breaks lookup after merge_with"
+      ~module_file:"map.march" ~lemmas:[ "merge_go_cons"; "merge_go_hit"; "get_after_merge_with_present"; "get_after_merge_with" ]
+      ~target:"      let new_val = merge_val(raw_get(acc, k, cmp), v, f)"
+      ~replacement:"      let new_val = v";
+    law_mutation "Map: a merge that inserts nothing breaks lookup after merge_with"
+      ~module_file:"map.march"
+      ~lemmas:[ "merge_go_cons"; "merge_go_miss"; "merge_go_hit"; "merge_go_wf"; "get_after_merge_with_absent";
+                "get_after_merge_with_present"; "merge_with_keeps_well_formed" ]
+      ~target:"      merge_go(rest, raw_insert(acc, k, new_val, cmp), f, cmp)"
+      ~replacement:"      merge_go(rest, acc, f, cmp)";
+    law_mutation "Map: a merge value that forgets the old value breaks the law of merge_val"
+      ~module_file:"map.march" ~lemmas:[ "merge_val_both" ]
+      ~target:"      let combine = f(existing)"
+      ~replacement:"      let combine = f(new_v)";
+    (* 2027-01-01: the algebra of merge_with, one key at a time
+       (specs/progress/2027-01-01-merge-with-algebra.md). *)
+    law_mutation "Map: a merge value that forgets the old value breaks commutativity and associativity"
+      ~module_file:"map.march"
+      ~lemmas:[ "merge_opt_commutes"; "merge_opt_associative"; "merge_with_commutes"; "merge_with_associative" ]
+      ~target:"      let combine = f(existing)"
+      ~replacement:"      let combine = f(new_v)";
+    law_mutation "Map: a merge that removes each key of the second map breaks idempotence"
+      ~module_file:"map.march" ~lemmas:[ "get_after_merge_with"; "merge_with_idempotent"; "merge_with_commutes" ]
+      ~target:"      merge_go(rest, raw_insert(acc, k, new_val, cmp), f, cmp)"
+      ~replacement:"      merge_go(rest, raw_remove(acc, k, cmp), f, cmp)";
+    law_mutation "Map: a merge that overwrites instead of combining breaks the algebra laws"
+      ~module_file:"map.march" ~lemmas:[ "merge_with_commutes"; "merge_with_idempotent"; "merge_with_associative" ]
+      ~target:"      let new_val = merge_val(raw_get(acc, k, cmp), v, f)"
+      ~replacement:"      let new_val = v";
+    (* 2027-01-01: the laws of `merge_with` at String keys with `str_cmp`,
+       and the merge laws of VectorClock and the CRDT counters built on them
+       (specs/progress/2027-01-01-vector-clock-crdt-merge-laws.md). *)
+    law_mutation "Map: a String order that is not strict breaks the str_cmp laws"
+      ~module_file:"map.march" ~lemmas:[ "str_same_eq"; "str_merge_steps"; "str_get_after_merge_with" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "VectorClock: a String order that is not strict breaks every merge law" ~rows_file:"vector_clock.march"
+      ~module_file:"map.march"
+      ~lemmas:[ "slot_after_merge"; "merge_keeps_well_formed"; "merge_commutes"; "merge_idempotent"; "merge_associative";
+                "merge_dominates" ]
+      ~target:"  fn str_lt(a : String, b : String) : Bool do a < b end"
+      ~replacement:"  fn str_lt(a : String, b : String) : Bool do a <= b end";
+    law_mutation "VectorClock: a merge that returns its first clock breaks commutativity and dominance"
+      ~module_file:"vector_clock.march"
+      ~lemmas:[ "slot_after_merge"; "merge_commutes"; "merge_takes_larger"; "merge_dominates" ]
+      ~target:"      let merged = Map.merge_with(ma, mb, Math.max_of, Map.str_cmp)"
+      ~replacement:"      let merged = ma";
+    law_mutation "VectorClock: a join that keeps the smaller count breaks dominance" ~rows_file:"vector_clock.march"
+      ~module_file:"math.march" ~lemmas:[ "join_value"; "merge_takes_larger"; "merge_dominates"; "merge_keeps_counts" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:"  fn max_of(a : Int) : Int -> Int do fn b -> min_int(a, b) end";
+    law_mutation "VectorClock: a join that subtracts breaks commutativity, idempotence and associativity"
+      ~rows_file:"vector_clock.march" ~module_file:"math.march"
+      ~lemmas:[ "join_commutes"; "join_idempotent"; "join_associative"; "merge_commutes"; "merge_idempotent";
+                "merge_associative" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:
+        "  fn max_of(a : Int) : Int -> Int do fn b -> less_by(a, b) end\n  fn less_by(a : Int, b : Int) : Int do a - b end";
+    law_mutation "CRDT: a join of count maps that returns the first map breaks its lookup and commutativity"
+      ~module_file:"crdt.march" ~lemmas:[ "count_after_max_merge"; "max_merge_commutes" ]
+      ~target:"    Map.merge_with(ma, mb, Math.max_of, Map.str_cmp)"
+      ~replacement:"    ma";
+    law_mutation "CRDT: a join that subtracts breaks the three laws of max_merge" ~rows_file:"crdt.march"
+      ~module_file:"math.march" ~lemmas:[ "max_merge_commutes"; "max_merge_idempotent"; "max_merge_associative" ]
+      ~target:"  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end"
+      ~replacement:
+        "  fn max_of(a : Int) : Int -> Int do fn b -> less_by(a, b) end\n  fn less_by(a : Int, b : Int) : Int do a - b end";
+    law_mutation "CRDT: a GCounter merge that ignores its second counter is not the join of the two maps"
+      ~module_file:"crdt.march" ~lemmas:[ "pointwise_max" ]
+      ~target:"        GCounter(CRDT.max_merge(ma, mb))"
+      ~replacement:"        GCounter(CRDT.max_merge(ma, ma))";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -2581,7 +2750,9 @@ end
             "len_list_insert_at"; "list_insert_at_hit"; "list_insert_at_before"; "list_insert_at_after";
             "len_list_replace_at"; "list_replace_at_hit"; "list_replace_at_other"; "len_list_delete_at";
             "list_delete_at_before"; "list_delete_at_after"; "branch_insert_keeps_shape"; "branch_insert_then_get";
-            "branch_insert_keeps_others" ];
+            "branch_insert_keeps_others"; "bitmap_rank_step"; "bitmap_rank_all"; "bitmap_rank_top"; "bitmap_set_below";
+            "bitmap_set_32"; "bitmap_clear_range"; "bitmap_rank_clear_higher"; "bitmap_rank_clear_lower";
+            "bitmap_popcount_clear"; "list_insert_at_nil"; "list_insert_at_front"; "list_insert_at_back" ];
         check_file "random.march"
           [ "mask32_range"; "mask32_idempotent"; "mask32_keeps_a_word"; "mask32_drops_high_bits"; "mul32_range";
             "out_word_range"; "join52_range"; "join52_keeps_low"; "join62_range"; "sign_bit_is_a_bit";
@@ -2633,7 +2804,27 @@ end
           [ "get_leaf"; "get_bucket"; "split_get_first"; "split_get_second"; "split_get_other"; "bucket_insert_hit";
             "bucket_insert_other"; "insert_then_get"; "insert_other_hash"; "insert_same_hash"; "split_path";
             "insert_keeps_path"; "bucket_remove_hit"; "bucket_remove_other"; "remove_bucket_hit"; "remove_leaf_get";
-            "get_empty"; "empty_paths"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths" ];
+            "get_empty"; "empty_paths"; "get_after_insert"; "get_after_insert_other"; "insert_keeps_paths";
+            "wf_path_ok"; "wf_replaced_from"; "wf_widened_from"; "wf_narrowed_from"; "bucket_insert_ok";
+            "bucket_remove_ok"; "split_wf"; "insert_keeps_wf"; "low_slot_found"; "wf_lone"; "remove_branch_wf";
+            "remove_keeps_wf"; "empty_well_formed"; "insert_keeps_well_formed"; "remove_keeps_well_formed";
+            "well_formed_paths"; "lone_slot"; "get_beside_deleted"; "remove_branch_get_kept"; "remove_branch_get_lone";
+            "remove_branch_get_gone"; "remove_then_get"; "remove_other"; "get_after_remove"; "get_after_remove_other";
+            "matching_bucket_hit"; "off_path_from"; "after_from"; "before_from"; "matching_node"; "entries_match_get";
+            "to_list_match_get"; "fold_node_entries"; "fold_children_entries"; "fold_over_entries"; "merge_val_new";
+            "merge_val_both"; "merge_go_wf"; "merge_go_miss"; "merge_go_hit"; "merge_with_keeps_well_formed";
+            "get_after_merge_with_absent"; "get_after_merge_with_present"; "get_after_merge_with";
+            "merge_opt_commutes"; "merge_opt_idempotent"; "merge_opt_associative"; "merge_with_commutes";
+            "merge_with_idempotent"; "merge_with_associative"; "str_eq_same"; "str_same_eq"; "str_bucket_single";
+            "str_single"; "str_one_match"; "str_no_bridge"; "str_bridge_path"; "str_unbridged"; "str_merge_steps";
+            "str_first_of_matching"; "str_first_key"; "str_get_after_merge_with"; "str_merge_with_keeps_well_formed" ];
+        check_file "vector_clock.march"
+          [ "merge_keeps_well_formed"; "slot_after_merge"; "join_commutes"; "join_idempotent"; "join_associative";
+            "merge_commutes"; "merge_idempotent"; "merge_associative"; "join_value"; "merge_takes_larger";
+            "merge_dominates"; "merge_keeps_counts" ];
+        check_file "crdt.march"
+          [ "max_merge_keeps_ok"; "count_after_max_merge"; "max_merge_commutes"; "max_merge_idempotent";
+            "max_merge_associative" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
         check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"
@@ -2694,6 +2885,22 @@ end
               Alcotest.failf "len_append must be proved again with a stale entry:\n%s" out;
             if not (List.mem ("trusted", "append_nil") rows) then
               Alcotest.failf "the other entries still admit their lemmas:\n%s" out));
+    (* `hash` is an unknown function in the logic, so an `impl Hash` cannot
+       change a proof and is not part of a lemma's digest.  Before 2027-01-01
+       this program proved every `Map` law that reaches `hash` again, and
+       about 50 of them ran out of budget there. *)
+    gated "stdlib_lemma_manifest: a program's own Hash impl keeps the Map laws admitted" (fun () ->
+        let out =
+          run "mod U do\n  type Rec = { a : Int, b : Int }\n  derive Eq, Hash for Rec\n  fn f(n : Int) : Int do n end\nend\n"
+        in
+        let rows = stdlib_lemma_rows ~file:"map.march" out in
+        List.iter
+          (fun name ->
+            if not (List.mem ("trusted", name) rows) then
+              Alcotest.failf "map.march: %s is not admitted from the manifest" name;
+            if List.exists (fun (v, c) -> c = name && v <> "trusted") rows then
+              Alcotest.failf "map.march: %s was proved again although only a Hash impl was added" name)
+          [ "key_hash_range"; "get_after_insert"; "get_after_insert_other"; "wf_leaf" ]);
     Alcotest.test_case "stdlib_lemma_manifest: stdlib/lemmas.verified is fresh" `Slow (fun () ->
         if not (U.z3_available ()) then Alcotest.skip ();
         let root = Test_helpers.march_project_root () in
