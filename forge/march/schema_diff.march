@@ -1,0 +1,162 @@
+-- ForgeSchemaDiff: how the state and the messages of each actor changed
+-- between two builds, from the `.schemas.json` beside each.
+--
+-- A port of the half of forge/lib/schema_diff.ml that `forge deploy --plan`
+-- uses (see forge/march/README.md); its comments say why each rule is as it
+-- is.  forge/test/test_deploy_plan.ml holds the two equal.
+mod ForgeSchemaDiff do
+  needs IO.FileRead
+
+  type SdField = { name : String, ty : String }
+
+  -- A message: its parameters' types, and the refinement of each.
+  type SdMessage = { ctor : String, params : List(String), refines : List(Option(String)) }
+
+  -- `migrate_msg_from`: the old message type `<actor>_migrate_msg` takes.
+  -- `not_derived`: why the compiler derived no migration.
+  type SdSchema = { actor_name : String, compat : String, fields : List(SdField), handlers : Option(List(SdMessage)),
+                    migrate_msg_from : Option(List(SdMessage)), not_derived : Option(String) }
+
+  type SdChange = SdAdded(SdField) | SdRemoved(SdField) | SdRetyped(String, String, String)
+
+  -- ── Reading.  None: the file is not what the compiler writes. ─────────
+
+  pfn refine_of(j : Json.JsonValue) : Option(Option(String)) do
+    match j do
+      Json.Null -> Some(None)
+      Json.Str(s) -> Some(Some(s))
+      _ -> None
+    end
+  end
+
+  pfn message_of(j : Json.JsonValue) : Option(SdMessage) do
+    let refines = match Json.get(j, "refines") do
+      Some(Json.Array(xs)) -> ForgeJsonRead.every(xs, fn x -> refine_of(x))
+      _ -> Some(Nil)
+    end
+    match (ForgeJsonRead.text_opt(j, "name"), ForgeJsonRead.texts_opt(j, "params"), refines) do
+      (Some(name), Some(params), Some(rs)) -> Some({ ctor: name, params: params, refines: rs })
+      _ -> None
+    end
+  end
+
+  -- None: not a list of messages.  Some(None): there is none.
+  pfn messages_of(j : Json.JsonValue, key : String) : Option(Option(List(SdMessage))) do
+    match Json.get(j, key) do
+      Some(Json.Array(xs)) ->
+        match ForgeJsonRead.every(xs, fn x -> message_of(x)) do
+          Some(ms) -> Some(Some(ms))
+          None -> None
+        end
+      None -> Some(None)
+      Some(Json.Null) -> Some(None)
+      _ -> None
+    end
+  end
+
+  pfn field_of(j : Json.JsonValue) : Option(SdField) do
+    match (ForgeJsonRead.text_opt(j, "name"), ForgeJsonRead.text_opt(j, "ty")) do
+      (Some(name), Some(ty)) -> Some({ name: name, ty: ty })
+      _ -> None
+    end
+  end
+
+  pfn schema_of(entry : (String, Json.JsonValue)) : Option(SdSchema) do
+    let (actor_name, j) = entry
+    let fields = match ForgeJsonRead.array_opt(j, "state_fields") do
+      Some(xs) -> ForgeJsonRead.every(xs, fn x -> field_of(x))
+      None -> None
+    end
+    match (fields, messages_of(j, "handlers"), messages_of(j, "migrate_msg_from")) do
+      (Some(fs), Some(handlers), Some(from)) ->
+        Some({ actor_name: actor_name, compat: Option.unwrap_or(ForgeJsonRead.text_opt(j, "compat"), "full"), fields: fs, handlers: handlers,
+               migrate_msg_from: from, not_derived: ForgeJsonRead.text_opt(j, "migrate_not_derived") })
+      _ -> None
+    end
+  end
+
+  doc "The schemas in a file: none when there is no file, None when it cannot be read."
+  fn read(path : String) : Option(List(SdSchema)) do
+    match File.exists(path) do
+      Ok(true) ->
+        match ForgeJsonRead.file(path) do
+          Some(Json.Object(entries)) -> ForgeJsonRead.every(entries, fn e -> schema_of(e))
+          _ -> None
+        end
+      _ -> Some(Nil)
+    end
+  end
+
+  -- ── Comparing ─────────────────────────────────────────────────────────
+
+  fn named(schemas : List(SdSchema), actor_name : String) : Option(SdSchema) do List.find(schemas, fn s -> s.actor_name == actor_name) end
+
+  pfn type_in(fields : List(SdField), name : String) : Option(String) do
+    match List.find(fields, fn f -> f.name == name) do
+      Some(f) -> Some(f.ty)
+      None -> None
+    end
+  end
+
+  doc "The state fields removed, added and given another type, in that order."
+  fn changes(old : SdSchema, now : SdSchema) : List(SdChange) do
+    let removed = List.filter(old.fields, fn f -> type_in(now.fields, f.name) == None)
+    let added = List.filter(now.fields, fn f -> type_in(old.fields, f.name) == None)
+    let retyped = List.filter_map(old.fields, fn f ->
+      match type_in(now.fields, f.name) do
+        Some(ty) -> if ty == f.ty do None else Some(SdRetyped(f.name, f.ty, ty)) end
+        None -> None
+      end)
+    List.concat([List.map(removed, fn f -> SdRemoved(f)), List.map(added, fn f -> SdAdded(f)), retyped])
+  end
+
+  doc "Was a message removed, or given other parameters?  A new one is no change: old messages stay readable."
+  fn messages_changed(old : List(SdMessage), now : List(SdMessage)) : Bool do
+    List.any(old, fn o ->
+      match List.find(now, fn n -> n.ctor == o.ctor) do
+        Some(n) -> n.params != o.params
+        None -> true
+      end)
+  end
+
+  doc "Are these the same messages, in the same order?"
+  fn same_messages(a : List(SdMessage), b : List(SdMessage)) : Bool do
+    match (a, b) do
+      (Nil, Nil) -> true
+      (Cons(x, xs), Cons(y, ys)) -> x.ctor == y.ctor && x.params == y.params && x.refines == y.refines && same_messages(xs, ys)
+      _ -> false
+    end
+  end
+
+  pfn change_text(c : SdChange) : String do
+    match c do
+      SdAdded(f) -> "field added: " ++ f.name ++ " : " ++ f.ty
+      SdRemoved(f) -> "field removed: " ++ f.name
+      SdRetyped(name, old, now) -> "type changed: " ++ name ++ " (" ++ old ++ " → " ++ now ++ ")"
+    end
+  end
+
+  doc "Why changed state needs a migration, whatever `@compat` says."
+  fn compat_error(compat : String, cs : List(SdChange)) : String do
+    let what = string_join(List.map(cs, fn c -> change_text(c)), ", ")
+    if compat == "forward" || compat == "any" do
+      "@compat(" ++ compat ++ ") does not waive a migration for a state change: " ++ what
+        ++ " — the running actors would keep their old state while the new handlers read the new layout; provide migrate_state, or let the compiler derive it"
+    else "@compat(full) violated: " ++ what ++ " — provide migrate_state" end
+  end
+
+  doc "What to add when the compiler says why it derived no migration."
+  fn not_derived_note(schemas : List(SdSchema), actor_name : String) : String do
+    match named(schemas, actor_name) do
+      Some(s) ->
+        match s.not_derived do
+          Some(why) ->
+            let removes = "it removes "
+            let only_removes = string_byte_length(why) > string_byte_length(removes) && string_starts_with(why, removes) && !string_contains(why, "(")
+            " (not derived: " ++ why ++ (if only_removes do "; to discard that data, deploy with --drop " ++ actor_name ++ ".<field>" else "" end) ++ ")"
+          None -> ""
+        end
+      None -> ""
+    end
+  end
+end
