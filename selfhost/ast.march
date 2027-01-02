@@ -15,7 +15,6 @@
 --     `DistSupervisor`'s), and literals are `AstLitInt` (`LitInt` is a
 --     `DataFrame` column literal).
 --   * OCaml's `module_` is `AstModule`, and `ty` the type is `AstTy`.
---   * `repl_input` is not here: the REPL is not part of this port.
 --
 -- Below the types are the pure helpers of ast.ml that later pieces need
 -- (`show_ty`, `show_needs`, `proof_children`, the defaults).  `show_ty` is
@@ -287,6 +286,13 @@ mod MarchAst do
   }
 
   type AstModule = { mod_name : AstName, mod_decls : List(AstDecl) }
+
+  type AstReplInput =
+      ReplDecl(AstDecl)
+    | ReplExpr(AstExpr)
+    | ReplLetQ(AstPattern, AstExpr)
+    | ReplLetStar(AstPattern, AstExpr)
+    | ReplEOF
 
   -- ── values and helpers ────────────────────────────────────────────────
 

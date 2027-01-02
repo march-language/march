@@ -1,0 +1,3 @@
+(executable
+ (name bench)
+ (libraries unix march_parser march_wire march_ast march_errors march_inproc))
