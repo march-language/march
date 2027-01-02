@@ -95,6 +95,7 @@ let corpus = [
   "borrowed_projection_tail_call",   "borrowed_projection_tail_call.march";
   "record_field_tail_projection",    "record_field_tail_projection.march";
   "record_branch_field_result",      "record_branch_field_result.march";
+  "record_branch_field_statement",   "record_branch_field_statement.march";
   "tuple_destructure_moved_fields",  "tuple_destructure_moved_fields.march";
   "nominal_record_actor_drops",      "nominal_record_actor_drops.march";
   "auth_frame",                      "auth_frame.march";

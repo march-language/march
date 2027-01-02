@@ -1,0 +1,64 @@
+-- types (1) --
+record Rel { text : String, other : String }
+-- fns (4) --
+## main
+fn main() : () =
+  let $t4 : String = let $t3 : { other : String, text : String } = let $t2 : String = let $t1 : String = int_to_string(1) in
+let $rc_9 : '_ = ++("t", $t1) in
+dec_rc $t1;
+$rc_9 in
+{ text = $t2, other = "o" } in
+let $rc_8 : String = tell($t3, true) in
+dec_rc $t3;
+$rc_8 in
+let $rc_7 : () = say($t4) in
+dec_rc $t4;
+$rc_7;
+let $t9 : Bool = let $t8 : Int = let $t7 : { other : String, text : String } = let $t6 : String = let $t5 : String = int_to_string(2) in
+let $rc_6 : '_ = ++("t", $t5) in
+dec_rc $t5;
+$rc_6 in
+{ text = $t6, other = "o" } in
+let $rc_5 : Int = pick($t7, false) in
+dec_rc $t7;
+$rc_5 in
+==($t8, 0) in
+case $t9 of
+  True() -> ()
+  _ -> ()
+
+## pick
+fn pick(r : { other : String, text : String }, c : Bool) : Int =
+  let $p2 : String = case c of
+  True() -> let $rc_4 : String = r.text in
+inc_rc $rc_4;
+$rc_4
+  _ -> let $rc_3 : String = r.other in
+inc_rc $rc_3;
+$rc_3 in
+dec_rc $p2;
+let $t1 : String = r.text in
+string_byte_length($t1)
+
+## say
+fn say(s : String) : () =
+  let $t2 : Bool = let $t1 : Int = string_byte_length(s) in
+==($t1, 0) in
+case $t2 of
+  True() -> ()
+  _ -> ()
+
+## tell
+fn tell(r : { other : String, text : String }, c : Bool) : String =
+  let $t1 : String = case c of
+  True() -> let $rc_1 : String = r.text in
+inc_rc $rc_1;
+$rc_1
+  _ -> "no" in
+let $rc_2 : () = say($t1) in
+dec_rc $t1;
+$rc_2;
+let $t2 : String = r.text in
+let $t3 : String = r.other in
+++($t2, $t3)
+

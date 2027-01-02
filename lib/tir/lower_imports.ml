@@ -188,7 +188,9 @@ let note_entry_members ~(others : Ast.decl list) (m : Ast.module_) =
             (target, List.mem f same_name)
         | _ -> ()) m.mod_decls
 
+(* A fn with default arguments is its `foo$n`s, and a selector names `foo`. *)
 let selected (sel : Ast.use_selector) short =
+  let short = match Tir_names.parse_default_arg short with Some (base, _) -> base | None -> short in
   let named ns = List.exists (fun (n : Ast.name) -> String.equal n.txt short) ns in
   match sel with
   | Ast.UseAll -> true

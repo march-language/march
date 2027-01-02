@@ -1,0 +1,329 @@
+-- ForgeDeployPlanText: a deploy's plan as `forge deploy --plan` prints it, in
+-- six parts.
+--
+-- A port of `render` in forge/lib/deploy_plan.ml (see forge/march/README.md).
+-- forge/test/test_deploy_plan.ml holds the two equal.
+mod ForgeDeployPlanText do
+
+  pfn count(xs : List(a)) : String do int_to_string(List.length(xs)) end
+  pfn commas(xs : List(String)) : String do string_join(xs, ", ") end
+  pfn or_else(lines : List(String), none : String) : List(String) do if lines == Nil do [none] else lines end end
+  pfn line_if(b : Bool, l : String) : List(String) do if b do [l] else Nil end end
+  pfn hash8(h : Option(String)) : String do
+    match h do
+      Some(s) -> ForgeManifest.first_bytes(s, 8)
+      None -> "none"
+    end
+  end
+
+  pfn mechanism_text(m : ForgeDeployPlan.DpMechanism) : String do
+    match m do
+      ForgeDeployPlan.DpNothing -> "nothing to do"
+      ForgeDeployPlan.DpPush -> "topology push only"
+      ForgeDeployPlan.DpHot -> "hot patch"
+      ForgeDeployPlan.DpMigrate -> "hot patch + migration"
+      ForgeDeployPlan.DpDrain(_) -> "hot patch + protocol drain"
+      ForgeDeployPlan.DpRestart -> "restart"
+      ForgeDeployPlan.DpBlocked -> "BLOCKED"
+    end
+  end
+
+  -- ── 1. What changed ───────────────────────────────────────────────────
+
+  pfn state_change(c : ForgeSchemaDiff.SdChange) : String do
+    match c do
+      ForgeSchemaDiff.SdAdded(f) -> "+" ++ f.name ++ " : " ++ f.ty
+      ForgeSchemaDiff.SdRemoved(f) -> "-" ++ f.name
+      ForgeSchemaDiff.SdRetyped(name, old, now) -> name ++ " : " ++ old ++ " -> " ++ now
+    end
+  end
+
+  -- Only a function with a slot in the new build gets one in the program that
+  -- runs; the others come inside their callers.
+  pfn added_lines(new_slots : Bool, b : ForgeDeployPlan.DpBuild, added : List(String)) : List(String) do
+    let restart = "they ship inside the patch; their dispatch slots come with the next restart"
+    match b.now.slots do
+      None -> line_if(added != Nil, "    added: " ++ ForgeDeployPlan.some_of(added) ++ " (" ++ restart ++ ")")
+      Some(slots) ->
+        let own = ForgeManifest.names_set(slots)
+        let (with_slot, without) = List.partition(added, fn f -> Set.contains(own, f, Map.str_cmp))
+        let how = if ForgeDeployPlan.registers(new_slots, b) do "registered at deploy" else restart end
+        List.append(line_if(with_slot != Nil, "    added: " ++ ForgeDeployPlan.some_of(with_slot) ++ " (" ++ how ++ ")"),
+                    line_if(without != Nil, "    added, no dispatch slot: " ++ ForgeDeployPlan.some_of(without) ++ " (they ship inside their callers)"))
+    end
+  end
+
+  pfn build_lines(new_slots : Bool, x : ForgeDeployPlan.DpBuilt) : List(String) do
+    let d = x.diff
+    let head = "  build " ++ x.build.name ++ " (pools " ++ commas(x.build.pools) ++ "): "
+    match x.build.old do
+      None -> [head ++ "first deploy, " ++ count(d.added) ++ " functions"]
+      Some(_) ->
+        if d.changed == Nil && d.added == Nil && d.removed == Nil && List.is_empty(x.actors) do Nil
+        else
+          List.concat([
+            [head ++ count(d.changed) ++ " function(s) changed, " ++ count(d.added) ++ " added, " ++ count(d.removed) ++ " removed"],
+            line_if(d.changed != Nil, "    changed: " ++ ForgeDeployPlan.some_of(d.changed)),
+            added_lines(new_slots, x.build, d.added),
+            line_if(d.removed != Nil, "    removed: " ++ ForgeDeployPlan.some_of(d.removed)),
+            line_if(d.sig_changed != Nil, "    signature changed: " ++ ForgeDeployPlan.some_of(d.sig_changed)),
+            List.flat_map(x.actors, fn a ->
+              List.append(
+                line_if(!List.is_empty(a.changes),
+                        "    actor " ++ a.actor_name ++ ": state changed (" ++ string_join(List.map(a.changes, fn c -> state_change(c)), "; ") ++ ")"),
+                line_if(a.msgs, "    actor " ++ a.actor_name ++ ": message type changed")))])
+        end
+    end
+  end
+
+  pfn proto_line(r : ForgeDeployPlan.DpProtoRow) : String do
+    let kind = match r.change do
+      ForgeDeployPlan.DpSame -> "declaration unchanged"
+      ForgeDeployPlan.DpAdded -> "new"
+      ForgeDeployPlan.DpRemoved -> "removed"
+      ForgeDeployPlan.DpChoice(c) -> "the branch `" ++ c.label ++ "` added to `choose by " ++ c.by ++ "`"
+      ForgeDeployPlan.DpBreaking(why) -> why
+    end
+    "  protocol " ++ r.name ++ ": fingerprint " ++ hash8(r.old_fp) ++ " -> " ++ hash8(r.new_fp) ++ " (" ++ kind ++ ")"
+  end
+
+  pfn changed_lines(p : ForgeDeployPlan.DpPlan) : List(String) do
+    or_else(List.concat([
+      List.flat_map(p.built, fn x -> build_lines(p.input.new_slots, x)),
+      List.map(p.protocols, fn r -> proto_line(r)),
+      List.map(p.placement, fn c -> "  placement: " ++ c.subject ++ ": " ++ c.detail),
+      List.map(p.hooks, fn h -> "  hook: " ++ Tuple.second(h) ++ " (pool " ++ Tuple.first(h) ++ ") changed"),
+      List.map(p.runtime, fn r -> "  base image of build " ++ Tuple.first(r) ++ ": " ++ Tuple.second(r))]), "  nothing")
+  end
+
+  -- ── 2 and 3. How, and in which order ──────────────────────────────────
+
+  pfn pool_lines(x : ForgeDeployPlan.DpPoolPlan) : List(String) do
+    let also = match x.mechanism do
+      ForgeDeployPlan.DpPush -> ""
+      ForgeDeployPlan.DpNothing -> ""
+      _ -> if x.push do " + topology push" else "" end
+    end
+    Cons("  pool " ++ x.pool ++ " (build " ++ x.build ++ ", " ++ int_to_string(x.hosts) ++ " host" ++ (if x.hosts == 1 do "" else "s" end) ++ "): "
+           ++ mechanism_text(x.mechanism) ++ also,
+         List.map(x.why, fn w -> "    " ++ w))
+  end
+
+  pfn numbered(pools : List(ForgeDeployPlan.DpPoolPlan), n : Int) : List(String) do
+    match pools do
+      Nil -> Nil
+      Cons(x, rest) -> Cons("  " ++ int_to_string(n) ++ ". pool " ++ x.pool ++ " (" ++ mechanism_text(x.mechanism) ++ ")", numbered(rest, n + 1))
+    end
+  end
+
+  pfn split_lines(s : ForgeDeployPlan.DpSplit) : List(String) do
+    let c = s.choice
+    let one = List.length(s.builds) == 1
+    let chooser = s.proto ++ "." ++ c.by
+    let verb = if one do "s" else "" end
+    ["  SPLIT (D21): build" ++ (if one do "" else "s" end) ++ " " ++ commas(s.builds) ++ " both make" ++ verb ++ " and receive" ++ verb ++ " " ++ s.proto
+       ++ "'s changed choice (`choose by " ++ c.by ++ "` gained `" ++ c.label
+       ++ "`), so no order within one deploy puts its receivers first: the change is two deploys",
+     "    deploy one (expand)" ++ (if s.expand do " <- this deploy" else ", done" end) ++ ": every build compiled with "
+       ++ ForgeProtocols.expand_flag(s.proto, c.label) ++ ". The receivers (" ++ commas(List.map(c.receivers, fn r -> s.proto ++ "." ++ r))
+       ++ ") run the new version (fingerprint " ++ hash8(Some(s.new_fp)) ++ ") and accept the previous one; " ++ chooser
+       ++ " keeps offering and initiating under the previous fingerprint " ++ hash8(Some(s.old_fp)) ++ " and cannot choose `" ++ c.label
+       ++ "`; guard it with " ++ s.proto ++ "_" ++ c.by ++ ".may_choose_" ++ c.label ++ "()",
+     "    deploy two (contract)" ++ (if s.expand do "" else " <- this deploy" end) ++ ": the plain build, once every host runs deploy one. " ++ chooser
+       ++ " moves to fingerprint " ++ hash8(Some(s.new_fp)) ++ " and may choose `" ++ c.label ++ "`"
+       ++ (if s.expand do "; `forge deploy` stops after deploy one: run it again for deploy two" else "" end)]
+  end
+
+  pfn order_lines(p : ForgeDeployPlan.DpPlan) : List(String) do
+    List.concat([
+      numbered(p.pools, 1),
+      List.map(p.order_why, fn w -> "  " ++ w),
+      line_if(List.any(p.pools, fn x -> x.push), "  the topology is pushed after the code, so no node offers a role before its code is there"),
+      List.flat_map(p.splits, fn s -> split_lines(s)),
+      List.filter_map(p.protocols, fn r ->
+        match r.change do
+          ForgeDeployPlan.DpBreaking(why) ->
+            Some("  protocol " ++ r.name ++ ": a breaking change (" ++ why
+              ++ "): every node offers both fingerprints while the deploy rolls through (6.4); a session forms only among roles of one fingerprint, and old-fingerprint sessions finish or end at the hard deadline")
+          _ -> None
+        end),
+      List.filter_map(p.input.pending, fn e ->
+        if List.any(p.splits, fn s -> s.proto == e.proto && !s.expand) do None
+        else
+          Some("  note: " ++ e.proto ++ "'s pending contract (deploy two, for `" ++ e.label ++ "` at fingerprint " ++ hash8(Some(e.fingerprint))
+            ++ ") no longer applies: the protocol changed again or back, so this deploy is planned against what the environment runs")
+        end)])
+  end
+
+  -- ── 4 and 5. Drains, and what may be lost ─────────────────────────────
+
+  pfn ms(default : String, n : Option(Int)) : String do
+    match n do
+      Some(v) -> int_to_string(v) ++ " ms"
+      None -> default ++ " (default)"
+    end
+  end
+
+  pfn soft_text(p : ForgeDeployPlan.DpPlan) : String do
+    match p.input.topology.drain do
+      Some(d) -> ms("30000 ms", d.soft_ms)
+      None -> ms("30000 ms", None)
+    end
+  end
+
+  pfn hard_text(p : ForgeDeployPlan.DpPlan) : String do
+    match p.input.topology.drain do
+      Some(d) -> ms("120000 ms", d.hard_ms)
+      None -> ms("120000 ms", None)
+    end
+  end
+
+  pfn running(p : ForgeDeployPlan.DpPlan, pool : String) : Int do
+    List.fold_left(p.input.live, 0, fn (acc, l) -> if l.pool == pool do acc + l.running else acc end)
+  end
+
+  -- The first of two deploys keeps the chooser's offer; the second closes only
+  -- that one.
+  pfn closes(p : ForgeDeployPlan.DpPlan, proto : String, role : String) : Bool do
+    match List.find(p.splits, fn s -> s.proto == proto) do
+      None -> true
+      Some(s) ->
+        let chooser = role == proto ++ "." ++ s.choice.by
+        if s.expand do !chooser else chooser end
+    end
+  end
+
+  pfn serves(p : ForgeDeployPlan.DpPlan, pool : String) : List(String) do
+    match ForgeTopologyDigest.pool_in(p.input.topology, pool) do
+      Some(q) -> q.serves
+      None -> Nil
+    end
+  end
+
+  pfn drain_line(p : ForgeDeployPlan.DpPlan, x : ForgeDeployPlan.DpPoolPlan) : Option(String) do
+    let live = int_to_string(running(p, x.pool))
+    match x.mechanism do
+      ForgeDeployPlan.DpDrain(protos) ->
+        let roles = serves(p, x.pool)
+        let offers = List.filter(roles, fn r -> List.any(protos, fn n -> string_starts_with(r, n ++ ".") && closes(p, n, r)))
+        let what =
+          if offers != Nil do commas(offers)
+          else if List.any(roles, fn r -> List.any(protos, fn n -> string_contains(r, n ++ "."))) do
+            "(none: its offers stay under the previous fingerprint until the contract)"
+          else "(none: it only initiates)" end end
+        Some("  pool " ++ x.pool ++ ": offers close: " ++ what ++ "; sessions live on the pool's nodes: " ++ live ++ "; soft " ++ soft_text(p) ++ ", hard "
+          ++ hard_text(p))
+      ForgeDeployPlan.DpRestart ->
+        if p.first do None
+        else Some("  pool " ++ x.pool ++ ": a restart drains every offer (SIGTERM); sessions live: " ++ live ++ "; hard " ++ hard_text(p)) end
+      _ -> None
+    end
+  end
+
+  pfn lost_messages(x : ForgeDeployPlan.DpBuilt) : List(String) do
+    List.filter_map(x.actors, fn a ->
+      match a.migrate_msg do
+        ForgeDeployPlan.DpNoMigrateMsg ->
+          if a.msgs do
+            Some("  build " ++ x.build.name ++ ": actor " ++ a.actor_name ++ "'s message type changed and it has no "
+              ++ ForgeDeployPlan.lower_first(a.actor_name) ++ "_migrate_msg: its queued old-format messages will be dropped (and counted)")
+          else None end
+        _ -> None
+      end)
+  end
+
+  pfn lost_sessions(p : ForgeDeployPlan.DpPlan, x : ForgeDeployPlan.DpPoolPlan) : Option(String) do
+    let n = running(p, x.pool)
+    if n <= 0 do None
+    else
+      match x.mechanism do
+        ForgeDeployPlan.DpDrain(protos) ->
+          Some("  pool " ++ x.pool ++ ": " ++ int_to_string(n) ++ " live session(s) of " ++ commas(protos) ++ " run to their end or the hard deadline "
+            ++ hard_text(p) ++ "; D27's automatic drains at loop boundaries are not in this build")
+        ForgeDeployPlan.DpRestart ->
+          if p.first do None
+          else Some("  pool " ++ x.pool ++ ": the restart ends " ++ int_to_string(n) ++ " live session(s) that have not finished by the hard deadline") end
+        _ -> None
+      end
+    end
+  end
+
+  pfn lost_lines(p : ForgeDeployPlan.DpPlan) : List(String) do
+    or_else(List.concat([
+      List.flat_map(p.built, fn x -> lost_messages(x)),
+      List.filter_map(p.pools, fn x -> lost_sessions(p, x)),
+      List.filter_map(p.protocols, fn r ->
+        match r.change do
+          ForgeDeployPlan.DpBreaking(why) ->
+            if string_contains(why, "wire tags") do Some("  protocol " ++ r.name ++ ": " ++ why ++ "; no session forms between its old and new fingerprints")
+            else None end
+          _ -> None
+        end)]), "  nothing")
+  end
+
+  -- ── 6. Authority ──────────────────────────────────────────────────────
+
+  pfn marked(now : List(String), before : Option(List(String))) : String do
+    match before do
+      None -> ""
+      Some(b) -> if b == now do "" else "  [changed]" end
+    end
+  end
+
+  pfn or_none(xs : List(String)) : String do if xs == Nil do "(none)" else commas(xs) end end
+
+  pfn derived_lines(p : ForgeDeployPlan.DpPlan) : List(String) do
+    let old = fn (pool) ->
+      match p.input.old_derived do
+        Some(ds) -> List.find(ds, fn d -> d.pool == pool)
+        None -> None
+      end
+    or_else(List.map(Option.unwrap_or(p.input.derived, Nil), fn d ->
+      let (caps, initiates) = match old(d.pool) do
+        Some(o) -> (Some(o.caps), Some(o.initiates))
+        None -> (None, None)
+      end
+      "  pool " ++ d.pool ++ ": caps " ++ or_none(d.caps) ++ marked(d.caps, caps) ++ "; initiates " ++ or_none(d.initiates) ++ marked(d.initiates, initiates)),
+      "  derived values: not available (the compiler's analysis did not run)")
+  end
+
+  pfn usage_line(l : ForgeDeployPlan.DpLive) : Option(String) do
+    match l.usage do
+      Some(u) ->
+        Some("  node " ++ l.node ++ ": Slots: " ++ int_to_string(u.base) ++ " base, " ++ int_to_string(u.added) ++ " added; " ++ int_to_string(u.images)
+          ++ " patch image" ++ (if u.images == 1 do "" else "s" end) ++ " mapped")
+      None -> None
+    end
+  end
+
+  pfn authority_lines(p : ForgeDeployPlan.DpPlan) : List(String) do
+    List.concat([
+      or_else(List.map(p.widenings, fn w ->
+        "  " ++ w.where_ ++ " " ++ w.what ++ " widens to " ++ commas(w.caps) ++ ": "
+          ++ (if w.granted do "granted by --grant-cap" else "needs " ++ string_join(List.map(w.caps, fn c -> "--grant-cap " ++ c), " ") end)),
+        "  no capability widens"),
+      derived_lines(p),
+      List.filter_map(p.input.live, fn l -> usage_line(l)),
+      List.map(p.compacting, fn c ->
+        "  compaction: build " ++ Tuple.first(c) ++ ": " ++ Tuple.second(c)
+          ++ "; its hosts restart on a base image rebuilt from the current version and their persisted patch stack is cleared")])
+  end
+
+  doc "The plan as text."
+  fn text(p : ForgeDeployPlan.DpPlan) : String do
+    let env = match p.input.env do
+      Some(e) -> " (env " ++ e ++ ")"
+      None -> ""
+    end
+    let part = fn (title, lines) -> Cons("", Cons(title, lines))
+    string_join(List.concat([
+      ["forge deploy --plan" ++ env],
+      line_if(p.first, "nothing has been deployed to this environment yet"),
+      part("1. What changed", changed_lines(p)),
+      part("2. Mechanism and why", List.flat_map(p.pools, fn x -> pool_lines(x))),
+      part("3. Order and splits", order_lines(p)),
+      part("4. Drains", or_else(List.filter_map(p.pools, fn x -> drain_line(p, x)), "  none")),
+      part("5. What may be lost", lost_lines(p)),
+      part("6. Authority and derived values", authority_lines(p))]), "\n") ++ "\n"
+  end
+end

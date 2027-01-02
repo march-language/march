@@ -37,13 +37,13 @@ let handle_request client req_line =
   | _ ->
     respond client "404 Not Found" "text/plain" "Not found"
 
-let run ~port () =
+let serve ~port () =
   let addr = Unix.ADDR_INET (Unix.inet_addr_loopback, port) in
   let sock = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.setsockopt sock Unix.SO_REUSEADDR true;
   (try Unix.bind sock addr
-   with Unix.Unix_error (Unix.EADDRINUSE, _, _) ->
-     Printf.eprintf "error: port %d is already in use\n%!" port; exit 1);
+   with Unix.Unix_error _ ->
+     Printf.eprintf "error: cannot listen on port %d: is it in use?\n%!" port; exit 1);
   Unix.listen sock 5;
   let url = Printf.sprintf "http://localhost:%d" port in
   Printf.printf "Phase viewer at %s\n%!" url;
@@ -63,3 +63,12 @@ let run ~port () =
     end;
     (try Unix.close client with Unix.Unix_error _ -> ())
   done
+
+(** The March program does it when there is one (forge/march/cmd_phases.march). *)
+let run ~port () =
+  if March_program.locate () = None then serve ~port ()
+  else begin
+    let page = Filename.temp_file "forge_phases" ".html" in
+    Out_channel.with_open_bin page (fun oc -> output_string oc Phase_viewer_html.content);
+    March_program.run_or [ "phases"; "--port"; string_of_int port; "--page"; page ] (fun () -> serve ~port ())
+  end

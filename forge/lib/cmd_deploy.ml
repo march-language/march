@@ -368,11 +368,11 @@ let gather c ~grant_caps ~compact ~new_slots ~(artifacts : artifact list) ~(deri
     i_grant_caps = grant_caps; i_live = live_of_status status; i_compact = compact; i_compact_after = compact_after;
     i_new_slots = new_slots }
 
-(** Check, decide the split, build, gather and classify: the plan, the
+(** Check, decide the split, build and gather: what the plan is made from, the
     patches it is for, and the protocol flags every build of it takes.
     [status] is what the nodes report; by default the backend's (ssh). *)
-let make_plan ?status c ~grant_caps ~compact ~new_slots
-  : (Deploy_plan.plan * artifact list * Deploy_plan.derived option * string, string) result =
+let plan_input ?status c ~grant_caps ~compact ~new_slots
+  : (Deploy_plan.input * artifact list * Deploy_plan.derived option * string, string) result =
   let derived =
     match Topology_run.compiler_derived c.proj with
     | Ok d -> Some d
@@ -388,7 +388,32 @@ let make_plan ?status c ~grant_caps ~compact ~new_slots
   let* artifacts = build_patches c ~pflags in
   let status = match status with Some f -> f () | None -> c.backend.status () in
   let input = gather c ~grant_caps ~compact ~new_slots ~artifacts ~derived ~status ~protocols ~pending in
+  Ok (input, artifacts, derived, pflags)
+
+(** {!plan_input}, classified. *)
+let make_plan ?status c ~grant_caps ~compact ~new_slots
+  : (Deploy_plan.plan * artifact list * Deploy_plan.derived option * string, string) result =
+  let* (input, artifacts, derived, pflags) = plan_input ?status c ~grant_caps ~compact ~new_slots in
   Ok (Deploy_plan.classify input, artifacts, derived, pflags)
+
+(** Let the March program print the plan (forge/march/cmd_deploy_plan.march).
+    False when there is none or it cannot read a file, and then nothing was
+    printed. *)
+let print_plan_in_march c ~(artifacts : artifact list) (input : Deploy_plan.input) : bool =
+  let files build =
+    match List.find_opt (fun a -> a.a_build = build) artifacts with
+    | Some a -> (a.a_manifest_path, a.a_schemas)
+    | None -> ("", "")
+  in
+  let ask = Filename.concat (work_dir c) "plan.json" in
+  Reconcile.mkdir_p (work_dir c);
+  Yojson.Safe.to_file ask
+    (Deploy_plan.ask_json ~deployed:(dir c) ~topology:(Topology.digest_file ~root:c.root)
+       ~protocols:(new_protocols_dir c) ~files input);
+  match March_program.run [ "deploy-plan"; ask ] with
+  | Some 0 -> true
+  | Some 3 | None -> false
+  | Some n -> exit n
 
 (* ── Carrying a plan out (item 4) ─────────────────────────────────────── *)
 
@@ -961,8 +986,8 @@ let plan_only ?transport ?service_ctl ?layout_prefix ?(via = `Auto) ?(opts = def
   match backend with
   | `Cluster -> plan_cluster c ~opts
   | `Ssh ->
-    let* (plan, _, _, _) = make_plan c ~grant_caps ~compact ~new_slots:opts.new_slots in
-    Ok (Deploy_plan.render plan)
+    let* (input, artifacts, _, _) = plan_input c ~grant_caps ~compact ~new_slots:opts.new_slots in
+    if print_plan_in_march c ~artifacts input then Ok "" else Ok (Deploy_plan.render (Deploy_plan.classify input))
 
 (** [forge deploy --env <env>]: plan, confirm, carry out, record. *)
 let run ?transport ?service_ctl ?layout_prefix ?(via = `Auto) ~proj ~env ~(opts : opts) () : (string, string) result =

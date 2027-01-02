@@ -1,0 +1,88 @@
+-- ForgeJsonRead: what a JSON object holds under a key.
+--
+-- The readers of the files `forge deploy` keeps use these.  `_opt`: None when
+-- the key is absent or holds something else.
+mod ForgeJsonRead do
+  needs IO.FileRead
+
+  doc "The texts in `xs`; what is not a text is left out."
+  fn texts(xs : List(Json.JsonValue)) : List(String) do
+    List.filter_map(xs, fn x ->
+      match x do
+        Json.Str(s) -> Some(s)
+        _ -> None
+      end)
+  end
+
+  fn text_opt(j : Json.JsonValue, key : String) : Option(String) do
+    match Json.get(j, key) do
+      Some(Json.Str(s)) -> Some(s)
+      _ -> None
+    end
+  end
+
+  fn int_opt(j : Json.JsonValue, key : String) : Option(Int) do
+    match Json.get(j, key) do
+      Some(Json.Number(f)) -> Some(float_to_int(f))
+      _ -> None
+    end
+  end
+
+  fn array_opt(j : Json.JsonValue, key : String) : Option(List(Json.JsonValue)) do
+    match Json.get(j, key) do
+      Some(Json.Array(xs)) -> Some(xs)
+      _ -> None
+    end
+  end
+
+  fn texts_opt(j : Json.JsonValue, key : String) : Option(List(String)) do
+    match array_opt(j, key) do
+      Some(xs) -> Some(texts(xs))
+      None -> None
+    end
+  end
+
+  doc "The object under `key`."
+  fn object_opt(j : Json.JsonValue, key : String) : Option(Json.JsonValue) do
+    match Json.get(j, key) do
+      Some(Json.Object(fields)) -> Some(Json.Object(fields))
+      _ -> None
+    end
+  end
+
+  doc "`true` under `key`; false for anything else."
+  fn is_true(j : Json.JsonValue, key : String) : Bool do
+    match Json.get(j, key) do
+      Some(Json.Bool(b)) -> b
+      _ -> false
+    end
+  end
+
+  doc "Every item through `f`; None when `f` refuses one."
+  fn every(xs : List(a), f : a -> Option(b) needs c) : Option(List(b)) needs c do
+    every_onto(xs, f, Nil)
+  end
+
+  pfn every_onto(xs : List(a), f : a -> Option(b), acc : List(b)) : Option(List(b)) do
+    match xs do
+      Nil -> Some(List.reverse(acc))
+      Cons(x, rest) ->
+        match f(x) do
+          Some(y) -> every_onto(rest, f, Cons(y, acc))
+          None -> None
+        end
+    end
+  end
+
+  doc "The file as JSON; None when it is not there or is not JSON."
+  fn file(path : String) : Option(Json.JsonValue) do
+    match File.read(path) do
+      Ok(Ok(text)) ->
+        match Json.parse(text) do
+          Ok(j) -> Some(j)
+          Err(_) -> None
+        end
+      _ -> None
+    end
+  end
+end
