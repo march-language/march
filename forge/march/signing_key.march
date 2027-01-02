@@ -54,19 +54,17 @@ mod ForgeSigningKey do
     end
   end
 
-  pfn write(file : String, text : String) : Result((), String) do
-    match Authority.must(File.write(file, text)) do
-      Ok(_) -> Ok(())
-      Err(_) -> Err(file ++ ": cannot be written")
-    end
+  doc "Write a key file into ~/.march, which is made when it is not there."
+  fn save_here(file : String, text : String) : Result((), String) do
+    let? _ = if Authority.must(File.exists(dir())) do Ok(()) else tool("mkdir", ["-m", "700", dir()]) end
+    save(file, text)
   end
 
   doc "Write a key file that only its owner can read: the file is closed to others before the key is in it."
   fn save(file : String, text : String) : Result((), String) do
-    let? _ = if Authority.must(File.exists(dir())) do Ok(()) else tool("mkdir", ["-m", "700", dir()]) end
-    let? _ = write(file, "")
+    let? _ = ForgeScaffold.write(file, "")
     let? _ = tool("chmod", ["600", file])
-    write(file, text)
+    ForgeScaffold.write(file, text)
   end
 
   doc "A new secret key: the last 32 of its 64 bytes are the public key."

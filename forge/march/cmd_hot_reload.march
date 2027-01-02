@@ -22,7 +22,7 @@ mod ForgeCmdHotReload do
   fn keygen() : Result((), String) do
     let key = ForgeSigningKey.generate()
     let public = ForgeSigningKey.public_of(key)
-    let? _ = ForgeSigningKey.save(ForgeSigningKey.path(), key_text(key))
+    let? _ = ForgeSigningKey.save_here(ForgeSigningKey.path(), key_text(key))
     say(["Generated ed25519 keypair.", "Secret key saved to: " ++ ForgeSigningKey.path(), "",
          "Public key (base64, for forge.toml [hot-reload]):", "  " ++ Base64.encode(public), "",
          "Public key (hex, for --signing-pubkey compiler flag):", "  " ++ Bytes.to_hex(public), "",
@@ -63,7 +63,7 @@ mod ForgeCmdHotReload do
     let file = ForgeProject.concat(ForgeSigningKey.dir(), "ed25519_secret_v" ++ int_to_string(newest(names, 1) + 1) ++ ".key")
     let key = ForgeSigningKey.generate()
     let public = ForgeSigningKey.public_of(key)
-    let? _ = ForgeSigningKey.save(file, key_text(key))
+    let? _ = ForgeSigningKey.save_here(file, key_text(key))
     say(["New keypair generated: " ++ file, "New public key (base64): " ++ Base64.encode(public), "", "To complete rotation:",
          "  1. Update forge.toml: public_key = \"" ++ Base64.encode(public) ++ "\"", "  2. Update --signing-pubkey in your build:",
          "       forge build --release  (rebuilds with new pubkey)", "  3. Deploy the new server binary (standard restart)",
@@ -82,7 +82,7 @@ mod ForgeCmdHotReload do
             Some(b) ->
               if Bytes.length(b) < 64 do Err("key too short (expected 64 bytes)")
               else
-                let? _ = ForgeSigningKey.save(ForgeSigningKey.path(), text)
+                let? _ = ForgeSigningKey.save_here(ForgeSigningKey.path(), text)
                 say(["Active key updated → " ++ ForgeSigningKey.path()])
               end
           end
