@@ -439,6 +439,9 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`march check` accepts a call of an imported function that has no parameters, whichever module it checks
+  first.** When the entry and a library each declared a type of one name, `seven()` under `import Own` could be
+  refused with "expected `() -> Int` but got `Int`". `march --check` and builds accepted it.
 - **An alias in one module no longer changes names in another.** With `alias Own as List` in a library,
   `List.length([1, 2])` anywhere else in the program called `Own.length` when compiled (native, `--jit` and
   JavaScript), without an error. The interpreter was right.

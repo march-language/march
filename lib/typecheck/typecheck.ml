@@ -4978,13 +4978,17 @@ let rec infer_expr env (e : Ast.expr) : ty =
          rather than `7`.  Named fns are excluded ([fn_arities], qualified
          names): a zero-arg `fn` is typed as its bare return type, and its
          own forward/self-reference placeholder is an unbound var that must
-         stay free to meet that type. *)
+         stay free to meet that type.  An imported fn whose module is checked
+         later is in neither: its bare name is bound to such a placeholder. *)
+      let names_zero_arg_fn sch = match early_fn_of_scheme sch with
+        | Some { ef_def = Some { Ast.fn_clauses = { fc_params = []; _ } :: _; _ }; _ } -> true
+        | _ -> false in
       (match f, args, repr f_ty with
        | Ast.EVar name, [], TVar _
          when not (String.contains name.txt '.')
            && not (StrMap.mem name.txt env.fn_arities)
            && (match lookup_var name.txt env with
-               | Some (Mono _) -> true | _ -> false) ->
+               | Some (Mono _ as sch) -> not (names_zero_arg_fn sch) | _ -> false) ->
          unify env ~span:sp f_ty (TArrow (t_unit, fresh_var env.level))
        | _ -> ());
       (* Reject wrong-arity calls of known (module-defined) functions.  March

@@ -8,5 +8,6 @@ mod Own do
     end
   end
   fn code_of_red(_n : Int) : Int do code(Red) end
+  fn nought() : Int do code(Red) - 1 end
   fn go(n : Int) : Int do bump(n) + code(Red) end
 end

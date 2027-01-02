@@ -1,4 +1,5 @@
 mod Imported do
   import Own
-  fn go(n : Int) : Int do bump(n) + code_of_red(n) end
+  -- `nought()` has no parameters: `march check` typed it as a thunk.
+  fn go(n : Int) : Int do bump(n) + code_of_red(n) + nought() end
 end
