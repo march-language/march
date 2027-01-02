@@ -1,0 +1,191 @@
+-- ForgeTopologyDigest: `.forge/topology.json` read back, and what changed
+-- between the topology an environment runs and the one in the project.
+--
+-- A port of `read_digest` in forge/lib/topology.ml and `diff_topologies` in
+-- forge/lib/reconcile.ml (see forge/march/README.md).
+-- forge/test/test_deploy_plan.ml holds the two equal.
+mod ForgeTopologyDigest do
+  needs IO.FileRead
+
+  -- `restart`: it needs a rebuild and a restart.  Otherwise the nodes re-read
+  -- the topology and that is all.
+  type TdChange = { subject : String, detail : String, restart : Bool }
+
+  -- ── Reading.  None: malformed. ────────────────────────────────────────
+
+  pfn role_of(file : String, j : Json.JsonValue) : Option(ForgeTopology.TpRole) do
+    match ForgeJsonRead.text_opt(j, "name") do
+      None -> None
+      Some(name) ->
+        match ForgeText.split_on(name, 46) do
+          [proto, role] ->
+            let place = match ForgeJsonRead.object_opt(j, "place") do
+              Some(p) -> Some({ label: ForgeJsonRead.text_opt(p, "on"), count: ForgeJsonRead.int_opt(p, "count") })
+              None -> None
+            end
+            Some({ name: name, proto: proto, role: role, body: ForgeJsonRead.text_opt(j, "body"), actor_name: ForgeJsonRead.text_opt(j, "actor"),
+                   capacity: ForgeJsonRead.int_opt(j, "capacity"), place: place, set: ForgeJsonRead.is_true(j, "set"), loc: { file: file, line: 0 } })
+          _ -> None
+        end
+    end
+  end
+
+  pfn texts(j : Json.JsonValue, key : String) : List(String) do Option.unwrap_or(ForgeJsonRead.texts_opt(j, key), Nil) end
+
+  pfn host_of(j : Json.JsonValue) : Option(ForgeTopology.TpHost) do
+    match ForgeJsonRead.text_opt(j, "host") do
+      Some(h) -> Some({ host: h, labels: texts(j, "labels") })
+      None -> None
+    end
+  end
+
+  pfn ports(j : Json.JsonValue) : List(Int) do
+    List.filter_map(Option.unwrap_or(ForgeJsonRead.array_opt(j, "public"), Nil), fn x ->
+      match x do
+        Json.Number(f) -> Some(float_to_int(f))
+        _ -> None
+      end)
+  end
+
+  pfn pool_of(file : String, j : Json.JsonValue) : Option(ForgeTopology.TpPool) do
+    let hosts = ForgeJsonRead.every(Option.unwrap_or(ForgeJsonRead.array_opt(j, "hosts"), Nil), fn h -> host_of(h))
+    match (ForgeJsonRead.text_opt(j, "name"), hosts) do
+      (Some(name), Some(hs)) ->
+        Some({ name: name, start: ForgeJsonRead.text_opt(j, "start"), serves: texts(j, "serves"), serves_all: ForgeJsonRead.is_true(j, "serves_all"),
+               initiates: ForgeJsonRead.texts_opt(j, "initiates"), caps: ForgeJsonRead.texts_opt(j, "caps"), isolate: ForgeJsonRead.is_true(j, "isolate"),
+               public: ports(j), main: ForgeJsonRead.text_opt(j, "main"), replicas: ForgeJsonRead.int_opt(j, "replicas"), hosts: hs,
+               loc: { file: file, line: 0 }, keys: Nil })
+      _ -> None
+    end
+  end
+
+  pfn all_of(j : Json.JsonValue, key : String, f : Json.JsonValue -> Option(a)) : Option(List(a)) do
+    match ForgeJsonRead.array_opt(j, key) do
+      Some(xs) -> ForgeJsonRead.every(xs, f)
+      None -> None
+    end
+  end
+
+  doc "The topology in a digest file.  `[control]` is left out: nothing here asks for it."
+  fn read(path : String) : Option(ForgeTopology.TpTopology) do
+    match ForgeJsonRead.file(path) do
+      None -> None
+      Some(j) ->
+        if ForgeJsonRead.int_opt(j, "version") != Some(1) do None
+        else
+          match (all_of(j, "roles", fn r -> role_of(path, r)), all_of(j, "pools", fn p -> pool_of(path, p))) do
+            (Some(roles), Some(pools)) ->
+              let drain = match ForgeJsonRead.object_opt(j, "drain") do
+                Some(d) -> Some({ soft_ms: ForgeJsonRead.int_opt(d, "soft_ms"), hard_ms: ForgeJsonRead.int_opt(d, "hard_ms") })
+                None -> None
+              end
+              let backend = match ForgeJsonRead.object_opt(j, "backend") do
+                Some(b) -> Some({ kind: ForgeJsonRead.text_opt(b, "kind"), port: ForgeJsonRead.int_opt(b, "port") })
+                None -> None
+              end
+              Some({ roles: roles, pools: pools, drain: drain, backend: backend, control: None, env: ForgeJsonRead.text_opt(j, "env"),
+                     sources: texts(j, "sources") })
+            _ -> None
+          end
+        end
+    end
+  end
+
+  -- ── Comparing ─────────────────────────────────────────────────────────
+
+  pfn or_none(v : Option(String)) : String do Option.unwrap_or(v, "(none)") end
+
+  pfn place_text(p : Option(ForgeTopology.TpPlace)) : String do
+    match p do
+      None -> "everywhere"
+      Some(at) ->
+        match (at.label, at.count) do
+          (None, None) -> "everywhere"
+          (Some(l), None) -> "on " ++ l
+          (None, Some(n)) -> "count " ++ int_to_string(n)
+          (Some(l), Some(n)) -> "count " ++ int_to_string(n) ++ " on " ++ l
+        end
+    end
+  end
+
+  pfn hosts_text(hs : List(ForgeTopology.TpHost)) : String do
+    string_join(List.map(hs, fn h -> if h.labels == Nil do h.host else h.host ++ " [" ++ string_join(h.labels, ",") ++ "]" end), ", ")
+  end
+
+  pfn same_hosts(a : List(ForgeTopology.TpHost), b : List(ForgeTopology.TpHost)) : Bool do
+    match (a, b) do
+      (Nil, Nil) -> true
+      (Cons(x, xs), Cons(y, ys)) -> x.host == y.host && x.labels == y.labels && same_hosts(xs, ys)
+      _ -> false
+    end
+  end
+
+  pfn role_in(t : ForgeTopology.TpTopology, name : String) : Option(ForgeTopology.TpRole) do List.find(t.roles, fn r -> r.name == name) end
+  fn pool_in(t : ForgeTopology.TpTopology, name : String) : Option(ForgeTopology.TpPool) do List.find(t.pools, fn p -> p.name == name) end
+
+  pfn when_(b : Bool, subject : String, restart : Bool, detail : String) : List(TdChange) do
+    if b do [{ subject: subject, detail: detail, restart: restart }] else Nil end
+  end
+
+  pfn bound_to(r : ForgeTopology.TpRole) : String do or_none(if r.body != None do r.body else r.actor_name end) end
+
+  pfn role_changes(old : ForgeTopology.TpTopology, r : ForgeTopology.TpRole) : List(TdChange) do
+    match role_in(old, r.name) do
+      None -> when_(true, r.name, true, "a new role: its code has to be built and started")
+      Some(o) ->
+        let cap = Option.unwrap_or(r.capacity, 64)
+        let old_cap = Option.unwrap_or(o.capacity, 64)
+        List.concat([
+          when_(o.body != r.body || o.actor_name != r.actor_name, r.name, true, "bound to " ++ bound_to(r) ++ ", was " ++ bound_to(o)),
+          when_(place_text(o.place) != place_text(r.place), r.name, false, "placement " ++ place_text(o.place) ++ " -> " ++ place_text(r.place)),
+          when_(old_cap != cap, r.name, false, "capacity " ++ int_to_string(old_cap) ++ " -> " ++ int_to_string(cap))])
+    end
+  end
+
+  pfn yes(b : Bool) : String do if b do "true" else "false" end end
+
+  pfn pool_changes(old : ForgeTopology.TpTopology, now : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : List(TdChange) do
+    let subject = "pool " ++ p.name
+    match pool_in(old, p.name) do
+      None -> when_(true, subject, true, "a new pool: its processes have to be started")
+      Some(o) ->
+        List.concat([
+          when_(o.start != p.start, subject, true, "hook " ++ or_none(p.start) ++ ", was " ++ or_none(o.start)),
+          when_(o.caps != p.caps, subject, true, "caps changed (checked when the pool is built)"),
+          when_(o.initiates != p.initiates, subject, true, "initiates changed (checked when the pool is built)"),
+          when_(o.isolate != p.isolate, subject, true, "isolate " ++ yes(o.isolate) ++ " -> " ++ yes(p.isolate) ++ " (a different build)"),
+          when_(!same_hosts(o.hosts, p.hosts), subject, true,
+                "hosts [" ++ hosts_text(o.hosts) ++ "] -> [" ++ hosts_text(p.hosts) ++ "] (a node's labels are read when it starts)"),
+          List.flat_map(p.serves, fn r -> when_(!List.member(o.serves, r), subject, true, "now serves " ++ r ++ ", which its build has no code for")),
+          List.flat_map(o.serves, fn r ->
+            when_(!List.member(p.serves, r) && Option.is_some(role_in(now, r)), subject, false, "stops serving " ++ r ++ ": its offers there close and drain"))])
+    end
+  end
+
+  pfn ms_or_none(n : Option(Int)) : String do
+    match n do
+      Some(ms) -> int_to_string(ms)
+      None -> "(none)"
+    end
+  end
+
+  pfn drain_text(d : Option(ForgeTopology.TpDrain)) : String do
+    match d do
+      None -> "default"
+      Some(x) -> "soft " ++ ms_or_none(x.soft_ms) ++ ", hard " ++ ms_or_none(x.hard_ms)
+    end
+  end
+
+  doc "Every difference between what the nodes run and `now`."
+  fn changes(old : ForgeTopology.TpTopology, now : ForgeTopology.TpTopology) : List(TdChange) do
+    List.concat([
+      List.flat_map(now.roles, fn r -> role_changes(old, r)),
+      List.flat_map(old.roles, fn o -> when_(Option.is_none(role_in(now, o.name)), o.name, false, "removed: its offers close and drain")),
+      List.flat_map(now.pools, fn p -> pool_changes(old, now, p)),
+      List.flat_map(old.pools, fn o ->
+        when_(Option.is_none(pool_in(now, o.name)), "pool " ++ o.name, true, "removed: its processes are still running; stop and restart the cluster")),
+      when_(drain_text(old.drain) != drain_text(now.drain), "drain", false,
+            drain_text(old.drain) ++ " -> " ++ drain_text(now.drain)
+              ++ " (offers closed from now on; a SIGTERM drain keeps the built deadlines until a restart)")])
+  end
+end

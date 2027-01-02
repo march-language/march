@@ -478,6 +478,9 @@ git log is authoritative for exact commits.
   so `derive Hash` in a program made about 300 stdlib lemmas prove again, and about 50 of them
   ran out of budget there. The checker reads `hash` as an unknown function, so the manifest now
   leaves those impls out. `--check --refine-report` of such a program: 34 s to 13 s.
+- **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
+  parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
+  check for it after inlining. A dev build was right.
 - **A `MARCH_GRANT` written through a symbolic link can no longer reach outside `main`'s request.**
   The launch check compares the grant with the request as written, and a capability check compares
   the paths the filesystem reaches. So with `a/link -> b`, the grant `IO.FileRead("/srv/a/link")`
@@ -490,6 +493,8 @@ git log is authoritative for exact commits.
   argument over 128 KiB, so past about 3,970 lemmas every `trusted_dependencies` was `null`, and
   `--recheck-proof` could not name them either.
 
+- **`forge phases` answers while a browser holds a silent connection open.** Browsers open some in
+  advance, and the server waited for the first of them for good.
 - **A lemma about a type that holds a list of itself can now be proved.** For
   `type Node(k, v) = Leaf(k, v) | Branch(List(Node(k, v)))`, every lemma that named `Node` at concrete
   types was skipped (the solver rejected the query), even `find(Empty, k) == None`.
@@ -1257,6 +1262,8 @@ git log is authoritative for exact commits.
   reversing it. Same entries, same order. The lemmas `Map.entries_in_fold_order` and
   `Map.to_list_in_fold_order`, which described the old code, are replaced by
   `Map.fold_over_entries`.
+- **`forge deploy --plan` decides and prints its plan in March**, in `forge-march`, for an environment reached by ssh.
+  The plan is the same text as before, and deploying itself has not changed.
 - **`forge lint` runs a linter written in March**, on the parser written in March, inside `forge-march`. The
   OCaml linter still runs when that program is missing.
 - **`forge topology check`, `export` and `gen` run in March**, in `forge-march`, and so does the topology check that
