@@ -1117,7 +1117,7 @@ The raw descriptor builtins (`tcp_*`, `udp_*`, `tls_*`, `file_open`, `process_sp
 
 | Need | Use |
 |------|-----|
-| Connect / send / receive / close | `Socket.connect`, `Socket.write`, `Socket.recv`, `Socket.recv_exact`, `Socket.close` |
+| Connect / send / receive / close | `Socket.connect`, `Socket.connect_unix` (a path on this machine), `Socket.write`, `Socket.recv`, `Socket.recv_exact`, `Socket.close` |
 | Listen / accept | `Socket.listen`, `Socket.accept`, `Listener` |
 | TLS | `Tls.connect(s, ctx, host)`, `Tls.read`, `Tls.write`, `Tls.close` |
 | UDP | `Udp.open`, `Udp.send_to`, `Udp.recv` |

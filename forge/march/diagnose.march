@@ -1,0 +1,216 @@
+-- ForgeDiagnose: what `forge diagnose` finds in two snapshots of a node.
+--
+-- A port of forge/lib/diagnose.ml (see forge/march/README.md).  The same
+-- checks are in stdlib/diagnose.march, for a program to run on itself; that
+-- one gives the ids of what it found, this one also the rows of JSON that say
+-- why.  Change a threshold in all three.
+-- forge/test/test_observe_march.ml holds this equal to the OCaml module.
+mod ForgeDiagnose do
+
+  type DgFinding = { id : String, critical : Bool, rows : List(ForgeJsonText.FjValue), next : String }
+
+  pfn at_ms(s : ForgeJsonText.FjValue) : Int do ForgeJsonExact.int_at(s, "at_ms") end
+  pfn section(s : ForgeJsonText.FjValue, name : String) : ForgeJsonText.FjValue do ForgeJsonExact.member(ForgeJsonExact.member(s, "data"), name) end
+  pfn actors(s : ForgeJsonText.FjValue) : List(ForgeJsonText.FjValue) do ForgeJsonExact.list_at(section(s, "actors"), "actors") end
+  pfn num(v : ForgeJsonText.FjValue, key : String) : Int do ForgeJsonExact.int_at(v, key) end
+  pfn waiting(a : ForgeJsonText.FjValue) : Int do num(a, "mbox") + num(a, "held") end
+  pfn int(n : Int) : ForgeJsonText.FjValue do ForgeJsonText.FjInt(n) end
+  pfn warning(id : String, rows : List(ForgeJsonText.FjValue), next : String) : DgFinding do { id: id, critical: false, rows: rows, next: next } end
+
+  -- 1. An actor's waiting work grew over the window, to at least 10.  It is
+  -- critical when one actor holds over half of 100 or more queued messages.
+  pfn mailbox_growth(b : ForgeJsonText.FjValue, a : ForgeJsonText.FjValue) : List(DgFinding) do
+    let old = actors(b)
+    let before = fn p ->
+      match List.find(old, fn r -> num(r, "pid") == p) do
+        Some(r) -> waiting(r)
+        None -> 0
+      end
+    let grew = List.filter_map(actors(a), fn r ->
+      let d = waiting(r) - before(num(r, "pid"))
+      if d > 0 && waiting(r) >= 10 do Some((r, d)) else None end)
+    if List.is_empty(grew) do Nil
+    else
+      let queued = num(section(a, "mem"), "queued_messages")
+      let most = List.take(List.sort_by(grew, fn (x, y) -> Tuple.second(x) > Tuple.second(y)), 5)
+      let rows = List.map(most, fn g ->
+        match g do
+          (r, d) -> ForgeJsonText.FjObject([("pid", int(num(r, "pid"))), ("mbox", int(waiting(r))), ("delta", int(d)), ("names", ForgeJsonExact.member(r, "names"))])
+        end)
+      [{ id: "mailbox.growth", critical: queued >= 100 && List.any(grew, fn g -> 2 * waiting(Tuple.first(g)) > queued), rows: rows,
+         next: "forge observe ACTORS mbox 20, then ACTOR <pid> for the deepest" }]
+    end
+  end
+
+  -- 2. Actors at their limit under a policy that drops, while the node dropped.
+  pfn mailbox_over_limit(b : ForgeJsonText.FjValue, a : ForgeJsonText.FjValue) : List(DgFinding) do
+    let full = List.filter(actors(a), fn r ->
+      let limit = num(r, "mbox_limit")
+      let policy = ForgeJsonExact.text_at(r, "mbox_policy")
+      limit > 0 && waiting(r) >= limit && (policy == "drop_new" || policy == "drop_old"))
+    if List.is_empty(full) || num(section(a, "sched"), "msgs_dropped") <= num(section(b, "sched"), "msgs_dropped") do Nil
+    else
+      [warning("mailbox.over_limit",
+         List.map(full, fn r -> ForgeJsonText.FjObject([("pid", int(num(r, "pid"))), ("limit", ForgeJsonExact.member(r, "mbox_limit")), ("policy", ForgeJsonExact.member(r, "mbox_policy"))])),
+         "the node dropped messages: raise the limit or shed load upstream")]
+    end
+  end
+
+  -- Each scheduler over the window: its id, and how many of `wall` ms it was idle.
+  type DgLoad = { sched : Int, idle : Int, wall : Int }
+
+  pfn idle_of(s : ForgeJsonText.FjValue) : List((Int, Int)) do
+    List.map(ForgeJsonExact.list_at(section(s, "sched"), "threads"), fn t -> (num(t, "id"), num(t, "idle_ms")))
+  end
+
+  pfn loads(b : ForgeJsonText.FjValue, a : ForgeJsonText.FjValue) : List(DgLoad) do
+    let wall = at_ms(a) - at_ms(b)
+    if wall <= 0 do Nil
+    else
+      let old = idle_of(b)
+      List.filter_map(idle_of(a), fn now ->
+        match now do
+          (id, i) ->
+            match List.find(old, fn o -> Tuple.first(o) == id) do
+              Some(o) -> Some({ sched: id, idle: i - Tuple.second(o), wall: wall })
+              None -> None
+            end
+        end)
+    end
+  end
+
+  pfn load_row(l : DgLoad) : ForgeJsonText.FjValue do
+    let u = 1.0 -. int_to_float(l.idle) /. int_to_float(l.wall)
+    ForgeJsonText.FjObject([("scheduler", int(l.sched)), ("utilisation", ForgeJsonText.FjFloat(if u < 0.0 do 0.0 else if u > 1.0 do 1.0 else u end end))])
+  end
+
+  -- 3. A scheduler over 95% with work queued; or one over 80% while another is
+  -- under 20%.
+  pfn schedulers(b : ForgeJsonText.FjValue, a : ForgeJsonText.FjValue) : List(DgFinding) do
+    let all = loads(b, a)
+    let hot = List.filter(all, fn l -> 100 * l.idle < 5 * l.wall)
+    let saturated = if !List.is_empty(hot) && num(section(a, "sched"), "runq") > 0 do
+      [warning("sched.saturated", List.map(hot, fn l -> load_row(l)), "forge observe TOP slices 10 1000: who is using the CPU")]
+    else Nil end
+    let uneven = List.length(all) >= 2 && List.any(all, fn l -> 100 * l.idle < 20 * l.wall) && List.any(all, fn l -> 100 * l.idle > 80 * l.wall)
+    List.append(saturated, if uneven do
+      [warning("sched.idle_imbalance", List.map(all, fn l -> load_row(l)), "one scheduler carries the load: look for pinned actors or one hot actor")]
+    else Nil end)
+  end
+
+  -- The crashes of each supervisor's children in the last `ms`, the
+  -- supervisor of the newest entry first.
+  pfn crashes_within(entries : List(ForgeJsonText.FjValue), now : Int, ms : Int, acc : List((Int, Int))) : List((Int, Int)) do
+    match entries do
+      Nil -> acc
+      Cons(e, rest) ->
+        let sup = ForgeJsonExact.member(e, "supervisor")
+        if ForgeJsonExact.is_null(sup) || now - num(e, "at_ms") > ms do crashes_within(rest, now, ms, acc)
+        else
+          let k = ForgeJsonExact.int_of(sup)
+          let n = match List.find(acc, fn c -> Tuple.first(c) == k) do
+            Some(c) -> Tuple.second(c)
+            None -> 0
+          end
+          crashes_within(rest, now, ms, Cons((k, n + 1), List.filter(acc, fn c -> Tuple.first(c) != k)))
+        end
+    end
+  end
+
+  -- 4. A supervisor whose children crashed 3 times or more: critical within
+  -- the last minute, a warning within the last hour.
+  pfn crash_loop(a : ForgeJsonText.FjValue) : List(DgFinding) do
+    let entries = ForgeJsonExact.list_at(section(a, "crashes"), "crashes")
+    let looping = fn ms -> List.filter(crashes_within(entries, at_ms(a), ms, Nil), fn c -> Tuple.second(c) >= 3)
+    let minute = looping(60000)
+    let critical = !List.is_empty(minute)
+    let found = if critical do minute else looping(3600000) end
+    if List.is_empty(found) do Nil
+    else
+      [{ id: "crash.loop", critical: critical,
+         rows: List.map(found, fn c -> ForgeJsonText.FjObject([("supervisor", int(Tuple.first(c))), ("crashes", int(Tuple.second(c)))])),
+         next: "forge observe CRASHES 20, then ACTOR <supervisor>" }]
+    end
+  end
+
+  -- 5. Live heap objects up more than 10% with the number of actors the same
+  -- (within 5%).  A queued message is a live object too, so their growth does
+  -- not count: that is what `mailbox_growth` reports.
+  pfn heap_climb(b : ForgeJsonText.FjValue, a : ForgeJsonText.FjValue) : List(DgFinding) do
+    let (m0, m1) = (section(b, "mem"), section(a, "mem"))
+    if ForgeJsonExact.is_null(ForgeJsonExact.member(m0, "live_objects")) || ForgeJsonExact.is_null(ForgeJsonExact.member(m1, "live_objects")) do Nil
+    else
+      let (o0, o1) = (num(m0, "live_objects"), num(m1, "live_objects"))
+      let (a0, a1) = (num(m0, "actors"), num(m1, "actors"))
+      let more = num(m1, "queued_messages") - num(m0, "queued_messages")
+      let queued = if more < 0 do 0 else more end
+      let rest = if o1 - queued < 0 do 0 else o1 - queued end
+      let moved = if a1 < a0 do a0 - a1 else a1 - a0 end
+      if o0 >= 1000 && rest * 10 > o0 * 11 && moved * 20 <= (if a0 < 1 do 1 else a0 end) do
+        [warning("rc.climb",
+           [ForgeJsonText.FjObject([("live_objects_before", int(o0)), ("live_objects_after", int(o1)), ("queued_messages_growth", int(queued)), ("actors", int(a1))])],
+           "heap objects climb beyond queued-message growth with no new actors: a leak; compare SNAPSHOT mem over minutes")]
+      else Nil end
+    end
+  end
+
+  pfn is_draining(p : ForgeJsonText.FjValue) : Bool do
+    match ForgeJsonExact.member(p, "draining") do
+      ForgeJsonText.FjBool(b) -> b
+      _ -> false
+    end
+  end
+
+  pfn epoch_rows(pins : List(ForgeJsonText.FjValue)) : List(ForgeJsonText.FjValue) do
+    List.map(pins, fn p -> ForgeJsonText.FjObject([("epoch", ForgeJsonExact.member(p, "epoch")), ("pins", ForgeJsonExact.member(p, "pins"))]))
+  end
+
+  -- 6. An epoch that is draining; and units pinned two epochs or more behind.
+  pfn epochs(a : ForgeJsonText.FjValue) : List(DgFinding) do
+    let e = section(a, "epochs")
+    let pins = ForgeJsonExact.list_at(e, "pins")
+    let draining = List.filter(pins, fn p -> is_draining(p))
+    let old = List.filter(pins, fn p -> num(p, "epoch") <= num(e, "current") - 2 && num(p, "pins") > 0)
+    List.append(
+      if List.is_empty(draining) do Nil else [warning("epoch.stuck", epoch_rows(draining), "forge hot-reload status: an old epoch is still draining")] end,
+      if List.is_empty(old) do Nil else [warning("epoch.old_units", epoch_rows(old), "units still run code two or more deploys old: ACTORS epoch 20")] end)
+  end
+
+  doc "All that two SNAPSHOT replies, one taken after the other, show."
+  fn run(before : ForgeJsonText.FjValue, after : ForgeJsonText.FjValue) : List(DgFinding) do
+    List.concat([mailbox_growth(before, after), mailbox_over_limit(before, after), schedulers(before, after), crash_loop(after),
+                 heap_climb(before, after), epochs(after)])
+  end
+
+  doc "0: nothing found.  1: warnings.  2: something critical."
+  fn exit_code(found : List(DgFinding)) : Int do
+    if List.any(found, fn f -> f.critical) do 2 else if List.is_empty(found) do 0 else 1 end end
+  end
+
+  -- ── The answer as JSON ────────────────────────────────────────────────
+
+  -- The lists a snapshot had to cut short.
+  pfn cut_short(s : ForgeJsonText.FjValue) : List((String, ForgeJsonText.FjValue)) do
+    let (acts, crashes) = (section(s, "actors"), section(s, "crashes"))
+    let part = fn (key, shown, total) -> if shown < total do [(key, ForgeJsonText.FjText("shown " ++ int_to_string(shown) ++ " of " ++ int_to_string(total)))] else Nil end
+    List.append(part("actors", num(acts, "shown"), num(acts, "total")),
+                part("crashes", List.length(ForgeJsonExact.list_at(crashes, "crashes")), num(crashes, "total")))
+  end
+
+  doc "The `march.diagnose/1` envelope."
+  fn to_json(node : String, window_ms : Int, before : ForgeJsonText.FjValue, after : ForgeJsonText.FjValue, found : List(DgFinding)) : ForgeJsonText.FjValue do
+    let first = cut_short(before)
+    let second = List.filter(cut_short(after), fn p -> !List.any(first, fn q -> Tuple.first(q) == Tuple.first(p)))
+    let findings = List.map(found, fn f ->
+      ForgeJsonText.FjObject([("id", ForgeJsonText.FjText(f.id)), ("severity", ForgeJsonText.FjText(if f.critical do "critical" else "warning" end)),
+                              ("rows", ForgeJsonText.FjList(f.rows)), ("next", ForgeJsonText.FjText(f.next))]))
+    let coverage = ForgeJsonText.FjObject([
+      ("ran", ForgeJsonText.strings(["mailbox.growth", "mailbox.over_limit", "sched.saturated", "sched.idle_imbalance", "crash.loop", "rc.climb", "epoch.stuck", "epoch.old_units"])),
+      -- What cannot be checked, so that no finding is not read as health.
+      ("unavailable", ForgeJsonText.FjObject([("cluster.suspect", ForgeJsonText.FjText("no cluster section yet (observe plan R1.3)")),
+                                              ("names.lost", ForgeJsonText.FjText("global-registry Lost events are not recorded"))])),
+      ("partial", ForgeJsonText.FjObject(Cons(("mailbox.over_limit", ForgeJsonText.FjText("per-actor dropped counts are not tracked; the node total is used")), List.append(first, second))))])
+    ForgeJsonText.FjObject([("proto", ForgeJsonText.FjText("march.diagnose/1")), ("node", ForgeJsonText.FjText(node)), ("window_ms", int(window_ms)),
+                            ("findings", ForgeJsonText.FjList(findings)), ("coverage", coverage)])
+  end
+end

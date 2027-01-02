@@ -110,7 +110,7 @@ mod VectorClock do
   fn merge(a : VectorClock, b : VectorClock) : VectorClock do
     match (a, b) do
     (VectorClock(ma), VectorClock(mb)) ->
-      let merged = Map.merge_with(ma, mb, fn va -> fn vb -> Math.max_int(va, vb), Map.str_cmp)
+      let merged = Map.merge_with(ma, mb, Math.max_of, Map.str_cmp)
       VectorClock(merged)
     end
   end
@@ -253,4 +253,190 @@ mod VectorClock do
     end
   end
 
+  -- ── Laws of `merge` ──
+  --
+  -- Two clocks with the same slots can differ as tries, so the laws compare
+  -- slots, one actor at a time, never whole clocks. `well_formed` is the
+  -- invariant of the map inside (`Map.well_formed`): every clock built by
+  -- this module's functions satisfies it.
+
+  doc "The slot of `id` as the map stores it: `None` when the clock has no entry for `id`."
+  ghost fn slot(vc : VectorClock, id : String) : Option(Int) do
+    match vc do
+    VectorClock(m) -> Map.raw_get(m, id, Map.str_cmp)
+    end
+  end
+
+  doc "The map inside the clock satisfies `Map.well_formed`."
+  ghost fn well_formed(vc : VectorClock) : Bool do
+    match vc do
+    VectorClock(m) -> Map.well_formed(m, Map.str_cmp)
+    end
+  end
+
+  doc "What `get` answers for a slot: its value, or 0 when there is none."
+  ghost fn slot_value(g : Option(Int)) : Int do
+    match g do
+    None -> 0
+    Some(v) -> v
+    end
+  end
+
+  doc "The slot holds no negative count."
+  ghost fn slot_counts(g : Option(Int)) : Bool do
+    match g do
+    None -> true
+    Some(v) -> v >= 0
+    end
+  end
+
+  doc "`merge` keeps the map's invariant."
+  @[lemma]
+  fn merge_keeps_well_formed(a : VectorClock, b : VectorClock) : {Unit | !well_formed(a) || well_formed(merge(a, b))} do
+    match a do
+    VectorClock(ma) ->
+      match b do
+      VectorClock(mb) -> Map.str_merge_with_keeps_well_formed(ma, mb, Math.max_of)
+      end
+    end
+  end
+
+  doc """
+  A slot of the merge is the two slots joined (`Map.merge_opt` with the
+  larger of two counts): the slot of `a` when `b` has none, else the count
+  of `b`, or the larger count when both have one.
+  """
+  @[lemma]
+  fn slot_after_merge(a : VectorClock, b : VectorClock, id : String)
+    : {Unit | !well_formed(a) || !well_formed(b)
+              || slot(merge(a, b), id) == Map.merge_opt(slot(a, id), slot(b, id), Math.max_of)} do
+    match a do
+    VectorClock(ma) ->
+      match b do
+      VectorClock(mb) -> Map.str_get_after_merge_with(ma, mb, id, Math.max_of)
+      end
+    end
+  end
+
+  doc "Joining two slots with the larger count does not depend on their order."
+  @[lemma]
+  fn join_commutes(ga : Option(Int), gb : Option(Int))
+    : {Unit | Map.merge_opt(ga, gb, Math.max_of) == Map.merge_opt(gb, ga, Math.max_of)} do
+    match ga do
+    None -> Map.merge_opt_commutes(ga, gb, 0, 0, Math.max_of)
+    Some(x) ->
+      match gb do
+      None -> Map.merge_opt_commutes(ga, gb, x, 0, Math.max_of)
+      Some(y) ->
+        Math.max_int_comm(x, y)
+        Map.merge_opt_commutes(ga, gb, x, y, Math.max_of)
+      end
+    end
+  end
+
+  doc "Joining a slot with itself gives the slot."
+  @[lemma]
+  fn join_idempotent(ga : Option(Int)) : {Unit | Map.merge_opt(ga, ga, Math.max_of) == ga} do
+    match ga do
+    None -> ()
+    Some(x) -> Map.merge_opt_idempotent(ga, x, Math.max_of)
+    end
+  end
+
+  doc "`merge` is commutative, slot by slot."
+  @[lemma]
+  fn merge_commutes(a : VectorClock, b : VectorClock, id : String)
+    : {Unit | !well_formed(a) || !well_formed(b) || slot(merge(a, b), id) == slot(merge(b, a), id)} do
+    slot_after_merge(a, b, id)
+    slot_after_merge(b, a, id)
+    join_commutes(slot(a, id), slot(b, id))
+  end
+
+  doc "`merge` is idempotent, slot by slot."
+  @[lemma]
+  fn merge_idempotent(a : VectorClock, id : String)
+    : {Unit | !well_formed(a) || slot(merge(a, a), id) == slot(a, id)} do
+    slot_after_merge(a, a, id)
+    join_idempotent(slot(a, id))
+  end
+
+  doc "Joining three slots with the larger count does not depend on the grouping."
+  @[lemma]
+  fn join_associative(ga : Option(Int), gb : Option(Int), gc : Option(Int))
+    : {Unit | Map.merge_opt(Map.merge_opt(ga, gb, Math.max_of), gc, Math.max_of)
+              == Map.merge_opt(ga, Map.merge_opt(gb, gc, Math.max_of), Math.max_of)} do
+    Map.merge_opt_associative(ga, gb, gc, slot_value(ga), slot_value(gb), slot_value(gc), Math.max_of)
+  end
+
+  doc "`merge` is associative, slot by slot."
+  @[lemma]
+  fn merge_associative(a : VectorClock, b : VectorClock, c : VectorClock, id : String)
+    : {Unit | !well_formed(a) || !well_formed(b) || !well_formed(c)
+              || slot(merge(merge(a, b), c), id) == slot(merge(a, merge(b, c)), id)} do
+    merge_keeps_well_formed(a, b)
+    merge_keeps_well_formed(b, c)
+    slot_after_merge(a, b, id)
+    slot_after_merge(b, c, id)
+    slot_after_merge(merge(a, b), c, id)
+    slot_after_merge(a, merge(b, c), id)
+    join_associative(slot(a, id), slot(b, id), slot(c, id))
+  end
+
+  -- ── `merge` dominates both clocks ──
+  --
+  -- `get` reads a missing slot as 0, so a merge can only be said to be at
+  -- least both clocks when no stored count is negative. `counts_at` says so
+  -- for one actor; `merge` keeps it.
+
+  doc "What `get(vc, id)` answers: the count stored for `id`, or 0."
+  ghost fn value_at(vc : VectorClock, id : String) : Int do slot_value(slot(vc, id)) end
+
+  doc "The count stored for `id`, if any, is not negative."
+  ghost fn counts_at(vc : VectorClock, id : String) : Bool do slot_counts(slot(vc, id)) end
+
+  doc "The joined slot holds the larger of the two counts, when neither is negative."
+  @[lemma]
+  fn join_value(ga : Option(Int), gb : Option(Int))
+    : {Unit | !slot_counts(ga) || !slot_counts(gb)
+              || (slot_counts(Map.merge_opt(ga, gb, Math.max_of))
+                  && slot_value(Map.merge_opt(ga, gb, Math.max_of)) == Math.max_int(slot_value(ga), slot_value(gb)))} do
+    match ga do
+    None ->
+      match gb do
+      None -> ()
+      Some(_) -> ()
+      end
+    Some(_) ->
+      match gb do
+      None -> ()
+      Some(_) -> ()
+      end
+    end
+  end
+
+  doc "After `merge`, the count of an actor is the larger of its two counts."
+  @[lemma]
+  fn merge_takes_larger(a : VectorClock, b : VectorClock, id : String)
+    : {Unit | !well_formed(a) || !well_formed(b) || !counts_at(a, id) || !counts_at(b, id)
+              || value_at(merge(a, b), id) == Math.max_int(value_at(a, id), value_at(b, id))} do
+    slot_after_merge(a, b, id)
+    join_value(slot(a, id), slot(b, id))
+  end
+
+  doc "`merge` dominates both clocks: no actor's count goes down."
+  @[lemma]
+  fn merge_dominates(a : VectorClock, b : VectorClock, id : String)
+    : {Unit | !well_formed(a) || !well_formed(b) || !counts_at(a, id) || !counts_at(b, id)
+              || (value_at(merge(a, b), id) >= value_at(a, id) && value_at(merge(a, b), id) >= value_at(b, id))} do
+    merge_takes_larger(a, b, id)
+  end
+
+  doc "`merge` keeps counts non-negative."
+  @[lemma]
+  fn merge_keeps_counts(a : VectorClock, b : VectorClock, id : String)
+    : {Unit | !well_formed(a) || !well_formed(b) || !counts_at(a, id) || !counts_at(b, id)
+              || counts_at(merge(a, b), id)} do
+    slot_after_merge(a, b, id)
+    join_value(slot(a, id), slot(b, id))
+  end
 end

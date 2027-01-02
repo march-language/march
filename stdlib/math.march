@@ -154,6 +154,20 @@ mod Math do
   end
 
   doc """
+  `max_int`, one argument at a time: `Math.max_of(a)` is the function that
+  gives the larger of `a` and its argument. A joining function has this
+  shape: `Map.merge_with(a, b, Math.max_of, cmp)` keeps the larger value of
+  a key both maps hold.
+
+  ## Examples
+
+      march> let at_least_3 = Math.max_of(3)
+      march> at_least_3(7)
+      7
+  """
+  fn max_of(a : Int) : Int -> Int do fn b -> max_int(a, b) end
+
+  doc """
   Returns the smaller of two floats. If either argument is NaN the result
   is `b` (the comparison `a < b` is false).
 

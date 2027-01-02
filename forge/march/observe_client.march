@@ -1,0 +1,155 @@
+-- ForgeObserve: ask a running node something through its observe socket.
+--
+-- A port of `query` and `query_socket` in forge/lib/observe_client.ml, with
+-- the ssh tunnel of forge/lib/cmd_deploy_hot.ml (see forge/march/README.md).
+-- One line goes out, one line of JSON comes back, and the node closes the
+-- connection.  A node on another machine is reached through `ssh -N -L`, one
+-- tunnel for each request.
+mod ForgeObserve do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.NetConnect
+  needs IO.Process
+
+  -- A node: its name, the ssh host (none: this machine), and its observe socket there.
+  type ObTarget = { name : String, ssh : Option(String), socket : String }
+
+  -- How long the node has for its answer, as in forge/lib/remote.ml.
+  pfn answer_ms() : Int do 10000 end
+
+  -- ── The reply ─────────────────────────────────────────────────────────
+
+  doc "A reply, when it is an observe envelope without an error."
+  fn parse_reply(line : String) : Result(ForgeJsonText.FjValue, String) do
+    match ForgeJsonExact.parse(line) do
+      -- The parser's own words; OCaml forge has Yojson's.
+      Err(e) -> Err("observe: malformed reply: " ++ e)
+      Ok(reply) ->
+        match reply do
+          ForgeJsonText.FjObject(_) ->
+            match ForgeJsonExact.text_opt(reply, "proto") do
+              None -> Err("observe: reply has no protocol field")
+              Some("march.observe/1") ->
+                match ForgeJsonExact.find(reply, "error") do
+                  Some(ForgeJsonText.FjText(code)) -> Err("observe: " ++ code)
+                  Some(_) -> Err("observe: malformed error field")
+                  None -> Ok(reply)
+                end
+              Some(p) -> Err("observe: unsupported protocol " ++ p)
+            end
+          _ -> Err("observe: reply is not a JSON object")
+        end
+    end
+  end
+
+  -- ── One connection ────────────────────────────────────────────────────
+
+  -- The system's words, under the name OCaml's Unix gives the call.
+  pfn in_words(call : String, m : String) : String do
+    let i = ForgeText.index_of(m, 58)
+    call ++ ": " ++ (if i < 0 do m else ForgeToml.trim(string_slice(m, i + 1, string_byte_length(m) - i - 1)) end)
+  end
+
+  pfn said(call : String, e : Socket.SocketError) : String do
+    match e do
+      Socket.ConnectionFailed(m) -> in_words(call, m)
+      Socket.WriteFailed(m) -> in_words(call, m)
+      Socket.RecvFailed(m) -> in_words(call, m)
+      -- What a read that took too long says in OCaml.
+      Socket.RecvTimeout(_) -> call ++ ": Resource temporarily unavailable"
+      other -> Socket.error_message(other)
+    end
+  end
+
+  -- The first line with something in it.
+  pfn first_line(text : String) : Option(String) do
+    let i = ForgeText.index_of(text, 10)
+    if i < 0 do None
+    else if i == 0 do first_line(string_slice(text, 1, string_byte_length(text) - 1))
+    else Some(string_slice(text, 0, i)) end end
+  end
+
+  pfn read_reply(s : Socket, pieces : List(String)) : Result(String, String) do
+    match Socket.recv_timeout(s, 65536, answer_ms()) do
+      Err(e) -> Err(said("read", e))
+      Ok("") -> Err("connection closed")
+      Ok(piece) ->
+        let all = Cons(piece, pieces)
+        if ForgeText.index_of(piece, 10) < 0 do read_reply(s, all)
+        else
+          let text = string_join(List.reverse(all), "")
+          match first_line(text) do
+            Some(line) -> Ok(line)
+            None -> read_reply(s, [text])
+          end
+        end
+    end
+  end
+
+  pfn exchange(path : String, request : String) : Result(String, String) do
+    match Authority.must(Socket.connect_unix(path)) do
+      Err(e) -> Err(said("connect", e))
+      Ok(s) ->
+        let answer = match Socket.write(s, request ++ "\n") do
+          Err(e) -> Err(said("write", e))
+          Ok(_) -> read_reply(s, Nil)
+        end
+        let _ = Socket.close(s)
+        answer
+    end
+  end
+
+  -- ── The ssh tunnel ────────────────────────────────────────────────────
+
+  pfn there(path : String) : Bool do Authority.must(File.exists(path)) end
+
+  -- A tenth of a second at a time, for at most five.
+  pfn wait_for(path : String, tries : Int) : Bool do
+    if tries == 0 do false
+    else
+      sleep_ms(100)
+      there(path) || wait_for(path, tries - 1)
+    end
+  end
+
+  -- $FORGE_SSH_CONFIG: a configuration file for every ssh forge starts.
+  pfn config_args() : List(String) do
+    match Authority.must(Process.env("FORGE_SSH_CONFIG")) do
+      Some(f) -> if f == "" do Nil else ["-F", f] end
+      None -> Nil
+    end
+  end
+
+  pfn through_ssh(host : String, remote : String, request : String) : Result(String, String) do
+    let local = "/tmp/march_observe_" ++ int_to_string(Authority.must(Process.pid())) ++ "_" ++ int_to_string(System.monotonic_ns()) ++ ".sock"
+    let args = ["-N", "-o", "StrictHostKeyChecking=no", "-o", "ExitOnForwardFailure=yes", "-L", local ++ ":" ++ remote, host]
+    match Authority.must(Process.spawn_async("ssh", List.append(config_args(), args))) do
+      Err(e) ->
+        Err("cannot start ssh: " ++ (match e do
+          Process.ProcessFailed(m) -> m
+          Process.Closed -> "it has ended"
+        end))
+      Ok(p) ->
+        if wait_for(local, 50) do () else Authority.ignore(IO.warn("forge deploy hot: warning: tunnel socket not appearing after 5s")) end
+        let answer = exchange(local, request)
+        let _ = Process.kill(p)
+        let _ = Process.wait_proc(p)
+        if there(local) do Authority.ignore(File.delete(local)) else () end
+        answer
+    end
+  end
+
+  doc "Send one request line to the node and read its reply."
+  fn ask(t : ObTarget, request : String) : Result(ForgeJsonText.FjValue, String) do
+    if string_contains(request, "\n") || string_contains(request, "\r") do Err("observe: a request is a single line")
+    else
+      let? line = match t.ssh do
+        None -> exchange(t.socket, request)
+        Some(host) -> through_ssh(host, t.socket, request)
+      end
+      parse_reply(line)
+    end
+  end
+end

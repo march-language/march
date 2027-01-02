@@ -74,8 +74,7 @@ let pk_of_base64 (s : string) : bytes option =
     for j = 0 to (n/4) - 1 do
       let v i =
         let x = tbl.(Char.code s.[j*4+i]) in
-        if x < 0 then ok := false;
-        x
+        if x < 0 then (ok := false; 0) else x
       in
       let b0 = v 0 and b1 = v 1 and b2 = v 2 and b3 = v 3 in
       Bytes.set buf (j*3)   (Char.chr ((b0 lsl 2) lor (b1 lsr 4)));
