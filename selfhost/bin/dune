@@ -18,3 +18,26 @@
        (source_tree %{workspace_root}/runtime))
  (action
   (system "root=$PWD/%{workspace_root}; out=$PWD/%{target}; home=$PWD/.march-frontend-home; mkdir -p $home && cd $home && HOME=$home MARCH_FRONTEND= MARCH_STDLIB=$root/stdlib MARCH_RUNTIME_DIR=$root/runtime MARCH_LIB_PATH=$root/selfhost $root/bin/main.exe --compile --opt 2 -o $out $root/selfhost/frontend.march > log.txt 2>&1 || { cat log.txt; exit 1; }; cd .. && rm -rf $home")))
+
+; march-frontend.so: the same frontend as a library the compiler loads and calls
+; (frontlib.march, lib/inproc):
+;
+;   MARCH_FRONTEND=$PWD/_build/default/selfhost/bin/march-frontend.so march FILE
+;
+; ast_bytes.march writes a tree as bytes; it is generated here, since nothing
+; else uses it.  Moved into place when finished, for the reason forge/bin/dune
+; gives.
+(rule
+ (target ast_bytes.march)
+ (deps %{workspace_root}/lib/ast/ast.ml)
+ (action (with-stdout-to %{target} (run %{exe:../../lib/wire/gen/gen_wire.exe} march-bytes %{deps}))))
+
+(rule
+ (target march-frontend.so)
+ (enabled_if (<> %{os_type} Win32))
+ (deps %{bin:march} frontlib.march wire_buf.c ast_bytes.march
+       (source_tree %{workspace_root}/selfhost)
+       (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/runtime))
+ (action
+  (system "here=$PWD; root=$PWD/%{workspace_root}; home=$PWD/.march-frontlib-home; mkdir -p $home/gen && cp ast_bytes.march $home/gen/ && cd $home && HOME=$home MARCH_FRONTEND= MARCH_STDLIB=$root/stdlib MARCH_RUNTIME_DIR=$root/runtime MARCH_LIB_PATH=$root/selfhost:$home/gen $root/bin/main.exe --compile --opt 2 --export answer --ffi-c $here/wire_buf.c -o $home/front.so $here/frontlib.march > log.txt 2>&1 || { cat log.txt; exit 1; }; cd .. && mv $home/front.so %{target} && rm -rf $home")))

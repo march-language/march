@@ -1,7 +1,8 @@
 -- MarchParse: a port of `lib/parser/parse.ml`, the one parse entry point.
 -- `module_` gives the tree of a program the grammar accepts and, for one it
 -- rejects, the diagnostic `March_parser.Parse.module_` builds: the same
--- code, message, span, notes and fix.  (Drawing the diagnostic, with its
+-- code, message, span, notes and fix.  `repl_input`, `repl_sequence`, `expr`
+-- and `ty` do the same for the grammar's other entry points.  (Drawing the diagnostic, with its
 -- source line and carets, is `lib/errors` and is not ported.)
 --
 -- How a rejected program gets the OCaml parser's diagnostic.  The tree comes
@@ -285,9 +286,9 @@ mod MarchParse do
     end end
   end
 
-  pfn recognize(toks : List(LexToken), goal : LrTarget) : LrEnd do
+  pfn recognize(start : Int, toks : List(LexToken), goal : LrTarget) : LrEnd do
     let tb = { index: MarchParserTables.index(), prods: MarchParserTables.productions(), data: MarchParserTables.data() }
-    run(tb, Cons({ lrs: MarchParserTables.start_module_(), from: 0, upto: 0 }, Nil), toks, 0, -1, 0, goal)
+    run(tb, Cons({ lrs: start, from: 0, upto: 0 }, Nil), toks, 0, -1, 0, goal)
   end
 
   -- ── the messages of the grammar's `error` productions ─────────────────
@@ -1138,13 +1139,13 @@ mod MarchParse do
 
   -- What the OCaml parser reports for tokens MarchParser did not turn into
   -- a tree.  `check` is the action check MarchParser stopped at, if any.
-  pfn explain(file : String, src : String, toks : List(LexToken), failure : Option(FilterError),
+  pfn explain(start : Int, file : String, src : String, toks : List(LexToken), failure : Option(FilterError),
               check : Option(ParseCheck)) : ParseDiag do
     let goal = match check do
       Some(c) -> { lhs: MarchParserTables.nonterminal(c.rule), from: c.from, upto: c.upto }
       None -> { lhs: -2, from: 0, upto: 0 }
     end
-    match (recognize(toks, goal), check, failure) do
+    match (recognize(start, toks, goal), check, failure) do
       (LrChecked(fetched), Some(c), _) -> raised_diag(file, src, toks, fetched, c)
       (LrErrorRule(p, cells, fetched), _, _) ->
         match nth(toks, fetched - 1) do
@@ -1172,21 +1173,47 @@ mod MarchParse do
     end
   end
 
-  doc "Parse the text of one file, named `file` in every span: its module, or the diagnostic `March_parser.Parse.module_` gives."
-  fn module_(file : String, src : String) : Result(AstModule, ParseDiag) do
+  -- One entry point: `start` is its state in the automaton and `parser` the
+  -- function of MarchParser for it.
+  pfn entry(start : Int, file : String, src : String, parser) do
     match MarchFilter.tokens(src) do
       FilterDone(toks) ->
-        match MarchParser.module_of_tokens(file, toks) do
-          Ok(m) -> Ok(m)
-          Err(e) -> Err(explain(file, src, toks, None, check_of(e)))
+        match parser(toks) do
+          Ok(x) -> Ok(x)
+          Err(e) -> Err(explain(start, file, src, toks, None, check_of(e)))
         end
       FilterFailed(toks, failure) ->
         -- The parser may fail on the tokens before the lexer's error.
-        match MarchParser.module_of_tokens(file, toks) do
-          Ok(_) -> Err(explain(file, src, toks, Some(failure), None))
-          Err(e) -> Err(explain(file, src, toks, Some(failure), check_of(e)))
+        match parser(toks) do
+          Ok(_) -> Err(explain(start, file, src, toks, Some(failure), None))
+          Err(e) -> Err(explain(start, file, src, toks, Some(failure), check_of(e)))
         end
     end
+  end
+
+  doc "Parse the text of one file, named `file` in every span: its module, or the diagnostic `March_parser.Parse.module_` gives."
+  fn module_(file : String, src : String) : Result(AstModule, ParseDiag) do
+    entry(MarchParserTables.start_module_(), file, src, fn toks -> MarchParser.module_of_tokens(file, toks))
+  end
+
+  doc "Parse one input at the REPL's prompt, as `March_parser.Parse.repl_input` does."
+  fn repl_input(file : String, src : String) : Result(AstReplInput, ParseDiag) do
+    entry(MarchParserTables.start_repl_input(), file, src, fn toks -> MarchParser.repl_input_of_tokens(file, toks))
+  end
+
+  doc "Parse declarations and expressions in any order, as `March_parser.Parse.repl_sequence` does."
+  fn repl_sequence(file : String, src : String) : Result(List(AstReplInput), ParseDiag) do
+    entry(MarchParserTables.start_repl_sequence(), file, src, fn toks -> MarchParser.repl_sequence_of_tokens(file, toks))
+  end
+
+  doc "Parse one expression, as `March_parser.Parse.expr` does."
+  fn expr(file : String, src : String) : Result(AstExpr, ParseDiag) do
+    entry(MarchParserTables.start_expr_eof(), file, src, fn toks -> MarchParser.expr_of_tokens(file, toks))
+  end
+
+  doc "Parse one type, as `March_parser.Parse.ty` does."
+  fn ty(file : String, src : String) : Result(AstTy, ParseDiag) do
+    entry(MarchParserTables.start_ty_eof(), file, src, fn toks -> MarchParser.ty_of_tokens(file, toks))
   end
 
   -- ── printing, for the test ─────────────────────────────────────────────
