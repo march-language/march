@@ -1,20 +1,33 @@
 -- ForgeSigningKey: the key that signs what forge sends to a node.
 --
--- A port of `read_sk_raw` in forge/lib/cmd_hot_reload.ml and of the base64 in
+-- A port of the key files in forge/lib/cmd_hot_reload.ml and of the base64 in
 -- lib/ed25519/ed25519.ml (see forge/march/README.md).  `forge hot-reload
 -- keygen` writes the key to ~/.march/ed25519_secret.key.  Only this program
 -- reads it: the key is never an argument or in the environment of another one.
 mod ForgeSigningKey do
   needs IO.FileRead
+  needs IO.FileWrite
   needs IO.Process
+  needs IO.Random
 
-  pfn path() : String do
-    ForgeProject.concat(Option.unwrap_or(Authority.must(Process.env("HOME")), "."), ".march/ed25519_secret.key")
-  end
+  doc "Where the keys are: ~/.march."
+  fn dir() : String do ForgeProject.concat(Option.unwrap_or(Authority.must(Process.env("HOME")), "."), ".march") end
+
+  doc "The key that signs."
+  fn path() : String do ForgeProject.concat(dir(), "ed25519_secret.key") end
 
   pfn first_line(s : String) : String do
     let i = ForgeText.index_of(s, 10)
     if i < 0 do s else string_slice(s, 0, i) end
+  end
+
+  doc "The bytes a key file holds: its first line, from base64.  None when it is not base64."
+  fn bytes_of(text : String) : Option(Bytes) do
+    -- Padding reads as zeros, which are past the 64th byte.
+    match Base64.decode(string_replace_all(ForgeToml.trim(first_line(text)), "=", "A")) do
+      Ok(b) -> Some(b)
+      Err(_) -> None
+    end
   end
 
   doc "The 64 bytes of the secret key."
@@ -24,15 +37,40 @@ mod ForgeSigningKey do
     else
       match File.read(file) do
         Ok(Ok(text)) ->
-          -- Padding reads as zeros, which are past the 64th byte.
-          match Base64.decode(string_replace_all(ForgeToml.trim(first_line(text)), "=", "A")) do
-            Err(_) -> Err("secret key file is corrupt (bad base64)")
-            Ok(b) -> if Bytes.length(b) < 64 do Err("secret key is too short (expected 64 bytes)") else Ok(Bytes.slice(b, 0, 64)) end
+          match bytes_of(text) do
+            None -> Err("secret key file is corrupt (bad base64)")
+            Some(b) -> if Bytes.length(b) < 64 do Err("secret key is too short (expected 64 bytes)") else Ok(Bytes.slice(b, 0, 64)) end
           end
         _ -> Err(file ++ ": cannot be read")
       end
     end
   end
+
+  -- mkdir and chmod: the stdlib cannot set a mode.
+  pfn tool(name : String, args : List(String)) : Result((), String) do
+    match Authority.must(Process.run(name, args)) do
+      Ok(r) -> if Process.exit_code(r) == 0 do Ok(()) else Err(ForgeToml.trim(Process.stderr(r))) end
+      Err(m) -> Err(m)
+    end
+  end
+
+  doc "Write a key file into ~/.march, which is made when it is not there."
+  fn save_here(file : String, text : String) : Result((), String) do
+    let? _ = if Authority.must(File.exists(dir())) do Ok(()) else tool("mkdir", ["-m", "700", dir()]) end
+    save(file, text)
+  end
+
+  doc "Write a key file that only its owner can read: the file is closed to others before the key is in it."
+  fn save(file : String, text : String) : Result((), String) do
+    let? _ = ForgeScaffold.write(file, "")
+    let? _ = tool("chmod", ["600", file])
+    ForgeScaffold.write(file, text)
+  end
+
+  doc "A new secret key: the last 32 of its 64 bytes are the public key."
+  fn generate() : Bytes do ed25519_seed_keypair(Authority.must(Crypto.random_bytes(32))) end
+
+  fn public_of(key : Bytes) : Bytes do Bytes.slice(key, 32, 32) end
 
   doc "The signature of `text`, in base64."
   fn sign(key : Bytes, text : String) : String do Base64.encode(ed25519_sign(key, Bytes.from_string(text))) end

@@ -214,7 +214,7 @@ let test_signed () =
   wants "no key" [ "no secret key at "; "run: forge hot-reload keygen" ] (same "no key" [] "observe SOCK --state 3").err;
   (try Unix.mkdir (d / ".march") 0o700 with Unix.Unix_error _ -> ());
   List.iter (fun (text, want) -> write secret text; wants text [ want ] (same "a bad key" [] "observe SOCK --state 3").err)
-    [ ("AAA!\n", "corrupt"); ("!!!!\n", "corrupt"); ("-AAA\n", "corrupt"); ("AAAAA\n", "corrupt"); ("AAAA\n", "too short"); ("AAAA\nBBBB\n", "too short") ];
+    [ ("", "too short"); ("AAA!\n", "corrupt"); ("!!!!\n", "corrupt"); ("-AAA\n", "corrupt"); ("AAAAA\n", "corrupt"); ("AAAA\n", "too short"); ("AAAA\nBBBB\n", "too short") ];
   write secret ("  " ^ March_ed25519.Ed25519.pk_to_base64 (snd (Lazy.force key)) ^ " \nmore\n");
   let sent args want =
     let o = same args [ hello; hello ] ("observe SOCK --json " ^ args) in
