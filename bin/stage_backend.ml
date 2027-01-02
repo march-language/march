@@ -1284,6 +1284,10 @@ let run ~target ~tir ~pre_opt_tir ~entry ~is_user_file ~report_diags ~pipe ~type
     let mimalloc_tls_flag =
       if Sys.file_exists "/System/Library/CoreServices"
          && not (Sys.file_exists "/proc/version")
+         (* Not in a library: the process that loads it may have a mimalloc
+            of its own (a March program, another March library), and two
+            would share the slot. *)
+         && not (C_exports.building ())
       then " -DMI_TLS_SLOT=89" else "" in
     let alloc_flags =
       if use_mimalloc then
@@ -1419,6 +1423,25 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
                     then " -Wl,--allow-shlib-undefined -Wl,-Bsymbolic"
                     else " -undefined dynamic_lookup" in
         " -shared -fPIC" ^ undef
+      else if C_exports.building () then begin
+        (* A `--export` library carries its runtime.  Only its entry points
+           and the calls that make and release a String are visible, so two
+           March libraries, or a library and a March program that loads it, do
+           not see each other's runtime. *)
+        let symbols =
+          [ "march_string_lit"; "march_decrc" ]
+          @ List.map (fun x -> x.March_tir.Llvm_toplevel.x_symbol)
+              !March_tir.Llvm_toplevel.c_exports in
+        let list = Filename.temp_file "march-exports" ".txt" in
+        at_exit (fun () -> try Sys.remove list with Sys_error _ -> ());
+        Out_channel.with_open_text list (fun oc ->
+            if link_is_linux then
+              Printf.fprintf oc "{ global: %s; local: *; };\n" (String.concat "; " symbols)
+            else List.iter (Printf.fprintf oc "_%s\n") symbols);
+        if link_is_linux then
+          " -shared -Wl,-Bsymbolic -Wl,-z,defs -Wl,--version-script=" ^ Filename.quote list
+        else " -shared -Wl,-exported_symbols_list," ^ Filename.quote list
+      end
       else "" in
     let reload_ldl =
       (* -ldl is needed on Linux for dlopen; macOS has it in libc. *)
@@ -1630,7 +1653,12 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
          binding is spliced into BOTH the cached-runtime-object cflags
          and the monolithic link command, which is exactly where the
          allocator selection has to be identical. *)
-      ^ alloc_flags in
+      ^ alloc_flags
+      (* A `--export` library: position-independent code, in the runtime's
+         objects and in the program's.  initial-exec makes a thread-local
+         access one load instead of a call; the library's thread-locals then
+         come out of the space the C library keeps for dlopen. *)
+      ^ (if C_exports.building () then " -fPIC -ftls-model=initial-exec" else "") in
     (* Cleanup pads (lib/tir/unwind.ml): only a program that has some
        gets the runtime half, and with it a reference to the unwinder.
        clang finds that in libgcc (libgcc_eh under -static) or

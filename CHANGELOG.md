@@ -33,6 +33,10 @@ git log is authoritative for exact commits.
   edit takes about 1.7 s less, of 18 s. It applies to a dev `forge build` and to `march check`, for projects
   with dependencies. Adding a type or a module checks everything once. `MARCH_TYPECHECK_MODULES=verify`
   also checks everything in a second process and stops if the two disagree.
+- **`march --compile --export NAME[=SYMBOL] -o libfoo.so` builds a C library.** Each named function
+  becomes a C function. `Int`, `Float`, `Bool` and `String` cross; a panic comes back to the caller
+  as an error and does not end the process; the library starts itself on the first call. See
+  "Building a C library" in the FFI guide.
 - **Laws for capability grants.** 38 more laws of `Authority` are proved on every build: a mock
   layer never refuses and a layer that does not admit an operation refuses it whatever lies outside
   it; `check_unmocked` refuses whatever `check` refuses; a name scope inside another admits no more;
@@ -443,6 +447,14 @@ git log is authoritative for exact commits.
 
 - **`forge clean --cas` and `--all` empty the compiler's shared stores again.** The compiled units and the
   typechecked dependencies under `~/.march/cas` were left in place.
+- **A generic function that compares its arguments is checked where it is called.** `fn lt(x, y) do
+  x < y end` called with a type that has no `Ord` passed `--check`; the interpreter then stopped and
+  a compiled program answered `false`. The call is now an error that names the type and offers
+  `derive Ord`, the same as `<` written directly. Applies to `<`, `<=`, `>`, `>=` and `compare`.
+
+- **`forge format` no longer hangs on a float literal that is too large.** A literal such as `2.0e400` is
+  infinity, and the formatter looked for its digits forever. It is now printed as `1.0e999`, which means the
+  same. `march --fmt` used to refuse such a file.
 - **A program built with `--opt 2` or `--release` could crash on a `None` passed to a lambda.** When the type of a lambda's
   parameter was left open, the optimiser was told that the value is never null, which is what `None` is, and dropped the
   check for it after inlining. A dev build was right.
@@ -2090,6 +2102,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A call to a module's own `extern` function could run another module's function, compiled only.**
+  With `extern ... fn start()` in one module and `import Other` in any other module of the program,
+  `start()` called `Other.start` when `Other` had one. The interpreter was right.
 - **Compiled: a record's field as the value of a branch, in the argument of a call, was freed too early.**
   `say(if plain do r.text else "no" end)`, written as a statement, released the field that `r` still held. The
   program could abort with `local RC underflow` or read freed memory. The interpreter was right.

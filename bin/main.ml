@@ -9,6 +9,8 @@ open Stage_backend
    (interleaved, median of 3): 3-4% less wall time, 4-26% more peak RSS; a
    larger minor heap was slower.  OCAMLRUNPARAM's own `o=` still wins, so
    the old pacing is one `OCAMLRUNPARAM=o=120` away. *)
+let () = March_inproc.Inproc.register ()
+
 let () =
   let sets_o =
     match Sys.getenv_opt "OCAMLRUNPARAM" with
@@ -2523,6 +2525,8 @@ let codegen_cas_tags () =
      satisfy a --pin-main build -- the failure would be a GUI program that
      silently does not own the main thread. *)
   @ (if !March_tir.Llvm_toplevel.pin_main then ["pin-main"] else [])
+  (* --export: a C library with these entry points, not a program. *)
+  @ (if !c_exports = [] then [] else [ "export=" ^ String.concat "," (List.rev !c_exports) ])
   @ (if !debug_mode || !debug_tui_mode then ["dbg"] else [])
   (* --debug-info changes the emitted IR (DISubprogram/!dbg per function)
      and the clang link (-g); a non-debug cached artifact must never satisfy
@@ -5223,7 +5227,12 @@ let compile filename =
     (* Phase 1: AST after parse+desugar — user file only (no stdlib). *)
     (if !dump_phases then
        phases := March_dump.Dump.ast_phase user_ast "parse" :: !phases);
-    let lazy_bodies = Lazy.force lazy_bodies in
+    let c_exports =
+      C_exports.requested ~entry:desugared.March_ast.Ast.mod_name.March_ast.Ast.txt in
+    let lazy_bodies = Option.map (fun (l : March_tir.Lower.lazy_bodies) ->
+        { March_tir.Lower.lz_extra_roots = (fun () ->
+              List.map fst c_exports @ l.March_tir.Lower.lz_extra_roots ()) })
+        (Lazy.force lazy_bodies) in
     let launch =
       (* The freestanding browser has no process environment supplying
          MARCH_GRANT. Authority.launch_init is a no-op for unscoped requests
@@ -5236,7 +5245,8 @@ let compile filename =
        | March_tir.Llvm_emit.Js -> false
        | t -> not (March_tir.Llvm_emit.is_wasm_target t));
     let tir =
-      try March_tir.Lower.lower_module ~type_map ~test_mode:!do_test ~hot_reload:(Option.is_some !hot_reload_prefix) ~launch ?lazy_bodies desugared
+      try March_tir.Lower.lower_module ~type_map ~test_mode:!do_test ~hot_reload:(Option.is_some !hot_reload_prefix) ~launch ?lazy_bodies
+            ~library_root:(fun n -> List.mem_assoc n c_exports) desugared
       with
       | March_errors.Errors.Diagnostic_exn d ->
         (* A positioned rejection of something the compiled backend does not
@@ -5250,6 +5260,7 @@ let compile filename =
         Printf.eprintf "march: internal error while lowering to TIR: %s\n%!" msg;
         exit 1
     in
+    C_exports.check c_exports tir;
     (* Host scopes on IO.NetConnect (lib/tir/net_scope.ml;
        specs/2026-11-09-host-scoped-network-capabilities-design.md).  Here,
        straight after lowering, because function names are still source names
@@ -5585,7 +5596,7 @@ let compile filename =
        target, whose roots are exports and symbols a loader looks up, nor when
        the file declares nothing (fail open as before). *)
     let mainless_roots =
-      if !compile_so || !hot_reload_prefix <> None || is_js_target
+      if c_exports <> [] || !compile_so || !hot_reload_prefix <> None || is_js_target
          || parse_target !target_str = March_tir.Llvm_emit.Wasm32Unknown
          || March_tir.Dce.root_names ~fail_open:false tir <> []
       then []
@@ -5661,7 +5672,7 @@ let compile filename =
         ~extra_roots:(if !report_contracts
                       then List.map (fun (d : March_tir.Alloc_contract.decl_info) ->
                           d.March_tir.Alloc_contract.d_name) contract_decls
-                      else mainless_roots @ shell_spawn_roots)
+                      else List.map fst c_exports @ mainless_roots @ shell_spawn_roots)
         ~opt:!opt_enabled tir
       with
       | March_tir.Tir_verify.Failed (stage, findings)
@@ -5683,6 +5694,7 @@ let compile filename =
     in
     let pre_opt_tir = pipe.March_tir.Contract_pipeline.pre_opt in
     let tir = pipe.March_tir.Contract_pipeline.final in
+    C_exports.resolve ~borrow_map:pipe.March_tir.Contract_pipeline.borrow_map c_exports tir;
     let (cap_attrib, cap_decls, cap_manifest) =
       match !cap_state with Some s -> s | None -> assert false in
     (* @[vectorize] and @[no_alloc] diagnostics render through a fresh ctx
@@ -8246,6 +8258,8 @@ let () =
      "<scopes>  Narrow the program's launch authority for this run, as MARCH_GRANT does (interpreter, --jit, REPL); e.g. --grant 'IO.Console, IO.FileRead(\"/srv/\")'");
     ("--compile-so", Arg.Set compile_so,
      " Compile as a shared library for hot reload patching (no @main, no dispatch init)");
+    ("--export", Arg.String (fun n -> c_exports := n :: !c_exports),
+     "<fn>[=<symbol>]  With --compile -o libfoo.so: build a shared library that C can call, with this March function in it (symbol: Module_fn unless given); repeatable");
     ("--hot-reload", Arg.String (fun p -> hot_reload_prefix := Some p),
      "<Prefix> Compile modules under <Prefix> with the hot-reload dispatch table");
     ("--signing-pubkey", Arg.Set_string signing_pubkey,
@@ -8519,6 +8533,7 @@ let () =
     exit (Pass_tools.reduce ~file:!reduce_file ~oracle:!reduce_oracle)
   end;
   March_tir.Llvm_toplevel.debug_info := !debug_info;
+  C_exports.check_flags ();
   if !wasm_tracing_heap && parse_target !target_str <> March_tir.Llvm_emit.Wasm32Unknown then begin
     prerr_endline "march: --wasm-tracing-heap requires --target wasm32-unknown-unknown";
     exit 2

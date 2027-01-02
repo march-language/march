@@ -6310,6 +6310,56 @@ let test_inferred_hash_constraint_satisfied_accepts () =
   end|} in
   Alcotest.(check bool) "derived Hash accepted" false (has_errors ctx)
 
+(* ── An inferred `Ord` constraint rides on an unannotated wrapper ────────── *)
+
+(* A generic fn that compares its parameter without stating `when Ord(t)`
+   carries the constraint in its scheme (2027-01-01).  Before, a call at a
+   type with no `Ord` impl passed `--check`; the interpreter then stopped
+   ("no `Ord` implementation for this type") and compiled code answered
+   `false`.  Through a wrapper, a local fn and each comparison operator. *)
+let test_inferred_ord_constraint_rejects () =
+  let ctx = typecheck {|mod M do
+    type Hue = Rood | Bloo
+    type Point = Point(Int, Int)
+    fn lt(x : t, y : t) : Bool do x < y end
+    fn pick(x, y) do if lt(x, y) do x else y end end
+    fn main() do
+      fn local(a, b) do a >= b end
+      let a = pick(Rood, Bloo)
+      let b = local(Point(1, 2), Point(1, 3))
+      (a, b)
+    end
+  end|} in
+  Alcotest.(check int) "names Hue/Ord" 1
+    (count_errors_matching ctx "`Hue` does not implement interface `Ord`.");
+  Alcotest.(check int) "names Point/Ord" 1
+    (count_errors_matching ctx "`Point` does not implement interface `Ord`.");
+  Alcotest.(check (list int)) "reported at the wrapper calls (lines 8, 9)"
+    [8; 9] (List.sort_uniq compare (eq_error_lines_of ctx))
+
+let test_inferred_ord_constraint_let_lambda_rejects () =
+  let ctx = typecheck {|mod M do
+    type Hue = Rood | Bloo
+    fn main() do
+      let f = fn (a, b) -> compare(a, b)
+      f(Rood, Bloo)
+    end
+  end|} in
+  Alcotest.(check int) "let-bound lambda carries Ord" 1
+    (count_errors_matching ctx "`Hue` does not implement interface `Ord`.")
+
+let test_inferred_ord_constraint_satisfied_accepts () =
+  let ctx = typecheck {|mod M do
+    type Hue = Rood | Bloo
+    derive Ord for Hue
+    fn lt(x : t, y : t) : Bool do x < y end
+    fn lt2(x, y) do lt(x, y) end
+    fn main() do
+      lt2(Rood, Bloo) && lt2(1, 2) && lt2("a", "b") && lt2(1.0, 2.0) && lt2((1, "a"), (1, "b"))
+    end
+  end|} in
+  Alcotest.(check bool) "types with Ord accepted" false (has_errors ctx)
+
 (* ── Test-body constraints are discharged at the test's own boundary ──────── *)
 
 (* A [test]/[setup] body's Eq/Ord/Num/interface constraints used to stay
@@ -22375,6 +22425,9 @@ let compiler_suites =
           Alcotest.test_case "inferred Hash constraint rejects" `Quick test_inferred_hash_constraint_rejects;
           Alcotest.test_case "inferred Hash constraint satisfied" `Quick test_inferred_hash_constraint_satisfied_accepts;
           Alcotest.test_case "inferred Hash constraint let lambda" `Quick test_inferred_hash_constraint_let_lambda_rejects;
+          Alcotest.test_case "inferred Ord constraint rejects" `Quick test_inferred_ord_constraint_rejects;
+          Alcotest.test_case "inferred Ord constraint satisfied" `Quick test_inferred_ord_constraint_satisfied_accepts;
+          Alcotest.test_case "inferred Ord constraint let lambda" `Quick test_inferred_ord_constraint_let_lambda_rejects;
           Alcotest.test_case "impl coherence: distinct modules ok (builtin)" `Quick test_impl_coherence_distinct_modules_ok;
           Alcotest.test_case "self-recursive impl Eq / Ord warned" `Quick test_self_recursive_eq_impl_warned;
           Alcotest.test_case "impl coherence: distinct modules general-iface ok" `Quick test_impl_coherence_distinct_modules_general_iface_ok;

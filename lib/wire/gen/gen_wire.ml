@@ -49,8 +49,11 @@ let rec of_core (c : Parsetree.core_type) : t =
   | Ptyp_tuple _ -> Tuple (List.map of_core (tuple_parts c))
   | _ -> failwith "gen_wire: a type expression this generator does not know"
 
-(* Types that never reach a parsed module. *)
-let skipped = [ "repl_input" ]
+(* What an entry point of the parser gives, by the name the entry point has on
+   both sides of the seam ([Parse] in lib/parser, MarchParse in selfhost). *)
+let roots : (string * t) list =
+  [ ("module", Ref "module_"); ("repl_input", Ref "repl_input"); ("repl_sequence", List (Ref "repl_input"));
+    ("expr", Ref "expr"); ("ty", Ref "ty") ]
 
 let read_defs path : (string * def) list =
   let ic = open_in path in
@@ -63,8 +66,6 @@ let read_defs path : (string * def) list =
         List.filter_map
           (fun (d : Parsetree.type_declaration) ->
             let name = d.ptype_name.txt in
-            if List.mem name skipped then None
-            else
               match d.ptype_kind with
               | Ptype_variant ctors ->
                 Some
@@ -91,6 +92,12 @@ let sp = Printf.sprintf
 let fresh = ref 0
 let var () = incr fresh; sp "v%d" !fresh
 
+(* The OCaml type of a root. *)
+let rec ot = function
+  | Ref n -> "A." ^ n
+  | List a -> ot a ^ " list"
+  | Prim _ | Option _ | Tuple _ -> failwith "gen_wire: an entry point gives a tree or a list of them"
+
 (* A statement that writes the value of the expression [v], space first. *)
 let rec ow (t : t) (v : string) : string =
   match t with
@@ -102,6 +109,12 @@ let rec ow (t : t) (v : string) : string =
     let xs = List.map (fun _ -> var ()) ts in
     sp "(let (%s) = %s in W.sep b; W.open_ b; %s; W.close b)" (String.concat ", " xs) v
       (String.concat "; " (List.map2 ow ts xs))
+
+(* The same for the value `x` of an entry point, which has no space first. *)
+let ow_root = function
+  | Ref n -> sp "w_%s b x" n
+  | List a -> sp "Buffer.add_char b '['; List.iter (fun y -> %s) x; Buffer.add_char b ']'" (ow a "y")
+  | Prim _ | Option _ | Tuple _ -> failwith "gen_wire: an entry point gives a tree or a list of them"
 
 (* An expression that reads one value. *)
 let rec or_ (t : t) : string =
@@ -159,10 +172,13 @@ let ocaml defs =
         List.iter (fun (f, t) -> pf "  let f_%s = %s in\n" f (or_ t)) fields;
         pf "  R.close r;\n  { %s }\n" (String.concat "; " (List.map (fun (f, _) -> sp "A.%s = f_%s" f f) fields)))
     defs;
-  pf "\n(** A module as wire text. *)\n";
-  pf "let write_module (m : A.module_) : string =\n  let b = Buffer.create 65536 in\n  w_module_ b m;\n  Buffer.contents b\n\n";
-  pf "(** The module a wire text holds.  Raises [Wire_io.Bad] on text that is not one. *)\n";
-  pf "let read_module (s : string) : A.module_ =\n  let r = R.make s in\n  let m = r_module_ r in\n  R.finish r;\n  m\n"
+  List.iter
+    (fun (root, t) ->
+      pf "\n(** What the entry point [%s] gives, as wire text. *)\n" root;
+      pf "let write_%s (x : %s) : string =\n  let b = Buffer.create 65536 in\n  %s;\n  Buffer.contents b\n\n" root (ot t) (ow_root t);
+      pf "(** The value a wire text holds.  Raises [Wire_io.Bad] on text that is not one. *)\n";
+      pf "let read_%s (s : string) : %s =\n  let r = R.make s in\n  let x = %s in\n  R.finish r;\n  x\n" root (ot t) (or_ t))
+    roots
 
 (* ── March ───────────────────────────────────────────────────────────── *)
 
@@ -204,20 +220,30 @@ let tuple_fn (t : t) : string =
     | [] -> tuples := !tuples @ [ t ]; i
     | x :: rest -> if x = t then i else find (i + 1) rest
   in
-  sp "w_tuple_%d" (find 0 !tuples)
+  sp "o_tuple_%d" (find 0 !tuples)
 
-(* An expression for the wire text of the value [v]. *)
-let rec mw (t : t) (v : string) : string =
+(* The pieces of the text collected so far, last first, with those of the value
+   [v] in front of [out]. *)
+let rec mw (t : t) (v : string) (out : string) : string =
   match t with
-  | Prim "string" -> sp "str(%s)" v
-  | Prim "int" -> sp "int_to_string(%s)" v
-  | Prim "float" -> sp "MarchAstJson.float(%s)" v
-  | Prim _ -> sp "bool(%s)" v
-  | Ref "span" when !shape_mode -> "\"_\""
-  | Ref n -> sp "w_%s(%s)" n v
-  | List a -> let x = var () in sp "list(List.map(%s, fn %s -> %s))" v x (mw a x)
-  | Option a -> let x = var () in sp "option(Option.map(%s, fn %s -> %s))" v x (mw a x)
-  | Tuple _ -> sp "%s(%s)" (tuple_fn t) v
+  | Prim "string" -> sp "o_str(%s, %s)" v out
+  | Prim "int" -> sp "Cons(int_to_string(%s), %s)" v out
+  | Prim "float" -> sp "Cons(num(%s), %s)" v out
+  | Prim _ -> sp "Cons(bool(%s), %s)" v out
+  | Ref "span" when !shape_mode -> sp "Cons(\"_\", %s)" out
+  | Ref "span" -> sp "Cons(w_span(%s), %s)" v out
+  | Ref n -> sp "o_%s(%s, %s)" n v out
+  | List a -> let x = var () and o = var () in sp "o_list(%s, %s, fn (%s, %s) -> %s)" v out x o (mw a x o)
+  | Option a -> let x = var () and o = var () in sp "o_option(%s, %s, fn (%s, %s) -> %s)" v out x o (mw a x o)
+  | Tuple _ -> sp "%s(%s, %s)" (tuple_fn t) v out
+
+(* `(`, [tag], the values with a space before each, and `)`. *)
+let bracketed (tag : string) (parts : (t * string) list) : string =
+  match parts with
+  | [] -> sp "Cons(\"(%s)\", out)" tag
+  | (t, v) :: rest ->
+    let first = mw t v (sp "Cons(\"(%s \", out)" tag) in
+    sp "Cons(\")\", %s)" (List.fold_left (fun out (t, v) -> mw t v (sp "Cons(\" \", %s)" out)) first rest)
 
 let march defs =
   if !shape_mode then begin
@@ -238,12 +264,19 @@ let march defs =
   pf "-- selfhost/test/test_selfhost.ml compares the two texts.\n";
   pf "mod MarchAstWire do\n\n"
   end;
-  pf "  pfn items(xs : List(String)) : String do\n    string_join(List.map(xs, fn x -> \" \" ++ x), \"\")\n  end\n\n";
-  pf "  pfn node(xs : List(String)) : String do \"(\" ++ items(xs) ++ \")\" end\n";
-  pf "  pfn ctor(k : Int, xs : List(String)) : String do \"(\" ++ int_to_string(k) ++ items(xs) ++ \")\" end\n";
-  pf "  pfn list(xs : List(String)) : String do \"[\" ++ items(xs) ++ \"]\" end\n";
+  pf "  -- Each `o_` function puts the pieces of its text in front of `out`, which\n";
+  pf "  -- holds those before them, last first.  Joining them once, at the end,\n";
+  pf "  -- keeps the time linear in the text however deep the tree is.\n";
+  pf "  pfn joined(out : List(String)) : String do string_join(List.reverse(out), \"\") end\n\n";
   pf "  pfn bool(b : Bool) : String do if b do \"1\" else \"0\" end end\n\n";
-  pf "  pfn option(x : Option(String)) : String do\n    match x do\n      Some(s) -> \"( \" ++ s ++ \")\"\n      None -> \"()\"\n    end\n  end\n\n";
+  pf "  -- As `float_of_string` in OCaml reads it: `1.0e999` is a literal too.\n";
+  pf "  pfn num(f : Float) : String do\n    if float_is_nan(f) do \"nan\"\n    else if float_is_infinite(f) do (if f > 0.0 do \"inf\" else \"-inf\" end)\n    else MarchAstJson.float(f) end end\n  end\n\n";
+  pf "  pfn o_items(xs : List(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do\n    match xs do\n      Nil -> out\n      Cons(x, rest) -> o_items(rest, f(x, Cons(\" \", out)), f)\n    end\n  end\n\n";
+  pf "  pfn o_list(xs : List(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do\n    Cons(\"]\", o_items(xs, Cons(\"[\", out), f))\n  end\n\n";
+  pf "  pfn o_option(x : Option(a), out : List(String), f : a -> List(String) -> List(String)) : List(String) do\n    match x do\n      Some(v) -> Cons(\")\", f(v, Cons(\"( \", out)))\n      None -> Cons(\"()\", out)\n    end\n  end\n\n";
+  pf "  -- Is `s` written as it is?\n";
+  pf "  pfn plain(s : String) : Bool do\n    !(string_contains(s, \"\\\\\") || string_contains(s, \"\\\"\") || string_contains(s, \"\\n\") || string_contains(s, \"\\r\"))\n  end\n\n";
+  pf "  pfn o_str(s : String, out : List(String)) : List(String) do\n    if plain(s) do Cons(\"\\\"\", Cons(s, Cons(\"\\\"\", out))) else Cons(str(s), out) end\n  end\n\n";
   pf "  doc \"A string as the wire format writes it: quoted, with `\\\\\\\\`, `\\\\\\\"`, newline and carriage return escaped.\"\n";
   pf "  fn str(s : String) : String do\n";
   pf "    let a = string_replace_all(s, \"\\\\\", \"\\\\\\\\\")\n";
@@ -255,34 +288,50 @@ let march defs =
   List.iter
     (fun (name, def) ->
       if not (!shape_mode && name = "span") then begin
-      let public = name = "module_" || name = "span" in
-      if public then bp "  doc \"%s as wire text.\"\n" (if name = "span" then "A span" else "A module")
-      else bp "  @[no_warn_recursion]\n";
-      bp "  %s w_%s(x : %s) : String do\n" (if public then "fn" else "pfn") name (march_type name);
+      if name = "span" then begin
+        (* One string: a tree has more spans than anything else. *)
+        bp "  doc \"A span as wire text.\"\n";
+        bp "  fn w_span(x : AstSpan) : String do\n";
+        bp "    let file = if plain(x.file) do \"\\\"\" ++ x.file ++ \"\\\"\" else str(x.file) end\n";
+        (match def with
+         | Record ((("file", Prim "string") :: rest)) when List.for_all (fun (_, t) -> t = Prim "int") rest ->
+           bp "    \"( \" ++ file%s ++ \")\"\n"
+             (String.concat "" (List.map (fun (f, _) -> sp " ++ \" \" ++ int_to_string(x.%s)" f) rest))
+         | _ -> failwith "gen_wire: a span is no longer a file and numbers");
+        bp "  end\n\n"
+      end else begin
+      bp "  @[no_warn_recursion]\n";
+      bp "  pfn o_%s(x : %s, out : List(String)) : List(String) do\n" name (march_type name);
       (match def with
        | Variant ctors ->
          bp "    match x do\n";
          List.iteri
            (fun k (c, args) ->
              let xs = List.map (fun _ -> var ()) args in
-             bp "      %s%s -> ctor(%d, [%s])\n" (march_ctor c)
+             bp "      %s%s -> %s\n" (march_ctor c)
                (if xs = [] then "" else sp "(%s)" (String.concat ", " xs))
-               k
-               (String.concat ", " (List.map2 mw args xs)))
+               (bracketed (string_of_int k) (List.combine args xs)))
            ctors;
          bp "    end\n"
-       | Record fields -> bp "    node([%s])\n" (String.concat ",\n          " (List.map (fun (f, t) -> mw t (sp "x.%s" f)) fields)));
+       | Record fields -> bp "    %s\n" (bracketed "" (List.map (fun (f, t) -> (t, sp "x.%s" f)) fields)));
       bp "  end\n\n"
+      end
       end)
     defs;
+  (* The shape text is for whole modules only. *)
+  List.iter
+    (fun (root, t) ->
+      bp "  doc \"What `MarchParse.%s` gives, as wire text.\"\n" (if root = "module" then "module_" else root);
+      bp "  fn w_%s(x : %s) : String do joined(%s) end\n\n" (if root = "module" then "module_" else root) (mt t) (mw t "x" "Nil"))
+    (if !shape_mode then [ List.hd roots ] else roots);
   (* A tuple's function can name another tuple, so go on until none is new. *)
   let rec emit i =
     if i < List.length !tuples then begin
       (match List.nth !tuples i with
        | Tuple ts as t ->
          let xs = List.map (fun _ -> var ()) ts in
-         let parts = String.concat ", " (List.map2 mw ts xs) in
-         bp "  @[no_warn_recursion]\n  pfn w_tuple_%d(x : %s) : String do\n    match x do\n      (%s) -> node([%s])\n    end\n  end\n\n" i (mt t)
+         let parts = bracketed "" (List.combine ts xs) in
+         bp "  @[no_warn_recursion]\n  pfn o_tuple_%d(x : %s, out : List(String)) : List(String) do\n    match x do\n      (%s) -> %s\n    end\n  end\n\n" i (mt t)
            (String.concat ", " xs) parts
        | _ -> ());
       emit (i + 1)
@@ -389,11 +438,136 @@ let spans defs =
   print_string (Buffer.contents pending);
   pf "end\n"
 
+(* ── Bytes: the same tree for a caller in the same process ───────────── *)
+
+(* The wire text is for two processes.  When the March frontend is a library
+   in the compiler's process (lib/inproc), its writer calls C functions that
+   append to one buffer, and nothing is formatted or joined:
+
+     int, tag     a varint, zigzag for an int
+     string       its length as a varint, then its bytes
+     a list       1 before each item, 0 at the end
+     an option    0, or 1 and the value
+     a span       lib/inproc/wire_buf.c, [march_wire_span]
+     a record, a tuple, the arguments of a constructor: one after another *)
+
+let bytes_ocaml defs =
+  let rec rd (t : t) : string =
+    match t with
+    | Prim p -> sp "R.%s r" p
+    | Ref n -> sp "r_%s r" n
+    | List a -> sp "R.list (fun r -> %s) r" (rd a)
+    | Option a -> sp "R.option (fun r -> %s) r" (rd a)
+    | Tuple ts ->
+      let xs = List.map (fun _ -> var ()) ts in
+      sp "(%s(%s))" (String.concat "" (List.map2 (fun t x -> sp "let %s = %s in " x (rd t)) ts xs)) (String.concat ", " xs)
+  in
+  pf "(* Generated by lib/wire/gen/gen_wire.ml from lib/ast/ast.ml.  Do not edit. *)\n";
+  pf "module A = March_ast.Ast\nmodule R = Bytes_io\n\n";
+  List.iteri
+    (fun i (name, def) ->
+      pf "%s r_%s (r : R.t) : A.%s =\n" (if i = 0 then "let rec" else "and") name name;
+      match def with
+      | Variant ctors ->
+        pf "  match R.tag r with\n";
+        List.iteri
+          (fun k (c, args) ->
+            let xs = List.map (fun _ -> var ()) args in
+            pf "  | %d -> %sA.%s%s\n" k
+              (String.concat "" (List.map2 (fun t x -> sp "let %s = %s in " x (rd t)) args xs))
+              c
+              (if xs = [] then "" else sp " (%s)" (String.concat ", " xs)))
+          ctors;
+        pf "  | k -> R.bad r (Printf.sprintf \"constructor %%d of %s\" k)\n" name
+      | Record fields when name = "span" ->
+        pf "  R.span r (fun %s -> { %s })\n"
+          (String.concat " " (List.map fst fields))
+          (String.concat "; " (List.map (fun (f, _) -> sp "A.%s" f) fields))
+      | Record fields ->
+        List.iter (fun (f, t) -> pf "  let f_%s = %s in\n" f (rd t)) fields;
+        pf "  { %s }\n" (String.concat "; " (List.map (fun (f, _) -> sp "A.%s = f_%s" f f) fields)))
+    defs;
+  List.iter
+    (fun (root, t) ->
+      pf "\n(** What the entry point [%s] gives, written at byte [pos] of [s].  Raises [Wire_io.Bad]. *)\n" root;
+      pf "let read_%s (s : string) (pos : int) : %s =\n  let r = R.make s pos in\n  let x = %s in\n  R.finish r;\n  x\n" root (ot t) (rd t))
+    roots
+
+let bytes_march defs =
+  (* A function for each list type; options and tuples are written in place. *)
+  let lists : t list ref = ref [] in
+  let list_fn t =
+    let rec find i = function [] -> lists := !lists @ [ t ]; i | x :: rest -> if x = t then i else find (i + 1) rest in
+    sp "b_list_%d" (find 0 !lists)
+  in
+  (* The statements that write [v], one a line at indent [ind]. *)
+  let rec wr ind (t : t) (v : string) : string =
+    match t with
+    | Prim "int" -> sp "%sput_int(%s)\n" ind v
+    | Prim "string" -> sp "%sput_str(%s)\n" ind v
+    | Prim "float" -> sp "%sput_float(%s)\n" ind v
+    | Prim _ -> sp "%sput_tag(if %s do 1 else 0 end)\n" ind v
+    | Ref n -> sp "%sb_%s(%s)\n" ind n v
+    | List a -> sp "%s%s(%s)\n" ind (list_fn a) v
+    | Option a ->
+      let x = var () in
+      sp "%smatch %s do\n%s  Some(%s) ->\n%s    put_tag(1)\n%s%s  None -> put_tag(0)\n%send\n" ind v ind x ind
+        (wr (ind ^ "    ") a x) ind ind
+    | Tuple ts ->
+      let xs = List.map (fun _ -> var ()) ts in
+      sp "%smatch %s do\n%s  (%s) ->\n%s%send\n" ind v ind (String.concat ", " xs)
+        (String.concat "" (List.map2 (wr (ind ^ "    ")) ts xs)) ind
+  in
+  pf "-- MarchAstBytes: a `MarchAst` tree as bytes, for a compiler in this process.\n";
+  pf "-- Generated by lib/wire/gen/gen_wire.ml.  Do not edit.\n";
+  pf "mod MarchAstBytes do\n  needs IO.Foreign\n\n";
+  pf "  extern \"march_wire\" : Cap(IO.Foreign) do\n";
+  pf "    fn put_tag(n : Int) : Unit = \"march_wire_tag\"\n";
+  pf "    fn put_int(n : Int) : Unit = \"march_wire_int\"\n";
+  pf "    fn put_float(x : Float) : Unit = \"march_wire_float\"\n";
+  pf "    fn put_str(s : String) : Unit = \"march_wire_str\"\n";
+  pf "    fn put_span(f : String, a : Int, b : Int, c : Int, d : Int) : Unit = \"march_wire_span\"\n  end\n\n";
+  let body = Buffer.create 65536 in
+  let bp fmt = Printf.bprintf body fmt in
+  List.iter
+    (fun (name, def) ->
+      bp "  @[no_warn_recursion]\n  %s b_%s(x : %s) : Unit do\n" (if List.mem (Ref name) (List.map snd roots) then "fn" else "pfn") name (march_type name);
+      (match def with
+       | Variant ctors ->
+         bp "    match x do\n";
+         List.iteri
+           (fun k (c, args) ->
+             let xs = List.map (fun _ -> var ()) args in
+             bp "      %s%s ->\n        put_tag(%d)\n%s" (march_ctor c)
+               (if xs = [] then "" else sp "(%s)" (String.concat ", " xs)) k
+               (String.concat "" (List.map2 (wr "        ") args xs)))
+           ctors;
+         bp "    end\n"
+       | Record fields when name = "span" -> bp "    put_span(%s)\n" (String.concat ", " (List.map (fun (f, _) -> "x." ^ f) fields))
+       | Record fields -> List.iter (fun (f, t) -> bp "%s" (wr "    " t ("x." ^ f))) fields);
+      bp "  end\n\n")
+    defs;
+  bp "  @[no_warn_recursion]\n  fn b_repl_sequence(x : %s) : Unit do\n%s  end\n\n" (mt (List (Ref "repl_input")))
+    (wr "    " (List (Ref "repl_input")) "x");
+  let rec emit i =
+    if i < List.length !lists then begin
+      let t = List.nth !lists i in
+      let item = wr "        " t "x" in
+      bp "  @[no_warn_recursion]\n  pfn b_list_%d(xs : List(%s)) : Unit do\n    match xs do\n      Nil -> put_tag(0)\n      Cons(x, rest) ->\n        put_tag(1)\n%s        b_list_%d(rest)\n    end\n  end\n\n" i (mt t) item i;
+      emit (i + 1)
+    end
+  in
+  emit 0;
+  print_string (Buffer.contents body);
+  pf "end\n"
+
 let () =
   let defs = read_defs Sys.argv.(2) in
   match Sys.argv.(1) with
   | "ocaml" -> ocaml defs
   | "march" -> march defs
+  | "ocaml-bytes" -> bytes_ocaml defs
+  | "march-bytes" -> bytes_march defs
   | "march-shape" -> shape_mode := true; march defs
   | "march-spans" -> spans defs
-  | _ -> failwith "usage: gen_wire ocaml|march|march-shape|march-spans ast.ml"
+  | _ -> failwith "usage: gen_wire ocaml|march|ocaml-bytes|march-bytes|march-shape|march-spans ast.ml"

@@ -2,6 +2,10 @@
 
 (** March test suite — basic smoke tests. *)
 
+(* So that MARCH_FRONTEND=...march-frontend.so makes a suite parse through the
+   March frontend in its own process, as it does for the compiler. *)
+let () = March_inproc.Inproc.register ()
+
 (* [Sys.command] for this file and every test file that opens Test_helpers:
    same contract (runs [cmd] under /bin/sh -c, returns its exit code, 255 if
    a signal killed it), but built on [Unix.system] instead of libc system().
