@@ -2716,6 +2716,10 @@ let topology_gen_cmd =
 
 let topology_status_cmd =
   let run env =
+    match March_program.run ([ "topology"; "status" ] @ match env with Some e -> [ "--env"; e ] | None -> []) with
+    | Some 0 -> ()
+    | Some n when n <> 3 -> exit n
+    | _ ->
     match Project.load () with
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
     | Ok proj ->

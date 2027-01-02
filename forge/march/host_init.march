@@ -61,14 +61,14 @@ mod ForgeHostInit do
 
   pfn code_dir(product : String) : String do "/opt/march/" ++ product end
   pfn state_dir(product : String) : String do "/var/lib/march/" ++ product end
-  pfn run_dir(product : String) : String do state_dir(product) ++ "/run" end
+  fn run_dir(product : String) : String do state_dir(product) ++ "/run" end
   pfn etc_dir(product : String) : String do "/etc/march/" ++ product end
   pfn cert_dir(product : String) : String do etc_dir(product) ++ "/certs" end
   pfn cert_file(product : String, node : String) : String do cert_dir(product) ++ "/" ++ node ++ ".cert" end
   pfn key_file(product : String, node : String) : String do cert_dir(product) ++ "/" ++ node ++ ".key" end
   pfn policy_file(product : String, pool : String) : String do etc_dir(product) ++ "/" ++ pool ++ ".policy" end
   pfn firewall_file(product : String, pool : String) : String do etc_dir(product) ++ "/firewall-" ++ pool ++ ".sh" end
-  pfn unit_name(pool : String) : String do "march-" ++ pool ++ ".service" end
+  fn unit_name(pool : String) : String do "march-" ++ pool ++ ".service" end
   pfn unit_dir() : String do "/etc/systemd/system" end
 
   -- ── What forge keeps here ─────────────────────────────────────────────
@@ -92,7 +92,8 @@ mod ForgeHostInit do
     end
   end
 
-  pfn read_records(root : String, env : Option(String)) : Result(List(HiRecord), String) do
+  doc "What `forge host init` noted about the hosts."
+  fn read_records(root : String, env : Option(String)) : Result(List(HiRecord), String) do
     let path = hosts_file(root, env)
     if !exists(path) do Ok(Nil)
     else
@@ -151,7 +152,8 @@ mod ForgeHostInit do
     end
   end
 
-  pfn nodes_of(t : ForgeTopology.TpTopology) : Result(List(HiNode), String) do
+  doc "Each host of each pool."
+  fn nodes_of(t : ForgeTopology.TpTopology) : Result(List(HiNode), String) do
     let port = ForgeTopologyCheck.cluster_port(t)
     let nodes = List.flat_map(t.pools, fn p ->
       List.map(p.hosts, fn h -> { name: p.name ++ "-" ++ ForgeTopologyGen.host_name(h), ssh: h.host, labels: h.labels, pool: p.name, port: port }))
@@ -470,8 +472,8 @@ mod ForgeHostInit do
 
   -- ── The command ───────────────────────────────────────────────────────
 
-  -- The topology with the overlay, checked.  Ok(None): the toolchain cannot say.
-  pfn checked(w : ForgeCmdTopology.CtWorld, root : String, env : Option(String)) : Result(Option((ForgeTopology.TpTopology, ForgeTopologyCheck.TcIndex)), String) do
+  doc "The topology with the overlay, checked.  Ok(None): the toolchain cannot say."
+  fn checked(w : ForgeCmdTopology.CtWorld, root : String, env : Option(String)) : Result(Option((ForgeTopology.TpTopology, ForgeTopologyCheck.TcIndex)), String) do
     match ForgeCmdTopology.load(root, env) do
       Err(ds) -> Err(string_join(List.map(ds, fn d -> ForgeTopology.render(d)), "\n"))
       Ok(t) ->

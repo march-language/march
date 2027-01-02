@@ -1269,6 +1269,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge topology status` runs in March**, in `forge-march`, and so does `forge status` in a topology app. When
+  `.forge/run/state.json` is damaged, the error has other words.
 - **`forge hot-reload status` runs in March**, in `forge-march`.
 - **`forge host init` runs in March**, in `forge-march`. Hosts get the same script as before.
 - **`forge cluster keygen`, `cert` and `revoke` run in March**, in `forge-march`, unless `--deliver` is given.

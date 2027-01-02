@@ -110,7 +110,8 @@ mod ForgeReloadStatus do
     else tenths(b, 1048576) ++ " MiB" end end
   end
 
-  pfn stack_text(s : ForgeReload.RlStack) : String do
+  doc "The patches a node keeps, in words."
+  fn stack_text(s : ForgeReload.RlStack) : String do
     if s.entries == 0 do "no hot patches persisted (the node runs its base build)"
     else
       counted(s.entries, "persisted patch", "es") ++ " over " ++ counted(s.deploys, "deploy", "s") ++ " (" ++ counted(s.functions, "function", "s") ++ "), "
@@ -118,7 +119,8 @@ mod ForgeReloadStatus do
     end
   end
 
-  pfn usage_text(u : ForgeReload.RlUsage) : String do
+  doc "The places for functions, in words."
+  fn usage_text(u : ForgeReload.RlUsage) : String do
     "Slots: " ++ int_to_string(u.base) ++ " base, " ++ int_to_string(u.added) ++ " added; " ++ counted(u.images, "patch image", "s") ++ " mapped"
   end
 

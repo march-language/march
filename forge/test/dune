@@ -685,6 +685,25 @@
     (run %{exe:test_reload_status_march.exe}))))
  (libraries alcotest str unix))
 
+; test_topology_status_march.ml: `forge topology status`, and `forge status` in a
+; topology app, with the March program and with forge's OCaml code, against
+; stand-in nodes and a stand-in ssh.
+(rule
+ (alias runtest)
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (setenv MARCH_TEST_FORGE_MARCH_BIN %{dep:../bin/forge-march}
+      (setenv MARCH_TEST_FORGE_BIN %{dep:../bin/main.exe}
+       (run %{exe:test_topology_status_march.exe}))))))))
+
+(executable
+ (name test_topology_status_march)
+ (modules test_topology_status_march)
+ (libraries march_ed25519 alcotest str unix yojson))
+
 ; test_deploy_e2e.ml: `forge host init`, `forge deploy` and `forge deploy
 ; --plan` end to end over real ssh against a Debian sshd container
 ; (distributed-deploys build step 10b): a cross-built base image restarted

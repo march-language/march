@@ -1,0 +1,304 @@
+-- ForgeTopologyStatus: `forge topology status`, and the first half of `forge
+-- status` in a topology app.
+--
+-- A port of `status_nodes`, `render_status` and what they need in
+-- forge/lib/reconcile.ml (see forge/march/README.md): whether each node runs,
+-- the topology it applied, what it offers and what its reload server says.
+-- The nodes are those of a running `forge run --processes`, or the hosts of an
+-- overlay with `[backend] kind = "ssh"`.
+-- forge/test/test_topology_status_march.ml holds the two equal.
+mod ForgeTopologyStatus do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.NetConnect
+  needs IO.Process
+
+  -- What a node writes into its status file.
+  type TsReport = { topology : String, offers : List(String), draining : Int, running : Int }
+
+  -- `host`: the ssh target, "" for a process here, which has a `pid`.  `reload`:
+  -- None for a build without a reload server.
+  type TsNode = { name : String, pool : String, pid : Int, port : Int, host : String, socket : Option(String), up : Bool,
+                  report : Option(TsReport), reload : Option(Result(ForgeReload.RlStatus, String)) }
+
+  type TsStatus = { nodes : List(TsNode), text : String }
+
+  -- A process of state.json.
+  type TsProcess = { name : String, pool : String, pid : Int, port : Int, socket : Option(String), status_path : String }
+
+  pfn join(a : String, b : String) : String do ForgeProject.concat(a, b) end
+  pfn exists(path : String) : Bool do Authority.must(File.exists(path)) end
+
+  pfn text_of(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(t)) -> Some(t)
+      _ -> None
+    end
+  end
+
+  -- ── A node's report ───────────────────────────────────────────────────
+
+  pfn entry(line : String) : Option((String, String)) do
+    let i = ForgeText.index_of(line, 32)
+    if i >= 0 do Some((string_slice(line, 0, i), ForgeToml.trim(string_slice(line, i + 1, string_byte_length(line) - i - 1))))
+    else
+      let word = ForgeToml.trim(line)
+      if word == "" do None else Some((word, "")) end
+    end
+  end
+
+  pfn report_of(text : String) : Option(TsReport) do
+    let entries = List.filter_map(ForgeText.split_on(text, 10), fn l -> entry(l))
+    let value = fn key -> Option.map(List.find(entries, fn e -> Tuple.first(e) == key), fn e -> Tuple.second(e))
+    let number = fn key -> Option.unwrap_or(Option.flat_map(value(key), fn v -> ForgeText.int_of_string(v)), 0)
+    match value("topology") do
+      None -> None
+      Some(t) ->
+        let offers = List.filter(List.map(ForgeText.split_on(Option.unwrap_or(value("offers"), ""), 44), fn o -> ForgeToml.trim(o)), fn o -> o != "")
+        Some({ topology: t, offers: offers, draining: number("draining"), running: number("running") })
+    end
+  end
+
+  -- ── The processes of `forge run --processes` ──────────────────────────
+
+  pfn process_of(j : ForgeJsonText.FjValue) : Option(TsProcess) do
+    let text = fn key -> ForgeJsonExact.text_opt(j, key)
+    match (text("name"), text("pool"), ForgeJsonExact.member(j, "pid"), ForgeJsonExact.member(j, "port"), text("status")) do
+      (Some(name), Some(pool), ForgeJsonText.FjInt(pid), ForgeJsonText.FjInt(port), Some(path)) ->
+        Some({ name: name, pool: pool, pid: pid, port: port, socket: text("socket"), status_path: path })
+      _ -> None
+    end
+  end
+
+  -- Signal 0 reaches it, or it is another user's.
+  pfn alive(pid : Int) : Bool do
+    if pid <= 0 do false
+    else
+      match Authority.must(Process.run("sh", ["-c", "LC_ALL=C kill -0 \"$1\" 2>&1", "sh", int_to_string(pid)])) do
+        Ok(r) -> Process.exit_code(r) == 0 || string_contains(Process.stdout(r), "ermitted")
+        Err(_) -> false
+      end
+    end
+  end
+
+  pfn nothing_runs() : Result(a, String) do Err("no local cluster is running for this project (start one with `forge run --processes`)") end
+
+  pfn processes(root : String) : Result(List(TsProcess), String) do
+    let path = join(join(join(root, ".forge"), "run"), "state.json")
+    if !exists(path) do nothing_runs()
+    else
+      -- What is wrong with the file has OCaml forge say it in Yojson's words.
+      let? j = match ForgeJsonExact.parse(Option.unwrap_or(text_of(path), "")) do
+        Err(e) -> Err(path ++ ": " ++ e)
+        Ok(j) -> Ok(j)
+      end
+      match ForgeJsonExact.member(j, "version") do
+        ForgeJsonText.FjInt(1) ->
+          match (ForgeJsonExact.member(j, "forge_pid"), ForgeJsonExact.member(j, "nodes")) do
+            (ForgeJsonText.FjInt(owner), ForgeJsonText.FjList(nodes)) ->
+              match ForgeJsonRead.every(nodes, fn n -> process_of(n)) do
+                None -> Err("state.json: a node without its name, pool, pid, port or status")
+                Some(ps) -> if alive(owner) || List.any(ps, fn p -> alive(p.pid)) do Ok(ps) else nothing_runs() end
+              end
+            _ -> Err("state.json: no forge_pid or no list of nodes")
+          end
+        _ -> Err("state.json: unknown version (expected 1)")
+      end
+    end
+  end
+
+  -- Without the name of the call that failed.
+  pfn bare(m : String) : String do
+    match List.find(["connect: ", "read: ", "write: "], fn call -> string_starts_with(m, call)) do
+      None -> m
+      Some(call) -> string_slice(m, string_byte_length(call), string_byte_length(m) - string_byte_length(call))
+    end
+  end
+
+  pfn process_status(p : TsProcess) : TsNode do
+    let up = alive(p.pid)
+    let reload = match p.socket do
+      Some(s) -> if up do Some(Result.map_err(ForgeReload.details(s, 3000), fn m -> bare(m))) else None end
+      None -> None
+    end
+    let report = if up do Option.flat_map(text_of(p.status_path), fn t -> report_of(t)) else None end
+    { name: p.name, pool: p.pool, pid: p.pid, port: p.port, host: "", socket: p.socket, up: up, report: report, reload: reload }
+  end
+
+  -- ── Hosts over ssh ────────────────────────────────────────────────────
+
+  pfn after_line(s : String) : String do
+    let i = ForgeText.index_of(s, 10)
+    string_slice(s, i + 1, string_byte_length(s) - i - 1)
+  end
+
+  -- What the script printed: whether the unit is active, and the node's report.
+  pfn answer_of(out : String) : (Bool, String) do
+    let i = ForgeText.index_of(out, 10)
+    if i < 0 do (false, "")
+    else
+      let rest = after_line(out)
+      (ForgeToml.trim(string_slice(out, 0, i)) == "ACTIVE active", if string_starts_with(rest, "---\n") do after_line(rest) else rest end)
+    end
+  end
+
+  pfn host_status(product : String, n : ForgeHostInit.HiNode) : TsNode do
+    let base = ForgeHostInit.run_dir(product) ++ "/" ++ n.pool
+    let script = "echo \"ACTIVE $(systemctl is-active " ++ ForgeText.shell_quoted(ForgeHostInit.unit_name(n.pool)) ++ " 2>/dev/null || true)\"\necho ---\ncat "
+                 ++ ForgeText.shell_quoted(base ++ ".status") ++ " 2>/dev/null || true\n"
+    let (status, out) = match ForgeRemote.exec(n.ssh, script) do
+      Ok(r) -> (r.status, r.out)
+      Err(_) -> (1, "")
+    end
+    let (active, text) = answer_of(out)
+    let socket = base ++ ".sock"
+    let reload = ForgeRemote.with_tunnel(n.ssh, socket, fn local -> ForgeReload.details(local, 10000))
+    let up = status == 0 && (active || Result.is_ok(reload))
+    { name: n.name, pool: n.pool, pid: 0, port: n.port, host: n.ssh, socket: Some(socket), up: up, report: if up do report_of(text) else None end, reload: Some(reload) }
+  end
+
+  -- ── The text ──────────────────────────────────────────────────────────
+
+  pfn num(n : Int) : String do int_to_string(n) end
+
+  pfn report_lines(r : Option(TsReport)) : List(String) do
+    match r do
+      None -> ["  has not reported its offers yet"]
+      Some(r) ->
+        let applied = if r.topology == "compiled" do "as built" else ForgeManifest.first_bytes(r.topology, 12) end
+        let sessions = if r.draining > 0 || r.running > 0 do ["  sessions running: " ++ num(r.running) ++ "; offers draining: " ++ num(r.draining)] else Nil end
+        Cons("  topology: " ++ applied, Cons("  offers: " ++ (if List.is_empty(r.offers) do "(none)" else string_join(r.offers, ", ") end), sessions))
+    end
+  end
+
+  pfn server_lines(s : ForgeReload.RlStatus) : List(String) do
+    let patched = List.length(List.filter(s.slots, fn x -> x.at != 0))
+    let target = match s.target do
+      Some(t) -> " (target " ++ t ++ ")"
+      None -> ""
+    end
+    let restored = match s.restored do
+      Some(r) ->
+        if r.mode != "none" || r.count > 0 do
+          ["  restored at start: " ++ num(r.count) ++ " patch entr" ++ (if r.count == 1 do "y" else "ies" end) ++ " (" ++ num(r.skipped) ++ " skipped), mode " ++ r.mode]
+        else Nil end
+      None -> Nil
+    end
+    let stack = match s.stack do
+      Some(st) -> ["  patch stack: " ++ ForgeReloadStatus.stack_text(st)]
+      None -> Nil
+    end
+    let usage = match s.usage do
+      Some(u) -> ["  " ++ ForgeReloadStatus.usage_text(u)]
+      None -> Nil
+    end
+    List.concat([["  reload server: " ++ num(List.length(s.slots)) ++ " unit(s), " ++ num(patched) ++ " hot-patched" ++ target], restored, stack, usage,
+                 List.map(s.pins, fn p -> "  " ++ p)])
+  end
+
+  pfn node_lines(n : TsNode) : List(String) do
+    let place = if n.host == "" do "pid " ++ num(n.pid) else "host " ++ n.host end
+    let first = n.name ++ " (pool " ++ n.pool ++ ", " ++ place ++ ", port " ++ num(n.port) ++ ")"
+    if !n.up do [first ++ ": NOT RUNNING"]
+    else
+      let server = match n.reload do
+        None -> Nil
+        Some(Err(m)) -> ["  reload server: unreachable (" ++ m ++ ")"]
+        Some(Ok(s)) -> server_lines(s)
+      end
+      Cons(first, List.append(report_lines(n.report), server))
+    end
+  end
+
+  -- ── What forge last deployed ──────────────────────────────────────────
+
+  pfn build_of(t : ForgeTopology.TpTopology, pool : String) : String do
+    match List.find(t.pools, fn p -> p.name == pool) do
+      Some(p) -> if p.isolate do pool else "shared" end
+      None -> "shared"
+    end
+  end
+
+  -- Nothing is said of a node that did not answer, or that forge never deployed to.
+  pfn drift_lines(root : String, env : Option(String), t : ForgeTopology.TpTopology, n : TsNode) : List(String) do
+    let dir = join(join(join(root, ".forge"), "deploy"), Option.unwrap_or(env, "default"))
+    match n.reload do
+      Some(Ok(s)) ->
+        match ForgeManifest.read(join(dir, build_of(t, n.pool) ++ ".hcr_manifest")) do
+          None -> Nil
+          Some(m) ->
+            let want = ForgeManifest.hashes(m)
+            let names = List.filter_map(s.slots, fn x ->
+              match Map.get(want, x.name, Map.str_cmp) do
+                Some(code) -> if code != x.code do Some(x.name) else None end
+                None -> None
+              end)
+            let count = List.length(names)
+            if count == 0 do [n.name ++ ": running code matches what forge last deployed"]
+            else
+              let flag = match env do
+                Some(e) -> " --env " ++ e
+                None -> ""
+              end
+              [n.name ++ ": DRIFT: " ++ num(count) ++ " function(s) differ from what forge last deployed (" ++ string_join(List.take(names, 5), ", ")
+               ++ (if count > 5 do ", ..." else "" end) ++ "); run `forge deploy" ++ flag ++ "`"]
+            end
+        end
+      _ -> Nil
+    end
+  end
+
+  -- ── The command ───────────────────────────────────────────────────────
+
+  pfn told(nodes : List(TsNode), more : List(String)) : TsStatus do
+    let lines = List.append(List.flat_map(nodes, fn n -> node_lines(n)), more)
+    { nodes: nodes, text: string_join(List.map(lines, fn l -> l ++ "\n"), "") }
+  end
+
+  pfn local(root : String) : Result(Option(TsStatus), String) do
+    let? ps = processes(root)
+    Ok(Some(told(List.map(ps, fn p -> process_status(p)), Nil)))
+  end
+
+  pfn remote(proj : ForgeProject.FpProject, env : Option(String), t : ForgeTopology.TpTopology) : Result(Option(TsStatus), String) do
+    -- The key and the records are not used here, but a deploy would need them.
+    let? _ = ForgeSigningKey.read()
+    let? _ = ForgeHostInit.read_records(proj.root, env)
+    let? nodes = ForgeHostInit.nodes_of(t)
+    let found = List.map(nodes, fn n -> host_status(proj.name, n))
+    Ok(Some(told(found, List.flat_map(found, fn n -> drift_lines(proj.root, env, t, n)))))
+  end
+
+  doc "The nodes of the project.  Ok(None): the toolchain cannot say what the sources declare."
+  fn status(w : ForgeCmdTopology.CtWorld, proj : ForgeProject.FpProject, overlay : Option(String)) : Result(Option(TsStatus), String) do
+    let env = Option.filter(overlay, fn e -> exists(ForgeCmdTopology.overlay_file(proj.root, e)))
+    match ForgeHostInit.checked(w, proj.root, env) do
+      Ok(None) -> Ok(None)
+      -- A topology that is wrong can still have processes running.
+      Err(_) -> local(proj.root)
+      Ok(Some((t, _))) ->
+        match t.backend do
+          Some({ kind: Some("ssh") }) -> remote(proj, env, t)
+          _ -> local(proj.root)
+        end
+    end
+  end
+
+  doc "`forge topology status`.  False, with nothing printed: forge answers."
+  fn run(w : ForgeCmdTopology.CtWorld, overlay : Option(String)) : Result(Bool, String) do
+    match ForgeProject.load(w.cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(w.world, Nil, path, ws)
+        let? proj = loaded
+        let? found = status(w, proj, overlay)
+        match found do
+          None -> Ok(false)
+          Some(s) ->
+            Authority.ignore(IO.write(s.text))
+            Ok(true)
+        end
+    end
+  end
+end

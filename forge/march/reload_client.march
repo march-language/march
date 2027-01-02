@@ -15,8 +15,11 @@ mod ForgeReload do
 
   type RlUsage = { base : Int, added : Int, max : Int, slot_bytes : Int, images : Int }
 
-  -- None: a server that does not know the request.
-  type RlStatus = { slots : List(RlSlot), pins : List(String), stack : Option(RlStack), usage : Option(RlUsage) }
+  -- What a server's last start took from the patches its host keeps.
+  type RlRestored = { count : Int, skipped : Int, mode : String }
+
+  -- None: a server that does not know the request.  `target`, `restored`: see `details`.
+  type RlStatus = { slots : List(RlSlot), pins : List(String), stack : Option(RlStack), usage : Option(RlUsage), target : Option(String), restored : Option(RlRestored) }
 
   -- ── Lines ─────────────────────────────────────────────────────────────
 
@@ -111,28 +114,67 @@ mod ForgeReload do
     end
   end
 
+  pfn after(prefix : String, word : String) : Option(String) do
+    let n = string_byte_length(prefix)
+    if string_starts_with(word, prefix) do Some(string_slice(word, n, string_byte_length(word) - n)) else None end
+  end
+
+  pfn restored_of(line : String) : Option(RlRestored) do
+    match ForgeText.split_on(line, 32) do
+      Cons("RESTORED", Cons(e, Cons(s, Cons(m, Cons(st, Cons(mf, Cons(t, _))))))) ->
+        let number = fn (key, word) -> Option.flat_map(after(key, word), fn v -> ForgeText.int_of_string(v))
+        match (number("entries:", e), number("skipped:", s), after("mode:", m), number("stack:", st), after("manifest:", mf), after("topology:", t)) do
+          (Some(count), Some(skipped), Some(mode), Some(_), Some(_), Some(_)) -> Some({ count: count, skipped: skipped, mode: mode })
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn target_of(line : String) : Option(String) do
+    match ForgeText.split_on(line, 32) do
+      Cons("HCR_INFO", Cons(t, Cons(a, Cons(p, Cons(k, Nil))))) ->
+        match (after("abi:", a), after("prefix:", p), after("key:", k)) do
+          (Some(_), Some(_), Some(_)) -> after("target:", t)
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
   -- ── Asking ────────────────────────────────────────────────────────────
 
-  pfn questions(s : Socket) : Result(RlStatus, String) do
+  pfn questions(s : Socket, whole : Bool) : Result(RlStatus, String) do
     let? _ = request(s, "VERSIONS_DETAIL")
-    let? (slots, b1) = lines(s, { ready: Nil, partial: "" }, false, Nil)
+    let? (found, b1) = lines(s, { ready: Nil, partial: "" }, false, Nil)
     let? _ = request(s, "PINS")
     let? (pins, b2) = lines(s, b1, true, Nil)
     let? _ = request(s, "COMPACT")
     let? (stack, b3) = next_line(s, b2)
+    let? (info, b4) = if whole do
+      let? _ = request(s, "HCR_INFO")
+      next_line(s, b3)
+    else Ok(("", b3)) end
     let? _ = request(s, "SLOTS")
-    let? (usage, _) = next_line(s, b3)
-    Ok({ slots: List.filter_map(slots, fn l -> slot_of(l)), pins: pins, stack: stack_of(stack), usage: usage_of(usage) })
+    let? (usage, _) = next_line(s, b4)
+    Ok({ slots: List.filter_map(found, fn l -> slot_of(l)), pins: pins, stack: stack_of(stack), usage: usage_of(usage), target: target_of(info),
+         restored: List.head_opt(List.filter_map(found, fn l -> restored_of(l))) })
   end
 
-  doc "What runs on the node whose reload socket is at `path`."
-  fn status(path : String) : Result(RlStatus, String) do
+  pfn answers(path : String, wait_ms : Int, whole : Bool) : Result(RlStatus, String) do
     match Authority.must(Socket.connect_unix(path)) do
       Err(e) -> Err(ForgeRemote.said("connect", e))
       Ok(s) ->
-        let answer = questions(s)
+        let _ = Socket.set_recv_timeout(s, wait_ms)
+        let answer = questions(s, whole)
         let _ = Socket.close(s)
         answer
     end
   end
+
+  doc "What runs on the node whose reload socket is at `path`."
+  fn status(path : String) : Result(RlStatus, String) do answers(path, 0, false) end
+
+  doc "The same and the node's target, from a node that has `wait_ms` for each piece of its answer."
+  fn details(path : String, wait_ms : Int) : Result(RlStatus, String) do answers(path, wait_ms, true) end
 end

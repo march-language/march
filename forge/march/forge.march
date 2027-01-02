@@ -18,6 +18,7 @@
 --   forge-march outdated FACTS_FILE
 --   forge-march deps-clashes
 --   forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]
+--   forge-march topology status [--env NAME]
 --   forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
 --   forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
@@ -139,6 +140,7 @@ mod ForgeMain do
                  | FmHostInit(ForgeHostInit.HiAsk)
                  | FmOperator(String, Bool) | FmCert(ForgeCmdCluster.CcCert) | FmRevoke(ForgeCmdCluster.CcRevoke)
                  | FmKeygen | FmRotate | FmPubkey | FmUseKey(String) | FmRarely(Int, Int) | FmReloads(String)
+                 | FmTopologyStatus(Option(String))
                  | FmObserve(FmNode) | FmDiagnose(FmNode) | FmStatus(FmNode) | FmTop(FmNode)
                  | FmInspect(ForgeCapBinary.CbGate, String) | FmSandboxed(Option(List(String)), String, List(String))
                  | FmQuery(Bool, String, String, String)
@@ -656,6 +658,8 @@ mod ForgeMain do
         end
       Cons("release-build", rest) -> bundle_args(rest, { target: None, profile: "release", tar: false, launcher: "", build: plain_build() }, "")
       Cons("topology-plan", rest) -> plan_args(rest, { overlay: None, processes: false, build: plain_build() }, "")
+      ["topology", "status"] -> FmTopologyStatus(None)
+      ["topology", "status", "--env", name] -> FmTopologyStatus(Some(name))
       Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
@@ -1128,7 +1132,8 @@ mod ForgeMain do
       FmRarely(days, threshold) -> finish(ForgeCmdHotReload.suggest(days, threshold))
       FmObserve(o) -> finish(ForgeCmdObserve.run(world, cwd, o.at, o.json, o.debug, List.reverse(o.sections), o.words))
       FmDiagnose(o) -> exit_with(ForgeCmdObserve.run_diagnose(world, cwd, o.at, o.json, o.window, o.dump))
-      FmStatus(o) -> finish_or_old(ForgeCmdObserve.run_status(world, cwd, o.at, o.json))
+      FmStatus(o) -> finish_or_old(ForgeCmdObserve.run_status({ world: world, env: outside(), cwd: cwd, path: Option.unwrap_or(Authority.must(Process.env("PATH")), "") }, cwd, o.at, o.json))
+      FmTopologyStatus(overlay) -> finish_or_old(ForgeTopologyStatus.run({ world: world, env: outside(), cwd: cwd, path: Option.unwrap_or(Authority.must(Process.env("PATH")), "") }, overlay))
       FmTop(o) -> finish(ForgeCmdObserve.run_top(world, cwd, o.at, { sort: o.sort, count: o.count, window: o.window, once: o.once, json: o.json }))
       FmDeployPlan(file) -> if ForgeCmdDeployPlan.run(file) do () else Authority.ignore(Process.exit(3)) end
       FmPhases(port, page) -> finish(ForgeCmdPhases.run(port, page))
@@ -1187,6 +1192,7 @@ mod ForgeMain do
         IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march deps-clashes")
         IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
+        IO.warn("       forge-march topology status [--env NAME]")
         IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
         IO.warn("       forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE")
         IO.warn("       forge-march phases --port PORT --page FILE")
