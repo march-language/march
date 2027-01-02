@@ -795,6 +795,12 @@ git log is authoritative for exact commits.
   an `impl`, a test, a module-level `let`, a function above such a `let`, or a nested
   module. The error is at the wrong use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
+- **Your function can share a name with a ghost function in a nested module you load.** A ghost function
+  declared in a nested module of a library file (`mod Lib do mod Box do ghost fn held … end end`) made any
+  program with its own top-level `fn held` fail with `ghost_misuse`, reported inside the library file. The name
+  check now accepts such a ghost function when every bare `held` of that file is written in a module that
+  declares ghost `held`, or in a module nested in one. A sibling module, or the file's own module, that names it
+  bare is still refused.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **Code in a library, or in a second test file, behaves as it does in the file you build.** Several programs worked
   only at the top level of the entry file:

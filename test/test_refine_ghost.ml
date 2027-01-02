@@ -206,4 +206,78 @@ let accepts =
           [ "ghost fn h("; "ghost s : Int"; "ghost let t = s" ];
         if U.contains out "@[ghost]" then Alcotest.failf "--fmt printed the attribute:\n%s" out) ]
 
-let tests = worked_example @ rejects @ accepts
+(* Ghost code in a NESTED module of a library file (lib/desugar/ghost.ml,
+   [alone_in_file]).  The program's own top-level `held` is no collision
+   while every bare `held` of the library file is written in the module that
+   declares ghost `held`, or in one nested in it.  Before, each of these
+   programs was refused in the library file: the stdlib's `CRDT.ORSet.kept`,
+   `CRDT.LWWRegister.shown` and `CRDT.GCounter.counts` made `fn kept`,
+   `fn shown` and `fn counts` errors in programs that never mention CRDT. *)
+let nested_lib ?(extra = "") name =
+  Printf.sprintf
+    "mod %s do\n  mod Box do\n    type T = Box(Int)\n    ghost fn held(b : T) : Int do match b do Box(n) -> n end end\n    fn get(b : T) : {Int | _ == held(b)} do match b do Box(n) -> n end end\n    fn bump(b : T) : T do\n      ghost let before = held(b)\n      match b do Box(n) -> Box(n + 1) end\n    end\n    mod Deep do\n      fn twice(b : T) : T do\n        ghost let before = held(b)\n        bump(bump(b))\n      end\n    end\n  end\n%send\n"
+    name extra
+
+let nested_user lib =
+  Printf.sprintf
+    "mod NestedUse do\n  needs IO.Console\n  fn held() : Int do 7 end\n  fn main() needs IO.Console do\n    let b = %s.Box.Deep.twice(%s.Box.Box(1))\n    println(int_to_string(%s.Box.get(b) + held()))\n  end\nend\n"
+    lib lib lib
+
+(* [f dir env]: the library and the program are written under [dir]. *)
+let with_nested ~lib_src ~src f =
+  let dir = Filename.temp_dir "ghost_nested" "" in
+  Fun.protect ~finally:(fun () -> try U.remove_tree dir with _ -> ()) (fun () ->
+      let ld = Filename.concat dir "lib" in
+      Unix.mkdir ld 0o755;
+      Out_channel.with_open_bin (Filename.concat ld "nested_lib.march") (fun oc -> output_string oc lib_src);
+      Out_channel.with_open_bin (Filename.concat dir "m.march") (fun oc -> output_string oc src);
+      f dir ("MARCH_LIB_PATH=" ^ Filename.quote ld))
+
+let nested_rejected name ~extra =
+  Alcotest.test_case name `Quick (fun () ->
+      with_nested ~lib_src:(nested_lib ~extra "NestedLib") ~src:(nested_user "NestedLib") (fun dir env ->
+          let out = U.run_in ~env ~dir "--check" "m.march" in
+          if not (U.contains out "[ghost_misuse]" && U.contains out "also named `held`") then
+            Alcotest.failf "expected [ghost_misuse] naming `held`:\n%s" out))
+
+let nested =
+  [ Alcotest.test_case "nested ghost fn: a program's own function of that name checks and runs" `Quick (fun () ->
+        with_nested ~lib_src:(nested_lib "NestedLib") ~src:(nested_user "NestedLib") (fun dir env ->
+            let out = U.run_in ~env ~dir "--check" "m.march" in
+            if U.contains out "[ghost_" || U.contains out "error" then Alcotest.failf "expected a clean check:\n%s" out;
+            (* 3 from the library's Box, 7 from the program's own `held`. *)
+            let out = U.run_in ~env ~dir "" "m.march" in
+            if not (printed out "10") then Alcotest.failf "interpreted: expected 10:\n%s" out));
+    Alcotest.test_case "nested ghost fn: the compiled program runs the same and holds no ghost code" `Quick (fun () ->
+        with_nested ~lib_src:(nested_lib "NestedLib") ~src:(nested_user "NestedLib") (fun dir env ->
+            let ll = (ignore (U.run_in ~env ~dir "--emit-llvm" "m.march"); Filename.concat dir "m.ll") in
+            if not (Sys.file_exists ll) then Alcotest.fail "--emit-llvm wrote no IR";
+            let ir = read ll in
+            if U.contains ir "Box.held" then Alcotest.fail "the ghost fn `Box.held` is in the emitted IR";
+            if not (U.contains ir "Box.bump") then Alcotest.fail "the IR does not hold `Box.bump`: the check above proves nothing";
+            ignore (U.run_in ~env ~dir "--compile -o prog" "m.march");
+            let outf = Filename.concat dir "prog.out" in
+            let st = Test_helpers.Sys.command (Printf.sprintf "cd %s && ./prog > %s 2>&1" (Filename.quote dir) (Filename.quote outf)) in
+            let out = if Sys.file_exists outf then read outf else "" in
+            if st <> 0 || not (printed out "10") then Alcotest.failf "compiled: expected 10, status %d:\n%s" st out));
+    Alcotest.test_case "nested ghost fn: programs with `kept`, `shown` and `counts` of their own use CRDT" `Quick (fun () ->
+        let out =
+          U.run ~args:""
+            "mod T2 do\n  needs IO.Console\n  fn kept() : Int do 41 end\n  fn shown(x : Int) : Int do x + 1 end\n  fn counts() : Int do 100 end\n  fn main() needs IO.Console do\n    let s = CRDT.ORSet.add(CRDT.ORSet.new(), \"a\", fn k -> k, \"t1\")\n    let g = CRDT.GCounter.increment(CRDT.GCounter.new(), \"n1\")\n    println(int_to_string(shown(kept()) + counts() + CRDT.GCounter.value(g)))\n    println(bool_to_string(CRDT.ORSet.contains(s, \"a\", fn k -> k)))\n  end\nend\n"
+        in
+        if U.contains out "[ghost_" then Alcotest.failf "expected no ghost diagnostic:\n%s" out;
+        if not (printed out "143" && printed out "true") then Alcotest.failf "expected 143 and true:\n%s" out);
+    nested_rejected "nested ghost fn: a sibling module that names it bare keeps the collision"
+      ~extra:"  mod Other do\n    fn peek() : Int do held() end\n  end\n";
+    nested_rejected "nested ghost fn: the file's own module naming it bare keeps the collision"
+      ~extra:"  fn peek() : Int do held() end\n";
+    (* Two nested modules may each declare ghost `held`: each bare use is in
+       a module that declares one. *)
+    Alcotest.test_case "nested ghost fn: two modules of the file may each declare it" `Quick (fun () ->
+        let extra = "  mod Bag do\n    type T = Bag(Int)\n    ghost fn held(b : T) : Int do match b do Bag(n) -> n end end\n    fn get(b : T) : {Int | _ == held(b)} do match b do Bag(n) -> n end end\n  end\n" in
+        with_nested ~lib_src:(nested_lib ~extra "NestedLib") ~src:(nested_user "NestedLib") (fun dir env ->
+            let out = U.run_in ~env ~dir "" "m.march" in
+            if U.contains out "[ghost_" then Alcotest.failf "expected no ghost diagnostic:\n%s" out;
+            if not (printed out "10") then Alcotest.failf "expected 10:\n%s" out)) ]
+
+let tests = worked_example @ rejects @ accepts @ nested

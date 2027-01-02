@@ -523,7 +523,9 @@ ghost when it is written in the file that declares ghost `f` and no local of tha
 it. So a ghost function's name must not also be a function, value or import visible there, nor
 a global or builtin (`map`, for one). Another file's names do not count when the ghost
 function sits directly in a module that is its whole file, as a stdlib module is: your own
-`fn count` never clashes with a ghost `count` inside a module you load. A qualified call `M.f(…)` is ghost when the program's
+`fn count` never clashes with a ghost `count` inside a module you load. The same holds for a
+ghost function in a module nested in that one (`CRDT.ORSet.kept`), as long as the file names
+it bare only inside a module that declares it, or inside one nested in such a module. A qualified call `M.f(…)` is ghost when the program's
 module `M` declares ghost `f`, so `List.member(…)` is never confused with a user's ghost
 `member`. A name that breaks this is
 [`ghost_misuse`]({{ site.baseurl }}/docs/errors/ghost_misuse/).

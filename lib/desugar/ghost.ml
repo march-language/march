@@ -502,15 +502,57 @@ let rec imported_names ?(file : string option) ~(exports : string -> string list
       | _ -> (names, unknown))
     (SS.empty, []) decls
 
-(* Whether [fd] is declared directly in a module that holds every
-   declaration of its file: the file's declarations at the top level of
-   [decls] are one `mod`, and [fd] is that module's own (not a nested
-   module's).  Every bare `f` in that file is then written inside the module
-   that declares ghost `f`, where the module's own declaration is what the
-   name means, whatever another file declares at its top level or imports.
-   A stdlib module is the usual case. *)
+(* Whether the expressions of [decls] (not those of nested modules) name
+   [n] bare.  A local that shadows [n] still counts: the answer errs towards
+   "used". *)
+let decls_mention (n : string) (decls : decl list) : bool =
+  let rec ex (e : expr) = (match e with EVar v -> v.txt = n | _ -> false) || List.exists ex (children e) in
+  let fn (fd : fn_def) = List.exists (fun (c : fn_clause) -> ex c.fc_body || Option.fold ~none:false ~some:ex c.fc_guard) fd.fn_clauses in
+  let opt = Option.fold ~none:false ~some:ex in
+  List.exists
+    (function
+      | DFn (fd, _) -> fn fd
+      | DLet (_, b, _) -> ex b.bind_expr
+      | DImpl (idef, _) -> List.exists (fun (_, f) -> fn f) idef.impl_methods
+      | DInterface (idef, _) -> List.exists (fun (m : method_decl) -> opt m.md_default) idef.iface_methods
+      | DActor (_, _, a, _) ->
+        ex a.actor_init
+        || List.exists (fun (h : actor_handler) -> ex h.ah_body) a.actor_handlers
+        || Option.fold ~none:false ~some:(fun (h : actor_handler) -> ex h.ah_body) a.actor_on_stop
+      | DTest (t, _) -> ex t.test_body
+      | DSetup (e, _) | DSetupAll (e, _) -> ex e
+      | DApp (a, _) -> ex a.app_body || opt a.app_on_start || opt a.app_on_stop
+      | DMod _ | DDescribe _ -> false
+      | _ -> false)
+    decls
+
+(* Whether every bare `f` of [fd]'s file that could mean ghost `f` is
+   written inside a module that declares a ghost `f`, so that no bare name
+   of the file can reach another file's top-level `f` or import.
+
+   The file's declarations at the top level of [decls] must be one `mod`
+   (a stdlib module is the usual case).  Then:
+   - [fd] is that module's own declaration: every bare `f` of the file is
+     written inside the module that declares ghost `f`; or
+   - [fd] is ghost code of a module nested in it, and every expression of
+     the file that names `f` bare is in a module that declares ghost code
+     named `f`, or in a module nested in one.  A sibling module, or the
+     file's module itself, that names `f` bare without declaring it keeps
+     the collision: there the name could mean another file's `f`, and
+     [erase] would still erase the call, because it keys a bare name on the
+     file alone ([classify]: `bare_files`).
+   In both cases the name means a declaration of an enclosing module of the
+   same file (lexical scope, innermost first), whatever another file
+   declares at its top level or imports; that declaration is ghost, because
+   a non-ghost `f` anywhere in the file is a collision by itself
+   ([collisions]: `file_names`), and two ghost declarations of one name
+   agree on their ghost parameters ([check_names]).
+
+   A name written only in a refinement is not an expression [erase] sees,
+   and is not looked at.  A lemma keeps the first case only. *)
 let alone_in_file (decls : decl list) (fd : fn_def) : bool =
   let f = fd.fn_name.span.file in
+  let n = fd.fn_name.txt in
   let rec roots acc = function
     | [] -> acc
     | DDescribe (_, inner, _) :: rest -> roots (roots acc inner) rest
@@ -522,7 +564,31 @@ let alone_in_file (decls : decl list) (fd : fn_def) : bool =
     | DDescribe (_, inner, _) :: rest -> direct inner || direct rest
     | _ :: rest -> direct rest
   in
-  match roots [] decls with [ DMod (_, _, inner, _) ] -> direct inner | _ -> false
+  let rec nested = function
+    | [] -> false
+    | DFn (g, _) :: _ when g == fd -> true
+    | (DMod (_, _, inner, _) | DDescribe (_, inner, _)) :: rest -> nested inner || nested rest
+    | _ :: rest -> nested rest
+  in
+  (* A bare `n` in [ds] or below, outside every module that declares ghost
+     code named `n`.  `describe` is not a scope of its own. *)
+  let rec level = function
+    | [] -> []
+    | DDescribe (_, inner, _) :: rest -> level inner @ level rest
+    | d :: rest -> d :: level rest
+  in
+  let rec stray ~guarded ds =
+    let ds = level ds in
+    let guarded =
+      guarded || List.exists (function DFn (g, _) -> is_special g && g.fn_name.txt = n | _ -> false) ds
+    in
+    ((not guarded) && decls_mention n ds)
+    || List.exists (function DMod (_, _, inner, _) -> stray ~guarded inner | _ -> false) ds
+  in
+  match roots [] decls with
+  | [ DMod (_, _, inner, _) ] ->
+    direct inner || (is_special fd && nested inner && not (stray ~guarded:false inner))
+  | _ -> false
 
 (* Whether a bare call of [fd]'s name, in [fd]'s file, could mean something
    else: another declaration of that file, a global (a top-level or prelude
