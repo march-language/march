@@ -45,7 +45,7 @@ mod ForgeTopologyGen do
   -- ── systemd ───────────────────────────────────────────────────────────
 
   -- A host as other hosts reach it: without the user of an ssh target.
-  pfn host_name(h : ForgeTopology.TpHost) : String do
+  fn host_name(h : ForgeTopology.TpHost) : String do
     let at = ForgeText.index_of(h.host, 64)
     if at < 0 do h.host else string_slice(h.host, at + 1, string_byte_length(h.host) - at - 1) end
   end
@@ -63,21 +63,34 @@ mod ForgeTopologyGen do
 
   pfn environment(product : String, p : ForgeTopology.TpPool) : String do
     let state = "/var/lib/march/" ++ product
-    string_join(List.map([
+    lines([
       ("MARCH_POOLS", p.name), ("MARCH_TOPOLOGY_FILE", "/etc/march/" ++ product ++ "/topology.json"),
       ("MARCH_TOPOLOGY_STATUS", state ++ "/run/" ++ p.name ++ ".status"), ("MARCH_HOT_RELOAD_SOCKET", state ++ "/run/" ++ p.name ++ ".sock"),
-      ("HOME", state)], fn v -> "Environment=" ++ Tuple.first(v) ++ "=" ++ Tuple.second(v)), "\n")
+      ("HOME", state)])
+  end
+
+  pfn lines(vars : List((String, String))) : String do
+    string_join(List.map(vars, fn v -> "Environment=" ++ Tuple.first(v) ++ "=" ++ Tuple.second(v)), "\n")
+  end
+
+  doc "The unit that `forge host init` gives a host of the pool, with that host's environment."
+  fn host_unit(product : String, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool, vars : List((String, String))) : String do
+    unit_text(None, "forge host init", lines(vars), product, t, p)
   end
 
   pfn unit(release_dir : Option(String), product : String, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : TgFile do
+    TgFile("march-" ++ p.name ++ ".service", unit_text(release_dir, "forge topology gen systemd", environment(product, p), product, t, p))
+  end
+
+  pfn unit_text(release_dir : Option(String), generator : String, vars : String, product : String, t : ForgeTopology.TpTopology, p : ForgeTopology.TpPool) : String do
     let exec = match release_dir do
       Some(dir) -> dir ++ "/bin/" ++ product ++ " start"
       None -> "/opt/march/" ++ product ++ "/" ++ (if p.isolate do product ++ "-" ++ p.name else product end)
     end
-    TgFile("march-" ++ p.name ++ ".service", render(systemd_template(), [
-      ("pool", p.name), ("project", product), ("generator", "forge topology gen systemd"), ("user", "march"), ("exec", exec),
-      ("environment", environment(product, p)), ("stop_sec", int_to_string(stop_seconds(t))),
-      ("roles", if List.is_empty(p.serves) do "(no roles; hook only)" else string_join(p.serves, " ") end)]))
+    render(systemd_template(), [
+      ("pool", p.name), ("project", product), ("generator", generator), ("user", "march"), ("exec", exec),
+      ("environment", vars), ("stop_sec", int_to_string(stop_seconds(t))),
+      ("roles", if List.is_empty(p.serves) do "(no roles; hook only)" else string_join(p.serves, " ") end)])
   end
 
   -- ── ufw ───────────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@
 --   forge-march outdated FACTS_FILE
 --   forge-march deps-clashes
 --   forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]
+--   forge-march topology status [--env NAME]
 --   forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE
 --   forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
@@ -34,11 +35,13 @@
 --   forge-march deploy-plan FILE
 --   forge-march observe [--json] [--socket PATH] [--env NAME] [--section NAME]... -- [REQUEST...]
 --     --debug COUNT, and COUNT words: (state PID MS | crashes [N] | drain SESSION [N] | stop SESSION | trace (max N | rate N SECS) FNS EVENTS PIDS)
+--   forge-march host-init [--env NAME] [--operator-key FILE] --domain D [--no-firewall]
 --   forge-march cluster keygen --out DIR [--force]
 --   forge-march cluster cert --out DIR --operator-key FILE [--node-key FILE] --lifetime SECONDS --domain D --pool P --roles LIST --flags LIST -- NODE
 --   forge-march cluster revoke --operator-key FILE --domain D --pool P --serial S --node N
 --   forge-march hot-reload (keygen | rotate | show-pubkey | init DAYS THRESHOLD)
 --   forge-march hot-reload use-key -- FILE
+--   forge-march hot-reload status [--env NAME]
 --   forge-march diagnose [--json] [--socket PATH] [--env NAME] [--window MS] [--dump FILE]
 --   forge-march status [--json] [--socket PATH] [--env NAME]
 --   forge-march top [--json] [--once] [--socket PATH] [--env NAME] [--sort ATTR] [--count N] [--window MS]
@@ -134,8 +137,10 @@ mod ForgeMain do
                  -- FmPlan(what to run, the file for the plan, for an error)
                  | FmPlan(ForgeTopologyRun.TrAsk, String, String)
                  | FmPhases(Int, String) | FmDeployPlan(String)
+                 | FmHostInit(ForgeHostInit.HiAsk)
                  | FmOperator(String, Bool) | FmCert(ForgeCmdCluster.CcCert) | FmRevoke(ForgeCmdCluster.CcRevoke)
-                 | FmKeygen | FmRotate | FmPubkey | FmUseKey(String) | FmRarely(Int, Int)
+                 | FmKeygen | FmRotate | FmPubkey | FmUseKey(String) | FmRarely(Int, Int) | FmReloads(String)
+                 | FmTopologyStatus(Option(String))
                  | FmObserve(FmNode) | FmDiagnose(FmNode) | FmStatus(FmNode) | FmTop(FmNode)
                  | FmInspect(ForgeCapBinary.CbGate, String) | FmSandboxed(Option(List(String)), String, List(String))
                  | FmQuery(Bool, String, String, String)
@@ -624,6 +629,7 @@ mod ForgeMain do
       Cons("cap-inspect", rest) -> inspect_args(rest, { json: false, deny: Nil, allow_only: None, allow_foreign: false, strict: false })
       Cons("cap-run", rest) -> sandbox_args(rest, None)
       ["deploy-plan", file] -> FmDeployPlan(file)
+      Cons("host-init", rest) -> host_args(rest, { overlay: None, operator_key: None, domain: "", firewall: true })
       ["cluster", "keygen", "--out", out] -> FmOperator(out, false)
       ["cluster", "keygen", "--out", out, "--force"] -> FmOperator(out, true)
       Cons("cluster", Cons("cert", rest)) ->
@@ -633,6 +639,8 @@ mod ForgeMain do
       ["hot-reload", "keygen"] -> FmKeygen
       ["hot-reload", "rotate"] -> FmRotate
       ["hot-reload", "show-pubkey"] -> FmPubkey
+      ["hot-reload", "status"] -> FmReloads("")
+      ["hot-reload", "status", "--env", name] -> FmReloads(name)
       ["hot-reload", "use-key", "--", file] -> FmUseKey(file)
       ["hot-reload", "init", days, threshold] ->
         match (ForgeText.int_of_string(days), ForgeText.int_of_string(threshold)) do
@@ -650,6 +658,8 @@ mod ForgeMain do
         end
       Cons("release-build", rest) -> bundle_args(rest, { target: None, profile: "release", tar: false, launcher: "", build: plain_build() }, "")
       Cons("topology-plan", rest) -> plan_args(rest, { overlay: None, processes: false, build: plain_build() }, "")
+      ["topology", "status"] -> FmTopologyStatus(None)
+      ["topology", "status", "--env", name] -> FmTopologyStatus(Some(name))
       Cons("topology", Cons(what, Cons("--old-file", Cons(old, rest)))) -> topology_args(rest, what, old, None, None, None)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
@@ -745,6 +755,17 @@ mod ForgeMain do
       Cons("--force", rest) -> add_args(rest, { a with force: true })
       Cons("--accept-caps", rest) -> add_args(rest, { a with accept: true })
       Cons("--name", Cons(name, rest)) -> if List.is_empty(rest) do FmAdd({ a with name: name }) else FmUsage end
+      _ -> FmUsage
+    end
+  end
+
+  pfn host_args(args : List(String), a : ForgeHostInit.HiAsk) : FmCommand do
+    match args do
+      Nil -> FmHostInit(a)
+      Cons("--env", Cons(v, rest)) -> host_args(rest, { a with overlay: Some(v) })
+      Cons("--operator-key", Cons(v, rest)) -> host_args(rest, { a with operator_key: Some(v) })
+      Cons("--domain", Cons(v, rest)) -> host_args(rest, { a with domain: v })
+      Cons("--no-firewall", rest) -> host_args(rest, { a with firewall: false })
       _ -> FmUsage
     end
   end
@@ -1091,17 +1112,28 @@ mod ForgeMain do
         let env = outside()
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_or_old(ForgeCapBinary.run(Authority.must(Process.env("FORGE_MARCH_FORGE")), env.march_home, cwd, env.tmp, grant, bin, rest, allowed))
+      FmHostInit(ask) ->
+        let w = { world: world, env: outside(), cwd: cwd, path: Option.unwrap_or(Authority.must(Process.env("PATH")), "") }
+        match ForgeHostInit.run(w, ask) do
+          ForgeHostInit.HiDone(report) -> Authority.ignore(IO.write(report))
+          ForgeHostInit.HiOld -> Authority.ignore(Process.exit(3))
+          ForgeHostInit.HiFailed(m) ->
+            IO.warn(m)
+            Authority.ignore(Process.exit(1))
+        end
       FmOperator(out, force) -> finish(ForgeCmdCluster.keygen(out, force))
       FmCert(c) -> finish(ForgeCmdCluster.cert(c))
       FmRevoke(r) -> finish(ForgeCmdCluster.revoke(r))
       FmKeygen -> finish(ForgeCmdHotReload.keygen())
       FmRotate -> finish(ForgeCmdHotReload.rotate())
+      FmReloads(name) -> finish(ForgeReloadStatus.run(world, cwd, name))
       FmPubkey -> finish(ForgeCmdHotReload.show_pubkey())
       FmUseKey(file) -> finish(ForgeCmdHotReload.use_key(file))
       FmRarely(days, threshold) -> finish(ForgeCmdHotReload.suggest(days, threshold))
       FmObserve(o) -> finish(ForgeCmdObserve.run(world, cwd, o.at, o.json, o.debug, List.reverse(o.sections), o.words))
       FmDiagnose(o) -> exit_with(ForgeCmdObserve.run_diagnose(world, cwd, o.at, o.json, o.window, o.dump))
-      FmStatus(o) -> finish_or_old(ForgeCmdObserve.run_status(world, cwd, o.at, o.json))
+      FmStatus(o) -> finish_or_old(ForgeCmdObserve.run_status({ world: world, env: outside(), cwd: cwd, path: Option.unwrap_or(Authority.must(Process.env("PATH")), "") }, cwd, o.at, o.json))
+      FmTopologyStatus(overlay) -> finish_or_old(ForgeTopologyStatus.run({ world: world, env: outside(), cwd: cwd, path: Option.unwrap_or(Authority.must(Process.env("PATH")), "") }, overlay))
       FmTop(o) -> finish(ForgeCmdObserve.run_top(world, cwd, o.at, { sort: o.sort, count: o.count, window: o.window, once: o.once, json: o.json }))
       FmDeployPlan(file) -> if ForgeCmdDeployPlan.run(file) do () else Authority.ignore(Process.exit(3)) end
       FmPhases(port, page) -> finish(ForgeCmdPhases.run(port, page))
@@ -1160,6 +1192,7 @@ mod ForgeMain do
         IO.warn("       forge-march outdated FACTS_FILE")
         IO.warn("       forge-march deps-clashes")
         IO.warn("       forge-march topology (check | export | gen) --old-file FILE [--env NAME] [--out DIR] [--release-dir DIR] [-- TARGET]")
+        IO.warn("       forge-march topology status [--env NAME]")
         IO.warn("       forge-march --check-deps topology-plan [--processes] [--env NAME] [--dump-phases] [--after-flags FLAGS] --plan-file FILE --error-file FILE")
         IO.warn("       forge-march --check-deps release-build --profile P [--target T] [--tar] --launcher FILE --result-file FILE --error-file FILE")
         IO.warn("       forge-march phases --port PORT --page FILE")

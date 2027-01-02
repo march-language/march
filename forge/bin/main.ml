@@ -2449,6 +2449,7 @@ let hot_reload_status_cmd =
   Cmd.v (Cmd.info "status"
            ~doc:"Show version + epoch status across all registered hot-reload functions")
     Term.(const (fun e ->
+      March_program.run_or ("hot-reload" :: "status" :: (if e = "" then [] else [ "--env"; e ])) @@ fun () ->
       match Cmd_deploy_hot.run_status ~env:e () with
       | Ok () -> ()
       | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1) $ env_name)
@@ -2715,6 +2716,10 @@ let topology_gen_cmd =
 
 let topology_status_cmd =
   let run env =
+    match March_program.run ([ "topology"; "status" ] @ match env with Some e -> [ "--env"; e ] | None -> []) with
+    | Some 0 -> ()
+    | Some n when n <> 3 -> exit n
+    | _ ->
     match Project.load () with
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
     | Ok proj ->
@@ -2775,6 +2780,15 @@ let host_init_cmd =
            ~doc:"Write each host's ufw rules but do not apply them.")
   in
   let run env operator_key trust_domain no_firewall =
+    let opt name = function Some v -> [ name; v ] | None -> [] in
+    match
+      March_program.run
+        (("host-init" :: opt "--env" env) @ opt "--operator-key" operator_key @ [ "--domain"; trust_domain ]
+         @ if no_firewall then [ "--no-firewall" ] else [])
+    with
+    | Some 0 -> ()
+    | Some n when n <> 3 -> exit n
+    | _ ->
     match Project.load () with
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
     | Ok proj ->

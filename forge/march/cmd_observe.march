@@ -4,8 +4,7 @@
 -- A port of `run`, `run_top`, `run_status` and `run_diagnose` in
 -- forge/lib/cmd_observe.ml (see forge/march/README.md).  Each sends a node
 -- requests and prints what it answers; only a trace changes anything there.
--- forge keeps the interactive view, the panels and the crash dumps, and
--- `status` in a project with a topology.toml.
+-- forge keeps the interactive view, the panels and the crash dumps.
 -- forge/test/test_observe_march.ml holds the two equal.
 mod ForgeCmdObserve do
   needs IO.Console
@@ -253,8 +252,12 @@ mod ForgeCmdObserve do
 
   -- ── forge status ──────────────────────────────────────────────────────
 
-  pfn status_json(results : List((String, Result(CoSummary, String)))) : ForgeJsonText.FjValue do
-    ForgeJsonText.FjObject([("proto", ForgeJsonText.FjText("march.status/1")), ("topology", ForgeJsonText.FjNull),
+  pfn status_json(topology : Option(String), results : List((String, Result(CoSummary, String)))) : ForgeJsonText.FjValue do
+    let first = match topology do
+      Some(text) -> ForgeJsonText.FjText(text)
+      None -> ForgeJsonText.FjNull
+    end
+    ForgeJsonText.FjObject([("proto", ForgeJsonText.FjText("march.status/1")), ("topology", first),
       ("nodes", ForgeJsonText.FjList(List.map(results, fn r ->
         ForgeJsonText.FjObject([("name", ForgeJsonText.FjText(Tuple.first(r))), match Tuple.second(r) do
           Ok(s) -> ("observe", summary_json(s))
@@ -262,14 +265,15 @@ mod ForgeCmdObserve do
         end]))))])
   end
 
-  pfn report(nodes : List(ForgeObserve.ObTarget), json : Bool) : Unit do
+  pfn report(topology : Option(String), nodes : List(ForgeObserve.ObTarget), json : Bool) : Unit do
     let results = List.map(nodes, fn t ->
       match ForgeObserve.ask(t, summary_request()) do
         Ok(reply) -> (t.name, Ok(summary_of(reply)))
         Err(m) -> (t.name, Err(m))
       end)
-    if json do print_reply(true, status_json(results))
+    if json do print_reply(true, status_json(topology, results))
     else
+      Authority.ignore(IO.write(Option.unwrap_or(topology, "")))
       List.each(results, fn r ->
         match r do
           (name, Ok(s)) -> Authority.ignore(println(name ++ ": " ++ summary_line(s)))
@@ -278,21 +282,32 @@ mod ForgeCmdObserve do
     end
   end
 
-  doc "Each node in one line.  False, with nothing printed, in a project with a topology.toml: forge answers there."
-  fn run_status(w : ForgeProject.FpWorld, cwd : String, at : CoWhere, json : Bool) : Result(Bool, String) do
+  pfn observed(n : ForgeTopologyStatus.TsNode) : Option(ForgeObserve.ObTarget) do
+    Option.map(n.socket, fn s -> { name: n.name, ssh: if n.host == "" do None else Some(n.host) end, socket: s ++ ".observe" })
+  end
+
+  doc "Each node in one line, in a topology app below what `forge topology status` says.  False, with nothing printed: forge answers."
+  fn run_status(w : ForgeCmdTopology.CtWorld, cwd : String, at : CoWhere, json : Bool) : Result(Bool, String) do
     match at.socket do
       Some(path) ->
-        report([{ name: path, ssh: None, socket: path }], json)
+        report(None, [{ name: path, ssh: None, socket: path }], json)
         Ok(true)
       None ->
-        let? proj = project(w, cwd)
-        if Authority.must(File.exists(ForgeProject.concat(proj.root, "topology.toml"))) do Ok(false)
+        let? proj = project(w.world, cwd)
+        if Authority.must(File.exists(ForgeProject.concat(proj.root, "topology.toml"))) do
+          let? found = ForgeTopologyStatus.status(w, proj, if at.env == "" do None else Some(at.env) end)
+          match found do
+            None -> Ok(false)
+            Some(s) ->
+              report(Some(s.text), List.filter_map(s.nodes, fn n -> observed(n)), json)
+              Ok(true)
+          end
         else
           match proj.hot_reload do
             None -> Err("status: no topology.toml and no [hot-reload] section; give --socket")
             Some(hot) ->
               let? nodes = hosts_of(hot, at.env)
-              report(nodes, json)
+              report(None, nodes, json)
               Ok(true)
           end
         end

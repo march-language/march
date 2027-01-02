@@ -1,0 +1,180 @@
+-- ForgeReload: what a node's reload server answers.
+--
+-- A port of the reading half of forge/lib/cmd_deploy_hot.ml (see
+-- forge/march/README.md).  A request is a line.  The answer is a line, or
+-- lines up to `END`; the connection stays open for the next request.
+mod ForgeReload do
+  needs IO.NetConnect
+
+  -- A function that can be replaced.  `at`: when it was, in Unix ms; 0 for the
+  -- code of the build.
+  type RlSlot = { name : String, code : String, at : Int, signer : String, epoch : Int }
+
+  -- The patches a node keeps.
+  type RlStack = { entries : Int, functions : Int, deploys : Int, artifacts : Int, bytes : Int }
+
+  type RlUsage = { base : Int, added : Int, max : Int, slot_bytes : Int, images : Int }
+
+  -- What a server's last start took from the patches its host keeps.
+  type RlRestored = { count : Int, skipped : Int, mode : String }
+
+  -- None: a server that does not know the request.  `target`, `restored`: see `details`.
+  type RlStatus = { slots : List(RlSlot), pins : List(String), stack : Option(RlStack), usage : Option(RlUsage), target : Option(String), restored : Option(RlRestored) }
+
+  -- ── Lines ─────────────────────────────────────────────────────────────
+
+  -- What has come in: whole lines that nobody has read, and the start of one.
+  type RlBuffer = { ready : List(String), partial : String }
+
+  pfn split(pieces : List(String), acc : List(String)) : RlBuffer do
+    match pieces do
+      Nil -> { ready: List.reverse(acc), partial: "" }
+      Cons(last, Nil) -> { ready: List.reverse(acc), partial: last }
+      Cons(line, rest) -> split(rest, if line == "" do acc else Cons(line, acc) end)
+    end
+  end
+
+  -- The next line that is not empty.
+  pfn next_line(s : Socket, b : RlBuffer) : Result((String, RlBuffer), String) do
+    match b.ready do
+      Cons(line, rest) -> Ok((line, { b with ready: rest }))
+      Nil ->
+        match Socket.recv(s, 65536) do
+          Err(e) -> Err(ForgeRemote.said("read", e))
+          Ok("") -> Err("connection closed")
+          Ok(more) ->
+            if ForgeText.index_of(more, 10) < 0 do next_line(s, { b with partial: b.partial ++ more })
+            else next_line(s, split(ForgeText.split_on(b.partial ++ more, 10), Nil)) end
+        end
+    end
+  end
+
+  pfn request(s : Socket, line : String) : Result((), String) do
+    match Socket.write(s, line ++ "\n") do
+      Ok(_) -> Ok(())
+      Err(e) -> Err(ForgeRemote.said("write", e))
+    end
+  end
+
+  -- The lines up to END; with `errors`, up to an ERR line too.
+  pfn lines(s : Socket, b : RlBuffer, errors : Bool, acc : List(String)) : Result((List(String), RlBuffer), String) do
+    let? got = next_line(s, b)
+    match got do
+      (line, rest) ->
+        if line == "END" || errors && string_starts_with(line, "ERR ") do Ok((List.reverse(acc), rest))
+        else lines(s, rest, errors, Cons(line, acc)) end
+    end
+  end
+
+  -- ── What the lines say ────────────────────────────────────────────────
+
+  pfn slot_of(line : String) : Option(RlSlot) do
+    match ForgeText.split_on(line, 32) do
+      Cons("SLOT", Cons(id, Cons(name, Cons(code, Cons(at, Cons(signer, rest)))))) ->
+        let epoch = match rest do
+          Cons(e, _) -> Option.unwrap_or(ForgeText.int_of_string(e), 0)
+          Nil -> 0
+        end
+        match (ForgeText.int_of_string(id), ForgeText.int_of_string(at)) do
+          (Some(_), Some(ms)) -> Some({ name: name, code: code, at: ms, signer: signer, epoch: epoch })
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  -- The numbers of `WORD key:N key:N`, in the order of `keys`.
+  pfn numbers(line : String, word : String, keys : List(String)) : Option(List(Int)) do
+    match ForgeText.split_on(line, 32) do
+      Cons(first, fields) ->
+        if first != word || List.length(fields) != List.length(keys) do None
+        else
+          ForgeJsonRead.every(List.zip(keys, fields), fn kf ->
+            match kf do
+              (key, field) ->
+                let n = string_byte_length(key) + 1
+                if string_starts_with(field, key ++ ":") do ForgeText.int_of_string(string_slice(field, n, string_byte_length(field) - n)) else None end
+            end)
+        end
+      Nil -> None
+    end
+  end
+
+  pfn stack_of(line : String) : Option(RlStack) do
+    match numbers(line, "STACK", ["entries", "functions", "deploys", "artifacts", "cas_bytes"]) do
+      Some([e, f, d, a, b]) -> Some({ entries: e, functions: f, deploys: d, artifacts: a, bytes: b })
+      _ -> None
+    end
+  end
+
+  pfn usage_of(line : String) : Option(RlUsage) do
+    match numbers(line, "SLOTS", ["base", "added", "max", "slot_bytes", "images"]) do
+      Some([b, a, m, s, i]) -> Some({ base: b, added: a, max: m, slot_bytes: s, images: i })
+      _ -> None
+    end
+  end
+
+  pfn after(prefix : String, word : String) : Option(String) do
+    let n = string_byte_length(prefix)
+    if string_starts_with(word, prefix) do Some(string_slice(word, n, string_byte_length(word) - n)) else None end
+  end
+
+  pfn restored_of(line : String) : Option(RlRestored) do
+    match ForgeText.split_on(line, 32) do
+      Cons("RESTORED", Cons(e, Cons(s, Cons(m, Cons(st, Cons(mf, Cons(t, _))))))) ->
+        let number = fn (key, word) -> Option.flat_map(after(key, word), fn v -> ForgeText.int_of_string(v))
+        match (number("entries:", e), number("skipped:", s), after("mode:", m), number("stack:", st), after("manifest:", mf), after("topology:", t)) do
+          (Some(count), Some(skipped), Some(mode), Some(_), Some(_), Some(_)) -> Some({ count: count, skipped: skipped, mode: mode })
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  pfn target_of(line : String) : Option(String) do
+    match ForgeText.split_on(line, 32) do
+      Cons("HCR_INFO", Cons(t, Cons(a, Cons(p, Cons(k, Nil))))) ->
+        match (after("abi:", a), after("prefix:", p), after("key:", k)) do
+          (Some(_), Some(_), Some(_)) -> after("target:", t)
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  -- ── Asking ────────────────────────────────────────────────────────────
+
+  pfn questions(s : Socket, whole : Bool) : Result(RlStatus, String) do
+    let? _ = request(s, "VERSIONS_DETAIL")
+    let? (found, b1) = lines(s, { ready: Nil, partial: "" }, false, Nil)
+    let? _ = request(s, "PINS")
+    let? (pins, b2) = lines(s, b1, true, Nil)
+    let? _ = request(s, "COMPACT")
+    let? (stack, b3) = next_line(s, b2)
+    let? (info, b4) = if whole do
+      let? _ = request(s, "HCR_INFO")
+      next_line(s, b3)
+    else Ok(("", b3)) end
+    let? _ = request(s, "SLOTS")
+    let? (usage, _) = next_line(s, b4)
+    Ok({ slots: List.filter_map(found, fn l -> slot_of(l)), pins: pins, stack: stack_of(stack), usage: usage_of(usage), target: target_of(info),
+         restored: List.head_opt(List.filter_map(found, fn l -> restored_of(l))) })
+  end
+
+  pfn answers(path : String, wait_ms : Int, whole : Bool) : Result(RlStatus, String) do
+    match Authority.must(Socket.connect_unix(path)) do
+      Err(e) -> Err(ForgeRemote.said("connect", e))
+      Ok(s) ->
+        let _ = Socket.set_recv_timeout(s, wait_ms)
+        let answer = questions(s, whole)
+        let _ = Socket.close(s)
+        answer
+    end
+  end
+
+  doc "What runs on the node whose reload socket is at `path`."
+  fn status(path : String) : Result(RlStatus, String) do answers(path, 0, false) end
+
+  doc "The same and the node's target, from a node that has `wait_ms` for each piece of its answer."
+  fn details(path : String, wait_ms : Int) : Result(RlStatus, String) do answers(path, wait_ms, true) end
+end

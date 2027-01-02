@@ -45,11 +45,11 @@ mod ForgeCmdTopology do
     end
   end
 
-  pfn overlay_file(root : String, name : String) : String do join(root, "topology." ++ name ++ ".toml") end
+  fn overlay_file(root : String, name : String) : String do join(root, "topology." ++ name ++ ".toml") end
 
   -- topology.toml, and on top of it the overlay that `overlay` names.  The base is
   -- read before the overlay is looked for: what is wrong with it comes first.
-  pfn load(root : String, overlay : Option(String)) : Result(ForgeTopology.TpTopology, List(ForgeTopology.TpDiag)) do
+  fn load(root : String, overlay : Option(String)) : Result(ForgeTopology.TpTopology, List(ForgeTopology.TpDiag)) do
     let base = join(root, "topology.toml")
     let? text = text_of(base)
     match overlay do
@@ -165,7 +165,7 @@ mod ForgeCmdTopology do
   end
 
   -- With the manifest warnings printed on the way.
-  pfn derived_caps(w : CtWorld, c : CtChecked) : (List(String), Result(List(ForgeTopologyCheck.TcDerived), String)) do
+  fn derived_caps(w : CtWorld, c : CtChecked) : (List(String), Result(List(ForgeTopologyCheck.TcDerived), String)) do
     match ForgeProject.entry(c.proj, false) do
       Err(e) -> (Nil, Err(e))
       Ok(entry) ->

@@ -37,8 +37,8 @@ mod ForgeCmdCluster do
     end
   end
 
-  -- The 64 bytes of a secret key from the file that holds them in hex.
-  pfn load_key(path : String) : Result(Bytes, String) do
+  doc "The 64 bytes of a secret key from the file that holds them in hex."
+  fn load_key(path : String) : Result(Bytes, String) do
     match File.read(path) do
       Ok(Ok(text)) ->
         match from_hex(text) do
@@ -52,7 +52,7 @@ mod ForgeCmdCluster do
     end
   end
 
-  pfn public_hex(key : Bytes) : String do Bytes.to_hex(NodeCert.public_key(key)) end
+  fn public_hex(key : Bytes) : String do Bytes.to_hex(NodeCert.public_key(key)) end
 
   doc "Make the operator's keypair in `out`: the key that signs certificates."
   fn keygen(out : String, force : Bool) : Result((), String) do
@@ -79,8 +79,12 @@ mod ForgeCmdCluster do
 
   pfn now_ms() : Int do Authority.must(System.now_ms()) end
 
-  doc "Sign a certificate for a node, with a new key for it or the one it has."
-  fn cert(c : CcCert) : Result((), String) do
+  -- What was made: the files (no key file when the node has its key), and what
+  -- the certificate says.
+  type CcMade = { cert_file : String, key_file : Option(String), uri : String, serial : String, until : Int }
+
+  doc "Sign a certificate for a node, with a new key for it or the one it has, and write it."
+  fn make(c : CcCert) : Result(CcMade, String) do
     let roles = items(c.roles)
     match List.find(roles, fn r -> !is_role(r)) do
       Some(r) -> Err("role " ++ ForgeText.quoted(r) ++ ": expected Proto.Role:offer or Proto.Role:initiate")
@@ -97,7 +101,7 @@ mod ForgeCmdCluster do
     end
   end
 
-  pfn issue(c : CcCert, roles : List(String), operator : Bytes, key : Bytes) : Result((), String) do
+  pfn issue(c : CcCert, roles : List(String), operator : Bytes, key : Bytes) : Result(CcMade, String) do
     let now = now_ms()
     let node = NodeCert.node_uri(c.domain, c.pool, c.name)
     -- The time of issue orders a node's certificates: it refuses one that is
@@ -110,8 +114,17 @@ mod ForgeCmdCluster do
     let key_file = ForgeProject.concat(c.out, c.name ++ ".key")
     let? _ = ForgeScaffold.write(cert_file, NodeCert.to_text(signed) ++ "\n")
     let? _ = if Option.is_some(c.node_key) do Ok(()) else ForgeSigningKey.save(key_file, Bytes.to_hex(key) ++ "\n") end
-    say("wrote " ++ cert_file ++ (if Option.is_some(c.node_key) do "" else " and " ++ key_file end) ++ "\nnode " ++ node ++ "\nserial " ++ serial
-        ++ "\nnot_after " ++ int_to_string(until) ++ " (unix seconds)")
+    Ok({ cert_file: cert_file, key_file: (if Option.is_some(c.node_key) do None else Some(key_file) end), uri: node, serial: serial, until: until })
+  end
+
+  doc "`forge cluster cert`."
+  fn cert(c : CcCert) : Result((), String) do
+    let? m = make(c)
+    let key = match m.key_file do
+      Some(f) -> " and " ++ f
+      None -> ""
+    end
+    say("wrote " ++ m.cert_file ++ key ++ "\nnode " ++ m.uri ++ "\nserial " ++ m.serial ++ "\nnot_after " ++ int_to_string(m.until) ++ " (unix seconds)")
   end
 
   doc "Print a signed revocation of one certificate, by serial, or of all a node has."

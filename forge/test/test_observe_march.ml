@@ -279,7 +279,7 @@ let test_hosts () =
   let made = List.filter (( <> ) "") (String.split_on_char '\n' (read (Lazy.force dir / "tunnels"))) in
   if List.length made < 20 then Alcotest.failf "only %d tunnels were made" (List.length made);
   Alcotest.(check (list string)) "no socket is left behind" [] (List.filter (fun f -> match Unix.lstat f with _ -> true | exception Unix.Unix_error _ -> false) made);
-  (* With a topology it is forge that answers. *)
+  (* More of `status` with a topology: test_topology_status_march.ml. *)
   ignore (same ~cwd:"topo" "a topology" [] "status")
 
 let test_fixtures () =
