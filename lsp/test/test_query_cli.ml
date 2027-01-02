@@ -1,5 +1,8 @@
 (* Drive the CLI logic directly (no process spawn), asserting on emitted JSON. *)
 
+(* MARCH_FRONTEND=...march-frontend.so works here as it does in march-lsp. *)
+let () = March_inproc.Inproc.register ()
+
 let has_sub s sub =
   let ls = String.length s and lsub = String.length sub in
   let rec go i = i + lsub <= ls && (String.sub s i lsub = sub || go (i + 1)) in

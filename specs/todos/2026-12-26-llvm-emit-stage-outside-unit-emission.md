@@ -32,3 +32,7 @@ Ideas, largest first:
 4. **Keys.** `Marshal` of every function body, then BLAKE3. The per-function
    impl hashes of `cas-hash` are not usable as they are (they do not cover
    variable names, which the IR text has), but one pass could feed both.
+
+**Before working on this (2027-01-01):** on a dev `forge build` of forgepm on 4 cores, 2 s less emission made
+the whole build 0.1 s faster, because the proofs and `march check` run beside it and end later
+(`2026-12-26-pre-emit-key-hashes-signatures-and-types-whole.md`). Time the whole build, not the stage.
